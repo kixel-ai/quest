@@ -323,6 +323,22 @@ test("a batch fills the first host's CPU slots or memory, whichever runs out fir
 	]);
 });
 
+test.each(["queue", "load"] as const)("a probe held by %s ranks behind a ready host despite spare slots", (reason) => {
+	const cpu = {
+		budget: 256,
+		running: 29,
+		runningCpu: 116,
+		queued: 19,
+		queuedCpu: 76,
+		backlog: reason === "queue",
+		pressure: reason === "load" ? { avg10: 12, avg60: 24 } : null,
+	};
+	const busy = probed("busy", { ready: false, reason, cpu });
+	const { names, ranked } = fleetOf([busy, probed("ready")]);
+	expect(names).toEqual(["ready", "busy"]);
+	expect(ranked[1]).toMatchObject({ ready: false, load: 0.75 });
+});
+
 test("every host is probed at once, through a login shell first, and a failure is that host's alone", async () => {
 	const snapshot = JSON.stringify(probed("x").probe);
 	const calls: string[] = [];

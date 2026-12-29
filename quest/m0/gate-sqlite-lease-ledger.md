@@ -10,7 +10,7 @@ Non-goals: recording learned per-repo peak-memory history in `memory_profiles` (
 
 Decided 2026-12-29 (maintainer, `/quest-import` of [kixel-ai/quest#2934](https://github.com/kixel-ai/quest/issues/2934) adopting [SQLite lease ledger and peak-memory profiler spike](/docs/spikes/gate-lease-and-memory-profiler.md)):
 
-- ✅ Replace `Line("commands")` and `Line("agents")` with the adopted SQLite WAL lease ledger supporting BOTH `--memory` and `--cpus` reservations, following [Gate admit sustained backlog and settling throttle](/quest/m0/gate-admit-sustained-backlog.md) (alternatives: admit-fix-only; bolt `--cpus` onto `Line`; close `#2934`).
+- ✅ Replace `Line("commands")` and `Line("agents")` with the adopted SQLite WAL lease ledger supporting BOTH `--memory` and `--cpus` reservations (alternatives: admit-fix-only; bolt `--cpus` onto `Line`; close `#2934`).
 - ✅ Set the default CPU budget to `1 * hostCpus()` clamped `>= COMMAND_CPUS` (with solo deadlock escape when `--cpus > budget`), using `1` CPU for declared-light tasks (`phase = "fast"` / `quick`, or explicit `<= LIGHT_MEMORY`) and `4` CPUs (`COMMAND_CPUS`) otherwise (alternatives: keep `2 * hostCpus()`).
 - ✅ Expose optional `cpus` and `memory` on `[tests.*]` / `[setup.*]` plus `[gate] require_memory = true` in `quest.toml` alongside CLI `quest gate --cpus` and `--memory`, as a scaling fix under `VISION.md` (alternatives: CLI flags only).
 
@@ -51,7 +51,7 @@ Decided 2026-12-29 (maintainer, `/quest-import` of [kixel-ai/quest#2934](https:/
   - **Solo deadlock escape:** When a command requests `cpus > host.cpuBudget`, clamp its effective CPU reservation to `host.cpuBudget` when running alone (`running === 0 && ahead === 0`, counting `reaping` rows as running) and emit a one-time warning on stderr; concurrent jobs still wait behind it while it holds the full budget.
 - **Worker cap & probe compatibility (`packages/cli/src/ci/test.ts`, `probe.ts`, `admission.ts`, `fleet.ts`):**
   - Keep `hostProbeOutput` (`packages/cli/src/ci/probe.ts:13-41`) wire-compatible with `fleet.ts` (`packages/cli/src/pr/fleet.ts:220-257`). Populate `cpu.budget = host.cpuBudget`, `cpu.running`, `cpu.runningCpu = sum(running.cpus)`, `cpu.queued`, `cpu.queuedCpu = sum(queued.cpus)` from the ledger (summing actual per-lease `cpus` rather than `count * COMMAND_CPUS`), and `pendingCpu = Math.round(sum(pendingShare * COMMAND_CPUS))`.
-  - Carry forward [Gate admit sustained backlog and settling throttle](/quest/m0/gate-admit-sustained-backlog.md)'s invariants atomically: `cpu.backlog = runningCpu + queuedCpu + pendingCpu >= budget || hasQueuedAtLeast(SETTLE_MS)` (atomic try-admit in `BEGIN IMMEDIATE` also eliminates `Line`'s transient `take()`→`admit()` queued window), and `reason: "load"` when `settlingActive && long >= sustained` (`avg60 >= 15%` on Linux or `load5 >= 1.5` on macOS) while keeping transient `<10s` `avg10 >= 40%` spike immunity when `avg60 < 15%`.
+  - Carry forward the [admission rules](/docs/gate.md#admit-agents) atomically: `cpu.backlog = runningCpu + queuedCpu + pendingCpu >= budget || hasQueuedAtLeast(SETTLE_MS)` (atomic try-admit in `BEGIN IMMEDIATE` also eliminates `Line`'s transient `take()`→`admit()` queued window), and `reason: "load"` when `settlingActive && long >= sustained` (`avg60 >= 15%` on Linux or `load5 >= 1.5` on macOS) while keeping transient `<10s` `avg10 >= 40%` spike immunity when `avg60 < 15%`.
   - Keep Linux CPU PSI (`/proc/pressure/cpu`) + `SETTLE_MS` (10s) settling as reactive backstop and `CPUWeight=100` (`packages/cli/src/sys/supervise.ts:419`). Do **not** enforce Linux cgroup `CPUQuota`.
   - In `packages/cli/src/ci/test.ts:1483-1490` and `hostWorkers()` (`test.ts:1707-1718`), read running command leases from the ledger (accounting for `QUEST_GATE_LEASE` instead of `QUEST_GATE_ADMITTED`), and when a task declares `cpus` (and the caller did not explicitly set `QUEST_WORKERS`), cap its computed `QUEST_WORKERS` at `task.cpus` (`Math.min(share, task.cpus)`) so a `cpus = 4` task never spawns 128 workers on an idle 128-core host.
 
@@ -114,10 +114,6 @@ Decided 2026-12-29 (maintainer, `/quest-import` of [kixel-ai/quest#2934](https:/
   - 1-slot saturated-host nested `quest test` fan-out (`QUEST_GATE_LEASE` inheritance, parent memory/CPU max-extension, zero deadlocks) and `QUEST_GATE_ADMIT_LEASE` single in-place upgrade vs second parallel top-level lease.
   - Fail-loud validation for `--cpus`, `--memory`, and `[gate] require_memory = true` in `packages/cli/test/manifest.test.ts`, plus `scripts/docs.test.ts` CLI help/schema checks.
 - Run `just check` and `just test`, plus native verification on macOS (`vm_stat` / `idleFloor = false` / queued+running heartbeat refresh) and Windows (SQLite handle cleanup via `closeSqliteCaches()` and `gate-check` / `test-admission` tests) via CI/native host runners before landing.
-
-## Required
-
-- [Gate admit sustained backlog and settling throttle](/quest/m0/gate-admit-sustained-backlog.md) - avoids racing ahead of the urgent Line-based admit fix and carries its backlog/settling invariants and regression suite into the lease ledger
 
 ## Closes
 

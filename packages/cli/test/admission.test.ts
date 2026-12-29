@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AdmissionDependencies, admit, PENDING_MS, probe, processAdmission } from "../src/ci/admission";
-import { type Host, Line, type Pressure } from "../src/ci/gate";
+import { type Host, Line, type Pressure, SETTLE_MS } from "../src/ci/gate";
+import { currentOwner } from "../src/sys/supervise";
 import { tempDir } from "./fixture";
 
 const GiB = 2 ** 30;
@@ -117,7 +119,10 @@ test("a full set of gate slots pauses admission until one frees", async () => {
 		deps.commands.release(deps.commands.tickets()[0]!.number);
 	};
 	expect(await admit(deps, signal)).toBe(true);
-	expect(notices).toEqual(["busy (queue)", "waiting for a free gate slot before starting an agent"]);
+	expect(notices).toEqual([
+		"busy (queue)",
+		"waiting for a free gate slot or the gate queue to drain before starting an agent",
+	]);
 	expect(waits).toEqual([[start, start + 5000, "queue"]]);
 });
 
@@ -145,6 +150,78 @@ test("pending agents reserve CPU slots up to the host's slot budget, decaying ov
 		ready: false,
 		reason: "queue",
 	});
+});
+
+test("a sustained queue blocks admission even with 16 of 64 slots free", async () => {
+	const { state, deps, gated, atOnce } = host();
+	deps.host.slots = 64;
+	gated(29, 29);
+	state.now += SETTLE_MS;
+	gated(19);
+	state.now += SETTLE_MS - 1;
+	expect(probe(deps)).toMatchObject({
+		cpu: { budget: 256, running: 29, runningCpu: 116, queued: 19, queuedCpu: 76, backlog: false },
+		ready: true,
+		reason: null,
+	});
+	state.now++;
+	expect(probe(deps)).toMatchObject({ cpu: { backlog: true }, ready: false, reason: "queue" });
+	expect(await atOnce()).toBe(false);
+});
+
+test("same-millisecond tickets and a backward clock step do not age a waiter", () => {
+	const { state, deps, gated } = host();
+	gated(6, 5);
+	const waiter = deps.commands.tickets().at(-1)!;
+	expect(waiter.number).toBeGreaterThan(state.now);
+	expect(probe(deps).cpu.backlog).toBe(false);
+	state.now -= SETTLE_MS;
+	expect(probe(deps).cpu.backlog).toBe(false);
+	state.now = waiter.number + SETTLE_MS;
+	expect(probe(deps)).toMatchObject({ cpu: { backlog: true }, ready: false, reason: "queue" });
+});
+
+test.each<Pressure>([
+	{ avg10: 12, avg60: 24 },
+	{ load1: 1.2, load5: 1.6 },
+])("the gate still throttles queued commands during a dip to %o", async (cpu) => {
+	const { state, deps, gated, atOnce } = host();
+	state.cpu = cpu;
+	gated(2);
+	const busy = { cpu: { backlog: false }, ready: false, reason: "load" };
+	expect(probe(deps)).toMatchObject(busy);
+	deps.commands.admit(deps.commands.tickets()[0]!.number);
+	state.now += SETTLE_MS - 1;
+	expect(probe(deps)).toMatchObject(busy);
+	expect(await atOnce()).toBe(false);
+	// The second ticket is one millisecond younger than the running command.
+	state.now++;
+	expect(probe(deps)).toMatchObject({ ready: true, reason: null });
+});
+
+test("a cooled host admits through a lone command's take and admit", () => {
+	const { state, deps } = host();
+	state.cpu = { avg10: 5, avg60: 20 };
+	const ready = { ready: true, reason: null };
+	expect(probe(deps)).toMatchObject(ready);
+	const own = deps.commands.take();
+	expect(probe(deps)).toMatchObject(ready);
+	deps.commands.admit(own);
+	expect(probe(deps)).toMatchObject(ready);
+});
+
+test("dead and incomplete stale waiters count toward neither backlog nor settling", () => {
+	const { state, deps } = host();
+	state.cpu = { avg10: 5, avg60: 20 };
+	const { directory } = deps.commands;
+	const { pid } = spawnSync(process.execPath, ["-e", ""]);
+	writeFileSync(join(directory, "1"), JSON.stringify({ owner: { ...currentOwner(), pid } }));
+	const partial = join(directory, "2");
+	writeFileSync(partial, "{");
+	const stale = new Date(state.now - SETTLE_MS);
+	utimesSync(partial, stale, stale);
+	expect(probe(deps)).toMatchObject({ cpu: { queued: 0, backlog: false }, ready: true, reason: null });
+	expect(readdirSync(directory)).toEqual([]);
 });
 
 test("concurrent admission rechecks CPU slot capacity behind an earlier ticket", async () => {
@@ -185,10 +262,13 @@ test.each<Pressure>([
 	expect(waits).toEqual(["load"]);
 });
 
-test("a transient 10-second Linux PSI spike without sustained avg60 still admits an agent", async () => {
-	const { state, deps, atOnce } = host();
+test("a transient Linux PSI spike still admits an agent with or without a fresh waiter", async () => {
+	const { state, deps, gated, atOnce } = host();
 	state.cpu = { avg10: 55, avg60: 8.5 };
 	expect(probe(deps)).toMatchObject({ cpu: { pressure: state.cpu, backlog: false }, ready: true, reason: null });
+	gated(2, 1);
+	state.now += SETTLE_MS - 1;
+	expect(probe(deps)).toMatchObject({ cpu: { queued: 1, backlog: false }, ready: true, reason: null });
 	expect(await atOnce()).toBe(true);
 });
 

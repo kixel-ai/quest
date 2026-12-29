@@ -1,4 +1,4 @@
-// Defer new agents while memory is tight, the CPUs are saturated, or every gate slot is taken.
+// Defer new agents while memory is tight, the CPUs are saturated, or the gate is backed up.
 // Agents already running are never paused or stopped.
 import { setTimeout as sleep } from "node:timers/promises";
 import type { GateWaited, WaitReason } from "@kixel-ai/quest-core/host-metrics";
@@ -12,6 +12,7 @@ import {
 	Line,
 	memorySaturated,
 	reserved,
+	SETTLE_MS,
 	sustainedSaturated,
 	thisHost,
 } from "./gate";
@@ -32,7 +33,7 @@ const AGENT_POLL_MS = 5000;
 const NOTICES: Record<WaitReason, string> = {
 	load: "waiting for CPU pressure to ease before starting an agent",
 	memory: "waiting for free memory before starting an agent",
-	queue: "waiting for a free gate slot before starting an agent",
+	queue: "waiting for a free gate slot or the gate queue to drain before starting an agent",
 };
 
 /** What `admit` reads and writes, replaceable in tests. */
@@ -70,8 +71,16 @@ function capacity({ host, commands, agents }: AdmissionDependencies, own = Infin
 	const share = admitted.reduce((sum, { number }) => sum + reserved(number, now, PENDING_MS), 0);
 	const headroom = available - Math.round(share * need);
 	const tickets = commands.tickets();
-	const running = tickets.filter(({ admitted }) => admitted !== undefined).length;
-	const queued = tickets.length - running;
+	const commandNow = commands.now();
+	const runningTickets = tickets.filter(({ admitted }) => admitted !== undefined);
+	const queuedTickets = tickets.filter(({ admitted }) => admitted === undefined);
+	const running = runningTickets.length;
+	const queued = queuedTickets.length;
+	// Ticket numbers can run ahead of the clock when several commands arrive in the same millisecond.
+	const sustainedQueue = queuedTickets.some(({ number }) => commandNow - number >= SETTLE_MS);
+	// Match blocked() for the last waiter. A lone ticket between take() and admit() may start immediately.
+	const settlingActive =
+		queued > 1 || (queued === 1 && runningTickets.some(({ admitted }) => Math.abs(commandNow - admitted!) < SETTLE_MS));
 	const budget = host.slots * COMMAND_CPUS;
 	const runningCpu = running * COMMAND_CPUS;
 	const queuedCpu = queued * COMMAND_CPUS;
@@ -82,21 +91,22 @@ function capacity({ host, commands, agents }: AdmissionDependencies, own = Infin
 		runningCpu,
 		queued,
 		queuedCpu,
-		backlog: runningCpu + queuedCpu + pendingCpu >= budget,
+		backlog: runningCpu + queuedCpu + pendingCpu >= budget || sustainedQueue,
 		pressure: host.pressure(),
 	};
 	const memory =
 		!memorySaturated(host.memoryPressure?.() ?? null) && ((!host.idleFloor && pending === 0) || headroom >= need);
-	const reason = !memory ? "memory" : sustainedSaturated(cpu.pressure) ? "load" : cpu.backlog ? "queue" : null;
+	const load = sustainedSaturated(cpu.pressure, settlingActive);
+	const reason = !memory ? "memory" : load ? "load" : cpu.backlog ? "queue" : null;
 	return { memory: { total, available, need, headroom }, pending, cpu, ready: reason === null, reason } as const;
 }
 
 /**
  * Claim room for one agent and return true. On a busy host, return false with `tryOnly`, otherwise wait. The host has
  * room while its CPUs are not saturated, running/queued commands plus pending agents' decaying slot reservations leave
- * a gate slot free, and its available memory leaves one agent's need after reserving that much for each agent just
- * admitted, shrinking linearly to nothing over PENDING_MS. With none pending, the memory check passes where
- * `host.idleFloor` is false.
+ * a gate slot free, no command has waited a settling interval, and memory leaves one agent's need after reserving
+ * that much for each agent just admitted, shrinking linearly to nothing over PENDING_MS. With none pending, the
+ * memory check passes where `host.idleFloor` is false.
  */
 export async function admit(
 	deps: AdmissionDependencies,

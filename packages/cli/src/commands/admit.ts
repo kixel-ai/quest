@@ -14,7 +14,7 @@ export function registerAdmit(cli: Cli): void {
 		.description(
 			"Wait for CPU pressure to ease, a free gate slot and memory for one more agent, then claim " +
 				"that room for 5 minutes, about as long as an agent takes to start its first build. Each success " +
-				"admits one dispatch. Waits without a deadline, naming on stderr what holds it.\n\n" +
+				"admits one dispatch. Waits without a deadline, naming on stderr what holds it. Admission also pauses while a command has been queued for 10 seconds.\n\n" +
 				"--probe claims nothing and prints a JSON snapshot of the host's platform, capacity, provider quota, " +
 				"reviewer readiness, and review ladders. Its ready and reason say whether an agent fits. It exits 0 " +
 				"even when none does, and fails on an invalid models.json.\n\n" +

@@ -192,15 +192,22 @@ slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 reserve). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
 are taken to use, `runningCpu` and `queuedCpu` (4 each), the `budget` those are
 held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
-decaying slot reservations reach `budget`), and `pressure`: Linux's stall percentages
+decaying slot reservations reach `budget`, or any command has waited in the queue
+for at least 10 seconds), and `pressure`: Linux's stall percentages
 `avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
-where neither exists. A busy probe still exits zero with `ready: false` and
-`reason` of `memory` (too little headroom, or the memory stalls that hold a
-gate), `load` (the CPUs are saturated over a minute: on Linux,
-both `avg10` and `avg60` at least 15%, ignoring brief 10-second spikes since an
-admitted agent does not build immediately; on macOS, `load1` at least 2 or both
-`load1` and `load5` at least 1.5), or `queue` (null when
-ready). `quest gate status` prints the same snapshot, whose fields
+where neither exists.
+
+A busy probe still exits zero with `ready: false`. Its `reason` is `memory` for
+too little headroom or memory stalls, `load` for CPU pressure, or `queue` for
+a backlog, in that order. A ready probe reports `reason: null`.
+
+On Linux, `load` requires both `avg10` and `avg60` at least 15%, so a brief
+spike alone does not delay an agent. On macOS, it requires `load1` at least 2
+or both `load1` and `load5` at least 1.5. While the gate spaces queued commands
+10 seconds apart to let CPU pressure settle, `avg60` at least 15% or `load5`
+at least 1.5 keeps `reason` at `load` even if the shorter average dips.
+
+`quest gate status` prints the same snapshot, whose fields
 `quest schema gate status` prints.
 
 `reviewers` says whether each reviewing CLI (`claude`, `codex`, `agy`) can run
@@ -251,7 +258,8 @@ other work continues. Each success admits one dispatch, which stays `pending` fo
 five minutes, about as long as an agent takes to start its first build, and
 reserves one command's memory and one gate slot share that shrink linearly to
 nothing over them. Admission waits for the CPUs not to be saturated, a free gate
-slot on top of those reservations, and one command's memory on top of them; on
+slot on top of those reservations, no command queued for 10 seconds, and one
+command's memory on top of them; on
 macOS, with no agent pending, it skips the memory check. Running agents continue
 and their builds queue independently. Use `quest gate -- status` to run an
 executable named `status`.

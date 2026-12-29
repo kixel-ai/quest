@@ -247,7 +247,8 @@ function place(item: Placed, { host, probe, error }: Candidate, contributor: boo
 		return `no entry can run: ${passed.map((each) => `${each.harness} ${each.reason}`).join(", ")}`;
 	return {
 		host,
-		// The probe's own `ready` leaves pending agents out of the CPUs.
+		// committed(probe) charges pending * COMMAND_CPUS, while probe.ready uses decaying pending shares.
+		// This caps the simulated pending + 1 placements inside rankFleet() at the CPU budget.
 		ready: probe.ready && committed(probe) < probe.cpu.budget,
 		load: Math.round((committed(probe) / probe.cpu.budget) * 1000) / 1000,
 		entry: work && passed.length,

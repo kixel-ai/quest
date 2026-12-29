@@ -164,7 +164,7 @@ size (one at XS or S and two above unless [that host's `models.json`](../routing
 whole PR. The rest
 rank, in order, by:
 
-1. `ready`, room for an agent now, in memory and in CPU slots;
+1. `ready`, room for an agent now, in memory and in CPU slots, with no CPU pressure or sustained gate queue ([admission details](../gate.md#admit-agents));
 2. `entry`, the index of the first of the action's `models` that runs there;
 3. the order given to `--hosts`.
 
