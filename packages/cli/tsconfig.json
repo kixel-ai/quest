@@ -3,7 +3,7 @@
 	"compilerOptions": {
 		"types": ["node", "bun"]
 	},
-	"include": ["src", "assets/prices/dated.json", "package.json"],
+	"include": ["src", "package.json"],
 	"references": [
 		{
 			"path": "../core"

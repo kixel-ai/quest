@@ -239,7 +239,8 @@ test.each(["known", "deleted", "private"])("child-only exports match the window 
 		const pass = sender(env, 200, [parent, ...tree]);
 		forkOfAcme(pass.deps, { fork: true, parent: false });
 		const window = pass.deps.sessions;
-		pass.deps.sessions = async (since, selection) => (targeted && selection ? tree : await window(since));
+		pass.deps.sessions = async (prices, since, selection) =>
+			targeted && selection ? tree : await window(prices, since);
 		await sendPass(pass.deps);
 		return parseUpload(pass.uploads[0]!.body).records;
 	};
@@ -260,7 +261,7 @@ test("a gate run owned by another harness stays off the queued session", async (
 	const outer = session("s1", "main");
 	const inner = session("thread", "main", { harness: "codex", start: outer.start + 1000 });
 	const pass = sender(env, 200, [outer, inner]);
-	pass.deps.sessions = async (_, selection) =>
+	pass.deps.sessions = async (_prices, _since, selection) =>
 		selection && !selection.roots.includes("thread") ? [outer] : [outer, inner];
 	pass.deps.waits = () => [
 		{
@@ -289,7 +290,7 @@ test("a child in a deleted checkout borrows its repository from outside the targ
 	const tree = [session("s1", "quest/m0/a"), session("child", "quest/m0/a", { parent: "s1", cwd, repositories: null })];
 	const pass = sender(env, 200, [...tree, session("other", "main", { cwd, recorded: true })]);
 	const window = pass.deps.sessions;
-	pass.deps.sessions = async (since, only) => (only ? tree : await window(since));
+	pass.deps.sessions = async (prices, since, only) => (only ? tree : await window(prices, since));
 	await sendPass(pass.deps);
 	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1", "child"]);
 });

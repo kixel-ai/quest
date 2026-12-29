@@ -2,6 +2,7 @@
 
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseUpload, type RecordUpload, type SessionRecord } from "@kixel-ai/quest-core/record";
@@ -35,6 +36,7 @@ function ingestHome(): NodeJS.ProcessEnv {
 	return {
 		XDG_STATE_HOME: tempDir(),
 		XDG_CONFIG_HOME: tempDir(),
+		XDG_CACHE_HOME: tempDir(),
 		QUEST_INGEST_URL: URL_,
 		QUEST_INGEST_TOKEN: "static",
 		QUEST_QUERY_TOKEN: "q",
@@ -192,6 +194,8 @@ function store(
 					);
 			return new Response(rows.join(""));
 		}
+		if (url === `${URL_}/ingest/prices`)
+			return new Response("{}", { headers: { etag: `"${createHash("sha256").update("{}").digest("hex")}"` } });
 		expect(url).toBe(`${URL_}/ingest/records`);
 		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
 		const body = parseUpload(JSON.parse(String(init?.body)));
@@ -212,7 +216,7 @@ function store(
 			quota: "wait",
 			warn: () => {},
 		}),
-		sessions: async (since) => {
+		sessions: async (_prices, since) => {
 			windows.push(since);
 			return sessions;
 		},

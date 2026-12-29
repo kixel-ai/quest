@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
 import { parseRecord, type RecordUpload, type SessionRecord } from "@kixel-ai/quest-core/record";
-
+import { fetchPrices } from "../../packages/cli/src/telemetry/prices";
 import { query, queryTarget } from "../../packages/cli/src/telemetry/query";
 import { refusal, refuse } from "../../packages/cli/src/telemetry/queue";
 import { priced, spendOf } from "../../packages/cli/src/telemetry/records";
@@ -113,7 +113,11 @@ WHERE session != '' AND ${INCOMPLETE}${
 	const result: Repriced = { stored: stored.length, local: 0, sent: 0, exact: 0, unread: [] };
 	if (stored.length === 0) return result;
 
-	const sessions = await deps.sessions(new Date(stored.reduce((first, s) => Math.min(first, s.start), Infinity)));
+	const prices = await fetchPrices(deps, target, console.error);
+	const sessions = await deps.sessions(
+		prices,
+		new Date(stored.reduce((first, s) => Math.min(first, s.start), Infinity)),
+	);
 	if (sessions === null) throw new Error("token-max is not installed, so no record can be priced");
 	const local = new Map<string, Session>();
 	for (const s of fold(sessions).kept) if (s.host === null && s.id !== null) local.set(name(s.harness, s.id), s);

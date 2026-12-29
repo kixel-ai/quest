@@ -31,6 +31,7 @@ import type { EnvSession } from "../sys/session";
 import { quarantine } from "../sys/state-io";
 import { digest, isObject, readObject, type Target, writeObject } from "../sys/user-config";
 import { culpritOf } from "./breakage";
+import { fetchPrices, type PriceCatalog } from "./prices";
 import { once, type Pending, refusal, refuse, requestFlush, setAside, stateDirectory, writeFailure } from "./queue";
 import { buildRecords, priced } from "./records";
 import {
@@ -65,10 +66,10 @@ export interface SendDependencies {
 	github(): GitHubDependencies;
 	/** Read each repository with its brokered App token when one covers it. */
 	reader?: (repository: Repository) => Promise<GitHubReader>;
-	/** token-max's sessions on this host since an instant, or null when it is not installed. */
-	sessions(since: Date, only?: { roots: readonly string[] }): Promise<Session[] | null>;
-	/** What `sessions` prices with, its token-max version and price catalog, or null when token-max is not installed. */
-	pricingKey(): Promise<string | null>;
+	/** token-max's sessions on this host since an instant, priced with `prices`, or null when it is not installed. */
+	sessions(prices: PriceCatalog, since: Date, only?: { roots: readonly string[] }): Promise<Session[] | null>;
+	/** What `sessions` prices with, its token-max version and `prices`, or null when token-max is not installed. */
+	pricingKey(prices: PriceCatalog): Promise<string | null>;
 	waits(since: number): LoggedWait[];
 	fetch: typeof globalThis.fetch;
 	now(): number;
@@ -361,6 +362,13 @@ function queuedByUrl(dir: string): { byUrl: Map<string, QueuedStop[]>; corrupt: 
 	return { byUrl, corrupt };
 }
 
+/** What a pass prices sessions with, each looked up on first use and then kept, so one pass uses one catalog. */
+interface Pricing {
+	catalog(): Promise<PriceCatalog>;
+	/** Its {@link SendDependencies.pricingKey}, or null after reporting why it is unknown. */
+	key(): Promise<string | null>;
+}
+
 interface Pass {
 	sent: Sent[];
 	failures: (string | { message: string; deadline: number })[];
@@ -370,29 +378,35 @@ interface Pass {
 async function sendOnce(deps: SendDependencies, dir: string, log: (line: string) => void): Promise<Sent[]> {
 	const out: Pass = { sent: [], failures: [], notes: [] };
 	let due = false;
-	// A failed pricing probe must not prevent an otherwise working sessions export.
-	let installed: string | null | undefined;
-	const pricingKey = async () => {
-		if (installed === undefined) {
-			try {
-				installed = await deps.pricingKey();
-			} catch (error) {
-				if (error instanceof Interrupted) throw error;
-				out.failures.push(String(error));
-				installed = null;
-			}
-		}
-		return installed;
-	};
-	await requeueRepriced({ ...deps, pricingKey }, out);
-	const { byUrl: queued, corrupt } = queuedByUrl(dir);
-	out.notes.push(...corrupt);
 	// One read of the ingest settings routes and authorizes the whole pass, so an `ingest.json` edit mid-pass cannot
 	// pair one version's destination with another's token; the next pass follows the edit.
 	const target = ingestTarget(deps.env);
+	let pricing: Pricing | null = null;
+	if (target) {
+		let catalog: Promise<PriceCatalog> | undefined;
+		let key: Promise<string | null> | undefined;
+		const pass: Pricing = {
+			catalog: () => (catalog ??= fetchPrices(deps, target, log)),
+			// A failed pricing probe must not prevent an otherwise working sessions export.
+			key: () =>
+				(key ??= pass
+					.catalog()
+					.then(deps.pricingKey)
+					.catch((error) => {
+						if (error instanceof Interrupted) throw error;
+						out.failures.push(String(error));
+						return null;
+					})),
+		};
+		pricing = pass;
+		// A refused token can send nothing, nor fetch the catalog that says what to reprice.
+		if (!existsSync(refusal(deps.env, `${target.url}/ingest`, target.token))) await requeueRepriced(deps, pricing, out);
+	}
+	const { byUrl: queued, corrupt } = queuedByUrl(dir);
+	out.notes.push(...corrupt);
 	for (const [url, records] of queued) {
 		try {
-			if (!target || url !== `${target.url}/ingest`) {
+			if (!target || !pricing || url !== `${target.url}/ingest`) {
 				out.notes.push(
 					`session records queued for ${url} wait, since this flush posts to ${target ? `${target.url}/ingest` : "no ingest server"}; give every flush the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks, or set neither and use ingest.json`,
 				);
@@ -401,7 +415,7 @@ async function sendOnce(deps: SendDependencies, dir: string, log: (line: string)
 			const ready = await prepare(deps, target, records, out);
 			if (ready) {
 				due = true;
-				await sendTo({ ...deps, pricingKey }, ready, out);
+				await sendTo(deps, ready, pricing, out);
 			}
 		} catch (error) {
 			if (error instanceof Interrupted) throw error;
@@ -559,19 +573,20 @@ async function prepare(
 	return { url, token, client, groups: resolved, since, served: repositories, failed, refuseAll };
 }
 
-async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promise<void> {
+async function sendTo(deps: SendDependencies, ready: Prepared, prices: Pricing, out: Pass): Promise<void> {
 	const { url, token, client, groups, since, served, failed, refuseAll } = ready;
 	const { sent, notes } = out;
 	const waits = deps.waits(since);
 	let sessions: Session[] | null;
 	let pricing: string | null;
 	try {
-		// Read first, so a token-max or Quest upgraded during the run only retries its incomplete sessions once more.
-		pricing = await deps.pricingKey();
+		const catalog = await prices.catalog();
+		// Read first, so a token-max upgraded during the run only retries its incomplete sessions once more.
+		pricing = await prices.key();
 		const roots = [
 			...new Set([...groups.values()].flatMap(({ group }) => group.map(({ pending }) => pending.session))),
 		];
-		const targeted = await deps.sessions(new Date(since), { roots });
+		const targeted = await deps.sessions(catalog, new Date(since), { roots });
 		sessions = targeted;
 		const listed = targeted ?? [];
 		const selected = new Set(listed.flatMap((s) => (s.id === null ? [] : [`${s.harness}\0${s.id}`])));
@@ -618,7 +633,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, out: Pass): Promi
 			(missingContext?.length ?? 0) > 0 || waits.some((w) => w.sessions.some(included) && !w.sessions.every(included));
 		if (needsFallback) {
 			try {
-				sessions = await deps.sessions(new Date(since));
+				sessions = await deps.sessions(catalog, new Date(since));
 			} catch (error) {
 				if (error instanceof Interrupted) throw error;
 				const affected = fallbackGroups.size === 0 ? new Set(groups.keys()) : fallbackGroups;
@@ -1129,7 +1144,7 @@ export function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
 
 /**
  * A sent session with a record in its tree, its own or a sub-agent's sent with it, priced incompletely, so it is queued
- * again once a different token-max or price catalog, which may price it, is installed.
+ * again once a different token-max or price catalog, which may price it, is in use.
  */
 interface Remembered {
 	/** Its stop as last queued, queued again under a new ID to resend it. */
@@ -1233,12 +1248,12 @@ function forget(env: NodeJS.ProcessEnv, id: string, pending: Pending): boolean {
 }
 
 /**
- * Queue again, once, each remembered session priced incompletely by a token-max or catalog other than the one installed,
- * so a release with a model's rates prices it, for this pass to send, marked priced by the installed ones so a later
+ * Queue again, once, each remembered session priced incompletely by a token-max or catalog other than the one in use,
+ * so a catalog with a model's rates prices it, for this pass to send, marked priced by the current ones so a later
  * pass under them leaves the session be. One whose transcript is gone, so token-max cannot price it again, is forgotten
- * instead. Asks token-max nothing when none is remembered so.
+ * instead. Asks token-max and the server nothing when none is remembered so.
  */
-async function requeueRepriced(deps: SendDependencies, out: Pass): Promise<void> {
+async function requeueRepriced(deps: SendDependencies, prices: Pricing, out: Pass): Promise<void> {
 	const dir = join(stateDirectory(deps.env), "remembered");
 	if (!existsSync(dir)) return;
 	const cutoff = deps.now() - ROUTING_AGE;
@@ -1273,7 +1288,7 @@ async function requeueRepriced(deps: SendDependencies, out: Pass): Promise<void>
 			rmSync(path, { force: true });
 			return;
 		}
-		const pricing = await deps.pricingKey();
+		const pricing = await prices.key();
 		if (pricing === null || kept.incomplete === pricing) return;
 		const queued = randomUUID();
 		writeObject(join(stateDirectory(deps.env), "pending", `${queued}.json`), {

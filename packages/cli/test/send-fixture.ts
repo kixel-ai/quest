@@ -2,6 +2,7 @@
 
 import { expect } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
@@ -12,6 +13,7 @@ import {
 	type RecordUpload,
 	type SessionRecord,
 } from "@kixel-ai/quest-core/record";
+import { INGEST_PRICES } from "@kixel-ai/quest-protocol/ingest";
 import { type FlushDependencies, flush, schedule } from "../src/telemetry/flush";
 import type { SendDependencies } from "../src/telemetry/send";
 import type { Session } from "../src/telemetry/sessions";
@@ -19,6 +21,15 @@ import { tempDir } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
 
 export const OLD_CATALOG = "00000000000000aa";
+
+/** A catalog as the ingest server answers it, or a 304 to a request holding it. */
+export function pricesResponse(body: string, init?: RequestInit): Response {
+	const etag = `"${createHash("sha256").update(body).digest("hex")}"`;
+	const held = new Headers(init?.headers).get("if-none-match") === etag;
+	return new Response(held ? null : body, { status: held ? 304 : 200, headers: { etag } });
+}
+
+const CATALOG = "{}";
 
 export const URL_ = "https://kixel.example";
 export const ENDPOINT = `${URL_}/ingest/records`;
@@ -34,7 +45,12 @@ export function checkout(): string {
 
 /** A user's state and config, with a token for `URL_` unless told otherwise. */
 export function home(token: string | null = "secret"): NodeJS.ProcessEnv {
-	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir(), T3CODE_HOME: tempDir() };
+	const env = {
+		XDG_STATE_HOME: tempDir(),
+		XDG_CONFIG_HOME: tempDir(),
+		XDG_CACHE_HOME: tempDir(),
+		T3CODE_HOME: tempDir(),
+	};
 	mkdirSync(join(env.XDG_STATE_HOME, "quest", "records"), { recursive: true });
 	configureIngest(env, token === null ? undefined : URL_, token ?? undefined);
 	return env;
@@ -123,7 +139,7 @@ export function sender(
 			quota: "wait",
 			warn: () => {},
 		}),
-		sessions: async (since, selection) => {
+		sessions: async (_prices, since, selection) => {
 			windows.push(since);
 			if (selection) selections.push(selection.roots);
 			return sessions;
@@ -139,6 +155,7 @@ export function sender(
 				asked.push(String((init!.headers as Record<string, string>).authorization));
 				return json({ login: "me", repositories: served });
 			}
+			if (String(input) === URL_ + INGEST_PRICES) return pricesResponse(CATALOG, init);
 			if (String(input) === `${URL_}/ingest/heartbeats`) {
 				expect([init?.method, init?.redirect]).toEqual(["POST", "error"]);
 				beats.push({

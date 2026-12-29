@@ -199,7 +199,7 @@ nix flake check --no-build
 tags = ["check"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/core/", "packages/github/", "packages/protocol/", "packages/server/src/", "packages/server/assets/", "packages/server/test/wire/", "packages/server/scripts/", "packages/cli/src/pr/read-token.ts", "packages/cli/src/telemetry/health.ts", "packages/cli/src/telemetry/pr-state.ts", "packages/cli/src/telemetry/tokens.ts"]
+paths = ["packages/core/", "packages/github/", "packages/protocol/", "packages/server/src/", "packages/server/assets/", "packages/server/test/wire/", "packages/server/scripts/", "packages/cli/src/pr/read-token.ts", "packages/cli/src/telemetry/health.ts", "packages/cli/src/telemetry/pr-state.ts", "packages/cli/src/telemetry/prices.ts", "packages/cli/src/telemetry/tokens.ts"]
 exclude = ["packages/core/test/", "packages/github/test/", "packages/protocol/test/"]
 inputs = ["package.json", "bun.lock"]
 cache = false

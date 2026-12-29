@@ -1,5 +1,5 @@
 // Sender requests, independent of the server's route table. The body fixtures determine which POSTs are in use.
-import { INGEST, INGEST_REPOSITORIES, REVIEW_DECISIONS } from "@kixel-ai/quest-protocol/ingest";
+import { INGEST, INGEST_PRICES, INGEST_REPOSITORIES, REVIEW_DECISIONS } from "@kixel-ai/quest-protocol/ingest";
 import {
 	GITHUB_READ_TOKEN,
 	GITHUB_READ_TOKEN_EXHAUSTED,
@@ -57,6 +57,16 @@ export function* requests(payloads: Record<string, unknown[]>): Generator<Probe>
 			},
 		};
 	}
+	yield {
+		path: INGEST_PRICES,
+		token: "ingest",
+		status: 200,
+		read(value) {
+			const catalog = value as Record<string, { models?: unknown } | null>;
+			for (const provider of ["anthropic", "openai", "google"])
+				if (typeof catalog[provider]?.models !== "object") throw new Error(`unexpected price catalog: no ${provider}`);
+		},
+	};
 	yield {
 		path: "/api/runaways",
 		token: "query",

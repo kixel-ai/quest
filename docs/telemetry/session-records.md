@@ -37,7 +37,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   token-max before 0.2.0). A flush remembers a session whose record, or a
   sub-agent's, was incomplete, and resends it, rebuilt from its stop, once by
   the first pass after a different token-max package version or
-  Quest [price catalog](prices.md) is installed. Automatic repricing stops 90
+  [price catalog](../telemetry.md#prices) is in use. Automatic repricing stops 90
   days after session start, when routing and waits may expire. token-max builds
   with unchanged version strings need a manual backfill.
   In a checkout of this repository, `bun scripts/records/backfill.ts reprice

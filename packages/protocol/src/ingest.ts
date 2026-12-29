@@ -43,7 +43,7 @@ export const INGEST_REPOSITORIES = "/ingest/repositories";
 
 /**
  * The ingest endpoint answering `GET` with the model price catalog `token-max --prices-file` reads, under a strong
- * `ETag` that `If-None-Match` revalidates.
+ * `ETag`, the quoted hex SHA-256 of its bytes, that `If-None-Match` revalidates. Senders check the body against it.
  */
 export const INGEST_PRICES = "/ingest/prices";
 

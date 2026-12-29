@@ -1,90 +1,98 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { INGEST_PRICES } from "@kixel-ai/quest-protocol/ingest";
 
-import dated from "../assets/prices/dated.json";
-import type { HarnessName } from "../src/review/harness";
-import { ADVICE, type Model, REVIEWS, WRITERS } from "../src/review/models";
-import { digest } from "../src/sys/user-config";
-import { catalogDigest, catalogFile } from "../src/telemetry/prices";
-import { packed } from "../src/telemetry/prices-packed";
+import { fetchPrices } from "../src/telemetry/prices";
+import { Refused } from "../src/telemetry/tokens";
 import { tempDir } from "./fixture";
+import { pricesResponse } from "./send-fixture";
 
-/** The parts of the catalog that price a model, by provider and then model. */
-type Catalog = Record<string, { models: Record<string, { cost?: Record<string, unknown> }> }>;
+const TARGET = { url: "https://kixel.example", token: "secret" };
 
-/** The catalog provider token-max bills each harness's sessions to. */
-const PROVIDERS: Record<HarnessName, string> = { claude: "anthropic", codex: "openai", agy: "google" };
-
-const ROUTED: Model[] = [
-	...Object.values(WRITERS).flat(),
-	...Object.values(ADVICE).flat(),
-	...Object.values(REVIEWS).flatMap((ladder) => ladder.models),
-];
-
-const read = (path: string): Catalog => JSON.parse(readFileSync(path, "utf8"));
-const shipped = () => read(join(import.meta.dirname, "../assets/prices/models.json"));
-
-/** The routed models, as `provider/model`, that `catalog` lacks an input, output, or cache-read rate for. */
-function unpriced(catalog: Catalog): string[] {
-	const missing = ROUTED.filter(({ harness, model }) => {
-		const cost = catalog[PROVIDERS[harness]]?.models[model]?.cost;
-		return !["input", "output", "cache_read"].every((rate) => Number(cost?.[rate]) > 0);
-	});
-	return [...new Set(missing.map(({ harness, model }) => `${PROVIDERS[harness]}/${model}`))];
+/** A host reading prices from a server whose answer a test swaps. */
+function host() {
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const answers: number[] = [];
+	const warnings: string[] = [];
+	const server = { answer: (init?: RequestInit): Response => pricesResponse("one", init) };
+	const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+		expect(new URL(String(input)).pathname).toBe(INGEST_PRICES);
+		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer secret");
+		expect(init?.redirect).toBe("error");
+		const response = server.answer(init);
+		answers.push(response.status);
+		return response;
+	}) as typeof globalThis.fetch;
+	const read = (target = TARGET) => fetchPrices({ env, fetch }, target, (line) => warnings.push(line));
+	return { read, server, answers, warnings, dir: join(env.XDG_CACHE_HOME, "quest", "prices") };
 }
 
-test("the shipped catalog prices every routed model", () => {
-	const catalog = shipped();
-	// On a failure, run `just prices`.
-	expect(unpriced(catalog)).toEqual([]);
+test("the catalog is downloaded once, revalidated, and replaced when the server's changes", async () => {
+	const { read, server, answers, warnings, dir } = host();
+	const first = await read();
+	expect(readFileSync(first.path, "utf8")).toBe("one");
+	expect(await read()).toEqual(first);
+	expect(answers).toEqual([200, 304]);
 
-	// Codex/Astra is banned from advice work across every size.
-	for (const entry of Object.values(ADVICE).flat()) {
-		expect(entry.harness).not.toBe("codex");
-		expect(entry.model).not.toMatch(/astra/i);
+	// Cloudflare weakens the tag of a response it compresses.
+	server.answer = () => new Response("two", { headers: { etag: `W/${pricesResponse("two").headers.get("etag")}` } });
+	const second = await read();
+	expect(readFileSync(second.path, "utf8")).toBe("two");
+	expect(second.digest).not.toBe(first.digest);
+	// Replaced in place, leaving no draft.
+	expect(readdirSync(dir)).toHaveLength(1);
+	expect(warnings).toEqual([]);
+});
+
+test("a damaged cache is downloaded again", async () => {
+	const { read, answers } = host();
+	const first = await read();
+	writeFileSync(first.path, "on");
+	expect(await read()).toEqual(first);
+	expect(readFileSync(first.path, "utf8")).toBe("one");
+	expect(answers).toEqual([200, 200]);
+});
+
+const outages: [string, () => Response][] = [
+	[
+		"no answer",
+		() => {
+			throw new TypeError("offline");
+		},
+	],
+	["a 503", () => new Response("down", { status: 503 })],
+	["a 429", () => new Response("slow", { status: 429 })],
+];
+test.each(outages)("%s falls back to the cached catalog with a warning, and fails without one", async (_, answer) => {
+	const { read, server, warnings, dir } = host();
+	const up = server.answer;
+	server.answer = answer;
+	await expect(read()).rejects.toThrow();
+	expect(warnings).toEqual([]);
+	server.answer = up;
+	const cached = await read();
+	server.answer = answer;
+	expect(await read()).toEqual(cached);
+	expect(warnings).toHaveLength(1);
+	// Another server's catalog is no stand-in.
+	await expect(read({ ...TARGET, url: "https://other.example" })).rejects.toThrow();
+	expect(readdirSync(dir)).toHaveLength(1);
+});
+
+test("a refused or unknown request, and a body its ETag does not name, fail even with a cached catalog", async () => {
+	const { read, server, warnings } = host();
+	const cached = await read();
+	for (const status of [401, 403]) {
+		server.answer = () => new Response("", { status });
+		await expect(read()).rejects.toBeInstanceOf(Refused);
 	}
-
-	const { harness, model } = WRITERS.XS[0]!;
-	delete catalog[PROVIDERS[harness]]!.models[model];
-	expect(unpriced(catalog)).toEqual([`${PROVIDERS[harness]}/${model}`]);
-});
-
-test("a dated rate holds until it ends, then the catalog's own does, under another digest", () => {
-	const env = { XDG_CACHE_HOME: tempDir() };
-	const end = Date.parse("2027-01-01T00:00:00Z");
-	const input = (path: string, model: string) => read(path).google!.models[model]!.cost!.input;
-
-	const before = catalogFile(env, end - 1);
-	const after = catalogFile(env, end);
-	expect(["gemini-3.6-flash", "gemini-3.8-flash"].map((m) => [input(before, m), input(after, m)])).toEqual([
-		[0.75, 1.5],
-		[0.75, 1.5],
-	]);
-	expect(catalogDigest(end - 1)).not.toBe(catalogDigest(end));
-	// Past every dated rate, only the observed ACP label may differ from the shipped catalog.
-	const expected = shipped();
-	const google = expected.google!.models;
-	google["gemini-4-hydrogen-tiered"] ??= google["gemini-4-hydrogen"]!;
-	expect(read(catalogFile(env, Math.max(...dated.map(({ until }) => Date.parse(until)))))).toEqual(expected);
-});
-
-test("a pre-alias cache cannot hide Antigravity's Hydrogen rate or suppress repricing", () => {
-	const env = { XDG_CACHE_HOME: tempDir() };
-	const dir = join(env.XDG_CACHE_HOME, "quest", "prices");
-	mkdirSync(dir, { recursive: true });
-	const oldDigest = digest(JSON.stringify([packed.digest, dated]));
-	writeFileSync(join(dir, `${oldDigest}.json`), JSON.stringify(shipped()));
-	expect(catalogDigest(0)).not.toBe(oldDigest);
-	const models = read(catalogFile(env, 0)).google!.models;
-	expect(models["gemini-4-hydrogen-tiered"]!.cost).toEqual(models["gemini-4-hydrogen"]!.cost);
-});
-
-test("the catalog is written once and leaves no draft", () => {
-	const env = { XDG_CACHE_HOME: tempDir() };
-	const path = catalogFile(env, 0);
-	writeFileSync(path, "kept");
-	expect(catalogFile(env, 0)).toBe(path);
-	expect(readFileSync(path, "utf8")).toBe("kept");
-	expect(readdirSync(join(env.XDG_CACHE_HOME, "quest", "prices"))).toHaveLength(1);
+	server.answer = () => new Response("", { status: 404 });
+	await expect(read()).rejects.toThrow("answered HTTP 404");
+	for (const etag of [undefined, `"${"0".repeat(64)}"`]) {
+		server.answer = () => new Response("<html>", { headers: etag ? { etag } : {} });
+		await expect(read()).rejects.toThrow("does not match its ETag");
+	}
+	expect(readFileSync(cached.path, "utf8")).toBe("one");
+	expect(warnings).toEqual([]);
 });

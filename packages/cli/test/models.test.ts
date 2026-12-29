@@ -14,6 +14,13 @@ afterEach(() => {
 	unstubAllEnvs();
 });
 
+test("the advice ladder never routes to Codex/Astra", () => {
+	for (const entry of Object.values(ADVICE).flat()) {
+		expect(entry.harness).not.toBe("codex");
+		expect(entry.model).not.toMatch(/astra/i);
+	}
+});
+
 test("models --route prints each entry's routing command, dropping and naming those passed", async () => {
 	const tree = Tree.baseline();
 	const [first, second, third] = WRITERS.M.map(

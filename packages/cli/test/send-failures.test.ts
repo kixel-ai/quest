@@ -65,7 +65,7 @@ test("a refusal at upload stops the pass's other repositories and keeps what is 
 	expect(pending(env)).toHaveLength(2);
 });
 
-test.each([`${URL_}/ingest/repositories`, ENDPOINT, `${URL_}/ingest/heartbeats`])(
+test.each([`${URL_}/ingest/repositories`, `${URL_}/ingest/prices`, ENDPOINT, `${URL_}/ingest/heartbeats`])(
 	"a 403 at %s, as from a proxy, refuses no token and loses nothing",
 	async (path) => {
 		const env = home();
@@ -150,24 +150,27 @@ const stalling = (path: string, answer: typeof fetch) =>
 		});
 	}) as typeof fetch;
 
-test.each([`${URL_}/ingest/repositories`, ENDPOINT, `${URL_}/ingest/heartbeats`, "https://api.github.com/"])(
-	"a request to %s that never answers ends the pass, releasing its lock and keeping the queue",
-	async (path) => {
-		const env = home();
-		queue(stopped(checkout()), env);
-		const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
-		const github = sent.deps.github();
-		sent.deps.github = () => ({ ...github, fetch: stalling(path, github.fetch) });
-		sent.deps.fetch = stalling(path, sent.deps.fetch);
-		const { once, locks, log } = flushing(sent);
-		using expired = expireRequests();
-		expect(await once()).toBe(false);
-		expect(expired.allowed).toContain(30_000);
-		expect(log.join("\n")).toContain("timed out");
-		expect(locks.size).toBe(0);
-		expect(pending(env)).toHaveLength(path.endsWith("heartbeats") ? 0 : 1);
-	},
-);
+test.each([
+	`${URL_}/ingest/repositories`,
+	`${URL_}/ingest/prices`,
+	ENDPOINT,
+	`${URL_}/ingest/heartbeats`,
+	"https://api.github.com/",
+])("a request to %s that never answers ends the pass, releasing its lock and keeping the queue", async (path) => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const github = sent.deps.github();
+	sent.deps.github = () => ({ ...github, fetch: stalling(path, github.fetch) });
+	sent.deps.fetch = stalling(path, sent.deps.fetch);
+	const { once, locks, log } = flushing(sent);
+	using expired = expireRequests();
+	expect(await once()).toBe(false);
+	expect(expired.allowed).toContain(30_000);
+	expect(log.join("\n")).toContain("timed out");
+	expect(locks.size).toBe(0);
+	expect(pending(env)).toHaveLength(path.endsWith("heartbeats") ? 0 : 1);
+});
 
 test("a Kixel Quest that cannot say what it serves fails the pass, keeping the queue", async () => {
 	const env = home();
@@ -272,7 +275,7 @@ test("a fallback token-max timeout only backs off the group needing unfiltered c
 	const selfSufficient = session("s1", "quest/m0/a");
 	const needsFallback = session("s2", "quest/m0/b", { repositories: ["acme/other"], parent: "missing" });
 	const pass = sender(env, 200, [selfSufficient, needsFallback], undefined, ["acme/proj", "acme/other"]);
-	pass.deps.sessions = async (_, only) => {
+	pass.deps.sessions = async (_prices, _since, only) => {
 		if (only) return [selfSufficient, needsFallback];
 		throw new Error("token-max sessions timed out after 0.1s");
 	};
@@ -325,8 +328,8 @@ test("a session token-max no longer lists is dropped and said by its second pass
 	queue({ ...stopped(root), session: "gone" }, env);
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
 	const targeted = deps.sessions;
-	deps.sessions = async (since, only) => {
-		if (only) return targeted(since, only);
+	deps.sessions = async (prices, since, only) => {
+		if (only) return targeted(prices, since, only);
 		throw new Error("unfiltered scan should not run");
 	};
 	expect(await sendPass(deps)).toEqual([{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, refused: false }]);
@@ -437,8 +440,9 @@ test("a refused ingest post drops only its own sessions", async () => {
 	let one = 0;
 	const probeWorker = sized.deps.fetch;
 	sized.deps.fetch = (async (input, init) => {
-		if (String(input).endsWith("/ingest/records")) one = Buffer.byteLength(String(init?.body));
-		return String(input) === `${URL_}/ingest/repositories` ? probeWorker(input, init) : Response.json({ rows: {} });
+		if (!String(input).endsWith("/ingest/records")) return probeWorker(input, init);
+		one = Buffer.byteLength(String(init?.body));
+		return Response.json({ rows: {} });
 	}) as typeof fetch;
 	await sendPass(sized.deps);
 	expect(one).toBeGreaterThan(0);
@@ -450,7 +454,7 @@ test("a refused ingest post drops only its own sessions", async () => {
 	const worker = deps.fetch;
 	const posted: string[] = [];
 	deps.fetch = (async (input, init) => {
-		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
+		if (String(input) !== ENDPOINT) return worker(input, init);
 		const body = JSON.parse(String(init?.body));
 		const sessions = body.records.map((r: { session: string }) => r.session);
 		posted.push(...sessions);

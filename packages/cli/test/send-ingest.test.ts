@@ -17,7 +17,7 @@ test("ingest record posts fill up to the size limit exactly, leave out only a re
 	const worker = deps.fetch;
 	let upload: RecordUpload | undefined;
 	deps.fetch = (async (input, init) => {
-		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
+		if (String(input) !== ENDPOINT) return worker(input, init);
 		upload = JSON.parse(String(init?.body));
 		return Response.json({ rows: {} });
 	}) as typeof fetch;
@@ -125,7 +125,7 @@ test("hooks and a flush read ingest.json alike, and a queue keeps its origin whe
 	const worker = deps.fetch;
 	const posted: string[] = [];
 	deps.fetch = (async (input, init) => {
-		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
+		if (String(input) !== ENDPOINT) return worker(input, init);
 		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
 		posted.push(new URL(String(input)).pathname);
 		return Response.json({ rows: {} });
@@ -163,7 +163,7 @@ test("a pass routes and authorizes from one read of ingest.json, so an edit mid-
 	const worker = deps.fetch;
 	const posted: string[] = [];
 	deps.fetch = (async (input, init) => {
-		if (String(input) === `${URL_}/ingest/repositories`) return worker(input, init);
+		if (String(input) !== ENDPOINT) return worker(input, init);
 		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
 		posted.push(new URL(String(input)).pathname);
 		return Response.json({ rows: {} });

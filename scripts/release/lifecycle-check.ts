@@ -13,7 +13,6 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, extname, join, resolve } from "node:path";
-import { gunzipSync } from "node:zlib";
 
 // The version the build embeds: a release's tag without its `v`, a flake build's commit, or `dev`.
 const [binary, expectedVersion] = process.argv.slice(2);
@@ -68,18 +67,6 @@ try {
 	const development = bundled.match(/node_modules\/(?:micromark[^/\s]*\/dev|debug)\/[\w./-]*/)?.[0];
 	assert.equal(development, undefined, "the build bundles a development-only module");
 	assert(/node_modules\/micromark\/lib\//.test(bundled), "the build names no micromark module to check");
-	// The build carries its price catalog, gzipped in base64.
-	const catalogs = (bundled.match(/H4sI[A-Za-z0-9+/]{1000,}={0,2}/g) ?? []).map((gzip) => {
-		try {
-			return JSON.parse(gunzipSync(Buffer.from(gzip, "base64")).toString());
-		} catch {
-			return null;
-		}
-	});
-	assert(
-		catalogs.some((catalog) => catalog?.anthropic?.models["claude-opus-5-6"].cost.input > 0),
-		"the build carries no price catalog",
-	);
 	const checkLayout = async (layout: string) => {
 		const repository = join(work, `${layout} repository`);
 		mkdirSync(repository);

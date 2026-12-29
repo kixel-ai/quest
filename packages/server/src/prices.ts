@@ -1,5 +1,5 @@
-// `GET /ingest/prices`: the model price catalog in `packages/server/assets/prices/`, which `quest records flush` is to
-// pass to `token-max --prices-file`. It takes no post, so it has no module in src/endpoints/, whose every module the
+// `GET /ingest/prices`: the model price catalog in `packages/server/assets/prices/`, which `quest records flush`
+// passes to `token-max --prices-file`. It takes no post, so it has no module in src/endpoints/, whose every module the
 // `server-skew` check pairs with the bodies its senders post.
 
 import { createHash } from "node:crypto";

@@ -121,8 +121,6 @@ prices:
     mkdir "$stage/home"
     HOME="$stage/home" token-max sessions --claude-dir "$stage/home" --prices-file "$stage/models.json" >/dev/null
     for file in models.json retired.json fetched; do mv "$stage/$file" "packages/server/assets/prices/$file"; done
-    # The CLI ships its own copy until it fetches the server's.
-    cp packages/server/assets/prices/* packages/cli/assets/prices/
 
 # Merge a models.dev fetch into the catalog in dir, writing the new models.json and retired.json to out.
 [private]

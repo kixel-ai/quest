@@ -47,8 +47,8 @@ export const telemetryRecovery = "the ingest token (QUEST_INGEST_TOKEN or ingest
 /** Longest one request of a records flush may take, since a stalled one would hold the pass lock from every later flush. */
 export const FLUSH_TIMEOUT = 30_000;
 
-/** Kixel Quest (401), or possibly a proxy before it (403), refused this host's credential. */
-export class Refused extends Error {
+/** The ingest server, or a proxy before it, answered with an error status. */
+export class Answered extends Error {
 	constructor(
 		message: string,
 		readonly status: number,
@@ -56,6 +56,9 @@ export class Refused extends Error {
 		super(message);
 	}
 }
+
+/** Kixel Quest (401), or possibly a proxy before it (403), refused this host's credential. */
+export class Refused extends Answered {}
 
 /** The most of an error body read, and shown, since the server may not be the one expected. */
 const DETAIL_BYTES = 4096;
@@ -95,19 +98,24 @@ export async function errorDetail(response: Response): Promise<string> {
 	return line && `: ${line}`;
 }
 
-/** Read from the configured ingest origin without forwarding the host token on redirects. */
-async function ingestGet(target: Target, path: string, fetch: typeof globalThis.fetch, timeout: number) {
+/** Read from the configured ingest origin without forwarding the host token on redirects. Throws on any status but 2xx and 304. */
+export async function ingestGet(
+	target: Target,
+	path: string,
+	fetch: typeof globalThis.fetch,
+	{ timeout = FLUSH_TIMEOUT, headers = {} }: { timeout?: number; headers?: Record<string, string> } = {},
+): Promise<Response> {
 	const endpoint = target.url + path;
 	const response = await fetch(endpoint, {
 		method: "GET",
-		headers: { authorization: `Bearer ${target.token}` },
+		headers: { ...headers, authorization: `Bearer ${target.token}` },
 		redirect: "error",
 		signal: AbortSignal.timeout(timeout),
 	});
-	if (!response.ok) {
+	if (!response.ok && response.status !== 304) {
 		const message = `${endpoint} answered HTTP ${response.status}${await errorDetail(response)}`;
 		if (response.status === 401 || response.status === 403) throw new Refused(message, response.status);
-		throw new Error(message);
+		throw new Answered(message, response.status);
 	}
 	return response;
 }
@@ -126,7 +134,7 @@ export interface Coverage {
 export function coverage(target: Target, fetch: typeof globalThis.fetch, timeout = FLUSH_TIMEOUT) {
 	let cached: Promise<Coverage> | undefined;
 	async function read(): Promise<Coverage> {
-		const response = await ingestGet(target, INGEST_REPOSITORIES, fetch, timeout);
+		const response = await ingestGet(target, INGEST_REPOSITORIES, fetch, { timeout });
 		const body = (await response.json()) as { repositories?: unknown; incomplete?: unknown } | null;
 		const listed = body?.repositories;
 		if (!Array.isArray(listed) || !listed.every((name) => typeof name === "string" && /^[^/\s]+\/[^/\s]+$/.test(name)))

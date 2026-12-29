@@ -4,13 +4,26 @@ import { expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseUpload } from "@kixel-ai/quest-core/record";
+import { INGEST_PRICES } from "@kixel-ai/quest-protocol/ingest";
 import { ROUTING_AGE } from "../src/review/routing";
-import { catalogDigest } from "../src/telemetry/prices";
-import { type Pending, queue } from "../src/telemetry/queue";
-import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";
+import { Interrupted } from "../src/sys/interrupt";
+import { type Pending, queue, refuse } from "../src/telemetry/queue";
+import { BACKOFF_START, HEARTBEAT_INTERVAL, heartbeat, type SendDependencies, sendPass } from "../src/telemetry/send";
 import type { Session } from "../src/telemetry/sessions";
 import { tempDir } from "./fixture";
-import { checkout, home, pending, remembered, sender, session, stopped, transcript, unpriced } from "./send-fixture";
+import {
+	checkout,
+	home,
+	pending,
+	pricesResponse,
+	remembered,
+	sender,
+	session,
+	stopped,
+	transcript,
+	URL_,
+	unpriced,
+} from "./send-fixture";
 
 /** Each remembered session's kept file, by session. */
 const rememberedFiles = (env: NodeJS.ProcessEnv) => {
@@ -110,13 +123,75 @@ test("a session priced incompletely is sent again once per new token-max, keepin
 	await sendPass(again.deps);
 	expect(again.uploads).toEqual([]);
 
-	// Quest's own catalog changing under the same token-max requeues them once too.
-	for (const uploads of [1, 0]) {
+	// The server's catalog changing under the same token-max requeues them once too, each pass using one catalog.
+	for (const [body, uploads] of [
+		["one", 1],
+		["one", 0],
+		["two", 1],
+		["two", 0],
+	] as const) {
 		const refreshed = sender(env, 200, fresh);
-		refreshed.deps.pricingKey = async () => `0.2.0 ${catalogDigest(0)}`;
+		const reads = servePrices(refreshed.deps, (init) => pricesResponse(body, init));
+		refreshed.deps.pricingKey = async ({ digest }) => `0.2.0 ${digest}`;
+		const priced: string[] = [];
+		const window = refreshed.deps.sessions;
+		refreshed.deps.sessions = async (prices, since, only) => {
+			priced.push(readFileSync(prices.path, "utf8"));
+			return window(prices, since, only);
+		};
 		await sendPass(refreshed.deps);
 		expect(refreshed.uploads).toHaveLength(uploads);
+		expect(new Set(priced)).toEqual(new Set(uploads ? [body] : []));
+		expect(reads.count).toBe(1);
 	}
+});
+
+/** Answer `deps`' price requests with `answer`, counting them. */
+function servePrices(deps: SendDependencies, answer: (init?: RequestInit) => Response): { count: number } {
+	const reads = { count: 0 };
+	const others = deps.fetch;
+	deps.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+		if (String(input) !== URL_ + INGEST_PRICES) return others(input, init);
+		reads.count++;
+		return answer(init);
+	}) as typeof fetch;
+	return reads;
+}
+
+test("a pass that cannot fetch a first catalog keeps its records queued, and one with a cached catalog sends them", async () => {
+	const env = home();
+	const root = checkout();
+	const down = () => new Response("down", { status: 503 });
+	queue(stopped(root), env);
+	const pass = sender(env, 200, [unpriced(session("s1", "quest/m0/a", { files: [transcript()] }))]);
+	const online = pass.deps.fetch;
+	servePrices(pass.deps, down);
+	await expect(sendPass(pass.deps)).rejects.toThrow("/ingest/prices answered HTTP 503");
+	expect([pass.uploads.length, pass.windows.length, pending(env).length]).toEqual([0, 0, 1]);
+
+	pass.clock.now += BACKOFF_START;
+	pass.deps.fetch = online;
+	await sendPass(pass.deps);
+	expect(pass.uploads).toHaveLength(1);
+
+	queue(stopped(root), env);
+	servePrices(pass.deps, down);
+	const lines: string[] = [];
+	await sendPass(pass.deps, (line) => lines.push(line));
+	expect(pass.uploads).toHaveLength(2);
+	expect(lines).toEqual([expect.stringContaining("pricing with the cached catalog")]);
+});
+
+test("a refused token fetches no catalog to reprice with until it changes", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const pass = sender(env, 200, [unpriced(session("s1", "quest/m0/a", { files: [transcript()] }))]);
+	await sendPass(pass.deps);
+	refuse(env, `${URL_}/ingest`, "secret");
+	const reads = servePrices(pass.deps, () => new Response("", { status: 401 }));
+	await sendPass(pass.deps);
+	expect(reads.count).toBe(0);
+	expect(remembered(env)).toEqual(["s1"]);
 });
 
 test("automatic repricing keeps archived rollouts until attribution expires", async () => {
@@ -199,6 +274,18 @@ test("a broken pricing index or version probe reports failure without blocking q
 	await expect(sendPass(sent.deps)).rejects.toThrow("version failed");
 	expect(sent.uploads).toHaveLength(3);
 	expect(pending(env)).toEqual([]);
+});
+
+test("an interrupted token-max version probe stops the pass and keeps its records queued", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const pass = sender(env, 200, [session("s1", "quest/m0/a")]);
+	pass.deps.pricingKey = async () => {
+		throw new Interrupted("SIGTERM");
+	};
+	await expect(sendPass(pass.deps)).rejects.toBeInstanceOf(Interrupted);
+	expect(pass.uploads).toEqual([]);
+	expect(pending(env)).toHaveLength(1);
 });
 
 test("an incomplete session whose transcript is gone is forgotten, not queued, on a token-max upgrade", async () => {

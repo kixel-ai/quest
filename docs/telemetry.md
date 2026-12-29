@@ -38,7 +38,7 @@ repository or installation.
 
 ## Prices
 
-[The price catalog](telemetry/prices.md) Quest passes to `token-max`, and how to refresh it.
+[The price catalog](telemetry/prices.md) the server serves and a flush passes to `token-max`, and how to refresh it.
 
 ## Querying telemetry
 

@@ -57,8 +57,8 @@ async function run(backfill: Backfill): Promise<void> {
 	const deps: SendDependencies = {
 		env: process.env,
 		github: () => gitHubDependencies((message) => console.error(message)),
-		sessions: (since, only) => runTokenMax(since, only, { timeout: BACKFILL_TOKEN_MAX_TIMEOUT }),
-		pricingKey: () => pricingKey({ timeout: BACKFILL_TOKEN_MAX_TIMEOUT }),
+		sessions: (prices, since, only) => runTokenMax(prices, since, only, { timeout: BACKFILL_TOKEN_MAX_TIMEOUT }),
+		pricingKey: (prices) => pricingKey(prices, { timeout: BACKFILL_TOKEN_MAX_TIMEOUT }),
 		waits: (since) => readWaits(since),
 		fetch: globalThis.fetch,
 		now: Date.now,

@@ -2,9 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { Interrupted } from "../src/sys/interrupt";
+import { Interrupted, processes } from "../src/sys/interrupt";
 import { implementer } from "../src/telemetry/models-record";
-import { catalogDigest, catalogFile } from "../src/telemetry/prices";
 import { fold, parseSessions, pricingKey, runTokenMax } from "../src/telemetry/sessions";
 import { tempDir } from "./fixture";
 
@@ -67,16 +66,17 @@ describe.skipIf(process.platform === "win32")("runTokenMax", () => {
 		return () => readFileSync(join(bin, "args"), "utf8").trim().split("\n");
 	};
 	const since = new Date("2026-12-01T00:00:00.000Z");
+	const prices = { path: "/cache/prices.json", digest: "c1" };
 
 	test("names one session's harness, repeats those of session roots, and leaves a window unfiltered", async () => {
 		const args = fake(`printf '%s\\n' "$@" > "$(dirname "$0")/args"`);
-		const window = ["sessions", "--prices-file", catalogFile(process.env), "--since", since.toISOString()];
-		expect(await runTokenMax(since, { harness: "agy", session: "s1" })).toEqual([]);
+		const window = ["sessions", "--prices-file", prices.path, "--since", since.toISOString()];
+		expect(await runTokenMax(prices, since, { harness: "agy", session: "s1" })).toEqual([]);
 		expect(args()).toEqual([...window, "--harness", "antigravity", "--session", "s1"]);
 		// v0.1.2 keeps only the last of repeated --harness flags, so a window names none.
-		expect(await runTokenMax(since)).toEqual([]);
+		expect(await runTokenMax(prices, since)).toEqual([]);
 		expect(args()).toEqual(window);
-		await runTokenMax(since, { roots: ["s1", "s2"] });
+		await runTokenMax(prices, since, { roots: ["s1", "s2"] });
 		expect(args()).toEqual([
 			...window,
 			...["claude", "codex", "antigravity"].flatMap((harness) => ["--harness", harness]),
@@ -84,16 +84,17 @@ describe.skipIf(process.platform === "win32")("runTokenMax", () => {
 		]);
 	});
 
-	test("keys pricing by token-max's version and the shipped catalog, and by neither without token-max", async () => {
+	test("keys pricing by token-max's version and the fetched catalog, and by neither without token-max", async () => {
 		fake("echo 0.9.0");
-		expect(await pricingKey()).toBe(`0.9.0 ${catalogDigest()}`);
+		expect(await pricingKey(prices)).toBe("0.9.0 c1");
+		expect(await pricingKey({ ...prices, digest: "c2" })).toBe("0.9.0 c2");
 		stubEnv("PATH", tempDir());
-		expect(await pricingKey()).toBeNull();
+		expect(await pricingKey(prices)).toBeNull();
 	});
 
 	test("fails loudly with an upgrade hint when token-max rejects --session", async () => {
 		fake(`echo '{"error":"unknown option --session"}' >&2; exit 2`);
-		await expect(runTokenMax(since, { harness: "claude", session: "s1" })).rejects.toThrow(
+		await expect(runTokenMax(prices, since, { harness: "claude", session: "s1" })).rejects.toThrow(
 			`token-max sessions exited 2: {"error":"unknown option --session"}; if it rejects --session, install token-max 0.2.0 or newer with \`cargo install --locked token-max\``,
 		);
 	});
@@ -113,22 +114,23 @@ while :; do sleep 1; done
 			{ mode: 0o755 },
 		);
 		stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
-		await expect(runTokenMax(since, undefined, { timeout: 100 })).rejects.toThrow(
+		await expect(runTokenMax(prices, since, undefined, { timeout: 100 })).rejects.toThrow(
 			"token-max sessions timed out after 0.1s",
 		);
 		for (const name of ["parent", "child"]) {
 			expect(existsSync(join(marker, name))).toBe(true);
 			const pid = Number(readFileSync(join(marker, name), "utf8"));
-			expect(() => process.kill(pid, 0)).toThrow();
+			// A killed orphan stays a zombie, which signal 0 still finds, until init collects it.
+			expect(processes().some((each) => each.pid === pid)).toBe(false);
 		}
-		await expect(pricingKey({ timeout: 100 })).rejects.toThrow("token-max --version timed out after 0.1s");
+		await expect(pricingKey(prices, { timeout: 100 })).rejects.toThrow("token-max --version timed out after 0.1s");
 	});
 
 	test("forwards SIGTERM and reaps a cancelled token-max", async () => {
 		const bin = tempDir();
 		writeFileSync(join(bin, "token-max"), "#!/bin/sh\ntrap '' TERM\nsleep 30\n", { mode: 0o755 });
 		stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
-		const running = runTokenMax(since, undefined, { timeout: 5_000 });
+		const running = runTokenMax(prices, since, undefined, { timeout: 5_000 });
 		setTimeout(() => process.kill(process.pid, "SIGTERM"), 50);
 		await expect(running).rejects.toBeInstanceOf(Interrupted);
 	});

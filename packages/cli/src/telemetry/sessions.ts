@@ -12,7 +12,7 @@ import type { Started } from "../review/routing";
 import { Interrupted, interrupts, requested } from "../sys/interrupt";
 import { directProgram, pathProgram } from "../sys/program";
 import { CANCEL_GRACE, supervise } from "../sys/supervise";
-import { catalogDigest, catalogFile } from "./prices";
+import type { PriceCatalog } from "./prices";
 import type { Coverage } from "./tokens";
 
 /** A session's tokens, and their cost at the model's API list price, which subscriptions do not bill. */
@@ -248,22 +248,26 @@ export async function tokenMaxVersion(options: TokenMaxOptions = {}): Promise<st
 	return version;
 }
 
-/** What prices sessions here, token-max's version and Quest's catalog digest, or null when token-max is not installed. */
-export async function pricingKey(options: TokenMaxOptions = {}): Promise<string | null> {
+/** What prices sessions with `prices` here, token-max's version and its digest, or null when token-max is not installed. */
+export async function pricingKey(prices: PriceCatalog, options: TokenMaxOptions = {}): Promise<string | null> {
 	const version = await tokenMaxVersion(options);
-	return version === null ? null : `${version} ${catalogDigest()}`;
+	return version === null ? null : `${version} ${prices.digest}`;
 }
 
 /** Minimum token-max release for targeted session reads and how to install it. */
 const TOKEN_MAX_SESSION_INSTALL = "token-max 0.2.0 or newer with `cargo install --locked token-max`";
 
-/** Read one local session, selected trees across Quest harnesses or the full window. Null if token-max is absent. */
+/**
+ * Read one local session, selected trees across Quest harnesses or the full window, priced with `prices`. Null if
+ * token-max is absent.
+ */
 export function runTokenMax(
+	prices: PriceCatalog,
 	since: Date,
 	only?: { harness: string; session: string } | { roots: readonly string[] },
 	options?: { descendants?: boolean; timeout?: number },
 ): Promise<Session[] | null> {
-	const args = ["sessions", "--prices-file", catalogFile(process.env), "--since", since.toISOString()];
+	const args = ["sessions", "--prices-file", prices.path, "--since", since.toISOString()];
 	if (only && "roots" in only) {
 		for (const name of TOKEN_MAX_HARNESSES.keys()) args.push("--harness", name);
 		for (const root of only.roots) args.push("--session", root);
