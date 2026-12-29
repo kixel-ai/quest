@@ -1,10 +1,10 @@
-Quest is the public CLI for the quest-tree contract, PR workflow, and skills; telemetry goes to kixel.quest, and quest/PR state stays on the forge. Built-in model ladder per size; a host may override it in `models.json`.
+Quest is the public CLI for the quest-tree contract, PR workflow, and skills; telemetry goes to `kixel.quest`, and quest/PR state stays on the forge. Built-in model ladders live in `packages/cli/src/review/models.ts` and may be overridden per host in `models.json`.
 
-- Keep always-loaded rules (`packages/cli/assets/CONTEXT.md` + primary `packages/cli/assets/context/*`) tiny so they fit in one hook; put workflow sections in `packages/cli/assets/AGENTS.md` and per-workflow skills in `packages/cli/assets/skills/`.
+- Put always-loaded rules in `packages/cli/assets/CONTEXT.md` + primary `packages/cli/assets/context/*` (budget checked by `packages/cli/test/skills.test.ts`), workflow sections in `packages/cli/assets/AGENTS.md`, and per-workflow skills in `packages/cli/assets/skills/`.
 - Plan maintainer host work (services, runners, deploys) in `kixel-ai/dotfiles` (private), not here; refer to hosts here by role only.
-- Ask before editing `CONTRIBUTING.md`, `packages/cli/assets/CONTEXT.md`, `packages/cli/assets/AGENTS.md`, or `packages/cli/assets/skills/` unless requested; audit transcripts across hosts before changing rules or skills.
-- Never route `advice` quests or adversarial advice to Codex/Astra (`packages/cli/src/review/models.ts`); use Neon (or Opus), since Astra goes down review rabbit holes.
-- Run at most one writer and one reviewer experiment at a time (`packages/cli/test/experiments.test.ts`), split 75/25 by independent hash; judge on cost, rounds, and fixed findings.
+- Ask before editing `CONTRIBUTING.md`, `VISION.md`, `AGENTS.md`, or `packages/cli/assets/` (`agent_rules` blocks auto-merge on instructions and assets); audit cross-host transcripts before adding or tightening behavioral prose rules.
+- Built-in `ADVICE` never routes to Codex/Astra (`packages/cli/test/models.test.ts`; host `models.json` overrides stay open for single-provider users).
+- Run at most one writer and one reviewer experiment at a time (`packages/cli/test/experiments.test.ts`), split 75/25 by independent hash; judge on 7-day `## Caused by` escapes, wall-clock cycle time/rounds, and fixed findings—never trade away quality or speed to pinch tokens.
 
 ## Upstreams & Downstreams
 
@@ -14,9 +14,9 @@ Quest is the public CLI for the quest-tree contract, PR workflow, and skills; te
 ## Development
 
 - In this checkout, `quest` means `bun run --silent quest`. Run `quest review` and `quest pr land` with an installed `quest` outside the checkout (`--root` as needed).
-- Pre-production: change formats, schemas, flags, and on-disk state directly (no migrations or shims).
+- Break local CLI flags, formats, and single-repo state directly with zero shims (version local cache filenames only when concurrent host binaries share them). Across deployed boundaries (`packages/server` ClickHouse/ingest, `packages/cache`, forge-posted formats read by `quest-land`, fleet-skewed CLI flags in skills), expand-contract (`server-skew`, `schema-migrate`) and delete the legacy half once rolled out.
 - Keep `README.md` a short pitch, `--help` to usage, and reference detail in `docs/`.
-- Import other packages by name (`scripts/boundaries.test.ts`); run `just check` and `just test` before handing off (a missing tool is a failure). PRs land as squash merges.
+- Use `just fast` in the inner loop and `just gate` before handing off (a missing tool is a failure). PRs land as squash merges.
 - Ask before commenting on repositories outside `kixelated`, `moq-dev`, and `kixel-ai`.
 
 Quests: before any work, run `quest context` and follow it, or read https://github.com/kixel-ai/quest/blob/main/docs/context.md where `quest` is not installed, unless this session already holds its rules.

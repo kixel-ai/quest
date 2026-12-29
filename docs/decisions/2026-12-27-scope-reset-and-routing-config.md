@@ -5,6 +5,7 @@ Status: Partly superseded
 Superseded by:
 
 - [Add arbitre to mkFlake as an exception to its freeze](2026-12-27-arbitre-in-mkflake.md)
+- [Replace the internal-infra feature freeze with a product-leverage bar and prioritize escapes and speed over cost](2026-12-29-vision-leverage-and-verification.md)
 
 Supersedes:
 

@@ -23,8 +23,11 @@ true.
   PR workflow, `quest next`, `quest review`, `quest gate`, skills, and hooks),
   [installed once per host](/docs/decisions/2026-12-13-host-installed-cli.md).
   Internal factory packages (`packages/server`, `packages/land`, `packages/cache`,
-  and `quest test` / `mkFlake`) stay in this monorepo under a feature freeze
-  (bug, security, and scaling fixes only; see
+  and `quest test` / `mkFlake`) stay lean in this monorepo—building or rewriting
+  only what compounds product-repo velocity, proof strength, or reliability and
+  deleting the rest (see
+  [2026-12-29-vision-leverage-and-verification.md](/docs/decisions/2026-12-29-vision-leverage-and-verification.md)
+  and
   [2026-12-27-scope-reset-and-routing-config.md](/docs/decisions/2026-12-27-scope-reset-and-routing-config.md)).
 - **Routing and review:** [routing](/docs/routing.md) and [review](/docs/review.md)
   describe the default ladders; model routing is moving to a host-level config
