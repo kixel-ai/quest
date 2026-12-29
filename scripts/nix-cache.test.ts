@@ -1,7 +1,7 @@
-// nix-cache.yml's check for changed dev shell inputs and its publish step, run in a real shell against mocked commands.
+// Nix cache workflows' shell steps, run in a real shell against mocked commands.
 
 import { expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { scratchDir } from "../packages/test-support/src/state";
@@ -15,6 +15,12 @@ const { steps } = (
 	}
 ).jobs.push;
 const script = (id: string) => steps.find((step) => step.id === id)?.run as string;
+const publishWorkflow = YAML.parse(
+	readFileSync(new URL("../.github/workflows/nix-cache-publish.yml", import.meta.url), "utf8"),
+) as { jobs: { publish: { steps: { name?: string; run?: string }[] } } };
+const verifyScript = publishWorkflow.jobs.publish.steps.find(
+	(step) => step.name === "Check a fresh store substitutes them",
+)?.run as string;
 
 const REPO = "kixel-ai/quest";
 const HEAD = "e".repeat(40);
@@ -194,4 +200,67 @@ test("the publish step pushes only the package and bundle unless the dev shells 
 	expect(publish("false", { NIX: "1" })).toMatchObject({ status: 1, log: [build] });
 	expect(publish("true", { PUSH: "1" }).status).toBe(1);
 	expect(publish("true", { PUSHED: "quest: pushed 2 paths to private" }).status).toBe(1);
+});
+
+/** The fresh-store verification step's outcome and the arguments it gave nix. */
+function verify(published: string) {
+	const work = scratchDir("nix-cache-verify-");
+	const runnerTemp = join(work, "runner-temp");
+	const fresh = join(runnerTemp, "fresh");
+	const log = join(work, "log");
+	mkdirSync(runnerTemp);
+	writeFileSync(join(runnerTemp, "published"), published);
+	mock(
+		work,
+		"nix",
+		`#!/usr/bin/env bash
+printf '%s\\n' "$@" > "${log}"
+`,
+	);
+	const ran = run("bash", ["-euo", "pipefail", "-c", verifyScript], {
+		PATH: `${work}:${process.env.PATH}`,
+		RUNNER_TEMP: runnerTemp,
+	});
+	return { ...ran, args: existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [], fresh };
+}
+
+test("the fresh-store verification passes every published path to nix", () => {
+	const result = verify("/nix/store/first\n/nix/store/second\n");
+	expect(result.status).toBe(0);
+	expect(result.args).toEqual([
+		"copy",
+		"--from",
+		"https://nix.kixel.quest",
+		"--to",
+		result.fresh,
+		"--option",
+		"trusted-public-keys",
+		"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=",
+		"/nix/store/first",
+		"/nix/store/second",
+	]);
+});
+
+test("the fresh-store verification rejects an empty published file", () => {
+	const result = verify("");
+	expect(result.status).not.toBe(0);
+	expect(result.stderr).toContain("::error::quest cache push published no outputs");
+	expect(result.args).toEqual([]);
+});
+
+test("the fresh-store verification preserves a final line without a newline", () => {
+	const result = verify("/nix/store/final");
+	expect(result.status).toBe(0);
+	expect(result.args.at(-1)).toBe("/nix/store/final");
+});
+
+test("the fresh-store verification skips blank published lines", () => {
+	const result = verify("\n/nix/store/first\n\n/nix/store/second\n\n");
+	expect(result.status).toBe(0);
+	expect(result.args.at(-2)).toBe("/nix/store/first");
+	expect(result.args.at(-1)).toBe("/nix/store/second");
+});
+
+test("the fresh-store verification does not use Bash 4-only line readers", () => {
+	expect(verifyScript).not.toMatch(/\b(?:mapfile|readarray)\b/);
 });

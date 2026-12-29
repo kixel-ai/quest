@@ -72,7 +72,12 @@ jobs:
         if: inputs.verify
         shell: bash
         run: |
-          mapfile -t paths < "$RUNNER_TEMP/published"
+          paths=()
+          while IFS= read -r path || [ -n "$path" ]; do
+            if [ -n "$path" ]; then
+              paths+=("$path")
+            fi
+          done < "$RUNNER_TEMP/published"
           if [ "${#paths[@]}" = 0 ]; then
             echo "::error::quest cache push published no outputs" >&2
             exit 1
