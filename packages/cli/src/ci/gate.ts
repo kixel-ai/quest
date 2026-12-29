@@ -609,6 +609,9 @@ interface Observed {
 	waited: GateWaited;
 	/** The checkout the command started on, unless repeated failures go untracked. */
 	tree?: string | null;
+	/** Linux cgroup counters observed while the command ran. */
+	cpuMs: number | null;
+	peakMemBytes: number | null;
 }
 
 /** Run from the CLI. A cancelled command reports its cancellation, and an expired one exits 124. */
@@ -629,7 +632,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	}
 	const own = options.run ? undefined : interrupts();
 	const cancel = options.run?.cancel ?? own!;
-	const observed: Observed = { waited: { load: 0, memory: 0, queue: 0 } };
+	const observed: Observed = { waited: { load: 0, memory: 0, queue: 0 }, cpuMs: null, peakMemBytes: null };
 	let status = 1; // What the CLI exits with for a gate's own failure.
 	let failure: unknown;
 	try {
@@ -653,7 +656,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 		},
 	};
 	try {
-		if (waits) logWait({ ...run, cpu: null }, { cwd: directory, env });
+		if (waits) logWait({ ...run, cpu: observed.cpuMs }, { cwd: directory, env });
 	} catch (error) {
 		// A cancelled run exits as it would have, logged or not.
 		if (cancel.signal.aborted) say(`quest gate: ${message(error)}`);
@@ -665,7 +668,16 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	// Host metrics never change the command's outcome.
 	if (consent && source) {
 		const { waitReason = null } = observed;
-		const logged = { ...run, ...source, ...UNMEASURED, waitReason, exit: status, cancelled: cancel.signal.aborted };
+		const logged = {
+			...run,
+			...source,
+			...UNMEASURED,
+			cpuMs: observed.cpuMs,
+			peakMemBytes: observed.peakMemBytes,
+			waitReason,
+			exit: status,
+			cancelled: cancel.signal.aborted,
+		};
 		await consent(() => logHostRun(logged, now, env)).catch(warnHostMetrics);
 	}
 	if (failure !== undefined) throw failure;
@@ -749,6 +761,10 @@ async function gated(
 				nested,
 				unit,
 				timeout,
+				onMetrics: (metrics) => {
+					observed.cpuMs = metrics.cpuMs;
+					observed.peakMemBytes = metrics.peakMemBytes;
+				},
 			}),
 		);
 		if (!cancel.signal.aborted) return status;

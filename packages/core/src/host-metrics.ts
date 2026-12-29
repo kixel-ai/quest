@@ -175,7 +175,7 @@ const commandMetrics = s.object({
 	psiIoMs: s.nullable(s.count),
 });
 
-/** Resources a gate run used, null where not measured, as in every run Quest now logs. */
+/** Resources a gate run used. Linux cgroup scopes populate CPU and peak memory, with null elsewhere. */
 type CommandMetrics = Infer<typeof commandMetrics>;
 
 /** The resources of a run nothing measured. */

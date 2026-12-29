@@ -69,6 +69,9 @@ const DRAIN_MS = 50;
 /** The gate allows the same ten seconds to confirm teardown of a scope or a macOS process group. */
 const STOP_TIMEOUT = 10_000;
 
+/** How often a running systemd scope is sampled for its cgroup resource counters. */
+const CGROUP_POLL_MS = 1_000;
+
 /** Signal a process group, if it still runs. One this user may not signal, such as sudo's, only warns. */
 function send(group: number, name: NodeJS.Signals): void {
 	try {
@@ -187,6 +190,113 @@ function unlessRemoved<T>(action: () => T): T | undefined {
 	}
 }
 
+/** Parse the cgroup v2 CPU counter exposed by systemd scopes. */
+export function parseCpuUsage(text: string): number | undefined {
+	const value = /^usage_usec\s+(\d+)$/m.exec(text)?.[1];
+	if (value === undefined) return undefined;
+	const usage = Number(value);
+	return Number.isSafeInteger(usage) ? usage : undefined;
+}
+
+/** Parse the cgroup v2 peak memory counter exposed by systemd scopes. */
+export function parseMemoryPeak(text: string): number | undefined {
+	const value = text.trim();
+	if (!/^\d+$/.test(value)) return undefined;
+	const peak = Number(value);
+	return Number.isSafeInteger(peak) ? peak : undefined;
+}
+
+export interface SuperviseMetrics {
+	cpuMs: number | null;
+	peakMemBytes: number | null;
+}
+
+interface CgroupSample {
+	cpuUsec?: number;
+	peakMemBytes?: number;
+}
+
+/** Read one scope's counters, returning no sample when systemd removed it while it was read. */
+function cgroupSample(group: string): CgroupSample | undefined {
+	const cpuUsec = unlessRemoved(() => parseCpuUsage(readFileSync(join(group, "cpu.stat"), "utf8")));
+	const peakMemBytes = unlessRemoved(() => parseMemoryPeak(readFileSync(join(group, "memory.peak"), "utf8")));
+	if (cpuUsec === undefined && peakMemBytes === undefined) return undefined;
+	return { cpuUsec, peakMemBytes };
+}
+
+/** Poll a systemd scope and nested scope siblings while preserving counters from scopes that exit between polls. */
+class CgroupMonitor {
+	private readonly cpu = new Map<string, number>();
+	private readonly memory = new Map<string, number>();
+	private memoryMax = 0;
+	private memorySeen = false;
+	private parentSeen = false;
+	private timer: ReturnType<typeof setInterval> | undefined;
+	private interval = DRAIN_MS;
+
+	constructor(private readonly unit: string) {}
+
+	private poll(): void {
+		try {
+			const slice = dirname(this.unit);
+			const parent = basename(this.unit);
+			const prefix = `${basename(this.unit, ".scope")}-`;
+			const names = new Set([parent]);
+			for (const name of readdirSync(slice)) if (name.startsWith(prefix)) names.add(name);
+			const present = new Set<string>();
+			for (const name of names) {
+				const sample = cgroupSample(join(slice, name));
+				if (sample === undefined) continue;
+				present.add(name);
+				if (name === parent) this.parentSeen = true;
+				if (sample.cpuUsec !== undefined) this.cpu.set(name, Math.max(this.cpu.get(name) ?? 0, sample.cpuUsec));
+				if (sample.peakMemBytes !== undefined) {
+					this.memorySeen = true;
+					this.memory.set(name, sample.peakMemBytes);
+				} else this.memory.delete(name);
+			}
+			for (const name of this.memory.keys()) if (!present.has(name)) this.memory.delete(name);
+			this.memoryMax = Math.max(
+				this.memoryMax,
+				[...this.memory.values()].reduce((sum, value) => sum + value, 0),
+			);
+		} catch {
+			// Telemetry is best effort. A transient read failure must never change a gate's outcome.
+			return;
+		}
+	}
+
+	private schedule(): void {
+		if (this.timer !== undefined) clearInterval(this.timer);
+		this.timer = setInterval(() => {
+			this.poll();
+			if (this.parentSeen && this.interval !== CGROUP_POLL_MS) {
+				this.interval = CGROUP_POLL_MS;
+				this.schedule();
+			}
+		}, this.interval);
+	}
+
+	start(): void {
+		this.poll();
+		if (this.parentSeen) this.interval = CGROUP_POLL_MS;
+		this.schedule();
+	}
+
+	finish(): SuperviseMetrics {
+		if (this.timer !== undefined) clearInterval(this.timer);
+		this.timer = undefined;
+		this.poll();
+		return {
+			cpuMs:
+				this.parentSeen && this.cpu.size > 0
+					? Math.round([...this.cpu.values()].reduce((sum, value) => sum + value, 0) / 1000)
+					: null,
+			peakMemBytes: this.parentSeen && this.memorySeen ? this.memoryMax : null,
+		};
+	}
+}
+
 /** SIGKILL every process in cgroup `group`. */
 function kill(group: string): void {
 	// Not created when missing: systemd removes a cgroup's files before its directory, where creating one fails with EACCES.
@@ -270,6 +380,8 @@ export interface SuperviseOptions extends Placement {
 	grace?: number;
 	/** Variables only the command gets, not what launches it. Windows only: elsewhere, `env` sets them in the command. */
 	childEnv?: Record<string, string>;
+	/** Receives Linux cgroup counters after the command exits and before its scope is stopped. */
+	onMetrics?(metrics: SuperviseMetrics): void;
 }
 
 /**
@@ -289,7 +401,16 @@ export async function supervise(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	cancel: Cancellation,
-	{ nested = false, unit, timeout, outputFile, grace = CANCEL_GRACE, childEnv, ...placement }: SuperviseOptions = {},
+	{
+		nested = false,
+		unit,
+		timeout,
+		outputFile,
+		grace = CANCEL_GRACE,
+		childEnv,
+		onMetrics,
+		...placement
+	}: SuperviseOptions = {},
 ): Promise<number> {
 	if (process.platform === "win32") return job(command, env, cancel, placement, outputFile, childEnv);
 	if (childEnv !== undefined) throw new Error("childEnv is only for Windows; run the command through env instead");
@@ -309,6 +430,7 @@ export async function supervise(
 		stdio: outputFile === undefined ? placed(placement).stdio : ["inherit", outputFile, outputFile],
 		detached: true,
 	});
+	const monitor = process.platform === "linux" && unit !== undefined ? new CgroupMonitor(unit) : undefined;
 	const read = reading(child, placement);
 	let ended = "never reported a status";
 	const exit = new Promise<number>((resolve, reject) => {
@@ -320,6 +442,7 @@ export async function supervise(
 	});
 	const { pid } = child;
 	if (pid === undefined) return exit; // It never started.
+	monitor?.start();
 	// Preserve nested groups discovered on a forced kill before their parents exit.
 	const groups = new Set<number>();
 	const unfollow = follow(
@@ -330,16 +453,22 @@ export async function supervise(
 		},
 		() => reap(pid, groups),
 	);
+	let status: number | undefined;
+	let failure: unknown;
+	let cleanupFailure: unknown;
 	try {
-		const status = await exit;
+		status = await exit;
 		const drained = cancel.signal.reason === "SIGINT" ? performance.now() + grace : Infinity;
 		while (cancel.signal.aborted && !cancel.kill.aborted && performance.now() < drained) {
 			if (session(pid).length === 0) break;
 			await sleep(DRAIN_MS, undefined, { signal: cancel.kill }).catch(() => {});
 		}
-		return status;
+	} catch (error) {
+		failure = error;
 	} finally {
 		unfollow();
+		const metrics = monitor?.finish();
+		if (metrics !== undefined) onMetrics?.(metrics);
 		try {
 			if (unit) stopScope(unit);
 			else {
@@ -350,11 +479,13 @@ export async function supervise(
 			// A surviving process may still hold the write ends.
 			child.stdout?.destroy();
 			child.stderr?.destroy();
-			// biome-ignore lint/correctness/noUnsafeFinally: a command whose descendants may still run did not finish.
-			throw new Error(`${(error as Error).message}; the command itself ${ended}`);
+			cleanupFailure = new Error(`${(error as Error).message}; the command itself ${ended}`);
 		}
 		await read();
 	}
+	if (cleanupFailure !== undefined) throw cleanupFailure;
+	if (failure !== undefined) throw failure;
+	return status!;
 }
 
 /**

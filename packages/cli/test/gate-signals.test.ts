@@ -2,15 +2,24 @@
 
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import * as interrupt from "../src/sys/interrupt";
-import { reap, type SuperviseOptions, scopeUnit, supervise } from "../src/sys/supervise";
+import {
+	parseCpuUsage,
+	parseMemoryPeak,
+	reap,
+	type SuperviseMetrics,
+	type SuperviseOptions,
+	scopeUnit,
+	supervise,
+} from "../src/sys/supervise";
 import { INTERRUPTS, onTerminal, onTestEnd, pipeReceipt, signalled, tempDir } from "./fixture";
 import {
 	bin,
@@ -27,6 +36,39 @@ import {
 } from "./gate-shared";
 
 afterEach(() => unstubAllEnvs());
+
+test("parses cgroup v2 CPU and peak memory counters", () => {
+	expect(parseCpuUsage("usage_usec 123456\nuser_usec 120000\n")).toBe(123456);
+	expect(parseCpuUsage("user_usec 120000\n")).toBeUndefined();
+	expect(parseMemoryPeak("987654\n")).toBe(987654);
+	expect(parseMemoryPeak("not-a-counter\n")).toBeUndefined();
+});
+
+test.if(process.platform === "linux")("aggregates a parent scope and nested sibling scope", async () => {
+	const slice = tempDir();
+	const unit = join(slice, `quest-gate-${randomUUID()}.scope`);
+	const nested = join(slice, `${unit.slice(0, -".scope".length).split("/").at(-1)}-nested.scope`);
+	for (const [group, cpu, memory] of [
+		[unit, 2_500, 100],
+		[nested, 1_250, 50],
+	] as const) {
+		mkdirSync(group);
+		writeFileSync(join(group, "cpu.stat"), `usage_usec ${cpu}\n`);
+		writeFileSync(join(group, "memory.peak"), `${memory}\n`);
+		writeFileSync(join(group, "cgroup.kill"), "");
+		writeFileSync(join(group, "cgroup.events"), "populated 0\n");
+	}
+	let metrics: SuperviseMetrics | undefined;
+	expect(
+		await supervise(["/bin/sh", "-c", "sleep 1.2"], process.env, cancellation().cancel, {
+			unit,
+			onMetrics: (value) => {
+				metrics = value;
+			},
+		}),
+	).toBe(0);
+	expect(metrics).toEqual({ cpuMs: 4, peakMemBytes: 150 });
+});
 
 const supervised =
 	(options: () => SuperviseOptions): Run =>

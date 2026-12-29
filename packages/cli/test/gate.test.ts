@@ -437,11 +437,11 @@ test.skipIf(process.platform === "win32")(
 		if (logged?.kind !== "gate") throw new Error("expected a gate line");
 		expect(logged).toMatchObject({
 			command: "just",
-			cpu: null,
 			sessions: [{ harness: "claude", session: "s1" }],
 			directory: process.cwd(),
 			waited: { load: 0, queue: 0 },
 		});
+		expect(logged.cpu === null || typeof logged.cpu === "number").toBe(true);
 		expect(logged.waited!.memory).toBeGreaterThan(0);
 		const times = [before, Date.parse(logged.start), Date.parse(logged.admitted!), Date.parse(logged.end)];
 		expect(times).toEqual([...times].sort((a, b) => a - b));
@@ -517,12 +517,14 @@ test.each([true, false])("an outermost gate logs its run for upload only with ho
 			waitReason: null,
 			waited: { load: 0, queue: 0, memory: 0 },
 			recipe: null,
-			cpuMs: null,
-			peakMemBytes: null,
 			ioReadBytes: null,
 			ioWriteBytes: null,
 		}),
 	]);
+	const [metrics] = hostRuns(logs);
+	if (metrics?.kind !== "gate") throw new Error("expected a gate run");
+	expect(metrics.cpuMs === null || typeof metrics.cpuMs === "number").toBe(true);
+	expect(metrics.peakMemBytes === null || typeof metrics.peakMemBytes === "number").toBe(true);
 });
 
 test("a gate that fails before admission logs its wait, and fails itself", async () => {

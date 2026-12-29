@@ -66,7 +66,7 @@ ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
 and nulled otherwise. While that list cannot be read, nothing is posted. The flush says how many malformed or
 expired log lines it skipped.
 `quest records flush` samples no OS or cache-server metrics.
-Gate runs leave every resource null, since the gate measures none. Uploads stay queued under
+Linux cgroup v2 scopes report lower-bound CPU milliseconds and peak memory bytes for gate runs. Other platforms and hosts without a readable scope leave those fields null. Uploads stay queued under
 `$XDG_STATE_HOME/quest/records/host-metrics` through an outage, an unreadable repository list, a 403, a 404, or a 5xx,
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 stops uploads until the token changes, which sends what stayed queued.

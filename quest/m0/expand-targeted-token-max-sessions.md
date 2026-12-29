@@ -4,7 +4,7 @@
 
 Expand missing `s.parent` ancestors and `wait.sessions` peers via targeted `token-max sessions --session` queries in `packages/cli/src/telemetry/send.ts` so full-host unfiltered `token-max` scans only run when a session in a deleted checkout still requires folder-mate repository borrowing.
 
-Non-goals: changing `token-max`'s CLI flags or JSON schema, removing the deleted-checkout folder-mate fallback, or restoring per-gate cgroup CPU telemetry (tracked in [/quest/m0/restore-gate-cgroup-cpu-telemetry.md](/quest/m0/restore-gate-cgroup-cpu-telemetry.md)).
+Non-goals: changing `token-max`'s CLI flags or JSON schema, removing the deleted-checkout folder-mate fallback, or restoring per-gate cgroup CPU telemetry (completed in a separate PR).
 
 ## Plan
 
@@ -31,7 +31,7 @@ Implementation details:
 
 Scope split for [#2908](https://github.com/kixel-ai/quest/issues/2908):
 
-- Sub-claim 2 (per-gate cgroup CPU and peak memory telemetry) is split into [/quest/m0/restore-gate-cgroup-cpu-telemetry.md](/quest/m0/restore-gate-cgroup-cpu-telemetry.md).
+- Sub-claim 2 (per-gate cgroup CPU and peak memory telemetry) is complete in a separate PR.
 - Sub-claim 3a (bound test workers and gate leases) is covered by /quest/m0/ci/bound-quest-test-workers.md and `docs/spikes/gate-lease-and-memory-profiler.md`.
 - Sub-claim 3b (host-side follow-up) is tracked in [kixel-ai/dotfiles#1980](https://github.com/kixel-ai/dotfiles/issues/1980).
 
@@ -41,5 +41,4 @@ Scope split for [#2908](https://github.com/kixel-ai/quest/issues/2908):
 
 ## Related
 
-- [/quest/m0/restore-gate-cgroup-cpu-telemetry.md](/quest/m0/restore-gate-cgroup-cpu-telemetry.md) - restores per-gate Linux cgroup CPU and peak memory telemetry from #2908
 - [kixel-ai/dotfiles#1980](https://github.com/kixel-ai/dotfiles/issues/1980) - cross-repo host follow-up for #2908

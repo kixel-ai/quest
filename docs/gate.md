@@ -178,9 +178,10 @@ or `ANTIGRAVITY_CONVERSATION_ID` is set,
 an outermost gate adds a line to the waits log (`$XDG_STATE_HOME/quest/waits`),
 and one it cannot write fails the gate. The line names the command by its program
 and known subcommand alone, and records when it was queued, admitted, and done, and
-`waited`, the milliseconds it waited for a slot (`queue`), for `memory`, and for CPU
-pressure to ease (`load`). With host metrics enabled, the gate also uploads the run (see
-[telemetry](telemetry.md)); neither log measures the command's CPU, memory, or I/O.
+	`waited`, the milliseconds it waited for a slot (`queue`), for `memory`, and for CPU
+	pressure to ease (`load`). With host metrics enabled, the gate also uploads the run (see
+	[telemetry](telemetry.md)). Linux cgroup v2 scopes add lower-bound CPU and peak-memory
+	measurements, while other platforms and hosts without a readable scope leave them null.
 
 ## Admit agents
 
