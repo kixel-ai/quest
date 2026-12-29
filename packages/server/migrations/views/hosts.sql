@@ -5,8 +5,7 @@ SELECT days, host, maxIfOrNull(at, stream = 'heartbeats') AS last_heartbeat_at,
 		last_heartbeat_at < now64(3) - INTERVAL 2 HOUR, 'stale', 'active') AS host_status,
 	countIf(stream = 'heartbeats' AND recent) AS heartbeats, countIf(stream = 'sessions' AND recent) AS sessions,
 	countIf(stream = 'reviews' AND recent) AS reviews, countIf(stream = 'gate_runs' AND recent) AS gate_runs,
-	countIf(stream = 'cache_savings' AND recent) AS cache_savings,
-	countIf(stream = 'quota' AND recent) AS quota_samples, countIf(stream = 'decisions' AND recent) AS decisions
+	countIf(stream = 'cache_savings' AND recent) AS cache_savings
 FROM (
 	SELECT days, if(sender = 'r2-backfill', '(unknown)', sender) AS host, stream, at,
 		at BETWEEN now64(3) - toIntervalDay(days) AND now64(3) AS recent
@@ -16,23 +15,11 @@ FROM (
 		UNION ALL SELECT host, 'reviews', ingested_at FROM review_runs FINAL
 		UNION ALL SELECT host, 'gate_runs', ingested_at FROM host_gate_runs FINAL
 		UNION ALL SELECT host, 'cache_savings', ingested_at FROM cache_savings FINAL
-		UNION ALL SELECT host, 'quota', ingested_at FROM quota_samples FINAL
-		UNION ALL SELECT ifNull(nullIf(s.host, ''), '(unknown)'), 'decisions', d.ingested_at
-		FROM decisions AS d FINAL
-		LEFT JOIN (SELECT harness, arrayJoin(snapshots) AS session, host FROM v_sessions) AS s ON s.harness = d.harness AND s.session = d.session
 	) ARRAY JOIN [1, 7, 30] AS days
 )
 GROUP BY days, host
 HAVING max(at) >= now64(3) - INTERVAL 30 DAY
-COMMENT 'Dashboard: each host''s latest heartbeat and status, and its sessions, reviews, gate runs, cache savings, quota samples and decisions per window';
-
-CREATE OR REPLACE VIEW ui_quota AS
-SELECT days, if(days = 30, toStartOfDay(at), toStartOfHour(at)) AS hour, host, person, resource,
-	min(100 * (1 - used / nullIf(limit, 0))) AS remaining_pct
-FROM quota_samples FINAL ARRAY JOIN [1, 7, 30] AS days
-WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
-GROUP BY days, hour, host, person, resource
-COMMENT 'Dashboard: lowest remaining GitHub quota share per window, time bucket, host, person, and resource';
+COMMENT 'Dashboard: each host''s latest heartbeat and status, and its sessions, reviews, gate runs and cache savings per window';
 
 CREATE OR REPLACE VIEW v_host_gate_hours AS
 SELECT host, person, hour, sum(gate_runs) AS gate_runs, sum(queue_ms) AS gate_queue_ms, sum(run_ms) AS gate_run_ms,
@@ -78,30 +65,17 @@ WHERE start >= now64(3) - toIntervalDay(days) AND start <= now64(3)
 GROUP BY days, host, context, repository, pulls, command, recipe, task, crate;
 
 CREATE OR REPLACE VIEW v_host_health AS
-WITH
-	quota AS (
-		SELECT host, toStartOfHour(at) AS hour,
-			minIfOrNull((limit - used) / limit, resource = 'core') AS core_headroom,
-			minIfOrNull((limit - used) / limit, resource = 'graphql') AS graphql_headroom
-		FROM quota_samples FINAL GROUP BY host, hour
-	),
-	requests AS (
-		SELECT host, hour, sum(requests) AS requests FROM quota_requests FINAL GROUP BY host, hour
-	),
-	caches AS (
-		SELECT host, person, hour, sum(hits) AS cache_hits, sum(misses) AS cache_misses, sum(saved_ms) AS cache_saved_ms
-		FROM cache_savings FINAL GROUP BY host, person, hour
-	)
+WITH caches AS (
+	SELECT host, person, hour, sum(hits) AS cache_hits, sum(misses) AS cache_misses, sum(saved_ms) AS cache_saved_ms
+	FROM cache_savings FINAL GROUP BY host, person, hour
+)
 SELECT
 	g.host AS host, g.hour AS hour, g.person AS person,
 	g.gate_runs AS gate_runs, g.gate_queue_ms AS gate_queue_ms, g.gate_run_ms AS gate_run_ms,
 	g.gate_queue_ms / nullIf(g.gate_runs, 0) AS gate_queue_ms_per_run,
 	g.admit_waits AS admit_waits, g.admit_wait_ms AS admit_wait_ms,
-	c.cache_hits AS cache_hits, c.cache_misses AS cache_misses, c.cache_saved_ms AS cache_saved_ms,
-	q.core_headroom AS core_headroom, q.graphql_headroom AS graphql_headroom, r.requests AS github_requests
+	c.cache_hits AS cache_hits, c.cache_misses AS cache_misses, c.cache_saved_ms AS cache_saved_ms
 FROM v_host_gate_hours AS g
-LEFT JOIN quota AS q ON q.host = g.host AND q.hour = g.hour
-LEFT JOIN requests AS r ON r.host = g.host AND r.hour = g.hour
 LEFT JOIN caches AS c ON c.host = g.host AND c.person = g.person AND c.hour = g.hour;
 
 -- 0015's v_host_waits with a gate queue wait's split; an agent admission's reads null.

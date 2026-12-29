@@ -16,7 +16,10 @@ subsequent stdin calls. The [fleet rollout](https://github.com/kixel-ai/dotfiles
 needs a Codex change that coalesces idle waits while preserving exit, input
 and cancellation. Check for a shift to outer `wait` calls as well.
 
-## Measurement
+## Historical measurement
+
+The following procedure describes the December 2026 experiment. The CLI has
+stopped reporting empty polls and the query requires the pre-retirement schema.
 
 The CLI sends measured sessions, including zeroes, to the expanded server. Count each model response once, matching an empty stdin
 request to an idle, still-running result. Use its `token_usage_record.usage.input_tokens`

@@ -8,7 +8,6 @@ import {
 	type HostMetricsUpload,
 } from "@kixel-ai/quest-core/host-metrics";
 import { TASK_CACHE_EVENTS_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
-import { pages } from "../dashboards/pages";
 import { STALE_MINUTES } from "../src/health";
 import { exec, insert, rows } from "../src/shared/clickhouse";
 import {
@@ -206,11 +205,10 @@ test("anonymous remote cache events attribute proved pairs and share one bucket 
 	).toEqual(["check"]);
 });
 
-test("30-day operations panels roll up hourly samples within each UTC day", async () => {
+test("30-day gate and admission waits roll up hours within each UTC day", async () => {
 	const host = "daily-test";
 	const midnight = Date.parse(`${new Date(Date.now() - DAY).toISOString().slice(0, 10)}T00:00:00Z`);
 	const hours = [iso(midnight + 3_600_000), iso(midnight + 7_200_000)];
-	const sample = iso(midnight + 7_200_000 + 15 * 60_000);
 	await insert(
 		db,
 		"host_gate_runs",
@@ -226,34 +224,10 @@ test("30-day operations panels roll up hourly samples within each UTC day", asyn
 		}),
 	);
 	await insert(db, "host_admit_waits", [{ host, start: hours[1], end: iso(midnight + 7_200_050) }]);
-	await insert(
-		db,
-		"quota_samples",
-		[hours[0], sample].map((at, i) => ({
-			host,
-			at,
-			person: "dev",
-			resource: "core",
-			limit: 100,
-			used: 25 + i * 50,
-			reset: at,
-		})),
-	);
-	expect(await rows(reader, pages["system/fleet"].quota)).toContainEqual({
-		h: host,
-		r: "core",
-		p: 25,
-		x: sample.slice(0, 19).replace("T", " "),
-	});
-	for (const [id, expected] of [
-		["hostQueueWaits", { gate_queue_ms_per_run: 50, admit_ms_per_wait: 50 }],
-		["quota", { remaining_pct: 25 }],
-	] as const) {
-		expect((await data(id, "?days=7")).rows.filter((row) => row.host === host)).toHaveLength(2);
-		expect((await data(id, "?days=30")).rows.filter((row) => row.host === host)).toEqual([
-			expect.objectContaining({ hour: iso(midnight).slice(0, 19).replace("T", " "), ...expected }),
-		]);
-	}
+	expect((await data("hostQueueWaits", "?days=7")).rows.filter((row) => row.host === host)).toHaveLength(2);
+	expect((await data("hostQueueWaits", "?days=30")).rows.filter((row) => row.host === host)).toEqual([
+		{ host, hour: iso(midnight).slice(0, 19).replace("T", " "), gate_queue_ms_per_run: 50, admit_ms_per_wait: 50 },
+	]);
 });
 
 test("host uploads, late events and record retries reach the distilled operations panels", async () => {
@@ -707,7 +681,7 @@ test("host uploads, late events and record retries reach the distilled operation
 	]);
 });
 
-test("ingestion health flags quiet hosts and empty streams, attributes decisions by session, and splits spend", async () => {
+test("ingestion health flags quiet hosts and empty streams and splits spend", async () => {
 	const now = Date.now();
 	const minutes = (n: number) => iso(now - n * 60_000);
 	const before = await data("ingestion", "days=1");
@@ -771,36 +745,6 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 	await insert(db, "cache_savings", [
 		{ host: "cover-active", hour: iso(now - (now % 3_600_000)), cache: "tasks", event_id: "cover", hits: 1 },
 	]);
-	await insert(db, "quota_samples", [
-		{
-			host: "cover-active",
-			person: "dev",
-			resource: "core",
-			at: minutes(5),
-			limit: 5000,
-			used: 1,
-			reset: minutes(0),
-		},
-	]);
-	const decision = (session: string) => ({
-		repository: "health/attrib",
-		harness: "claude",
-		session,
-		surfaced: false,
-		ordinal: 0,
-		at: minutes(5),
-		title: "Pick",
-		role: "implementing",
-		model: "claude-opus-5-5",
-		effort: "high",
-		category: "scope",
-		prompts: 0,
-		waiting: 0,
-		rules_version: "1",
-	});
-	// One decision's session arrived; the other's never did.
-	await insert(db, "decisions", [decision("cover-1"), decision("cover-orphan")]);
-
 	const coverage = (await data("coverage", "days=1")).rows;
 	const covered = coverage.filter(({ host }) => /^cover-|^\(unknown\)$|^r2-backfill$/.test(String(host)));
 	expect(
@@ -817,10 +761,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			beat: false,
 			sessions: 1,
 			reviews: 0,
-			decisions: 1,
 			gate_runs: 0,
 			cache_savings: 0,
-			quota_samples: 0,
 		},
 		{
 			host: "cover-silent",
@@ -828,10 +770,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			beat: false,
 			sessions: 1,
 			reviews: 0,
-			decisions: 0,
 			gate_runs: 0,
 			cache_savings: 0,
-			quota_samples: 0,
 		},
 		{
 			host: "cover-stale",
@@ -839,10 +779,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			beat: true,
 			sessions: 0,
 			reviews: 0,
-			decisions: 0,
 			gate_runs: 0,
 			cache_savings: 0,
-			quota_samples: 0,
 		},
 		{
 			host: "cover-active",
@@ -850,10 +788,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			beat: true,
 			sessions: 1,
 			reviews: 1,
-			decisions: 1,
 			gate_runs: 1,
 			cache_savings: 1,
-			quota_samples: 1,
 		},
 		{
 			host: "cover-partial",
@@ -861,10 +797,8 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 			beat: true,
 			sessions: 1,
 			reviews: 0,
-			decisions: 0,
 			gate_runs: 0,
 			cache_savings: 0,
-			quota_samples: 0,
 		},
 	]);
 	// The latest heartbeat holds in every window; the windows count only their own.
@@ -892,11 +826,10 @@ test("ingestion health flags quiet hosts and empty streams, attributes decisions
 		...Object.fromEntries(STREAMS.map((s) => [s, 0])),
 		sessions: 4,
 		review_runs: 1,
-		decisions: 2,
 		host_gate_runs: 1,
 		cache_savings: 1,
 	});
-	expect(after.rows.find(({ stream }) => stream === "decisions")!.latest_at).not.toBeNull();
+	expect(after.rows.find(({ stream }) => stream === "review_runs")!.latest_at).not.toBeNull();
 	const latest = (result: typeof before) => result.rows.find(({ stream }) => stream === "breakage_reports")!.latest_at;
 	expect(latest(after)).toEqual(latest(before));
 

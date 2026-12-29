@@ -78,8 +78,6 @@ function session(r: SessionRecord, host: string, repositoryId: number, namedAt: 
 		cache_write_tokens: total("cacheWrite"),
 		cache_read_tokens: total("cacheRead"),
 		output_tokens: total("output"),
-		empty_poll_turns: r.emptyPolls?.turns ?? null,
-		empty_poll_tokens: r.emptyPolls?.tokens ?? null,
 		cost: r.cost,
 		complete: r.complete,
 		unpriced_codes: [...new Set(r.models.flatMap((m) => m.unpricedCodes ?? []))],
@@ -92,9 +90,7 @@ function session(r: SessionRecord, host: string, repositoryId: number, namedAt: 
 			end: w.end,
 			until: w.until,
 		})),
-		idle_ms: timing.idle,
 		timing: {
-			active_ms: timing.active,
 			wait_ms: timing.waiting,
 			unknown_ms: timing.unknown,
 			cpu_ms: timing.cpu,

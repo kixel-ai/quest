@@ -42,8 +42,8 @@ export const overview = {
 	coverage: {
 		title: "Host coverage",
 		description:
-			"What each host seen in the last 30 days sent in the window, quiet hosts first. Decisions count under their session's host, or (unknown) when that session never arrived or names the backfill's placeholder host. Historical imports fall outside every window.",
-		sql: `SELECT host, host_status, last_heartbeat_at, sessions, reviews, decisions, gate_runs, cache_savings, quota_samples
+			"What each host seen in the last 30 days sent in the window, quiet hosts first. Historical imports fall outside every window.",
+		sql: `SELECT host, host_status, last_heartbeat_at, sessions, reviews, gate_runs, cache_savings
 			FROM ui_host_coverage WHERE ${WINDOW} ORDER BY host_status = 'active', host`,
 	},
 } satisfies Record<string, Query>;

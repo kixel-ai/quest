@@ -37,20 +37,15 @@ export type BreakerVerdict = (typeof BREAKER_VERDICTS)[number];
 
 /**
  * What a session waited on, timed by the tool that waited: queued in `quest gate`, running a gated command, waiting
- * in `quest wait` for PR activity, which `until` names, or for the merge queue to merge or drop the PR, and waiting
- * on a person's answer to a blocking question.
+ * in `quest wait` for PR activity, which `until` names, or for the merge queue to merge or drop the PR.
  */
-export const WAIT_KINDS = ["gate-queue", "gate-run", "pull", "merge-queue", "person"] as const;
+export const WAIT_KINDS = ["gate-queue", "gate-run", "pull", "merge-queue"] as const;
 type WaitKind = (typeof WAIT_KINDS)[number];
-
-const interval = s.object({ start: s.stored, end: s.stored });
-
-/** A measured interval, with ISO 8601 UTC endpoints. */
-type SessionInterval = Infer<typeof interval>;
 
 const sessionWait = s.object({
 	kind: s.enum(WAIT_KINDS),
-	...interval.shape,
+	start: s.stored,
+	end: s.stored,
 	/** For a `pull` or `merge-queue` wait, the first activity `quest wait` printed, as `checks:passed`; null on timeout. */
 	until: s.nullable(s.text),
 });
@@ -237,14 +232,6 @@ const recordFields = s.object({
 			}),
 		),
 	),
-	/** Completed turn intervals, absent when no complete boundary pair was recorded. */
-	turns: s.optional(s.array(s.refine(interval, s.ordered))),
-	/** Idle Codex write_stdin responses and their input tokens, including cache reads once. */
-	emptyPolls: s.optional(
-		s.refine(s.object({ turns: s.whole, tokens: s.whole }), ({ turns, tokens }, at) => {
-			if (!turns && tokens) at.fail("holds tokens without polls");
-		}),
-	),
 	/** Its outermost `quest gate` runs, oldest first; null for a session on another host. */
 	gated: s.nullable(s.array(gated)),
 	/**
@@ -292,20 +279,13 @@ export const parseRecord = (value: unknown): SessionRecord => parse(record, valu
 export const parseRouting = (value: unknown): Routing => parse(routing, value, "routing");
 
 /**
- * A session's measured time and CPU in milliseconds. Null means no measurement. Time between its turns that no wait
- * covers is idle, as while nobody prompts it; time before its first turn or after its last is unknown, as is its turns'
- * own when its waits could not be read, since they may hold some.
+ * A session's measured waits and CPU in milliseconds. A wait can extend beyond the first or last request.
+ * Unmeasured time in that span is unknown. Null means no measurement.
  */
-export function sessionTiming(record: Pick<SessionRecord, "start" | "end" | "turns" | "waits" | "gated" | "shell">) {
+export function sessionTiming(record: Pick<SessionRecord, "start" | "end" | "waits" | "gated" | "shell">) {
 	const waits = record.waits ?? [];
-	const turns = record.turns ?? [];
-	const intervals = [...turns, ...waits];
-	const start = intervals.reduce((at, i) => Math.min(at, Date.parse(i.start)), Date.parse(record.start));
-	const end = intervals.reduce((at, i) => Math.max(at, Date.parse(i.end)), Date.parse(record.end));
-	const covered = unionDuration(intervals);
-	const starts = turns.map((turn) => turn.start).sort();
-	const ends = turns.map((turn) => turn.end).sort();
-	const idle = turns.length ? unionDuration([...intervals, { start: starts[0]!, end: ends.at(-1)! }]) - covered : null;
+	const start = waits.reduce((at, w) => Math.min(at, Date.parse(w.start)), Date.parse(record.start));
+	const end = waits.reduce((at, w) => Math.max(at, Date.parse(w.end)), Date.parse(record.end));
 	const waiting = unionDuration(waits);
 	const samples = [
 		...(record.gated ?? []).map((run) => run.cpu),
@@ -317,19 +297,16 @@ export function sessionTiming(record: Pick<SessionRecord, "start" | "end" | "tur
 			return matching.length ? [[kind, unionDuration(matching)]] : [];
 		}),
 	) as Partial<Record<WaitKind, number>>;
-	const measured = record.waits !== null;
 	return {
-		active: turns.length && measured ? covered - waiting : null,
 		waiting: record.waits === null ? null : waiting,
-		idle,
-		unknown: end - start - (measured ? covered : 0) - (idle ?? 0),
+		unknown: end - start - waiting,
 		cpu: samples.length ? samples.reduce((sum, ms) => sum + ms, 0) : null,
 		byKind,
 	};
 }
 
 /** Duration of a union, including when intervals overlap, are nested, or touch. */
-function unionDuration(intervals: SessionInterval[]): number {
+function unionDuration(intervals: SessionWait[]): number {
 	const sorted = intervals.map(({ start, end }) => [Date.parse(start), Date.parse(end)] as const);
 	sorted.sort(([a], [b]) => a - b);
 	let total = 0;

@@ -179,14 +179,12 @@ WITH source AS (
 )
 SELECT
 	harness, session, parent, resume_lineage, repository, repository_id, named_at, branch, quest, pulls, role, size, model, effort, arm, cohort,
-	rules_version, breaker_verdict, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, empty_poll_turns, empty_poll_tokens, cost, complete, unpriced_codes, catalog_revision, start, end, duration_ms,
+	rules_version, breaker_verdict, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, cost, complete, unpriced_codes, catalog_revision, start, end, duration_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'gate-queue'), waits) AS gate_queue_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'gate-run'), waits) AS gate_run_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'pull'), waits) AS pull_wait_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'merge-queue'), waits) AS merge_queue_wait_ms,
-	-- Only an older `quest` sent person waits, so none is unknown, not zero.
-	if(arrayExists(w -> tupleElement(w, 'kind') = 'person', waits), arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'person'), waits), NULL) AS person_wait_ms,
-	models, waits, host, experiments, raw, timing, idle_ms, snapshots, roles, plan_advice, fell_through, ingested_at
+	models, waits, host, experiments, raw, timing, snapshots, roles, plan_advice, fell_through, ingested_at
 FROM kept
 COMMENT 'One row per agent session, collapsing cumulative Claude resume snapshots';
 
@@ -283,7 +281,7 @@ SELECT days, stream,
 FROM (
 	SELECT stream, at, observed, empty, at BETWEEN now64(3) - toIntervalDay(days) AND now64(3) AS recent, days
 	FROM (
-		SELECT arrayJoin(['alerts', 'sessions', 'review_runs', 'decisions', 'pulls', 'quest_trees', 'ci_runs', 'ci_stages',
+		SELECT arrayJoin(['alerts', 'sessions', 'review_runs', 'pulls', 'quest_trees', 'ci_runs', 'ci_stages',
 			'queue_events', 'queue_snapshots', 'host_gate_runs', 'cache_savings', 'breakage_reports', 'app_repositories',
 			'workflow_jobs', 'workflow_runs'])
 			AS stream, CAST(NULL, 'Nullable(DateTime64(3, \'UTC\'))') AS at, at AS observed,
@@ -291,7 +289,6 @@ FROM (
 		UNION ALL SELECT 'alerts', ingested_at, at, NULL FROM alerts FINAL
 		UNION ALL SELECT 'sessions', ingested_at, end, NULL FROM sessions FINAL
 		UNION ALL SELECT 'review_runs', ingested_at, NULL, NULL FROM review_runs FINAL
-		UNION ALL SELECT 'decisions', ingested_at, at, NULL FROM decisions FINAL
 		UNION ALL SELECT 'workflow_jobs', ingested_at, coalesce(completed_at, started_at, created_at), NULL FROM workflow_jobs FINAL
 		UNION ALL SELECT 'workflow_runs', ingested_at, coalesce(updated_at, created_at), NULL FROM workflow_runs FINAL
 		UNION ALL SELECT 'pulls', ingested_at, updated_at, NULL FROM pulls FINAL

@@ -1,6 +1,6 @@
 // System: fleet, and each host's drawer.
 
-import { button, duration, e, note, num, panel, pct, pill, table, tabs } from "./display.js";
+import { button, duration, e, note, num, panel, pill, table, tabs } from "./display.js";
 import { age, failRate, fresh, projectLink, stack } from "./shared.js";
 import { openSheet } from "./sheet.js";
 import { D, hosts, showAllHosts } from "./state.js";
@@ -8,21 +8,13 @@ import { D, hosts, showAllHosts } from "./state.js";
 export function fleetTab() {
 	const expectedSet = new Set(D.expected ?? []);
 	const visible = hosts.filter((h) => showAllHosts || expectedSet.has(h.h) || fresh(h.x, D.stale));
-	const quotaByHost = new Map();
-	for (const { h, r, p, x } of D.quota ?? []) {
-		const row = quotaByHost.get(h) ?? { x };
-		row[r] = p;
-		if (x < row.x) row.x = x;
-		quotaByHost.set(h, row);
-	}
 	return stack(
 		panel(
-			"Fleet health & GitHub rate limits",
+			"Fleet health",
 			table(
-				["Host", "Heartbeat", "Sessions · 24h", "Reviews · 24h", "REST left", "GraphQL left"],
+				["Host", "Heartbeat", "Sessions · 24h", "Reviews · 24h"],
 				visible.map((h) => {
 					const i = hosts.indexOf(h);
-					const q = quotaByHost.get(h.h);
 					const isFresh = fresh(h.x, D.stale);
 					return [
 						button(`host:${i}`, e(h.h), "blue"),
@@ -31,8 +23,6 @@ export function fleetTab() {
 							: pill(h.x ? `Stale · ${age(h.x)}` : "Missing", expectedSet.has(h.h) ? "red" : "muted"),
 						num(h.n ?? 0),
 						num(h.r ?? 0),
-						q?.core != null ? pct(q.core) : "—",
-						q?.graphql != null ? pct(q.graphql) : "—",
 					];
 				}),
 			),

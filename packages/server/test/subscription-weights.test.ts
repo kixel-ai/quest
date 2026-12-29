@@ -309,7 +309,7 @@ describe("the hourly query through /api/query", () => {
 				end: iso(H0 + 90 * MINUTE),
 				waits: [
 					{ kind: "pull", start: iso(H0 + 45 * MINUTE), end: iso(H0 + 90 * MINUTE), until: null },
-					{ kind: "person", start: iso(H0 + 50 * MINUTE), end: iso(H0 + 80 * MINUTE), until: null },
+					{ kind: "gate-run", start: iso(H0 + 50 * MINUTE), end: iso(H0 + 80 * MINUTE), until: null },
 				],
 			}),
 			session({

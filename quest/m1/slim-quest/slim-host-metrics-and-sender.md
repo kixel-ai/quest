@@ -33,6 +33,5 @@ Implementation details:
 
 ## Related
 
-- [Retire server decisions, turns, empty polls, and GitHub quota endpoints](/quest/m1/slim-quest/retire-server-decisions-turns-and-quota.md) - companion server contraction touching `views/hosts.sql`
 - [kixel-ai/dotfiles#876](https://github.com/kixel-ai/dotfiles/issues/876) - host `prometheus-node-exporter` + `grafana-alloy` provisioning
 - [kixel-ai/dotfiles#878](https://github.com/kixel-ai/dotfiles/issues/878) - hourly OS timer running `quest records flush` on always-on hosts

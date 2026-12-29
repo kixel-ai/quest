@@ -7,7 +7,7 @@
 //
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner. For static tokens the App must admit the repositories
-// named by records, reviews, merges, holds, queue events, decisions, alerts and CI, and the holder must be able to push to them.
+// named by records, reviews, merges, holds, queue events, alerts and CI, and the holder must be able to push to them.
 // Every post is checked anew before the first insert. `GET /ingest/github-token` takes a broker token instead.
 
 import type { FindingOutcome, OutcomesRefused } from "@kixel-ai/quest-core/reviews";
@@ -140,16 +140,16 @@ async function goneElsewhere(db: Connection, upload: HoldUpload, sender: Sender)
 }
 
 /**
- * Refuse `upload` unless the App admits, and `poster` can push to, every repository it names. A decision batch can
- * name several repositories. Review outcomes can name others and are refused apart. Every refusal is a 422,
+ * Refuse `upload` unless the App admits, and `poster` can push to, every repository it names. Review outcomes can name
+ * several repositories and are refused apart. Every refusal is a 422,
  * for which senders drop the upload, unlike a 403, which they retry; it never says whether the App or GitHub refused.
  */
 async function checkAdmission(config: IngestConfig, upload: Post["admit"], poster: Poster): Promise<Response | null> {
 	const { db } = config;
 	const eligible = await repositories(db);
-	// CI, decisions and alerts carry only names. Resolve them all before asking GitHub about any.
+	// CI and alerts carry only names. Resolve them all before asking GitHub about any.
 	if (!("repositoryId" in upload)) {
-		const entries = "run" in upload ? [upload.run] : "decisions" in upload ? upload.decisions : upload.events;
+		const entries = "run" in upload ? [upload.run] : upload.events;
 		const names = new Set(entries.map(({ repository }) => repository));
 		const denied = () => refuse(422, "every repository must be one the Kixel Quest App admits here for you to push to");
 		const targets: Admitted[] = [];

@@ -78,13 +78,12 @@ test("Fleet lists expected hosts and opens their heartbeat and activity summary"
 			"system/fleet": {
 				expected: ["build", "offline"],
 				beats: [{ h: "build", x: new Date().toISOString(), n: 3, r: 2 }],
-				quota: [{ h: "build", r: "core", p: 75 }],
 			},
 		},
 		"host:0",
 	);
 	expect(html).toContain("offline");
-	expect(html).toContain("75%");
+	expect(html).toContain("build");
 	expect(drawer).toContain("Heartbeat");
 	expect(drawer).toContain("3 sessions · 2 reviews in 24h");
 });

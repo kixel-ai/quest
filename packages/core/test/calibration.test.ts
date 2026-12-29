@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 
-import { type DecisionRecord, decisionKey, parseDecisions } from "../src/decisions";
 import { ROLES } from "../src/record";
 import {
 	type FindingOutcome,
@@ -251,99 +250,6 @@ describe("parseReviews passed runs", () => {
 
 test("auditing is a session role", () => {
 	expect(ROLES).toContain("auditing");
-});
-
-const seat = { harness: "codex", model: "gpt-6.2-astra", effort: "high" };
-
-const decision = (extra: Partial<DecisionRecord> = {}): DecisionRecord => ({
-	repository: "acme/widget",
-	number: 7,
-	session: "s1",
-	index: 1,
-	at: "2026-11-28T10:00:00.000Z",
-	title: "Split the schema",
-	actor: { role: "implementing", ...seat, arm: "B", cohort: "advisor-2026-11" },
-	category: "scope",
-	surfaced: true,
-	recommended: "Split",
-	picked: "Split",
-	answer: "agreed",
-	load: { prompts: 2, waiting: 1, answerMs: 4000 },
-	rulesVersion: "abc123",
-	...extra,
-});
-
-describe("parseDecisions", () => {
-	test("keeps valid decisions, asked and unasked", () => {
-		const post = {
-			decisions: [
-				decision(),
-				decision({
-					index: 2,
-					actor: { role: "coordinating", ...seat, arm: null, cohort: null },
-					surfaced: false,
-					recommended: null,
-					picked: null,
-					answer: null,
-					load: { prompts: 0, waiting: 0, answerMs: null },
-				}),
-			],
-		};
-		expect(parseDecisions(post)).toEqual(post);
-		expect(new Set(post.decisions.map(decisionKey)).size).toBe(2);
-	});
-
-	test("keys an asked and an unasked decision of one index apart", () => {
-		const asked = decision();
-		const unasked = {
-			...asked,
-			surfaced: false,
-			recommended: null,
-			picked: null,
-			answer: null,
-			load: { prompts: 0, waiting: 0, answerMs: null },
-		};
-		const post = { decisions: [asked, unasked] };
-		expect(parseDecisions(post)).toEqual(post);
-		expect(new Set(post.decisions.map(decisionKey)).size).toBe(2);
-	});
-
-	const bad: [string, unknown][] = [
-		["an unknown category", decision({ category: "vibes" as never })],
-		["an unknown answer", decision({ answer: "shrugged" as never })],
-		["an unknown role", decision({ actor: { ...decision().actor, role: "babysitting" as never } })],
-		["an extra field", { ...decision(), extra: 1 }],
-		["a missing rules version", { ...decision(), rulesVersion: undefined }],
-		["an empty rules version", decision({ rulesVersion: "" })],
-		["a malformed repository", decision({ repository: "Acme/Widget" })],
-		["an index of zero", decision({ index: 0 })],
-		["a fractional prompt count", decision({ load: { prompts: 1.5, waiting: 0, answerMs: 1 } })],
-		["a negative answer time", decision({ load: { prompts: 1, waiting: 0, answerMs: -1 } })],
-		["a malformed instant", decision({ at: "yesterday" })],
-		[
-			"an unasked decision with an answer time",
-			decision({ surfaced: false, recommended: null, picked: null, answer: null }),
-		],
-		[
-			"an unasked decision a person agreed with",
-			decision({
-				surfaced: false,
-				recommended: null,
-				picked: null,
-				load: { prompts: 0, waiting: 0, answerMs: null },
-			}),
-		],
-	];
-	test.each(bad)("rejects %s", (_, record) => {
-		expect(() => parseDecisions({ decisions: [record] })).toThrow(/malformed decision post/);
-	});
-
-	test("rejects a decision sent twice, or a post that is not a list of them", () => {
-		expect(() => parseDecisions({ decisions: [decision(), decision({ title: "Again" })] })).toThrow("twice");
-		expect(() => parseDecisions({ decisions: {} })).toThrow("decisions is not a list");
-		expect(() => parseDecisions({ decisions: [], extra: 1 })).toThrow("unknown field");
-		expect(parseDecisions({ decisions: [] })).toEqual({ decisions: [] });
-	});
 });
 
 test("a review post preserves checkpoints", () => {

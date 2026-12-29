@@ -11,10 +11,10 @@ export const pull = {
 	prBenchmark: {
 		title: "Lifetime measurements",
 		description:
-			"Session totals are shared equally over their PRs. Active time excludes timed waits, and idle time falls between turns, both only from an older quest that sent turns. Wait kinds can overlap. CPU includes measured gated runs and unshared shell groups.",
+			"Session totals are shared equally over their PRs. Wait kinds can overlap. CPU includes measured gated runs and unshared shell groups.",
 		sql: `SELECT repository, number, title, review_outcome, sessions,
-			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, active_ms, wait_ms, idle_ms, unknown_ms, observed_cpu_ms,
-			sessions_without_turns, sessions_without_waits, toJSONString(waits_by_kind_ms) AS waits_by_kind_ms, pr_url
+			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, wait_ms, unknown_ms, observed_cpu_ms,
+			sessions_without_waits, toJSONString(waits_by_kind_ms) AS waits_by_kind_ms, pr_url
 			FROM ui_pr_benchmark WHERE ${PR}`,
 	},
 	prRounds: {
@@ -31,7 +31,7 @@ export const pull = {
 	prLifecycle: {
 		title: "Lifecycle waterfall",
 		description:
-			"Sequential stages from the first implementing session to the merge: claim to opening, opening to the first review, the reviewer seats' span, review to the merge queue (iteration and decisions), and the queue. An unobserved stage is missing.",
+			"Sequential stages from the first implementing session to the merge: claim to opening, opening to the first review, the reviewer seats' span, review to the merge queue (iteration), and the queue. An unobserved stage is missing.",
 		sql: `SELECT concat('#', toString(number)) AS pr, title, claim_ms, implement_ms, review_ms, review_active_ms,
 			review_session_ms, review_gap_ms, post_review_ms, queue_ms
 			FROM ui_pr_lifecycle WHERE ${PR}`,
@@ -45,11 +45,10 @@ export const pull = {
 	},
 	prWaits: {
 		title: "Lifecycle instants and overlapping waits",
-		description:
-			"Iteration, decision answer waits, and agents' person and merge-queue waits overlap the stages and each other.",
+		description: "Iteration and agents' merge-queue waits overlap the stages.",
 		sql: `SELECT claimed_at, opened_at, review_started_at, review_ended_at, queued_at, merged_at, total_ms,
 			review_ms, review_active_ms, review_session_ms, review_gap_ms, iterate_ms,
-			decision_wait_ms, person_wait_ms, queue_wait_ms FROM ui_pr_lifecycle WHERE ${PR}`,
+			queue_wait_ms FROM ui_pr_lifecycle WHERE ${PR}`,
 	},
 	prBugs: {
 		title: "PR culprits and fixes",

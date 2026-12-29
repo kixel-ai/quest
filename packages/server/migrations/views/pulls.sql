@@ -49,12 +49,6 @@ rounds AS (
 	WHERE g.repository IS NULL OR g.repository = s.repository
 		OR (s.repository_id != 0 AND resolve(assumeNotNull(g.repository), g.start) = s.repository_id)
 	UNION ALL
-	-- One row per question, its `duration_ms` the answer wait, which questions batched into one dialog share. The recorded
-	-- instant is the answer.
-	SELECT resolve(repository, at), repository, assumeNotNull(number), 'decision', at, NULL, answer_ms, model,
-		if(surfaced, ifNull(answer, 'asked'), 'unasked'), title
-	FROM decisions FINAL WHERE number IS NOT NULL
-	UNION ALL
 	SELECT if(repository_id != 0, repository_id, resolve(repository, at)), repository, number, 'queue', at, NULL,
 		duration_ms, host, state, ifNull(reason, '')
 	FROM queue_events FINAL
@@ -155,15 +149,14 @@ WITH (SELECT aliases FROM v_alias_lookup) AS aliases, (SELECT names FROM v_repos
 session_shares AS (
 	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved, repository, arrayJoin(pulls) AS number, length(pulls) AS share,
-		input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, timing, idle_ms
+		input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, timing
 	FROM v_sessions WHERE notEmpty(pulls)
 ), measured AS (
 	SELECT id, unresolved, number, count() AS sessions, any(repository) AS seen,
 		sum(input_tokens / share) AS input_tokens, sum(cache_read_tokens / share) AS cache_read_tokens,
 		sum(cache_write_tokens / share) AS cache_write_tokens, sum(output_tokens / share) AS output_tokens,
-		sumOrNull(timing.active_ms / share) AS active_ms, sumOrNull(timing.wait_ms / share) AS wait_ms,
-		sumOrNull(idle_ms / share) AS idle_ms, sum(timing.unknown_ms / share) AS unknown_ms, sumOrNull(timing.cpu_ms / share) AS observed_cpu_ms,
-		countIf(isNull(timing.active_ms)) AS sessions_without_turns, countIf(isNull(timing.wait_ms)) AS sessions_without_waits,
+		sumOrNull(timing.wait_ms / share) AS wait_ms, sum(timing.unknown_ms / share) AS unknown_ms, sumOrNull(timing.cpu_ms / share) AS observed_cpu_ms,
+		countIf(isNull(timing.wait_ms)) AS sessions_without_waits,
 		sumMap(mapApply((kind, ms) -> (kind, ms / share), timing.waits_by_kind_ms)) AS waits_by_kind_ms
 	FROM session_shares GROUP BY id, unresolved, number
 ), reviews AS (
@@ -188,16 +181,16 @@ SELECT multiIf(k.id = 0, k.unresolved, mapContains(names, k.id), names[k.id], p.
 	nullIf(p.state, '') AS state,
 	nullIf(r.latest_outcome, '') AS review_outcome,
 	m.sessions AS sessions, m.input_tokens AS input_tokens, m.cache_read_tokens AS cache_read_tokens,
-	m.cache_write_tokens AS cache_write_tokens, m.output_tokens AS output_tokens, m.active_ms AS active_ms,
-	m.wait_ms AS wait_ms, m.idle_ms AS idle_ms, if(m.sessions > 0, m.unknown_ms, NULL) AS unknown_ms, m.observed_cpu_ms AS observed_cpu_ms,
-	m.sessions_without_turns AS sessions_without_turns, m.sessions_without_waits AS sessions_without_waits,
+	m.cache_write_tokens AS cache_write_tokens, m.output_tokens AS output_tokens,
+	m.wait_ms AS wait_ms, if(m.sessions > 0, m.unknown_ms, NULL) AS unknown_ms, m.observed_cpu_ms AS observed_cpu_ms,
+	m.sessions_without_waits AS sessions_without_waits,
 	m.waits_by_kind_ms AS waits_by_kind_ms,
 	if(position(repository, ' ') = 0, concat('https://github.com/', repository, '/pull/', toString(k.number)), NULL) AS pr_url
 FROM keys AS k
 LEFT JOIN prs AS p ON (k.id, k.unresolved, k.number) = (p.id, p.unresolved, p.number)
 LEFT JOIN measured AS m ON (k.id, k.unresolved, k.number) = (m.id, m.unresolved, m.number)
 LEFT JOIN reviews AS r ON (k.id, k.unresolved, k.number, p.head_sha) = (r.id, r.unresolved, r.number, r.head)
-COMMENT 'Lifetime per-PR tokens, observed CPU, measured, idle, and unknown time, and current-head review outcome, once per repository ID';
+COMMENT 'Lifetime per-PR tokens, observed CPU, waits, unknown time, and current-head review outcome, once per repository ID';
 
 CREATE OR REPLACE VIEW ui_open_prs AS
 SELECT repository, number, title, quest, opened_at, updated_at, waiting, review_outcome, url AS pr_url
@@ -229,9 +222,7 @@ COMMENT 'Dashboard: each landed PR per host that uploaded a session on it, or `(
 -- start alone, its first GitHub review), the start of the merge queue attempt that landed it (its first entry at or
 -- after its last drop, which a requeue can share), and its landing as v_landed trusts it. Each stage is null when
 -- either instant is unobserved and zero when they arrive out of order. Overlapping measured waits sit beside them:
--- iterating sessions' time (less sub-agents', which run within their iterating parent's), answer waits of decisions
--- answered by the landing, and agents' person and merge-queue waits from sessions that measured their waits (a sender
--- that could not read them sends none, and a row stored before timing existed has none).
+-- time spent iterating (excluding sub-agents that ran within a parent's session) and measured merge-queue waits.
 -- review_runs.ingested_at is no review time: the R2 backfill shifts it back a century and a resend overwrites it.
 CREATE OR REPLACE VIEW ui_pr_lifecycle AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
@@ -249,7 +240,6 @@ worked AS (
 	SELECT id, unresolved, number,
 		minOrNullIf(start, NOT reviewing AND has(roles, 'implementing')) AS claimed_at,
 		sumOrNullIf(duration_ms, NOT reviewing AND has(roles, 'iterating') AND NOT nested) AS iterate_ms,
-		sumOrNullIf(person, NOT reviewing AND asked) AS person_wait_ms,
 		sumOrNullIf(queue, NOT reviewing AND measured) AS queue_wait_ms,
 		minOrNullIf(start, reviewing) AS review_started_at, maxOrNullIf(greatest(start, end), reviewing) AS review_ended_at,
 		-- Union wall time across parallel seats, but count both seats in the compute total.
@@ -259,9 +249,6 @@ worked AS (
 		SELECT tupleElement(key, 1) AS reviewing, tupleElement(key, 2) AS id, tupleElement(key, 3) AS unresolved,
 			tupleElement(key, 4) AS number, start, end, duration_ms, roles,
 			tupleElement(timing, 'wait_ms') IS NOT NULL AS measured,
-			-- Only an older `quest` sent person waits, so a session with none is unknown, not zero.
-			mapContains(tupleElement(timing, 'waits_by_kind_ms'), 'person') AS asked,
-			tupleElement(timing, 'waits_by_kind_ms')['person'] AS person,
 			tupleElement(timing, 'waits_by_kind_ms')['merge-queue'] AS queue,
 			-- A sub-agent with no skill of its own inherits its parent's role and PRs, and runs within the parent's time. It
 			-- names the ID its parent had then.
@@ -282,19 +269,6 @@ worked AS (
 	SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= at, aliases[repository]), 2) AS id,
 		if(id = 0, repository, '') AS unresolved, number, toNullable(min(at)) AS reviewed_at
 	FROM pull_events FINAL WHERE event = 'pull_request_review'
-	GROUP BY id, unresolved, number
-), decided AS (
-	-- `at` is when the person answered, `answer_ms` how long they took. Questions batched into one dialog share its
-	-- wall-clock wait, so each dialog counts once at its latest answer and longest wait; a question with no dialog
-	-- counts alone. An answer implies a surfaced decision, so the ordinal alone tells a session's dialogless ones apart.
-	SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= answered_at, aliases[repository]), 2) AS id,
-		if(id = 0, repository, '') AS unresolved, number, groupArray((answered_at, wait_ms)) AS answers
-	FROM (
-		SELECT repository, assumeNotNull(number) AS number, max(at) AS answered_at,
-			max(assumeNotNull(answer_ms)) AS wait_ms
-		FROM decisions FINAL WHERE number IS NOT NULL AND answer_ms IS NOT NULL
-		GROUP BY repository, number, harness, session, dialog_id, if(dialog_id IS NULL, ordinal, 0)
-	)
 	GROUP BY id, unresolved, number
 ), queued AS (
 	SELECT id, unresolved, number,
@@ -320,9 +294,7 @@ SELECT repository, repository_id, number, title, state, claimed_at, opened_at, r
 	span(coalesce(review_ended_at, review_started_at), coalesce(queued_at, merged_at)) AS post_review_ms,
 	span(queued_at, merged_at) AS queue_ms,
 	span(least(coalesce(claimed_at, opened_at), opened_at), merged_at) AS total_ms,
-	iterate_ms,
-	if(empty(answered), NULL, arraySum(a -> tupleElement(a, 2), answered)) AS decision_wait_ms,
-	person_wait_ms, queue_wait_ms,
+	iterate_ms, queue_wait_ms,
 	if(position(repository, ' ') = 0, concat('https://github.com/', repository, '/pull/', toString(number)), NULL) AS pr_url
 FROM (
 	SELECT p.repository AS repository, p.repository_id AS repository_id, p.number AS number, p.title AS title,
@@ -330,12 +302,10 @@ FROM (
 		coalesce(w.review_started_at, e.reviewed_at) AS review_started_at, w.review_ended_at AS review_ended_at,
 		w.review_active_ms AS review_active_ms, w.review_session_ms AS review_session_ms,
 		q.queued_at AS queued_at, l.landed_at AS merged_at,
-		w.iterate_ms AS iterate_ms, w.person_wait_ms AS person_wait_ms, w.queue_wait_ms AS queue_wait_ms,
-		arrayFilter(a -> l.landed_at IS NULL OR tupleElement(a, 1) <= assumeNotNull(l.landed_at), d.answers) AS answered
+		w.iterate_ms AS iterate_ms, w.queue_wait_ms AS queue_wait_ms
 	FROM (SELECT *, if(repository_id = 0, repository, '') AS unresolved FROM v_pulls) AS p
 	LEFT JOIN worked AS w ON w.id = p.repository_id AND w.unresolved = p.unresolved AND w.number = p.number
 	LEFT JOIN events AS e ON e.id = p.repository_id AND e.unresolved = p.unresolved AND e.number = p.number
-	LEFT JOIN decided AS d ON d.id = p.repository_id AND d.unresolved = p.unresolved AND d.number = p.number
 	LEFT JOIN queued AS q ON q.id = p.repository_id AND q.unresolved = p.unresolved AND q.number = p.number
 	LEFT JOIN landed AS l ON l.id = p.repository_id AND l.unresolved = p.unresolved AND l.number = p.number
 )

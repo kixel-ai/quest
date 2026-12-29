@@ -10,7 +10,7 @@ import { ClickHouseError, type Connection, exec, insert, rows } from "../src/sha
 import { ENDPOINTS } from "../src/wire";
 import { sharedClickHouse } from "./clickhouse";
 import { pull, repositoryId, sha } from "./seed";
-import { canonical as decisions } from "./wire/decisions";
+import { canonical as heartbeats } from "./wire/heartbeats";
 import { NOW } from "./wire/shared";
 import { canonical as taskCache } from "./wire/task-cache";
 
@@ -29,7 +29,7 @@ beforeAll(async () => {
 	// Copy the migrated definitions so dropping columns cannot change another file's schema.
 	db = { ...admin, database: `${shared.db.database}_strict` };
 	await exec(admin, `CREATE DATABASE ${db.database}`);
-	for (const table of ["pulls", "decisions", "task_cache_events", "repository_names", "pull_events", "quota_requests"])
+	for (const table of ["pulls", "heartbeats", "task_cache_events", "repository_names", "pull_events"])
 		await exec(db, `CREATE TABLE ${table} AS ${shared.db.database}.${table}`);
 	server = Bun.serve({
 		hostname: "127.0.0.1",
@@ -97,10 +97,10 @@ test("an insert refuses a field its table lacks, plain or buffered, and stores n
 });
 
 test("buffered ingest answers 502 to a mapped column its table lacks and stores none of the row", async () => {
-	await drop("decisions", "title");
-	const response = await post(ENDPOINTS.decisions.path, INGEST, decisions[0]);
+	await drop("heartbeats", "ended");
+	const response = await post(ENDPOINTS.heartbeats.path, INGEST, heartbeats[0]);
 	expect(response.status).toBe(502);
-	expect(await count("decisions")).toBe(0);
+	expect(await count("heartbeats")).toBe(0);
 });
 
 test("a buffered cache event answers 502 to a column its table lacks and stores none of the row", async () => {

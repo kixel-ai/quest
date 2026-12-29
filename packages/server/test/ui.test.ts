@@ -136,9 +136,6 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	await insert(db, "host_gate_runs", [
 		{ host: "build", start: at, admitted: iso(Date.parse(at) + 200), end: iso(Date.parse(at) + 400) },
 	]);
-	await insert(db, "quota_samples", [
-		{ host: "build", person: "dev", resource: "core", at, limit: 5000, used: 1250, reset: at },
-	]);
 	const filter = "?repo=kixel-ai%2Fquest&days=1";
 	const measured = (await data("prBenchmark", `${filter}&pr=1`)).rows;
 	expect(measured).toHaveLength(1);
@@ -146,7 +143,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		number: 1,
 		review_outcome: "passed",
 		sessions: 2,
-		sessions_without_turns: 2,
+		sessions_without_waits: 2,
 	});
 	const reviews = (await data("prRounds", `${filter}&pr=1`)).rows;
 	expect(reviews).toHaveLength(1);
@@ -237,7 +234,6 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("hostQueueWaits", "?host=build")).rows).toEqual([
 		expect.objectContaining({ gate_queue_ms_per_run: 200 }),
 	]);
-	expect((await data("quota", "?host=build")).rows).toEqual([expect.objectContaining({ remaining_pct: 75 })]);
 	expect((await data("quests", "?repo=%27%20OR%201%3D1")).rows).toEqual([]);
 });
 
@@ -548,8 +544,6 @@ test("lifecycle, dismissal escape, and Quest build panels aggregate across repos
 		"review sessions",
 		"review gap",
 		"iterating",
-		"decision wait",
-		"person wait",
 		"agent queue wait",
 	]);
 	expect(stages.filter((row) => Number(row.prs) > 0)).toEqual([

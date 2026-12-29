@@ -191,7 +191,7 @@ test("efficiency splits every day's spend into disjoint buckets that sum to its 
 	expect(unset.fix! - after.fix!).toBeCloseTo(57.32, 4);
 });
 
-test("Model Health times sessions that report no turns, recent beside baseline", async () => {
+test("Model Health times sessions without timing, recent beside baseline", async () => {
 	const now = Date.now();
 	const ran = (name: string, ago: number, minutes: number) =>
 		session({

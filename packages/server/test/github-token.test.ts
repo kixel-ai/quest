@@ -17,7 +17,6 @@ import { sharedClickHouse } from "./clickhouse";
 import { pushApps, spent } from "./push-apps";
 import { admit, repositoryId } from "./seed";
 import { canonical as ci } from "./wire/ci";
-import { canonical as decisions } from "./wire/decisions";
 import { canonical as heartbeats } from "./wire/heartbeats";
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -83,7 +82,6 @@ beforeEach(async () => {
 	mints.length = 0;
 	await exec(db, "TRUNCATE TABLE app_repositories");
 	await exec(db, "TRUNCATE TABLE repository_names");
-	await exec(db, "TRUNCATE TABLE decisions");
 	await admit(db, "kixel-ai/quest");
 });
 
@@ -297,7 +295,6 @@ const request = (path: string, token: string, body?: unknown) =>
 
 for (const [path, body] of [
 	[PR_STATE.path, { pulls: [{ repositoryId: repoId, number: 1 }] }],
-	[INGEST.decisions.path, decisions[0]],
 	[INGEST_REPOSITORIES, undefined],
 ] as const) {
 	test(`${path} uses the second App when the primary exhausts core REST`, async () => {
@@ -425,17 +422,9 @@ test("without a GitHub App, name-only posts to an admitted repository must retry
 		query: { readonly: reader, tokens: tokenDigests(digest("reader")) },
 		ingest: { db, tokens: ingest, oidc: null, now: () => NOW },
 	});
-	for (const [kind, body] of Object.entries({ ci: ci[0], decisions: decisions[0] })) {
-		const response = await handle(
-			new Request(`http://quest/ingest/${kind}`, {
-				method: "POST",
-				headers: { authorization: "Bearer host-token" },
-				body: JSON.stringify(body),
-			}),
-		);
-		expect([response.status, response.headers.get("retry-after")]).toEqual([503, "60"]);
-	}
-	for (const table of ["decisions", "ci_runs", "ci_stages", "benchmarks"])
+	const response = await handle(request(INGEST.ci.path, "host-token", ci[0]));
+	expect([response.status, response.headers.get("retry-after")]).toEqual([503, "60"]);
+	for (const table of ["ci_runs", "ci_stages", "benchmarks"])
 		expect(await rows(db, `SELECT 1 FROM ${table}`)).toEqual([]);
 });
 

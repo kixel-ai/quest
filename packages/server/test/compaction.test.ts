@@ -290,6 +290,7 @@ test("every view reads the same after the migration as before it, and every tabl
 			metrics: [],
 		},
 	]);
+	// Compare every retained field, including the named timing fields on either side of 0024.
 	const held = async () =>
 		Object.fromEntries(
 			await Promise.all(
@@ -299,7 +300,12 @@ test("every view reads the same after the migration as before it, and every tabl
 						await rows<{ rows: number; digest: string }>(
 							db,
 							`SELECT count() AS rows, sum(cityHash64(toJSONString(tuple(*)))) AS digest FROM (
-							SELECT * ${table === "sessions" ? "EXCEPT (fell, model_unpriced_codes)" : ""}
+							SELECT * ${
+								table === "sessions"
+									? `EXCEPT (fell, model_unpriced_codes, empty_poll_turns, empty_poll_tokens, idle_ms, timing),
+								timing.wait_ms, timing.unknown_ms, timing.cpu_ms, timing.waits_by_kind_ms`
+									: ""
+							}
 							FROM ${table} FINAL
 						)`,
 						),
@@ -316,8 +322,11 @@ test("every view reads the same after the migration as before it, and every tabl
 
 	const retired = ["ui_host_saturation", "ui_host_workloads", "v_host_current", "v_host_history"];
 	for (const view of retired) await exec(db, `CREATE VIEW ${view} AS SELECT host FROM host_metrics`);
+	await exec(db, "CREATE VIEW v_decision_convergence AS SELECT session FROM decisions");
+	await exec(db, "CREATE VIEW ui_quota AS SELECT host FROM quota_samples");
+	retired.push("v_decision_convergence", "ui_quota", "decisions", "quota_samples", "quota_requests");
 	const { applied } = await migrate(admin, PASSWORD, migrations(), { database: db.database });
-	expect(applied).toEqual([19, 20, 21, 22, 23]);
+	expect(applied).toEqual([19, 20, 21, 22, 23, 24]);
 	expect(
 		await rows(
 			db,
@@ -352,7 +361,7 @@ test("every view reads the same after the migration as before it, and every tabl
 	expect(await same(db, `SELECT ${SPEND} FROM old_ui_spend`, `SELECT ${SPEND} FROM v_spend_windows`)).toBeGreaterThan(
 		1000,
 	);
-	expect(await same(db, "SELECT * FROM old_ui_ingestion_health", "SELECT * FROM v_stream_freshness")).toBe(48);
+	expect(await same(db, "SELECT * FROM old_ui_ingestion_health", "SELECT * FROM v_stream_freshness")).toBe(45);
 	expect(
 		await same(
 			db,
@@ -393,6 +402,29 @@ async function interrupted(db: Database, version: number, count: number): Promis
 	await run(all.slice(0, count));
 	await run(all);
 }
+
+test("retiring turn measurements preserves the remaining timing fields across a restart", async () => {
+	const db = await database("timing", migrations().slice(0, 23));
+	await insert(db, "sessions", [
+		session({
+			timing: { active_ms: 100, wait_ms: 110, unknown_ms: 120, cpu_ms: 2.5, waits_by_kind_ms: { pull: 110 } },
+			idle_ms: 130,
+			empty_poll_turns: 1,
+			empty_poll_tokens: 400,
+		}),
+	]);
+	await interrupted(db, 24, statements(migrations()[23]!.sql).length);
+	expect(
+		await rows(
+			db,
+			`SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 'sessions'
+			AND name IN ('idle_ms', 'empty_poll_turns', 'empty_poll_tokens')`,
+		),
+	).toEqual([]);
+	expect(await rows(db, "SELECT timing FROM sessions")).toEqual([
+		{ timing: { wait_ms: 110, unknown_ms: 120, cpu_ms: 2.5, waits_by_kind_ms: { pull: 110 } } },
+	]);
+});
 
 test("a migration stopped after any statement starts over without losing a row", async () => {
 	const digest = (db: Connection, table: string) =>

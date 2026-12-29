@@ -22,11 +22,4 @@ export const hosts = {
 			reason, waits, wait_seconds FROM ui_host_waits WHERE ${WINDOW} AND ${HOST} AND ${REPO}
 			ORDER BY wait_seconds DESC, host, kind, reason, command, context, repository, pulls, recipe, task, crate`,
 	},
-	quota: {
-		title: "GitHub quota headroom",
-		description:
-			"Lowest remaining share sampled per hour, or per day for 30 days, including hosts without a utilization report.",
-		sql: `SELECT hour, host, person, resource, remaining_pct FROM ui_quota
-			WHERE ${WINDOW} AND ${HOST} ORDER BY hour, host, person, resource`,
-	},
 } satisfies Record<string, Query>;

@@ -138,11 +138,9 @@ The Cache Worker reports anonymous and authenticated task-cache lookups to
 `POST /ingest/task-cache` using `QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256` (64 KiB
 body limit, returning HTTP 204).
 
-The server still takes `POST /ingest/decisions` and `POST /ingest/quota` (4 KiB
-limit) from older `quest` versions, which this CLI no longer sends. For legacy
-decision batches and `POST /ingest/ci` with a static ingest token (rate-limited
-to 512 posts/minute per sender or run), the server looks up each repository by
-its posted name. It refuses the whole post before storing any rows if the App
+For `POST /ingest/ci` with a static ingest token (rate-limited to 512 posts/minute
+per sender or run), the server looks up each repository by its posted name.
+It refuses the whole post before storing any rows if the App
 does not admit a repository or the token holder cannot push to it (422), or if
 GitHub cannot confirm push access (503). A
 [CI job using OIDC](../github-actions.md#post-ci-results) can post only its own

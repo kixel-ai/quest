@@ -11,11 +11,6 @@ const gates = `WITH ${identity}, arrayLast(x -> x.1<=start,aliases[ifNull(reposi
 
 export const systemFleet = {
 	beats,
-	quota: `SELECT resource r,host h, argMax(tuple(100 * (1 - used / nullIf(limit, 0))), at).1 p,max(at) x
-    FROM quota_samples FINAL
-    WHERE at BETWEEN now64(3)-INTERVAL 7 DAY AND now64(3)
-    GROUP BY r,h
-    ORDER BY x DESC`,
 	cpu: `SELECT host h,project r,command c,count() n,round(sumOrNull(cpu_ms)/3600000,2) t,
     round(max(peak_memory_bytes)/1073741824,1) m,countIf(exit!=0 AND NOT cancelled) f
     FROM (${gates}) GROUP BY ALL ORDER BY t DESC LIMIT 12`,

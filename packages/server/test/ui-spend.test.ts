@@ -382,7 +382,7 @@ test("subscription-effective cost views apply $200/mo multipliers and leave unli
 	expect(Number(cache[0]!.unpriced_cache_read_tokens)).toBe(0);
 });
 
-test("weekly outcomes resolve renames, exclude unanswered prompts and split model spend across ended PRs", async () => {
+test("weekly outcomes resolve renames and split model spend across ended PRs", async () => {
 	const repository = "weekly/old";
 	const current = "weekly/current";
 	const repository_id = repositoryId(repository);
@@ -396,58 +396,7 @@ test("weekly outcomes resolve renames, exclude unanswered prompts and split mode
 			source: "seed",
 		},
 	]);
-	await insert(
-		db,
-		"decisions",
-		["agreed", "agreed", "other-option", "override", null, null].map((answer, ordinal) => ({
-			repository,
-			at,
-			ordinal,
-			answer,
-			surfaced: ordinal !== 5,
-			category: ordinal === 5 ? "local-choice" : "scope",
-			role: "planning",
-			harness: "codex",
-			session: "weekly",
-			model: "astra",
-			effort: "medium",
-			rules_version: "v1",
-		})),
-	);
-	// A resumed session repeats its parent's dialog, whose two questions each count once.
-	const copy = (session: string, ordinal: number) => ({
-		repository,
-		at,
-		ordinal,
-		answer: ordinal === 6 ? "agreed" : "override",
-		surfaced: true,
-		category: "takeover",
-		role: "planning",
-		harness: "codex",
-		session,
-		model: "astra",
-		effort: "medium",
-		rules_version: "v1",
-		dialog_id: "resumed",
-	});
-	await insert(db, "decisions", [copy("weekly", 6), copy("weekly", 7), copy("resumed", 6), copy("resumed", 7)]);
 	const filter = `repo=${current}&days=7`;
-	const decisions = (await data("decisions", filter)).rows;
-	expect(decisions.find((x) => x.category === "scope")).toMatchObject({
-		surfaced: 5,
-		answered: 4,
-		agreement_pct: 50,
-		alternate_pct: 25,
-		override_pct: 25,
-	});
-	expect(decisions.find((x) => x.category === "takeover")).toMatchObject({
-		surfaced: 2,
-		answered: 2,
-		agreement_pct: 50,
-	});
-	const total = decisions.find((x) => x.all_categories);
-	expect(total?.unasked_pct).toBeCloseTo(100 / 8);
-	expect(decisions.find((x) => x.category === "local-choice")?.agreement_pct).toBeNull();
 
 	await insert(
 		db,

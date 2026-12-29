@@ -151,14 +151,12 @@ WITH source AS (
 )
 SELECT
 	harness, session, parent, resume_lineage, repository, repository_id, named_at, branch, quest, pulls, role, size, model, effort, arm, cohort,
-	rules_version, breaker_verdict, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, empty_poll_turns, empty_poll_tokens, cost, complete, unpriced_codes, catalog_revision, start, end, duration_ms,
+	rules_version, breaker_verdict, input_tokens, cache_write_tokens, cache_read_tokens, output_tokens, cost, complete, unpriced_codes, catalog_revision, start, end, duration_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'gate-queue'), waits) AS gate_queue_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'gate-run'), waits) AS gate_run_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'pull'), waits) AS pull_wait_ms,
 	arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'merge-queue'), waits) AS merge_queue_wait_ms,
-	-- Only an older `quest` sent person waits, so none is unknown, not zero.
-	if(arrayExists(w -> tupleElement(w, 'kind') = 'person', waits), arraySum(w -> toUInt64(greatest(0, dateDiff('millisecond', tupleElement(w, 'start'), tupleElement(w, 'end')))) * (tupleElement(w, 'kind') = 'person'), waits), NULL) AS person_wait_ms,
-	models, waits, host, experiments, timing, idle_ms, snapshots, roles, fell AS fell_through, model_unpriced_codes, ingested_at
+	models, waits, host, experiments, timing, snapshots, roles, fell AS fell_through, model_unpriced_codes, ingested_at
 FROM kept
 COMMENT 'One row per agent session, collapsing cumulative Claude resume snapshots';
 
@@ -216,31 +214,6 @@ FROM (
 WHERE end >= now64(3) - toIntervalDay(days)
 GROUP BY days, host, id, unresolved, harness, model
 COMMENT 'Dashboard: cached input tokens and estimated savings per window, host, repository ID, harness and model';
-
--- Keep days for partial weeks. Sum the counts before computing rates, especially across categories:
--- local choices never carry the category of a surfaced question.
-CREATE OR REPLACE VIEW v_decision_convergence AS
-WITH (SELECT aliases FROM v_alias_lookup) AS aliases, (SELECT names FROM v_repository_lookup) AS names,
-	(SELECT holders FROM v_repository_lookup) AS holders
-SELECT toMonday(at) AS week, toDate(at) AS day, id AS repository_id,
-	multiIf(mapContains(names, id), names[id], holders[posted] = 0, posted, concat(posted, ' (id 0)')) AS repository,
-	role, harness, model, effort, rules_version, category,
-	countIf(asked) AS surfaced, countIf(asked AND answer IS NOT NULL) AS answered,
-	countIf(asked AND answer = 'agreed') AS agreed, countIf(asked AND answer = 'other-option') AS other_option,
-	countIf(asked AND answer = 'override') AS override, countIf(NOT asked) AS unasked
-FROM (
-	SELECT repository AS posted, tupleElement(arrayLast(x -> x.1 <= at, aliases[repository]), 2) AS id,
-		at, role, harness, model, effort, rules_version, category, surfaced AS asked, answer
-	FROM (
-		SELECT *, row_number() OVER (PARTITION BY repository, harness, session, dialog_id ORDER BY ordinal) AS place
-		FROM decisions FINAL
-	)
-	-- A resumed or forked session's transcript repeats its parent's dialogs, so count each question of a dialog once.
-	ORDER BY at, session
-	LIMIT 1 BY repository, harness, place, ifNull(dialog_id, concat(session, ' ', toString(asked), ' ', toString(ordinal)))
-)
-GROUP BY week, day, repository_id, repository, role, harness, model, effort, rules_version, category
-COMMENT 'Daily decision counts, each question of a dialog once across resumed sessions. Divide outcomes by answered, and unasked by surfaced plus unasked across categories';
 
 -- Each priced session with its size for spend: its coordinator-routed size where `quest records route` recorded one
 -- (a reviewer's is its review level), else its quest's size in the latest default-branch tree at or before the session

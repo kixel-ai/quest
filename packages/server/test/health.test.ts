@@ -306,12 +306,12 @@ test("runaway sessions reports recent p98 crossings without degrading health", a
 	try {
 		await exec(
 			db,
-			`INSERT INTO sessions (harness,session,repository,role,model,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw,timing)
+			`INSERT INTO sessions (harness,session,repository,role,model,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw)
 		 SELECT 'test', concat('runaway-', toString(number)), 'kixel-ai/quest', 'coordinating', 'runaway-model', [], 0, 0,
 			if(number = 99, 100000000, 100), 100, if(number = 99, 100, 1), true,
 			if(number = 99, now64(3) - INTERVAL 1 MINUTE, now64(3) - INTERVAL 3 DAY - toIntervalMinute(number)),
 			if(number = 99, now64(3), now64(3) - INTERVAL 3 DAY - toIntervalMinute(number) + INTERVAL 1 SECOND),
-			[], 'host', '{}', (if(number = 99, 1000, 1000), 0, 0, NULL, map())
+			[], 'host', '{}'
 		 FROM numbers(100)`,
 		);
 		const response = await get(app(), "/api/health");
@@ -346,9 +346,9 @@ test("runaway sessions must reach the shared 7-day p98 and, unless coordinating,
 	const insert = (role: string, sessions: number, cost: number, end: string) =>
 		exec(
 			db,
-			`INSERT INTO sessions (harness,session,repository,role,model,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw,timing)
+			`INSERT INTO sessions (harness,session,repository,role,model,models,input_tokens,cache_write_tokens,cache_read_tokens,output_tokens,cost,complete,start,end,waits,host,raw)
 		 SELECT 'test', concat('${role}-${cost}-', toString(number)), 'kixel-ai/quest', '${role}', 'm', [], 0, 0, 1, 1, ${cost}, true,
-			${end} - INTERVAL 1 MINUTE, ${end}, [], 'host', '{}', (1000, 0, 0, NULL, map())
+			${end} - INTERVAL 1 MINUTE, ${end}, [], 'host', '{}'
 		 FROM numbers(${sessions})`,
 		);
 	const spread = (day: number, minutes: number) =>

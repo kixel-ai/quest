@@ -1,19 +1,5 @@
 // Report filters apply before grouping. Calendar days keep the first and last UTC weeks partial.
 const window = (days: string) => `BETWEEN toDate(now(), 'UTC') - toIntervalDay(${days} - 1) AND toDate(now(), 'UTC')`;
-const asker = "week, role, harness, model, effort, rules_version";
-
-/** Outcomes by category plus the asker's overall share of decisions made locally. */
-export const decisions = (days: string, repo: string) => `SELECT *, 100 * agreed / nullIf(answered,0) AS agreement_pct,
-	100 * other_option / nullIf(answered,0) AS alternate_pct, 100 * override / nullIf(answered,0) AS override_pct,
-	if(all_categories,100 * unasked / nullIf(surfaced + unasked,0),NULL) AS unasked_pct
-FROM (
-	SELECT ${asker}, category, toBool(grouping(category)) AS all_categories,
-		sum(d.surfaced) AS surfaced, sum(d.answered) AS answered, sum(d.agreed) AS agreed,
-		sum(d.other_option) AS other_option, sum(d.override) AS override, sum(d.unasked) AS unasked
-	FROM v_decision_convergence AS d WHERE day ${window(days)} AND ${repo}
-	GROUP BY GROUPING SETS ((${asker}), (${asker}, category))
-)
-ORDER BY week DESC, role, harness, model, effort, rules_version, all_categories DESC, category`;
 
 /** Count a PR once across models, even when it has no recorded sessions. */
 export const wasted = (

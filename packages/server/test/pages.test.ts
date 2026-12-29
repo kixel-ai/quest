@@ -126,10 +126,6 @@ test("PR detail merges overlapping seats and pages only this PR's events across 
 		},
 		{ session: "timeline-0", harness: "codex", repository: "another/repo", start: time(13), end: time(16) },
 	]);
-	await insert(db, "decisions", [
-		{ ...key, at: time(55), surfaced: true, answer_ms: 5, title: "Pick" },
-		{ ...key, at: time(56), surfaced: false, title: "Local" },
-	]);
 	await insert(
 		db,
 		"ci_runs",
@@ -169,8 +165,6 @@ test("PR detail merges overlapping seats and pages only this PR's events across 
 		"gate",
 		"session",
 		"session",
-		"decision",
-		"decision",
 		"ci",
 		"session",
 		"session",
@@ -180,7 +174,7 @@ test("PR detail merges overlapping seats and pages only this PR's events across 
 	expect(events[0]!.detail).toContain("passed");
 	expect(events[0]!.detail).toContain("2 findings");
 	expect(events[1]!.detail).toContain("1 ms");
-	expect(events[9]!.detail).toContain("conflict");
+	expect(events[7]!.detail).toContain("conflict");
 	expect(new Set(events.map((x) => x.at)).size).toBe(events.length);
 });
 

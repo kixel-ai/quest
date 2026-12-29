@@ -3,7 +3,6 @@
 // from another commit's tree by its `path` and `parse` alone.
 
 import type { AlertUpload } from "@kixel-ai/quest-core/alerts";
-import type { DecisionUpload } from "@kixel-ai/quest-core/decisions";
 import type { RecordUpload } from "@kixel-ai/quest-core/record";
 import type { ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import type { CiUpload } from "@kixel-ai/quest-protocol/ci";
@@ -43,7 +42,7 @@ export type Poster = TokenPoster | { kind: "oidc"; claims: Claims };
 /** A post's rows and the upload naming the repositories its sender must be able to push to before any is stored. */
 export interface Post {
 	rows: Rows;
-	admit: RecordUpload | MergeUpload | ReviewUpload | HoldUpload | QueueUpload | CiUpload | DecisionUpload | AlertUpload;
+	admit: RecordUpload | MergeUpload | ReviewUpload | HoldUpload | QueueUpload | CiUpload | AlertUpload;
 }
 
 /** How a post arrived. */

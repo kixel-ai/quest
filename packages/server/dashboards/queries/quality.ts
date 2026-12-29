@@ -8,12 +8,6 @@ export const quality = {
 			"Landed PRs by explicit pick. Unknown means no matching pick. Reasons overlap. Escape rates include only PRs at least seven days old.",
 		sql: outcomes.merges(DAYS, REPO),
 	},
-	decisions: {
-		title: "Weekly decision convergence",
-		description:
-			"UTC calendar days. Agreement, alternate and override divide by answered prompts. All categories includes unasked choices in the share of all decisions.",
-		sql: outcomes.decisions(DAYS, REPO),
-	},
 	prReviews: {
 		title: "PR review rounds",
 		sql: `SELECT repository, number, head, run, seat, harness, model, effort, round, score, findings, pr_url

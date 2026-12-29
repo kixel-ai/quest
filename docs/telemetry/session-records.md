@@ -71,8 +71,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   outermost `quest gate`, `pull` for `quest wait pr` with the first activity it
   printed as `until` (null on timeout), `merge-queue` for `quest wait land`
   and any `quest wait pr` that ended on `merged`, `removed_from_merge_queue`,
-  `auto_merge_disabled`, or `auto-merge:moved`. A `person` wait, on an answer to
-  a blocking question, appears only in records from an older `quest`.
+  `auto_merge_disabled`, or `auto-merge:moved`.
   `quest gate` and `quest wait` log theirs under
   `$XDG_STATE_HOME/quest/waits` (`~/.local/state`), one file per day kept 90
   days, whenever `CLAUDE_CODE_SESSION_ID`, `CODEX_THREAD_ID`, or `ANTIGRAVITY_CONVERSATION_ID` names the
@@ -81,15 +80,13 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   overlap, as parallel gates do. `null` means they are unknown, as for a session
   on another host. Like token costs, waits count only
   those that ended since the window's start. A wait crossing the window's
-  start counts from that instant.
-- `turns`, each turn's start and end, and `emptyPolls`, the responses that only
-  polled a background command and saw nothing new with their input tokens, come
-  only from an older `quest`, which read them from the transcript. ClickHouse
-  measures active time within the turns, excluding timed waits, and counts
-  overlapping waits once in the total. Time between turns that no wait covers is
-  `idle_ms`, and time before the first turn or after the last is `unknown_ms`, as
-  is all of a session's time when it lists no turns, or the turns' own when
-  `waits` is null.
+  start counts from that instant. The server stores the time outside measured
+  waits as `timing.unknown_ms`. It extends the session span to include any waits
+  beyond the first or last request and counts overlapping waits once. When
+  waits could not be read, the whole session duration is unknown. Older records
+  that reported turns retain their original `unknown_ms`, which excludes time
+  previously classified as active or idle. Lifetime PR totals sum those stored
+  values alongside newer measurements.
 - `gated` lists each outermost `quest gate` run: its `command`, when it
 	asked to start, when it was `admitted` (null when it ended queued), when it
 	ended, and `cpu`, a lower-bound CPU measurement from Linux cgroup v2 scopes,

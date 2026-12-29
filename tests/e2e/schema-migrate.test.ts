@@ -113,14 +113,15 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
-test("replaying the clean schema on populated tables is a no-op", async () => {
+test("replaying the baseline and its table retirements preserves populated tables and the full schema", async () => {
 	const beforeRows = await rows(
 		db,
 		"SELECT harness, session, repository FROM sessions FINAL ORDER BY harness, session",
 	);
 	const before = await schemaSnapshot(db);
-	for (const statement of statements(readFileSync(join(MIGRATIONS, "0001_schema.sql"), "utf8")))
-		await exec(db, statement);
+	// Replaying 0001 alone would recreate the three tables that 0024 retires.
+	for (const file of ["0001_schema.sql", "0024_retire_decisions_quota.sql"])
+		for (const statement of statements(readFileSync(join(MIGRATIONS, file), "utf8"))) await exec(db, statement);
 	expect(await rows(db, "SELECT harness, session, repository FROM sessions FINAL ORDER BY harness, session")).toEqual(
 		beforeRows,
 	);

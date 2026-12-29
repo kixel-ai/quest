@@ -22,12 +22,10 @@ import { type Connection, insert } from "@kixel-ai/quest-server/shared/clickhous
 import { concurrent, sharedClickHouse } from "@kixel-ai/quest-server/test/clickhouse";
 import { admit, pricingCodes, repositoryId } from "@kixel-ai/quest-server/test/seed";
 import { canonical as ciBodies } from "@kixel-ai/quest-server/test/wire/ci";
-import { canonical as decisionsBodies } from "@kixel-ai/quest-server/test/wire/decisions";
 import { canonical as heartbeatsBodies } from "@kixel-ai/quest-server/test/wire/heartbeats";
 import { canonical as holdsBodies } from "@kixel-ai/quest-server/test/wire/holds";
 import { canonical as hostMetricsBodies } from "@kixel-ai/quest-server/test/wire/host-metrics";
 import { canonical as queueBodies } from "@kixel-ai/quest-server/test/wire/queue";
-import { canonical as quotaBodies } from "@kixel-ai/quest-server/test/wire/quota";
 import { canonical as recordsBodies } from "@kixel-ai/quest-server/test/wire/records";
 import { canonical as reviewsBodies } from "@kixel-ai/quest-server/test/wire/reviews";
 import { NOW, REPOSITORY_ID } from "@kixel-ai/quest-server/test/wire/shared";
@@ -132,8 +130,6 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	});
 	// The rest, whose senders post from a pass over host state, as their canonical bodies.
 	const direct = {
-		decisions: decisionsBodies,
-		quota: quotaBodies,
 		heartbeats: heartbeatsBodies,
 		holds: holdsBodies,
 		ci: ciBodies,
@@ -213,14 +209,6 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	expect(await read("SELECT session, outcome FROM v_finding_outcomes ORDER BY session")).toEqual([
 		{ session: "r1", outcome: "fixed" },
 		{ session: "r2", outcome: "" },
-	]);
-	expect(await read("SELECT number, title, answer FROM decisions ORDER BY session")).toEqual([
-		{ number: 7, title: "Pick the wire table", answer: "agreed" },
-		{ number: null, title: "Name the module", answer: null },
-	]);
-	expect(await read("SELECT resource, used FROM quota_samples ORDER BY resource")).toEqual([
-		{ resource: "core", used: 10 },
-		{ resource: "graphql", used: 0 },
 	]);
 	expect(await read("SELECT host, ended FROM heartbeats")).toEqual([
 		{ host: "laptop", ended: heartbeatsBodies[0].ended },
@@ -427,39 +415,6 @@ test("pricing gaps survive ingest once per session per reason", async () => {
 	for (const unpricedCodes of ["missing_usage", [false], ["bad code"], ["missing_usage", "missing_usage"]])
 		expect((await upload({ ...record, models: [{ ...model, unpricedCodes }] })).status).toBe(400);
 	expect((await upload({ ...record, catalogRevision: "unknown" })).status).toBe(400);
-});
-
-test("Codex empty polls distinguish unmeasured records from measured zero", async () => {
-	const base = { ...recordsBodies[0].records[0], harness: "codex" };
-	const upload = (records: unknown[]) =>
-		post("records", { repositoryId: REPOSITORY_ID, records, breakages: [] }, INGEST_SECRET);
-	expect(
-		(
-			await upload([
-				{ ...base, session: "poll-old", emptyPolls: undefined },
-				{ ...base, session: "poll-zero", emptyPolls: { turns: 0, tokens: 0 } },
-				{ ...base, session: "poll-many", emptyPolls: { turns: 2, tokens: 35 } },
-			])
-		).status,
-	).toBe(200);
-	for (const view of ["v_sessions", "v_priced_sessions", "v_sized_sessions"])
-		expect(
-			await read(
-				`SELECT session, toString(empty_poll_turns) AS n, toString(empty_poll_tokens) AS tokens FROM ${view} WHERE session LIKE 'poll-%' ORDER BY session`,
-			),
-		).toEqual([
-			{ session: "poll-many", n: "2", tokens: "35" },
-			{ session: "poll-old", n: null, tokens: null },
-			{ session: "poll-zero", n: "0", tokens: "0" },
-		]);
-	for (const emptyPolls of [
-		{ turns: 1 },
-		{ turns: -1, tokens: 2 },
-		{ turns: 0, tokens: 2 },
-		{ turns: 1, tokens: 1.5 },
-		{ turns: 1, tokens: 2, extra: true },
-	])
-		expect((await upload([{ ...base, session: "bad-poll", emptyPolls }])).status).toBe(400);
 });
 
 test("a hold can be taken over only once its own session's host has found that session gone", async () => {

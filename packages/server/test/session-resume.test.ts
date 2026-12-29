@@ -93,13 +93,12 @@ test("a resume keeps the routing, draws, PRs and role its earlier snapshots reco
 			role: "interactive",
 			pulls: [2],
 			cost: 3,
-			idle_ms: 5,
 		}),
 	]);
 	expect(
 		await read(
 			`SELECT session, role, roles, size, model, effort, arm, cohort, experiments, rules_version, pulls, snapshots,
-				fell_through, cost, idle_ms, tupleElement(timing, 'unknown_ms') AS unknown_ms
+				fell_through, cost, tupleElement(timing, 'unknown_ms') AS unknown_ms
 			FROM v_sessions WHERE repository = {repo:String}`,
 			repository,
 		),
@@ -119,7 +118,6 @@ test("a resume keeps the routing, draws, PRs and role its earlier snapshots reco
 			snapshots: ["a-last", "m-second", "z-first"],
 			fell_through: true,
 			cost: 3,
-			idle_ms: 5,
 			unknown_ms: 3 * HOUR,
 		},
 	]);
@@ -398,7 +396,7 @@ test("v_sessions folds random snapshots as an independent model of resumes does"
 	expect(got.length).toBeLessThan(300);
 });
 
-test("a reviewer's rounds, decisions and gates under an ID it had before a resume keep their session", async () => {
+test("a reviewer's rounds and gates under an ID it had before a resume keep their session", async () => {
 	const repository = "resume/reviewer";
 	await admit(db, repository);
 	const start = NOW - 2 * HOUR;
@@ -447,27 +445,9 @@ test("a reviewer's rounds, decisions and gates under an ID it had before a resum
 	);
 	expect(event!.detail).toContain("pick round 1 , score 7, 2 findings; pick round 2 , score 7, 1 findings");
 
-	await insert(db, "decisions", [
-		{
-			...{
-				repository,
-				harness: "claude",
-				session: "review-1",
-				surfaced: false,
-				ordinal: 0,
-				at: iso(NOW),
-				title: "Pick",
-			},
-			...{ role: "reviewing", model: OPUS, effort: "high", category: "scope" },
-			...{ prompts: 0, waiting: 0, rules_version: "1" },
-		},
-	]);
 	expect(
-		await read(
-			"SELECT sessions, decisions FROM ui_host_coverage WHERE host = {repo:String} AND days = 1",
-			"resume-reviewer",
-		),
-	).toEqual([{ sessions: 2, decisions: 1 }]);
+		await read("SELECT sessions FROM ui_host_coverage WHERE host = {repo:String} AND days = 1", "resume-reviewer"),
+	).toEqual([{ sessions: 2 }]);
 
 	const wait = { host: "resume-reviewer", harness: "claude", session: "review-1" };
 	const at = { start: iso(start + 1000), end: iso(start + 3_601_000) };

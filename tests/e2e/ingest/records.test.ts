@@ -153,7 +153,24 @@ test("a record's passed-over entries and per-model pricing gaps land in columns 
 	expect(await refused.text()).toContain("routing.planAdvice is not a boolean");
 });
 
-test("per-PR query shares session measurements and keeps historical time unknown", async () => {
+test("records refuse retired session fields and wait kinds", async () => {
+	const { start, end } = record();
+	for (const fields of [
+		{ turns: [{ start, end }] },
+		{ emptyPolls: { turns: 1, tokens: 12 } },
+		{ waits: [{ kind: "person", start, end, until: null }] },
+	]) {
+		const response = await post(INGEST.records.path, {
+			repositoryId: QUEST_ID,
+			records: [record({ session: "retired", ...fields })],
+			breakages: [],
+		});
+		expect(response.status).toBe(400);
+	}
+	expect(await select("SELECT session FROM sessions WHERE session = 'retired'")).toEqual([]);
+});
+
+test("per-PR query shares overlapping waits and CPU and counts time outside waits as unknown", async () => {
 	const at = (ms: number) => iso(NOW + ms);
 	const interval = (start: number, end: number) => ({ start: at(start), end: at(end) });
 	const newer = record({
@@ -161,11 +178,10 @@ test("per-PR query shares session measurements and keeps historical time unknown
 		repository: "acme/benchmark",
 		pulls: [41, 42],
 		...interval(0, 10_000),
-		turns: [interval(1000, 7000), interval(6000, 8000), interval(9500, 9800)],
 		waits: [
 			{ kind: "gate-run", ...interval(2000, 4000), until: null },
 			{ kind: "pull", ...interval(3500, 6000), until: "checks:passed" },
-			{ kind: "person", ...interval(8500, 9000), until: null },
+			{ kind: "merge-queue", ...interval(9500, 10_500), until: null },
 		],
 		gated: [{ command: "just check", ...interval(1900, 4000), admitted: at(2000), cpu: 3000.5 }],
 		shell: [
@@ -179,8 +195,6 @@ test("per-PR query shares session measurements and keeps historical time unknown
 		pulls: [42],
 		// Its own start, since Claude sessions sharing one read as snapshots of a single resumed session.
 		...interval(1, 101),
-		// Turns whose waits are unknown, as Antigravity's, cannot be called active.
-		turns: [interval(1, 41), interval(61, 101)],
 		waits: null,
 	});
 	await admit(server.db, "acme/benchmark");
@@ -188,33 +202,28 @@ test("per-PR query shares session measurements and keeps historical time unknown
 	expect(await postTwice(INGEST.records.path, upload)).toEqual({
 		rows: { sessions: 2, breakage_reports: 0 },
 	});
-	const result = await select(`SELECT number, input_tokens, active_ms, wait_ms, idle_ms, unknown_ms, observed_cpu_ms,
-		sessions_without_turns, sessions_without_waits, waits_by_kind_ms
+	// The waits cover 5 s of the 10.5 s span. Each PR gets half the remaining 5.5 s, and PR 42 has 100 ms more.
+	const result = await select(`SELECT number, input_tokens, wait_ms, unknown_ms, observed_cpu_ms,
+		sessions_without_waits, waits_by_kind_ms
 		FROM v_pr_benchmark WHERE repository = 'acme/benchmark' ORDER BY number`);
 	expect(result).toEqual([
 		{
 			number: 41,
 			input_tokens: 5.5,
-			active_ms: 1650,
-			wait_ms: 2250,
-			idle_ms: 500,
-			unknown_ms: 600,
+			wait_ms: 2500,
+			unknown_ms: 2750,
 			observed_cpu_ms: 1501.25,
-			sessions_without_turns: 0,
 			sessions_without_waits: 0,
-			waits_by_kind_ms: { "gate-run": 1000, pull: 1250, person: 250 },
+			waits_by_kind_ms: { "gate-run": 1000, pull: 1250, "merge-queue": 500 },
 		},
 		{
 			number: 42,
 			input_tokens: 16.5,
-			active_ms: 1650,
-			wait_ms: 2250,
-			idle_ms: 520,
-			unknown_ms: 680,
+			wait_ms: 2500,
+			unknown_ms: 2850,
 			observed_cpu_ms: 1501.25,
-			sessions_without_turns: 1,
 			sessions_without_waits: 1,
-			waits_by_kind_ms: { "gate-run": 1000, pull: 1250, person: 250 },
+			waits_by_kind_ms: { "gate-run": 1000, pull: 1250, "merge-queue": 500 },
 		},
 	]);
 });

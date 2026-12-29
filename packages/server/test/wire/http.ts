@@ -64,7 +64,6 @@ export function* requests(payloads: Record<string, unknown[]>): Generator<Probe>
 	const host = new Set<string>([
 		INGEST.heartbeats.path,
 		INGEST["host-metrics"].path,
-		INGEST.quota.path,
 		INGEST["subscription-quota"].path,
 	]);
 	for (const [path, bodies] of Object.entries(payloads)) {

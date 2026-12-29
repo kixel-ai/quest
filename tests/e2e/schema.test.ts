@@ -89,30 +89,27 @@ test("v_sessions totals each wait kind", async () => {
 	await insert(db, "sessions", [
 		session({
 			repository,
-			waits: [wait("gate-queue", 1000), wait("gate-queue", 500), wait("person", 7000), wait("pull", 3000)],
+			waits: [wait("gate-queue", 1000), wait("gate-queue", 500), wait("gate-run", 7000), wait("pull", 3000)],
 		}),
-		// Only an older quest sent person waits, so one with none is unknown, not zero.
-		session({ repository, session: "unasked", waits: [wait("pull", 3000)] }),
+		session({ repository, session: "waiting", waits: [wait("merge-queue", 3000)] }),
 	]);
 	expect(
 		await read(
-			`SELECT gate_queue_ms, gate_run_ms, pull_wait_ms, merge_queue_wait_ms, person_wait_ms, duration_ms FROM v_sessions WHERE repository = '${repository}' ORDER BY session`,
+			`SELECT gate_queue_ms, gate_run_ms, pull_wait_ms, merge_queue_wait_ms, duration_ms FROM v_sessions WHERE repository = '${repository}' ORDER BY session`,
 		),
 	).toEqual([
 		{
 			gate_queue_ms: 1500,
-			gate_run_ms: 0,
+			gate_run_ms: 7000,
 			pull_wait_ms: 3000,
 			merge_queue_wait_ms: 0,
-			person_wait_ms: 7000,
 			duration_ms: 60000,
 		},
 		{
 			gate_queue_ms: 0,
 			gate_run_ms: 0,
-			pull_wait_ms: 3000,
-			merge_queue_wait_ms: 0,
-			person_wait_ms: null,
+			pull_wait_ms: 0,
+			merge_queue_wait_ms: 3000,
 			duration_ms: 60000,
 		},
 	]);
@@ -575,35 +572,14 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 	]);
 });
 
-test("v_host_health joins gate waits to cache savings and the lowest quota headroom", async () => {
+test("v_host_health joins gate waits to cache savings", async () => {
 	const host = "health-host";
 	const hour = "2026-11-30 10:00:00";
 	await insert(db, "host_gate_runs", [{ host, start: hour, admitted: `${hour}.500`, end: "2026-11-30 10:00:03" }]);
-	await insert(db, "quota_samples", [
-		{
-			person: "a",
-			host,
-			resource: "core",
-			at: "2026-11-30 10:05:00",
-			limit: 5000,
-			used: 1000,
-			reset: "2026-11-30 11:00:00",
-		},
-		{
-			person: "a",
-			host,
-			resource: "core",
-			at: "2026-11-30 10:45:00",
-			limit: 5000,
-			used: 4000,
-			reset: "2026-11-30 11:00:00",
-		},
-	]);
-	await insert(db, "quota_requests", [{ person: "a", host, hour, requests: 120, partial: false }]);
 	await insert(db, "cache_savings", [{ host, hour, cache: "tasks", hits: 9, misses: 1, saved_ms: 60_000, bytes: 0 }]);
 	expect(
 		await read(
-			`SELECT gate_run_ms, gate_queue_ms_per_run, cache_hits, cache_saved_ms, core_headroom, graphql_headroom, github_requests FROM v_host_health WHERE host = '${host}'`,
+			`SELECT gate_run_ms, gate_queue_ms_per_run, cache_hits, cache_saved_ms FROM v_host_health WHERE host = '${host}'`,
 		),
 	).toEqual([
 		{
@@ -611,9 +587,6 @@ test("v_host_health joins gate waits to cache savings and the lowest quota headr
 			gate_queue_ms_per_run: 500,
 			cache_hits: 9,
 			cache_saved_ms: 60000,
-			core_headroom: 0.2,
-			graphql_headroom: null,
-			github_requests: 120,
 		},
 	]);
 });
@@ -745,7 +718,6 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 		until: null,
 	});
 	const measured = (byKind: Record<string, number>) => ({
-		active_ms: null,
 		wait_ms: Object.values(byKind).reduce((sum, ms) => sum + ms, 0),
 		unknown_ms: 0,
 		cpu_ms: null,
@@ -778,8 +750,8 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			pulls: [1],
 			start: at(8 * DAY - 3 * HOUR),
 			end: at(8 * DAY - 4 * HOUR),
-			waits: [wait("person", 8 * DAY - 3 * HOUR, 30 * 60_000), wait("merge-queue", 3 * DAY, 10 * 60_000)],
-			timing: measured({ person: 30 * 60_000, "merge-queue": 10 * 60_000 }),
+			waits: [wait("merge-queue", 3 * DAY, 10 * 60_000)],
+			timing: measured({ "merge-queue": 10 * 60_000 }),
 		}),
 		// A sub-agent of the iterating session runs within its time.
 		session({
@@ -791,7 +763,6 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			start: at(8 * DAY - 3 * HOUR),
 			end: at(8 * DAY - 3 * HOUR - 30 * 60_000),
 		}),
-		// A sender that reads no person waits leaves PR 4's unknown beside the queue wait it did send.
 		session({
 			repository,
 			session: "life-queue",
@@ -805,35 +776,6 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 	await insert(db, "review_rounds", [
 		round({ repository, number: 1, harness: "codex", session: "life-rev1" }),
 		round({ repository, number: 1, harness: "codex", session: "life-rev2", seat: "second" }),
-	]);
-	const decision = (ordinal: number, answer_ms: number, answered = 5 * DAY, dialog_id: string | null = null) => ({
-		repository,
-		number: 1,
-		harness: "claude",
-		session: "life-iter",
-		surfaced: true,
-		ordinal,
-		at: at(answered),
-		title: "Pick one",
-		role: "iterating",
-		model: "claude-opus-5-5",
-		effort: "high",
-		category: "scope",
-		prompts: 1,
-		waiting: 0,
-		answer_ms,
-		dialog_id,
-		rules_version: "quest 1.0.0",
-	});
-	await insert(db, "decisions", [
-		decision(1, 10 * 60_000),
-		decision(2, 5 * 60_000),
-		// Three questions batched into one prompt wait one minute together, not three.
-		decision(4, 60_000, 5 * DAY, "batch"),
-		decision(5, 60_000, 5 * DAY, "batch"),
-		decision(6, 60_000, 5 * DAY, "batch"),
-		// Answered after PR 1 merged: no part of its lifecycle.
-		decision(3, 20 * 60_000, DAY),
 	]);
 	const queued = (state: string, ms: number, number = 1) => ({
 		repository,
@@ -885,7 +827,7 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 	]);
 	expect(
 		await read(`SELECT number, claim_ms, implement_ms, review_ms, post_review_ms, queue_ms, total_ms, iterate_ms,
-			decision_wait_ms, person_wait_ms, queue_wait_ms, toBool(review_started_at IS NULL) AS unreviewed,
+			queue_wait_ms, toBool(review_started_at IS NULL) AS unreviewed,
 			toBool(merged_at IS NULL) AS unmerged FROM ui_pr_lifecycle WHERE repository = '${repository}' ORDER BY number`),
 	).toEqual([
 		{
@@ -897,8 +839,6 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			queue_ms: DAY,
 			total_ms: 9 * DAY,
 			iterate_ms: HOUR,
-			decision_wait_ms: 16 * 60_000,
-			person_wait_ms: 30 * 60_000,
 			queue_wait_ms: 10 * 60_000,
 			unreviewed: false,
 			unmerged: false,
@@ -912,8 +852,6 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			queue_ms: null,
 			total_ms: null,
 			iterate_ms: null,
-			decision_wait_ms: null,
-			person_wait_ms: null,
 			queue_wait_ms: null,
 			unreviewed: true,
 			unmerged: true,
@@ -927,8 +865,6 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			queue_ms: null,
 			total_ms: 2 * DAY,
 			iterate_ms: null,
-			decision_wait_ms: null,
-			person_wait_ms: null,
 			queue_wait_ms: null,
 			unreviewed: false,
 			unmerged: false,
@@ -942,8 +878,6 @@ test("ui_pr_lifecycle splits each PR's wall clock into observed stages and overl
 			queue_ms: null,
 			total_ms: null,
 			iterate_ms: null,
-			decision_wait_ms: null,
-			person_wait_ms: null,
 			queue_wait_ms: 10 * 60_000,
 			unreviewed: true,
 			unmerged: true,

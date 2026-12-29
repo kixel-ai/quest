@@ -46,7 +46,6 @@ export async function telemetry(db: Connection, scale: number, days: number): Pr
 	const questsPerTree = Math.max(15, Math.round(150 * scale));
 	const taskDays = Math.min(31, days);
 	const taskHoursPerDay = Math.max(1, Math.round(24 * scale));
-	const quotaPerHour = Math.max(1, Math.round(12 * scale));
 	const quotaTicksPerDay = Math.max(24, Math.round(288 * scale));
 	const quotaTicks = quotaTicksPerDay * days;
 	const pick = (list: string, n: string) => `${list}[(${n}) % length(${list}) + 1]`;
@@ -177,19 +176,10 @@ export async function telemetry(db: Connection, scale: number, days: number): Pr
 			${pick(repos, "intDiv(number, 10)")}, concat('task-', toString(number % 10)),
 			intDiv(number, 40) % 2, 5, 20, number % 20, (number % 20) * 2.5
 		FROM numbers(${40 * taskHoursPerDay * taskDays})`,
-		// An hourly heartbeat per host, and a decision on every fourth session, one in ten of whose sessions never arrived.
+		// An hourly heartbeat per host.
 		`INSERT INTO heartbeats (host, at, ended)
 		SELECT ${pick(hosts, "number")}, ${ago(`intDiv(number, 4) * 3600000`)}, []
 		FROM numbers(${4 * 24 * days})`,
-		`INSERT INTO decisions (repository, number, harness, session, surfaced, ordinal, at, title, role, model, effort, category, prompts, waiting, rules_version)
-		SELECT ${pick(repos, "number * 4")}, toUInt32(number * 4 % ${pulls} + 1), ${pick("['claude', 'codex']", "number * 4")},
-			if(number % 10 = 0, concat('lost-', toString(number)), toString(number * 4)), number % 3 = 0, 0,
-			${ago(`(number * 4 * ${Math.floor((days * day) / sessions)})`)}, 'Pick', 'implementing', 'claude-opus-5-5', 'high', 'scope', 1, 0, '1'
-		FROM numbers(${sessions / 4})`,
-		`INSERT INTO quota_samples (person, host, resource, at, limit, used, reset)
-		SELECT 'dev', ${pick(hosts, "number")}, ${pick("['core', 'graphql']", "intDiv(number, 4)")},
-			toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalMinute(intDiv(intDiv(number, 8) * 60, ${quotaPerHour})), 5000, number % 5000, toDateTime(${Math.floor(now / 1000)}, 'UTC')
-		FROM numbers(${8 * quotaPerHour * 24 * days})`,
 		// Four seats' five-hour and seven-day windows, each rising steadily and resetting on schedule.
 		`INSERT INTO subscription_quota_samples (person, host, provider, pool, account, window, at, used_percent, resets_at, monthly_usd, share_of_weekly)
 		SELECT 'dev', ${pick(hosts, "k")}, tupleElement(seat, 1), tupleElement(seat, 2), tupleElement(seat, 3), w, at,

@@ -12,10 +12,6 @@ export const INGEST = {
 	records: { path: "/ingest/records", limit: 10 * MiB },
 	/** A {@link ReviewUpload}: a few runs' rounds and findings. */
 	reviews: { path: "/ingest/reviews", limit: MiB },
-	/** A {@link DecisionUpload}: a backfill posts a few thousand at once. */
-	decisions: { path: "/ingest/decisions", limit: MiB },
-	/** A {@link QuotaUpload}: one sample a resource. */
-	quota: { path: "/ingest/quota", limit: 4 * KiB },
 	/** A {@link Heartbeat}: the sessions a host saw end in the last hour. */
 	heartbeats: { path: "/ingest/heartbeats", limit: MiB },
 	/** A {@link HoldUpload}: the sessions that took, continued, or left PR holds. */

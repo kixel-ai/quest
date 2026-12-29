@@ -18,7 +18,6 @@ export const STREAMS = [
 	"cache_savings",
 	"ci_runs",
 	"ci_stages",
-	"decisions",
 	"host_gate_runs",
 	"pulls",
 	"quest_trees",

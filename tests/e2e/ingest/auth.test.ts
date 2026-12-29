@@ -23,6 +23,9 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 		(await fetch(`${server.origin}${INGEST.records.path}`, { headers: { Authorization: `Bearer ${TOKEN}` } })).status,
 	).toBe(405);
 	expect(await status("/ingest/elsewhere", {})).toBe(404);
+	expect(await status("/ingest/decisions", {})).toBe(404);
+	expect(await status("/ingest/quota", {})).toBe(404);
+	expect(await status(INGEST.heartbeats.path, "x".repeat(INGEST.heartbeats.limit + 1))).toBe(413);
 	expect(await status(INGEST.records.path, "{")).toBe(400);
 	expect(
 		await status(INGEST.records.path, {
@@ -31,7 +34,6 @@ test("refuses missing or wrong tokens, other methods, malformed or oversized bod
 			breakages: [],
 		}),
 	).toBe(400);
-	expect(await status(INGEST.quota.path, "x".repeat(INGEST.quota.limit + 1))).toBe(413);
 	// No column could hold these.
 	expect(
 		await status(INGEST.records.path, {
