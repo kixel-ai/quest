@@ -25,6 +25,18 @@ let
     inherit system;
     overlays = [ (import rust-overlay) ];
   };
+  bunVersionChangedPkgs = import nixpkgs {
+    inherit system;
+    overlays = [
+      (import rust-overlay)
+      (final: previous: {
+        bun = previous.bun.overrideAttrs (_: {
+          version = "0.0.1";
+          __intentionallyOverridingVersion = true;
+        });
+      })
+    ];
+  };
   fixtureOf =
     source: extra:
     mkFlake (
@@ -100,6 +112,13 @@ let
   arbitre = pkgs.callPackage ../arbitre.nix { };
   bunCheck = f: f.checks.${system}.bun-version;
   bunMismatch = fixtureOf bunMismatchSrc { };
+  bunEdited = fixtureOf edited { };
+  bunTsBiome = fixtureOf tsBiomeSrc { };
+  bunVersionChanged = fixtureOf edited {
+    pkgsBySystem = {
+      ${system} = bunVersionChangedPkgs;
+    };
+  };
   # A repo's own `just` replaces the preset rather than joining it.
   pinnedJust = pkgs.writeShellScriptBin "just" "echo pinned";
   pinnedInputs =
@@ -127,6 +146,10 @@ assert
   ];
 assert !((fixtureOf bunMismatchSrc { ts.checkBunPin = false; }).checks.${system} ? bun-version);
 assert !((fixtureOf bunMismatchSrc { ts.bun = false; }).checks.${system} ? bun-version);
+# The Bun check keys only package.json, so unrelated repository files do not invalidate it.
+assert (bunCheck bunEdited).drvPath == (bunCheck bunTsBiome).drvPath;
+assert (bunCheck bunEdited).drvPath != (bunCheck bunMismatch).drvPath;
+assert (bunCheck bunEdited).drvPath != (bunCheck bunVersionChanged).drvPath;
 # Even in a mixed repository, JS passes survive Rust and interactive CLI upgrades.
 assert languages.js.drvPath == otherRust.js.drvPath;
 assert languages.rust.drvPath != otherRust.rust.drvPath;

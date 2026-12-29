@@ -50,6 +50,10 @@ let
   hasGithub = has ".github";
   # Taplo's defaults reflow long arrays, so only a repo that configures it opts into TOML formatting.
   hasTaplo = has ".taplo.toml" || has "taplo.toml";
+  packageJson = builtins.path {
+    path = self + "/package.json";
+    name = "package.json";
+  };
 
   rustEnabled = if rust == null then hasRust else rust != false;
   rustCfg = if builtins.isAttrs rust then rust else { };
@@ -289,7 +293,7 @@ let
       # Read package.json in the build, never at evaluation, so editing it keeps every dev shell's derivation.
       // lib.optionalAttrs (tsBun && has "package.json" && tsCfg.checkBunPin or true) {
         bun-version = pkgs.runCommand "bun-version" { nativeBuildInputs = [ pkgs.jq ]; } ''
-          pin=$(jq -r '.packageManager // ""' ${self}/package.json)
+          pin=$(jq -r '.packageManager // ""' ${packageJson})
           # Corepack may append a hash, as in `bun@1.2.3+sha512.abc`.
           if [[ "$pin" == bun@* && "''${pin%%+*}" != "bun@${pkgs.bun.version}" ]]; then
             echo "package.json pins $pin, but the flake provides Bun ${pkgs.bun.version}" >&2
