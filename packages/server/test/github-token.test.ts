@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { INGEST, INGEST_REPOSITORIES, REVIEW_DECISIONS } from "@kixel-ai/quest-protocol/ingest";
+import { INGEST, INGEST_REPOSITORIES } from "@kixel-ai/quest-protocol/ingest";
 import {
 	GITHUB_READ_TOKEN,
 	GITHUB_READ_TOKEN_EXHAUSTED,
@@ -299,7 +299,6 @@ for (const [path, body] of [
 	[PR_STATE.path, { pulls: [{ repositoryId: repoId, number: 1 }] }],
 	[INGEST.decisions.path, decisions[0]],
 	[INGEST_REPOSITORIES, undefined],
-	[`${REVIEW_DECISIONS}?repositoryId=${repoId}&number=1`, undefined],
 ] as const) {
 	test(`${path} uses the second App when the primary exhausts core REST`, async () => {
 		const seen: number[] = [];

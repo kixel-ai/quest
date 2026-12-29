@@ -12,14 +12,7 @@
 
 import type { FindingOutcome, OutcomesRefused } from "@kixel-ai/quest-core/reviews";
 import { boundedBytes, json } from "@kixel-ai/quest-protocol/http";
-import {
-	INGEST,
-	INGEST_PRICES,
-	INGEST_REPOSITORIES,
-	type IngestKind,
-	REVIEW_DECISION_STATUSES,
-	REVIEW_DECISIONS,
-} from "@kixel-ai/quest-protocol/ingest";
+import { INGEST, INGEST_PRICES, INGEST_REPOSITORIES, type IngestKind } from "@kixel-ai/quest-protocol/ingest";
 import {
 	GITHUB_READ_TOKEN,
 	GITHUB_READ_TOKEN_EXHAUSTED,
@@ -27,7 +20,7 @@ import {
 	GITHUB_READ_TOKEN_REJECTED,
 } from "@kixel-ai/quest-protocol/ingest/github-token";
 import type { HoldUpload } from "@kixel-ai/quest-protocol/ingest/holds";
-import { PR_STATE, parsePrStateRequest } from "@kixel-ai/quest-protocol/pr-state";
+import { PR_STATE } from "@kixel-ai/quest-protocol/pr-state";
 import { TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-protocol/task-cache";
 import {
 	type Admitted,
@@ -42,7 +35,7 @@ import {
 } from "./admission";
 import { bearer, match, REPOSITORY_NAME, type Sender } from "./auth";
 import type { Post, Poster, TokenPoster } from "./endpoint";
-import { answerPrState, type DecisionLookupRef, recordedDecisions } from "./endpoints/pr-state";
+import { answerPrState } from "./endpoints/pr-state";
 import { taskCacheEvent } from "./endpoints/task-cache";
 import { type Claims, isJwt, Refused } from "./oidc";
 import { answerPrices } from "./prices";
@@ -79,7 +72,6 @@ const KINDS = new Map<string, IngestKind>(Object.entries(INGEST).map(([kind, { p
 /** Whether `path` is an ingest endpoint. */
 export const isIngest = (path: string): boolean =>
 	path === GITHUB_READ_TOKEN ||
-	path === REVIEW_DECISIONS ||
 	path === INGEST_REPOSITORIES ||
 	path === INGEST_PRICES ||
 	path === PR_STATE.path ||
@@ -248,35 +240,6 @@ function unavailable(path: string, error: unknown) {
 	return refuse(502, "the database refused or did not answer; retry later", { "Retry-After": "60" });
 }
 
-/** A GitHub node ID. */
-const NODE_ID = /^[A-Za-z0-9_+/=-]{1,128}$/;
-
-/** Answer {@link REVIEW_DECISIONS}, which only a `quest` from before review locks were dropped still asks. */
-async function reviewDecisions(request: Request, poster: Poster, config: IngestConfig) {
-	const params = new URL(request.url).searchParams;
-	const unrecorded = params.get("unrecorded");
-	if (unrecorded !== null && unrecorded !== "1") return refuse(400, "expected unrecorded=1");
-	const statuses = params.get("statuses")?.split(",") ?? [];
-	if (statuses.length > REVIEW_DECISION_STATUSES || !statuses.every((id) => NODE_ID.test(id)))
-		return refuse(400, `expected up to ${REVIEW_DECISION_STATUSES} statuses, each a node ID`);
-	let lookup: DecisionLookupRef;
-	try {
-		const asked = { repositoryId: Number(params.get("repositoryId")), number: Number(params.get("number")) };
-		lookup = { ...parsePrStateRequest({ pulls: [asked] }).pulls![0]!, statuses };
-	} catch (error) {
-		return refuse(400, (error as Error).message);
-	}
-	const admitted = [...(await repositories(config.db)).values()].find(
-		(row) => row.repository_id === lookup.repositoryId,
-	);
-	const refused = await writerAccess(poster, admitted, config);
-	if (refused) return refused;
-	const [found] = await recordedDecisions(config.db, [lookup]);
-	return json(200, unrecorded ? found : found!.filter(({ decisions }) => decisions !== null), {
-		"Cache-Control": "no-store",
-	});
-}
-
 /**
  * Answer {@link GITHUB_READ_TOKEN}, which takes a broker token alone. A repository outside its scope, one the App does not
  * admit, and one its holder cannot push to are answered alike, so none tells which private repositories the App reads.
@@ -361,7 +324,7 @@ export async function handleIngest(
 ): Promise<Response> {
 	if (path === TASK_CACHE_EVENTS_PATH) return taskCacheEvent(request, config);
 	const kind =
-		path === GITHUB_READ_TOKEN || path === REVIEW_DECISIONS || path === INGEST_REPOSITORIES
+		path === GITHUB_READ_TOKEN || path === INGEST_REPOSITORIES
 			? "repositories"
 			: path === PR_STATE.path
 				? "pr-state"
@@ -394,7 +357,6 @@ export async function handleIngest(
 	if (kind === "repositories") {
 		config = { ...config, db: budgeted(config.db) };
 		try {
-			if (path === REVIEW_DECISIONS) return await reviewDecisions(request, poster, config);
 			// Senders drop records for a name left out, so a list GitHub could not finish says so. They then keep those
 			// records, and one repository's outage holds back no other's.
 			const admitted = await repositories(config.db);

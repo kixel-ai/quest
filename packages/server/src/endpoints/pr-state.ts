@@ -1,9 +1,8 @@
-// `POST /ingest/pr-state`, which stores nothing, and the ClickHouse reads behind it and `GET /ingest/review-decisions`.
+// `POST /ingest/pr-state`, which stores nothing, and the ClickHouse reads behind it.
 // The asker must be able to push to every repository first; each read then answers only for the repository IDs its refs
 // name.
 
 import { storedSize } from "@kixel-ai/quest-core/doc";
-import type { ReviewDecision } from "@kixel-ai/quest-core/reviews";
 import { json } from "@kixel-ai/quest-protocol/http";
 import {
 	type HeldPullRef,
@@ -333,73 +332,6 @@ function attempt(
 		handBack: handBack || (held && !seats.some((seat) => seat.open)),
 		ordered: run.review_order !== null,
 	};
-}
-
-/** A PR whose flagged decisions to recover, with review statuses to find on any of the repository's PRs. */
-export interface DecisionLookupRef extends PullRef {
-	/** The statuses' GitHub node IDs. */
-	statuses: string[];
-}
-
-/** The decisions a verified review recorded with one status. */
-interface RecordedDecisions {
-	number: number;
-	head: string;
-	status: string;
-	/** Null when the run settled without recording a list. */
-	decisions: ReviewDecision[] | null;
-	/** Earlier statuses whose lists this one carries forward. */
-	coveredStatuses: string[];
-}
-
-/**
- * Each lookup's verified decision lists: its PR's, and those recorded with its statuses on the repository's other PRs.
- * A settled run that recorded no list reads as null.
- */
-export async function recordedDecisions(db: Connection, refs: DecisionLookupRef[]): Promise<RecordedDecisions[][]> {
-	if (refs.length === 0) return [];
-	type Row = {
-		lookup: number;
-		number: number;
-		head: string;
-		status: string;
-		list: string;
-		covered: string[];
-		recorded: boolean;
-	};
-	const found = await read<Row>(
-		db,
-		`SELECT l.lookup AS lookup, r.number AS number, r.head AS head, r.status AS status, r.decisions AS list,
-			r.covered_statuses AS covered, r.recorded AS recorded
-		FROM (
-			SELECT repository_id, number, head, assumeNotNull(review_status) AS status, decisions, covered_statuses,
-				ingested_at, toBool(propagated OR decisions != '[]') AS recorded
-			FROM verified_review_runs FINAL
-			WHERE repository_id IN (SELECT repository_id FROM lookups) AND review_status IS NOT NULL
-			AND (recorded OR outcome != 'findings open')
-		) AS r
-		INNER JOIN lookups AS l ON l.repository_id = r.repository_id
-		WHERE r.number = l.number OR has(l.statuses, r.status)
-		ORDER BY lookup, r.ingested_at, status`,
-		"lookups",
-		"lookup UInt32, repository_id UInt64, number UInt32, statuses Array(String)",
-		refs.map(({ repositoryId, number, statuses }, lookup) => ({
-			lookup,
-			repository_id: repositoryId,
-			number,
-			statuses,
-		})),
-	);
-	const answers: RecordedDecisions[][] = refs.map(() => []);
-	for (const { lookup, number, head, status, list, covered, recorded } of found)
-		answers[lookup]!.push({
-			number,
-			head,
-			status,
-			decisions: recorded ? JSON.parse(list) : null,
-			coveredStatuses: recorded ? covered : [],
-		});
-	return answers;
 }
 
 /** Answer `request` for `person`, who can push to every repository it names, each named now as `names` holds. */

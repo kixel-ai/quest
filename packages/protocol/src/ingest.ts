@@ -46,9 +46,3 @@ export const INGEST_REPOSITORIES = "/ingest/repositories";
  * `ETag`, the quoted hex SHA-256 of its bytes, that `If-None-Match` revalidates. Senders check the body against it.
  */
 export const INGEST_PRICES = "/ingest/prices";
-
-/** Writer-only verified decision lists for one repository ID and PR number, plus any review statuses named. */
-export const REVIEW_DECISIONS = "/ingest/review-decisions";
-
-/** The most comma-separated `statuses` one {@link REVIEW_DECISIONS} request may name. */
-export const REVIEW_DECISION_STATUSES = 100;

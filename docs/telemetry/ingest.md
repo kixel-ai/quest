@@ -103,8 +103,7 @@ The server limits live GitHub requests and PR-state repository checks per authen
 Each route bucket allows a burst of 41 and refills at 41 per minute, based on two REST calls
 per fresh writer check and GitHub's [5,000 requests per hour per installation](https://docs.github.com/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-github-app-installations).
 `POST /ingest/pr-state`, `GET /ingest/github-token` and `GET /ingest/repositories`
-have separate buckets. The legacy `GET /ingest/review-decisions` shares the
-repository listing budget. A PR-state batch reserves one check per distinct
+have separate buckets. A PR-state batch reserves one check per distinct
 repository before querying GitHub, while repository listing uses its request
 budget because push grants are cached. HTTP 429 includes `Retry-After`.
 

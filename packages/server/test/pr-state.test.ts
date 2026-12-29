@@ -2,7 +2,6 @@
 
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { REVIEW_DECISIONS } from "@kixel-ai/quest-protocol/ingest";
 import { PR_STATE, type PrStateRequest, parsePrStateResponse } from "@kixel-ai/quest-protocol/pr-state";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
@@ -105,12 +104,6 @@ test("only an ingest token whose holder can push to every repository named is an
 test("writer checks refuse a denial with 403 even when another repository runs out of REST quota", async () => {
 	expect((await post({ pulls: [pull(1), pull(1, spent)] })).status).toBe(503);
 	expect((await post({ pulls: [pull(1, spent), pull(1, locked)] })).status).toBe(403);
-	const decisions = (id: number) =>
-		fetch(new URL(`${REVIEW_DECISIONS}?repositoryId=${id}&number=1`, server.url), {
-			headers: { authorization: "Bearer ada" },
-		});
-	expect((await decisions(spent)).status).toBe(503);
-	expect((await decisions(locked)).status).toBe(403);
 });
 
 test("a request names up to 25 repositories, whose access is checked eight at a time", async () => {
