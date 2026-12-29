@@ -3,6 +3,8 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import { dirname, join } from "node:path";
 import {
 	type CacheSavingsSummary,
+	emptyHostMetrics,
+	freshHostMetrics,
 	HOST_METRICS_AGE,
 	HOST_METRICS_LIMITS,
 	type HostMetricsUpload,
@@ -165,6 +167,28 @@ const scrape = (start: number) => ({
 
 const emptyLists = () => ({ gateRuns: [], admitWaits: [], cacheSavings: [] });
 
+test("filtering a slim upload preserves omitted fields and drops expired entries", () => {
+	const now = T0 + HOUR;
+	const slim = { host: spec.host, at: iso(now), gateRuns: [gateRun(T0)], admitWaits: [] };
+	const parsed = parseHostMetrics(slim, now);
+	expect(emptyHostMetrics(parsed)).toBe(false);
+	expect(freshHostMetrics(parsed, now)).toStrictEqual(slim);
+	const expired = freshHostMetrics(parsed, now + HOST_METRICS_AGE);
+	expect(expired).toStrictEqual({ ...slim, gateRuns: [] });
+	expect(emptyHostMetrics(expired)).toBe(true);
+});
+
+test("only nonempty legacy lists require a host spec", () => {
+	const now = T0 + HOUR;
+	const slim = { host: spec.host, at: iso(now), gateRuns: [], admitWaits: [] };
+	const empty = { ...slim, rollups: [], cacheSavings: [], cacheScrapes: [] };
+	expect(parseHostMetrics(empty, now)).toEqual(empty);
+	for (const entries of [{ rollups: [rollup] }, { cacheSavings: [savings(T0)] }, { cacheScrapes: [scrape(T0)] }]) {
+		expect(() => parseHostMetrics({ ...slim, ...entries }, now)).toThrow("spec is required");
+		expect(emptyHostMetrics(parseHostMetrics({ ...slim, spec, ...entries }, now))).toBe(false);
+	}
+});
+
 test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and scrapes included, and refuses any malformed or stale part", () => {
 	const now = T0 + HOUR;
 	const upload = {
@@ -211,9 +235,9 @@ test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and
 		return parseHostMetrics(copy, now);
 	};
 	const scoped = `@kixel-ai/${"p".repeat(120)}`;
-	expect(named(scoped).cacheSavings[0]!.units[0]!.crate).toBe(scoped);
+	expect(named(scoped).cacheSavings![0]!.units[0]!.crate).toBe(scoped);
 	expect(named(scoped).gateRuns[0]!.crate).toBe(scoped);
-	expect(named("legacy.crate.v1").cacheSavings[0]!.units[0]!.crate).toBe("legacy.crate.v1");
+	expect(named("legacy.crate.v1").cacheSavings![0]!.units[0]!.crate).toBe("legacy.crate.v1");
 	expect(() => named(`@kixel-ai/${"p".repeat(200)}`)).toThrow("crate is not");
 	expect(() => named("@Kixel/Upper")).toThrow("crate is not");
 	expect(() => named("../secret")).toThrow("crate is not");

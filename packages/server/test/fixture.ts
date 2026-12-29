@@ -159,16 +159,12 @@ export async function telemetry(db: Connection, scale: number, days: number): Pr
 			${ago(`intDiv(number, 10) * ${Math.floor((days * day) / (20 * days * scale))}`)}, concat('bench', toString(number % 10)),
 			'latency', 'ms', 10 + (number % 13)
 		FROM numbers(${10 * 20 * days * scale})`,
-		`INSERT INTO host_metrics (host, hour, cores, memory_bytes, cpu_ms, memory_avg_bytes, memory_peak_bytes, psi_cpu_ms, psi_memory_ms, psi_io_ms,
-			disk_read_bytes, disk_write_bytes, net_rx_bytes, net_tx_bytes, groups)
-		SELECT ${pick(hosts, "number")}, toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 4))), 16, 64000000000, (number % 50) * 1000000,
-			32000000000, 48000000000, 0, 0, 0, 0, 0, 0, 0,
-			[('gated', (number % 30) * 1000000, 10., 20., 0., 0., 0., NULL, 0., NULL, 0., NULL)]
-		FROM numbers(${4 * 24 * days})`,
 		`INSERT INTO host_gate_runs (host, start, end, admitted, event_id, context, repository, command, wait_reason, cpu_ms, exit, cancelled)
 		SELECT host, hour + INTERVAL 1 MINUTE, hour + INTERVAL 3 MINUTE, hour + INTERVAL 2 MINUTE,
 			toString(hour), 'ci', 'kixel-ai/quest', 'bun test', 'load', 100000., 0, false
-		FROM host_metrics FINAL`,
+		FROM (SELECT ${pick(hosts, "number")} AS host,
+			toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 4))) AS hour
+			FROM numbers(${4 * 24 * days}))`,
 		`INSERT INTO cache_savings (host, hour, cache, hits, misses, saved_ms, bytes, outcome, provenance, estimated_cpu_ms,
 			estimated_wall_seconds, counter, counter_value)
 		SELECT ${pick(hosts, "number")}, toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 8))), ${pick("['tasks', 'nix']", "intDiv(number, 4)")} AS cache,

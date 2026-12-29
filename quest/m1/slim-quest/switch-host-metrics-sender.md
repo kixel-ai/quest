@@ -24,13 +24,9 @@ Implementation details:
   - Update any test importing `canonical` from `wire/host-metrics.ts` that expects legacy fields (`tests/e2e/e2e.test.ts`, `packages/server/test/ui-operations.test.ts`), while keeping explicit server-side unit tests for optional legacy payloads until Step 3 deletes the parsers.
 - **Verification**: run `server-skew` (confirming `newSender` passes against `server-deployed` and `main`, and `newServer` passes against the latest release tag), `just check`, and `just test`.
 
-## Required
-
-- [Expand POST /ingest/host-metrics for slim uploads and drop dead views](/quest/m1/slim-quest/expand-host-metrics-and-drop-dead-views.md) - server must accept slim uploads before the CLI drops legacy fields
-
 ## Waiting
 
-- kixel-ai/quest: `server-deployed` tag includes the host-metrics server expansion from `expand-host-metrics-and-drop-dead-views.md` (verify `git show server-deployed:packages/core/src/host-metrics.ts` marks `spec`, `rollups`, `cacheScrapes`, and `cacheSavings` optional)
+- kixel-ai/quest: `server-deployed` tag includes the host-metrics server expansion from [#2925](https://github.com/kixel-ai/quest/pull/2925) (verify `git show server-deployed:packages/core/src/host-metrics.ts` marks `spec`, `rollups`, `cacheScrapes`, and `cacheSavings` optional)
 
 ## Related
 

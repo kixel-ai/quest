@@ -17,12 +17,12 @@ const HOUR = 3_600_000;
 const hour = (at: string) => new Date(Math.floor(Date.parse(at) / HOUR) * HOUR).toISOString();
 const id = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-/** The authenticated host's hardware readings and event rows. Event identity survives repackaging a retry. */
-function hostMetrics(
-	{ spec, at, rollups, gateRuns, admitWaits, cacheSavings, cacheScrapes }: HostMetricsUpload,
-	sender: Sender,
+/** Only legacy entries need hardware details. The parser requires a spec whenever any of them are present. */
+function legacyRows(
+	{ spec, at, rollups = [], cacheSavings = [], cacheScrapes = [] }: HostMetricsUpload,
+	owner: Pick<Sender, "person" | "host">,
 ): Rows {
-	const owner = { person: sender.person, host: sender.host };
+	if (spec === undefined) return { host_metrics: [], cache_savings: [] };
 	const platform = { os: spec.os, arch: spec.arch };
 	if (spec.logicalCores > 65535) throw new Unfit("host logical cores exceeds UInt16");
 	const whole = (n: number) => {
@@ -155,7 +155,16 @@ function hostMetrics(
 				psi_io_full_ms: group.psiIoFullMs,
 			})),
 		})),
-		host_gate_runs: gateRuns.map((r) => ({
+		cache_savings: cache,
+	};
+}
+
+/** The authenticated host's event rows. Event identity survives repackaging a retry. */
+function hostMetrics(upload: HostMetricsUpload, sender: Sender): Rows {
+	const owner = { person: sender.person, host: sender.host };
+	return {
+		...legacyRows(upload, owner),
+		host_gate_runs: upload.gateRuns.map((r) => ({
 			...owner,
 			event_id: id(r),
 			start: r.start,
@@ -183,7 +192,7 @@ function hostMetrics(
 			psi_memory_ms: r.psiMemMs,
 			psi_io_ms: r.psiIoMs,
 		})),
-		host_admit_waits: admitWaits.map((w) => ({
+		host_admit_waits: upload.admitWaits.map((w) => ({
 			...owner,
 			event_id: id(w),
 			start: w.start,
@@ -192,6 +201,5 @@ function hostMetrics(
 			session: w.session ?? null,
 			wait_reason: w.waitReason,
 		})),
-		cache_savings: cache,
 	};
 }

@@ -575,32 +575,10 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 	]);
 });
 
-test("v_host_health derives utilization, gate waits, cache savings, and the lowest quota headroom", async () => {
+test("v_host_health joins gate waits to cache savings and the lowest quota headroom", async () => {
 	const host = "health-host";
 	const hour = "2026-11-30 10:00:00";
-	await insert(db, "host_metrics", [
-		{
-			host,
-			hour,
-			cores: 4,
-			memory_bytes: 1000,
-			cpu_ms: 7_200_000,
-			memory_avg_bytes: 250,
-			memory_peak_bytes: 900,
-			psi_cpu_ms: 360_000,
-			psi_memory_ms: 0,
-			psi_io_ms: 0,
-			disk_read_bytes: 0,
-			disk_write_bytes: 0,
-			net_rx_bytes: 0,
-			net_tx_bytes: 0,
-			gate_runs: 4,
-			gate_queue_ms: 2000,
-			gate_run_ms: 10_000,
-			admit_waits: 1,
-			admit_wait_ms: 500,
-		},
-	]);
+	await insert(db, "host_gate_runs", [{ host, start: hour, admitted: `${hour}.500`, end: "2026-11-30 10:00:03" }]);
 	await insert(db, "quota_samples", [
 		{
 			person: "a",
@@ -625,13 +603,11 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 	await insert(db, "cache_savings", [{ host, hour, cache: "tasks", hits: 9, misses: 1, saved_ms: 60_000, bytes: 0 }]);
 	expect(
 		await read(
-			`SELECT cpu_utilization, memory_utilization, psi_cpu, gate_queue_ms_per_run, cache_hits, cache_saved_ms, core_headroom, graphql_headroom, github_requests FROM v_host_health WHERE host = '${host}'`,
+			`SELECT gate_run_ms, gate_queue_ms_per_run, cache_hits, cache_saved_ms, core_headroom, graphql_headroom, github_requests FROM v_host_health WHERE host = '${host}'`,
 		),
 	).toEqual([
 		{
-			cpu_utilization: 0.5,
-			memory_utilization: 0.25,
-			psi_cpu: 0.1,
+			gate_run_ms: 2500,
 			gate_queue_ms_per_run: 500,
 			cache_hits: 9,
 			cache_saved_ms: 60000,

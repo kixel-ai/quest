@@ -28,10 +28,10 @@ export const quality = {
 	culprits: {
 		title: "Culprit rates",
 		description:
-			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the tier of the passing or accepted review on the queue-tested or landed head (none when neither passed). A PR can have several writers.",
-		sql: `SELECT repository, model, risk_tier, merged AS merged_prs, culprit_count AS culprits,
+			"Of PRs landed in the window, the share named by a breakage to date, grouped by the model that wrote most of each PR.",
+		sql: `SELECT repository, model, merged AS merged_prs, culprit_count AS culprits,
 			100 * culprits / merged_prs AS culprit_pct FROM ui_culprits WHERE ${WINDOW} AND ${REPO}
-			ORDER BY repository, model, risk_tier`,
+			ORDER BY repository, model`,
 	},
 	finders: {
 		title: "Finder attribution",

@@ -38,5 +38,4 @@ Implementation:
 
 ## Related
 
-- [Expand POST /ingest/host-metrics for slim uploads and drop dead views](/quest/m1/slim-quest/expand-host-metrics-and-drop-dead-views.md) - companion server cleanup touching `views/hosts.sql` and `dashboards/pages/system-fleet.ts`
 - [Contract the host-metrics wire to gate runs and admission waits once slim senders roll out](/quest/m1/slim-quest/slim-host-metrics-and-sender.md) - companion rollout-gated server contraction touching `views/hosts.sql`

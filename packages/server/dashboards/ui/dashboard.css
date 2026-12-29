@@ -482,30 +482,6 @@ footer {
 	padding: 12px 17px;
 	border-top: 1px solid var(--line);
 }
-.cards {
-	display: grid;
-	grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr));
-	gap: 14px;
-}
-.host {
-	padding: 16px;
-	display: grid;
-	gap: 12px;
-	min-width: 0;
-}
-.host .track {
-	height: 6px;
-}
-.host .tinyplot {
-	height: 29px;
-	width: 40%;
-}
-.host .row {
-	display: grid;
-	grid-template-columns: 67px 1fr 63px;
-	align-items: center;
-	gap: 10px;
-}
 .smooth {
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -847,9 +823,6 @@ details {
 	text-align: left;
 }
 
-.host .pill {
-	white-space: normal;
-}
 .alert-ok {
 	display: flex;
 	align-items: center;

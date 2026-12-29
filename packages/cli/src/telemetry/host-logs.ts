@@ -90,7 +90,7 @@ function hostSpec(host: string): HostSpec {
 }
 
 /** Room left in an upload under construction, by entry kind. */
-type Lists = Pick<HostMetricsUpload, "gateRuns" | "admitWaits" | "cacheSavings">;
+type Lists = Required<Pick<HostMetricsUpload, "gateRuns" | "admitWaits" | "cacheSavings">>;
 
 /** Put `entry` into its list, or false when that list or the upload's remaining `budget` of bytes is full. */
 function take(lists: Lists, entry: HostLogEntry, budget: { bytes: number }): boolean {
@@ -219,7 +219,7 @@ function coveredOnly(upload: HostMetricsUpload, covered: Coverage): HostMetricsU
 	return {
 		...upload,
 		gateRuns: upload.gateRuns.map((run) => ({ ...run, repository: name(run.repository) })),
-		cacheSavings: upload.cacheSavings.map((run) => ({ ...run, repository: name(run.repository) })),
+		cacheSavings: upload.cacheSavings?.map((run) => ({ ...run, repository: name(run.repository) })),
 	};
 }
 

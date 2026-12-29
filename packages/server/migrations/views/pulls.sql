@@ -166,10 +166,10 @@ session_shares AS (
 		countIf(isNull(timing.active_ms)) AS sessions_without_turns, countIf(isNull(timing.wait_ms)) AS sessions_without_waits,
 		sumMap(mapApply((kind, ms) -> (kind, ms / share), timing.waits_by_kind_ms)) AS waits_by_kind_ms
 	FROM session_shares GROUP BY id, unresolved, number
-), risk AS (
+), reviews AS (
 	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved, number, head,
-		argMax((tier, risk_reason, outcome), (ingested_at, run)) AS review
+		argMax(outcome, (ingested_at, run)) AS latest_outcome
 	FROM review_runs FINAL GROUP BY id, unresolved, number, head
 ), prs AS (
 	SELECT repository_id AS id, if(repository_id = 0, repository, '') AS unresolved, repository, number, title, state,
@@ -186,7 +186,7 @@ SELECT multiIf(k.id = 0, k.unresolved, mapContains(names, k.id), names[k.id], p.
 		holders[m.seen] IN (0, k.id), m.seen, concat(m.seen, ' (id ', toString(k.id), ')')) AS repository,
 	k.number AS number, nullIf(p.title, '') AS title,
 	nullIf(p.state, '') AS state,
-	nullIf(r.review.1, '') AS risk_tier, nullIf(r.review.2, '') AS risk_reason, nullIf(r.review.3, '') AS review_outcome,
+	nullIf(r.latest_outcome, '') AS review_outcome,
 	m.sessions AS sessions, m.input_tokens AS input_tokens, m.cache_read_tokens AS cache_read_tokens,
 	m.cache_write_tokens AS cache_write_tokens, m.output_tokens AS output_tokens, m.active_ms AS active_ms,
 	m.wait_ms AS wait_ms, m.idle_ms AS idle_ms, if(m.sessions > 0, m.unknown_ms, NULL) AS unknown_ms, m.observed_cpu_ms AS observed_cpu_ms,
@@ -196,8 +196,8 @@ SELECT multiIf(k.id = 0, k.unresolved, mapContains(names, k.id), names[k.id], p.
 FROM keys AS k
 LEFT JOIN prs AS p ON (k.id, k.unresolved, k.number) = (p.id, p.unresolved, p.number)
 LEFT JOIN measured AS m ON (k.id, k.unresolved, k.number) = (m.id, m.unresolved, m.number)
-LEFT JOIN risk AS r ON (k.id, k.unresolved, k.number, p.head_sha) = (r.id, r.unresolved, r.number, r.head)
-COMMENT 'Lifetime per-PR tokens, observed CPU, measured, idle, and unknown time, and current-head review risk, once per repository ID';
+LEFT JOIN reviews AS r ON (k.id, k.unresolved, k.number, p.head_sha) = (r.id, r.unresolved, r.number, r.head)
+COMMENT 'Lifetime per-PR tokens, observed CPU, measured, idle, and unknown time, and current-head review outcome, once per repository ID';
 
 CREATE OR REPLACE VIEW ui_open_prs AS
 SELECT repository, number, title, quest, opened_at, updated_at, waiting, review_outcome, url AS pr_url
@@ -206,7 +206,7 @@ COMMENT 'Dashboard: current open PRs';
 
 CREATE OR REPLACE VIEW ui_pr_benchmark AS
 SELECT * FROM v_pr_benchmark
-COMMENT 'Dashboard: lifetime per-PR tokens, timing, CPU, and risk';
+COMMENT 'Dashboard: lifetime per-PR tokens, timing, CPU, and review outcome';
 
 -- Each landed PR once per host that uploaded a session on it, `(no sessions)` for one no session names, so a host's
 -- share of measured landed PRs and the PRs with no spend on record read apart. `complete` is false where any of the

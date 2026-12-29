@@ -314,8 +314,16 @@ test("every view reads the same after the migration as before it, and every tabl
 	const before = await held();
 	for (const [table, [row]] of Object.entries(before)) expect(row!.rows, table).not.toBe(0);
 
+	const retired = ["ui_host_saturation", "ui_host_workloads", "v_host_current", "v_host_history"];
+	for (const view of retired) await exec(db, `CREATE VIEW ${view} AS SELECT host FROM host_metrics`);
 	const { applied } = await migrate(admin, PASSWORD, migrations(), { database: db.database });
-	expect(applied).toEqual([19, 20, 21, 22]);
+	expect(applied).toEqual([19, 20, 21, 22, 23]);
+	expect(
+		await rows(
+			db,
+			`SELECT name FROM system.tables WHERE database = currentDatabase() AND name IN ('${retired.join("','")}')`,
+		),
+	).toEqual([]);
 	await stopRefreshes(db);
 	expect(await held()).toEqual(before);
 	expect(

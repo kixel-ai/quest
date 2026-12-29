@@ -79,20 +79,14 @@ test("a landed PR's passing review matches its tested head first, then GitHub's 
 	]);
 });
 
-test("the culprit dashboard counts a queue-moved PR under its tested head's tier", async () => {
+test("the culprit dashboard groups landed PRs by writer across review tiers", async () => {
 	expect(
 		await rows(
 			reader,
-			`SELECT risk_tier, toUInt32(merged) AS merged FROM ui_culprits WHERE repository = {repository:String} AND days = 1
-			ORDER BY risk_tier NULLS LAST`,
+			`SELECT model, toUInt32(merged) AS merged FROM ui_culprits WHERE repository = {repository:String} AND days = 1`,
 			{ param_repository: repository },
 		),
-	).toEqual([
-		{ risk_tier: "high", merged: 1 },
-		{ risk_tier: "low", merged: 1 },
-		{ risk_tier: "medium", merged: 1 },
-		{ risk_tier: null, merged: 2 },
-	]);
+	).toEqual([{ model: null, merged: 5 }]);
 });
 
 test("a landed PR reads once however many times the queue landed it", async () => {

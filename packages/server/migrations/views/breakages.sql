@@ -172,18 +172,17 @@ CREATE OR REPLACE VIEW v_reported_breakages AS
 SELECT * FROM v_folded_breakages(corrected = false)
 COMMENT 'Admitted breakage reports folded by repository ID before maintainer decisions';
 
--- 0023's culprit rates, with a landed head's tier from v_pr_review_coverage so a queue-moved branch keeps its tier.
 CREATE OR REPLACE VIEW ui_culprits AS
-SELECT days, repository, model, risk_tier, count() AS merged, countIf(culprit) AS culprit_count
+SELECT days, repository, model, count() AS merged, countIf(culprit) AS culprit_count
 FROM (
-	SELECT c.repository AS repository, c.landed_at AS at, nullIf(nullIf(w.model, ''), 'unknown') AS model, c.tier AS risk_tier,
+	SELECT c.repository AS repository, c.landed_at AS at, nullIf(nullIf(w.model, ''), 'unknown') AS model,
 		(c.repository_id, c.number) IN (SELECT repository_id, culprit FROM v_breakage_links WHERE at <= now64(3)) AS culprit
-	FROM v_pr_review_coverage AS c
-	LEFT JOIN v_pr_writers AS w ON w.id = c.repository_id AND w.unresolved = c.unresolved AND w.number = c.number
+	FROM v_landed AS c
+	LEFT JOIN v_pr_writers AS w ON w.id = c.repository_id AND w.unresolved = if(c.repository_id = 0, c.repository, '') AND w.number = c.number
 ) ARRAY JOIN [1, 7, 30] AS days
 WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
-GROUP BY days, repository, model, risk_tier
-COMMENT 'Dashboard: landed and culprit PRs per window, repository, the one model that wrote most of each, and passing review tier';
+GROUP BY days, repository, model
+COMMENT 'Dashboard: landed and culprit PRs per window, repository, and the model that wrote most of each PR';
 
 -- Escaped bugs with their culprit's writers and reviewers (as its PR body recorded them and as sessions and review
 -- rounds observed them), their finder, and their fix, which may be in another repository, each joined by repository ID.

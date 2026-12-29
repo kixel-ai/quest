@@ -4,9 +4,9 @@ import { isPackageUnitName } from "@kixel-ai/quest-protocol/unit-name";
 import { isCommandName } from "./command";
 import { TASK_TIERS } from "./manifest";
 
-// An opted-in host's upload to `POST /ingest/host-metrics`: the gate runs and agent admission waits it logged, and what
-// caching saved it. Hardware specs, resource rollups, and cache scrapes stay in the body for hosts on an older `quest`;
-// a current sender posts a minimal spec and none of the others. Names, counters, and task input digests only: no
+// An opted-in host's upload to `POST /ingest/host-metrics`: the gate runs and agent admission waits it logged, with optional
+// hardware specs, resource rollups, cache savings and scrapes for compatibility with older senders.
+// Names, counters, and task input digests only: no
 // command arguments, paths, or other text that could carry a secret. A digest is a SHA-256 over a unit's inputs, which
 // include its keyed variables by value, so it identifies those inputs without revealing them.
 
@@ -343,50 +343,55 @@ const uploadFields = s.object({
 	host: hostName,
 	/** When the host built it. */
 	at: instant,
-	spec,
-	rollups: s.array(
-		s.refine(rollup, ({ start, end }, at) => {
-			if (Date.parse(start) % HOUR !== 0 || Date.parse(end) - Date.parse(start) !== HOUR)
-				at.fail("is not one UTC clock hour");
-		}),
-		{ max: HOST_METRICS_LIMITS.rollups, unique: (each) => each.start },
+	spec: s.optional(spec),
+	rollups: s.optional(
+		s.array(
+			s.refine(rollup, ({ start, end }, at) => {
+				if (Date.parse(start) % HOUR !== 0 || Date.parse(end) - Date.parse(start) !== HOUR)
+					at.fail("is not one UTC clock hour");
+			}),
+			{ max: HOST_METRICS_LIMITS.rollups, unique: (each) => each.start },
+		),
 	),
 	gateRuns: s.array(gateRun, { max: HOST_METRICS_LIMITS.gateRuns }),
 	admitWaits: s.array(admitWait, { max: HOST_METRICS_LIMITS.admitWaits }),
-	cacheSavings: s.array(cacheRun, { max: HOST_METRICS_LIMITS.cacheSavings }),
-	cacheScrapes: s.array(s.refine(scrape, s.ordered), { max: HOST_METRICS_LIMITS.cacheScrapes }),
+	cacheSavings: s.optional(s.array(cacheRun, { max: HOST_METRICS_LIMITS.cacheSavings })),
+	cacheScrapes: s.optional(s.array(s.refine(scrape, s.ordered), { max: HOST_METRICS_LIMITS.cacheScrapes })),
 });
 
 /** One host's upload, its rollups and log entries each dated within the last week. */
 export type HostMetricsUpload = Infer<typeof uploadFields>;
 
-const upload = s.refine(uploadFields, ({ host, spec }, at) => {
-	if (spec.host !== host) at.fail("is not the upload's", "spec", "host");
+const upload = s.refine(uploadFields, ({ host, spec, rollups, cacheSavings, cacheScrapes }, at) => {
+	if (spec === undefined && (rollups?.length || cacheSavings?.length || cacheScrapes?.length))
+		at.fail("is required for rollups, cache savings or scrapes", "spec");
+	if (spec !== undefined && spec.host !== host) at.fail("is not the upload's", "spec", "host");
 });
 
 /** An upload's entries dated before `now - HOST_METRICS_AGE` (plus a skew margin) removed, as the sender sends it. */
 export function freshHostMetrics(upload: HostMetricsUpload, now: number): HostMetricsUpload {
 	const cutoff = now - HOST_METRICS_AGE + SKEW;
 	const fresh = (at: string) => Date.parse(at) >= cutoff;
-	return {
+	const result = {
 		...upload,
-		rollups: upload.rollups.filter((rollup) => fresh(rollup.start)),
 		gateRuns: upload.gateRuns.filter((run) => fresh(run.start)),
 		admitWaits: upload.admitWaits.filter((wait) => fresh(wait.start)),
-		cacheSavings: upload.cacheSavings.filter((run) => fresh(run.at)),
-		cacheScrapes: upload.cacheScrapes.filter((scrape) => fresh(scrape.start)),
 	};
+	if (upload.rollups !== undefined) result.rollups = upload.rollups.filter((rollup) => fresh(rollup.start));
+	if (upload.cacheSavings !== undefined) result.cacheSavings = upload.cacheSavings.filter((run) => fresh(run.at));
+	if (upload.cacheScrapes !== undefined)
+		result.cacheScrapes = upload.cacheScrapes.filter((scrape) => fresh(scrape.start));
+	return result;
 }
 
 /** Whether an upload carries nothing beyond its host and spec. */
 export function emptyHostMetrics(upload: HostMetricsUpload): boolean {
-	return (
-		upload.rollups.length +
-			upload.gateRuns.length +
-			upload.admitWaits.length +
-			upload.cacheSavings.length +
-			upload.cacheScrapes.length ===
-		0
+	return !(
+		upload.gateRuns.length ||
+		upload.admitWaits.length ||
+		upload.rollups?.length ||
+		upload.cacheSavings?.length ||
+		upload.cacheScrapes?.length
 	);
 }
 

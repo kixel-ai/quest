@@ -12,7 +12,7 @@ export const pull = {
 		title: "Lifetime measurements",
 		description:
 			"Session totals are shared equally over their PRs. Active time excludes timed waits, and idle time falls between turns, both only from an older quest that sent turns. Wait kinds can overlap. CPU includes measured gated runs and unshared shell groups.",
-		sql: `SELECT repository, number, title, risk_tier, risk_reason, review_outcome, sessions,
+		sql: `SELECT repository, number, title, review_outcome, sessions,
 			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, active_ms, wait_ms, idle_ms, unknown_ms, observed_cpu_ms,
 			sessions_without_turns, sessions_without_waits, toJSONString(waits_by_kind_ms) AS waits_by_kind_ms, pr_url
 			FROM ui_pr_benchmark WHERE ${PR}`,

@@ -10,7 +10,7 @@ Non-goals: changing the retained gate-run or admission-wait entries, dropping hi
 
 Decided 2026-12-10 (maintainer, `/quest-plan` feature audit): ✅ move OS host and local cache metrics to `prometheus-node-exporter` + `grafana-alloy` in host config, and ✅ replace the resident sender with one-shot `quest records flush` (CLI side shipped in [kixel-ai/quest#1824](https://github.com/kixel-ai/quest/pull/1824)). Amended 2026-12-24 (maintainer, `/quest-plan` CLI deletion diet): ✅ also contract `cacheSavings` off `POST /ingest/host-metrics` once [kixel-ai/quest#2508](https://github.com/kixel-ai/quest/pull/2508) stops sending it.
 
-Amended 2026-12-28 (maintainer, `/quest-plan` parallelism audit): ✅ split out [expand-host-metrics-and-drop-dead-views.md](/quest/m1/slim-quest/expand-host-metrics-and-drop-dead-views.md) (unblocked immediately) and [switch-host-metrics-sender.md](/quest/m1/slim-quest/switch-host-metrics-sender.md) (after `server-deployed`) so this quest holds only the final server contraction once a release with slim senders rolls out, dropping the stale `Scheduled: 2027-01-11` date (`host_metrics` has had zero rows since `2026-12-12 04:00 UTC` and `cache_savings` since `2026-12-26 10:49 UTC`).
+Amended 2026-12-28 (maintainer, `/quest-plan` parallelism audit): ✅ split out the server expansion ([#2925](https://github.com/kixel-ai/quest/pull/2925)) and [switch-host-metrics-sender.md](/quest/m1/slim-quest/switch-host-metrics-sender.md) (after `server-deployed`) so this quest holds only the final server contraction once a release with slim senders rolls out, dropping the stale `Scheduled: 2027-01-11` date (`host_metrics` has had zero rows since `2026-12-12 04:00 UTC` and `cache_savings` since `2026-12-26 10:49 UTC`).
 
 Implementation details:
 
@@ -37,7 +37,6 @@ Implementation details:
 
 ## Related
 
-- [Expand POST /ingest/host-metrics for slim uploads and drop dead views](/quest/m1/slim-quest/expand-host-metrics-and-drop-dead-views.md) - Step 1 server expansion and dead rollup/risk view cleanup
 - [Retire server decisions, turns, empty polls, and GitHub quota endpoints](/quest/m1/slim-quest/retire-server-decisions-turns-and-quota.md) - companion server contraction touching `views/hosts.sql`
 - [kixel-ai/dotfiles#876](https://github.com/kixel-ai/dotfiles/issues/876) - host `prometheus-node-exporter` + `grafana-alloy` provisioning
 - [kixel-ai/dotfiles#878](https://github.com/kixel-ai/dotfiles/issues/878) - hourly OS timer running `quest records flush` on always-on hosts

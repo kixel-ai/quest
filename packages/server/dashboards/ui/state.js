@@ -41,7 +41,7 @@ export function resetSearch() {
 export let hosts = [];
 function index() {
 	const beats = D.hosts ?? D.beats ?? [];
-	hosts = uniq([...(D.expected ?? []), ...beats.map((x) => x.h), ...(D.work ?? []).map((x) => x.h)]).map((h) => ({
+	hosts = uniq([...(D.expected ?? []), ...beats.map((x) => x.h)]).map((h) => ({
 		...beats.find((x) => x.h === h),
 		h,
 	}));

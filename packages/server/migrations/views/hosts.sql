@@ -26,16 +26,6 @@ GROUP BY days, host
 HAVING max(at) >= now64(3) - INTERVAL 30 DAY
 COMMENT 'Dashboard: each host''s latest heartbeat and status, and its sessions, reviews, gate runs, cache savings, quota samples and decisions per window';
 
-CREATE OR REPLACE VIEW ui_host_workloads AS
-SELECT days, hour, host, g.name AS workload,
-	100 * g.cpu_ms / nullIf(h.cpu_ms, 0) AS host_cpu_share_pct,
-	g.cpu_ms / 3600000 AS cpu_hours,
-	g.memory_peak_bytes AS peak_ram_bytes, g.io_read_bytes AS io_read_bytes, g.io_write_bytes AS io_write_bytes,
-	g.psi_cpu_ms AS cpu_stall_ms, g.psi_memory_ms AS memory_stall_ms, g.psi_io_ms AS io_stall_ms
-FROM (SELECT host, hour, cpu_ms, g FROM host_metrics FINAL ARRAY JOIN groups AS g) AS h
-ARRAY JOIN [1, 7, 30] AS days
-WHERE hour + INTERVAL 1 HOUR > now64(3) - toIntervalDay(days) AND hour <= now64(3);
-
 CREATE OR REPLACE VIEW ui_quota AS
 SELECT days, if(days = 30, toStartOfDay(at), toStartOfHour(at)) AS hour, host, person, resource,
 	min(100 * (1 - used / nullIf(limit, 0))) AS remaining_pct
@@ -43,14 +33,6 @@ FROM quota_samples FINAL ARRAY JOIN [1, 7, 30] AS days
 WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, hour, host, person, resource
 COMMENT 'Dashboard: lowest remaining GitHub quota share per window, time bucket, host, person, and resource';
-
--- Select the whole winning snapshot. A source removed by a later publisher must disappear too.
-CREATE OR REPLACE VIEW v_host_current AS
-SELECT * FROM host_snapshots FINAL
-WHERE (host, started_at, incarnation, sample) IN (
-	SELECT host, untuple(max(tuple(started_at, incarnation, sample))) FROM host_snapshots GROUP BY host
-)
-COMMENT 'Newest producer state per host. Check status and observed_at before using retained values';
 
 CREATE OR REPLACE VIEW v_host_gate_hours AS
 SELECT host, person, hour, sum(gate_runs) AS gate_runs, sum(queue_ms) AS gate_queue_ms, sum(run_ms) AS gate_run_ms,
@@ -109,90 +91,18 @@ WITH
 	caches AS (
 		SELECT host, person, hour, sum(hits) AS cache_hits, sum(misses) AS cache_misses, sum(saved_ms) AS cache_saved_ms
 		FROM cache_savings FINAL GROUP BY host, person, hour
-	),
-	buckets AS (
-		SELECT host, person, hour FROM host_metrics FINAL
-		UNION DISTINCT
-		SELECT host, person, hour FROM v_host_gate_hours
 	)
 SELECT
-	b.host AS host, b.hour AS hour, b.person AS person,
-	if(h.host = '', NULL, h.cores) AS cores, if(h.host = '', NULL, h.memory_bytes) AS memory_bytes,
-	h.os AS os, h.arch AS arch, h.cpu_model AS cpu_model, h.physical_cores AS physical_cores,
-	h.battery AS battery, h.samples AS samples,
-	if(h.host = '', NULL, h.cpu_ms) AS cpu_ms,
-	if(h.host = '', NULL, ifNull(h.cpu_capacity_ms, toFloat64(h.cores) * 3600000)) AS cpu_capacity_ms,
-	if(h.host = '', NULL, h.memory_avg_bytes) AS memory_avg_bytes,
-	h.cpu_ms / nullIf(ifNull(h.cpu_capacity_ms, toFloat64(h.cores) * 3600000), 0) AS cpu_utilization,
-	h.memory_avg_bytes / nullIf(h.memory_bytes, 0) AS memory_utilization,
-	h.memory_peak_bytes / nullIf(h.memory_bytes, 0) AS memory_peak_utilization,
-	h.memory_available_bytes AS memory_available_bytes, h.swap_peak_bytes AS swap_peak_bytes,
-	h.oom_kills AS oom_kills, h.load_max / nullIf(h.cores, 0) AS load_per_core,
-	h.psi_cpu_ms / 3600000 AS psi_cpu, h.psi_memory_ms / 3600000 AS psi_memory, h.psi_io_ms / 3600000 AS psi_io,
-	h.psi_cpu_full_ms / 3600000 AS psi_cpu_full, h.psi_memory_full_ms / 3600000 AS psi_memory_full, h.psi_io_full_ms / 3600000 AS psi_io_full,
-	h.disk_free_bytes AS disk_free_bytes, h.disk_free_bytes / nullIf(h.disk_bytes, 0) AS disk_free_share,
-	h.quest_tasks_bytes AS quest_tasks_bytes, h.nix_store_bytes AS nix_store_bytes,
-	h.overlay_rx_bytes AS overlay_rx_bytes, h.overlay_tx_bytes AS overlay_tx_bytes,
-	h.physical_rx_bytes AS physical_rx_bytes, h.physical_tx_bytes AS physical_tx_bytes,
-	h.active_agents AS active_agents, h.active_gates AS active_gates, h.queued_gates AS queued_gates,
-	h.gate_runs + g.gate_runs AS gate_runs, h.gate_queue_ms + g.gate_queue_ms AS gate_queue_ms, h.gate_run_ms + g.gate_run_ms AS gate_run_ms,
-	(h.gate_queue_ms + g.gate_queue_ms) / nullIf(h.gate_runs + g.gate_runs, 0) AS gate_queue_ms_per_run,
-	h.admit_waits + g.admit_waits AS admit_waits, h.admit_wait_ms + g.admit_wait_ms AS admit_wait_ms,
+	g.host AS host, g.hour AS hour, g.person AS person,
+	g.gate_runs AS gate_runs, g.gate_queue_ms AS gate_queue_ms, g.gate_run_ms AS gate_run_ms,
+	g.gate_queue_ms / nullIf(g.gate_runs, 0) AS gate_queue_ms_per_run,
+	g.admit_waits AS admit_waits, g.admit_wait_ms AS admit_wait_ms,
 	c.cache_hits AS cache_hits, c.cache_misses AS cache_misses, c.cache_saved_ms AS cache_saved_ms,
 	q.core_headroom AS core_headroom, q.graphql_headroom AS graphql_headroom, r.requests AS github_requests
-FROM buckets AS b
-LEFT JOIN host_metrics AS h FINAL ON h.host = b.host AND h.person = b.person AND h.hour = b.hour
-LEFT JOIN quota AS q ON q.host = b.host AND q.hour = b.hour
-LEFT JOIN requests AS r ON r.host = b.host AND r.hour = b.hour
-LEFT JOIN caches AS c ON c.host = b.host AND c.person = b.person AND c.hour = b.hour
-LEFT JOIN v_host_gate_hours AS g ON g.host = b.host AND g.person = b.person AND g.hour = b.hour;
-
--- Observation time can run backwards across restarts. Find the producer span
--- touching the request per host, keeping every intervening point and the last
--- earlier point per series. Only filter by observation time after computing lag.
-CREATE OR REPLACE VIEW v_host_history AS
-WITH bounds AS (
-	SELECT host, min(tuple(started_at, incarnation, sample)) AS lo,
-		max(tuple(started_at, incarnation, sample)) AS hi
-	FROM v_host_observations
-	WHERE observed_at >= {from_ms:Int64} AND observed_at < {until_ms:Int64}
-	GROUP BY host
-), points AS (
-	SELECT host, kind, id, metric.name AS name, started_at, incarnation, sample, captured_at,
-		received_at, cadence_ms, status, observed_at, epoch, state,
-		metric.unit AS unit, metric.counter AS counter, metric.value AS value,
-		tuple(started_at, incarnation, sample) AS position
-	FROM v_host_observations ARRAY JOIN metrics AS metric
-), bounded AS (
-	SELECT * EXCEPT(position, lo, hi)
-	FROM points INNER JOIN bounds USING (host)
-	WHERE position BETWEEN lo AND hi
-	UNION ALL
-	SELECT host, kind, id, name, untuple(argMax(
-		tuple(started_at, incarnation, sample, captured_at, received_at, cadence_ms, status, observed_at,
-			epoch, state, unit, counter, value),
-		position))
-	FROM points INNER JOIN bounds USING (host)
-	WHERE position < lo
-	GROUP BY host, kind, id, name
-), intervals AS (
-	SELECT *,
-		lagInFrame(toNullable(observed_at)) OVER series AS previous_at,
-		lagInFrame(epoch) OVER series AS previous_epoch,
-		lagInFrame(value) OVER series AS previous_value
-	FROM bounded
-	WINDOW series AS (PARTITION BY host, kind, id, name ORDER BY started_at, incarnation, sample
-		ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
-)
-SELECT * EXCEPT(previous_epoch, previous_value),
-	observed_at - previous_at AS elapsed_ms,
-	toBool(ifNull(elapsed_ms > 3 * toInt64(cadence_ms), false)) AS gap,
-	multiIf(previous_at IS NULL, 'first', epoch != previous_epoch, 'reset',
-		elapsed_ms <= 0, 'nonpositive', counter AND value < previous_value, 'decrease', 'ok') AS boundary,
-	if(counter AND boundary = 'ok', value - previous_value, NULL) AS delta,
-	delta / (elapsed_ms / 1000) AS rate_per_second
-FROM intervals WHERE observed_at >= {from_ms:Int64} AND observed_at < {until_ms:Int64}
-COMMENT 'Observed gauges and cumulative counters in [from_ms, until_ms). Gap means over three recording ticks. Deltas cover the entire interval';
+FROM v_host_gate_hours AS g
+LEFT JOIN quota AS q ON q.host = g.host AND q.hour = g.hour
+LEFT JOIN requests AS r ON r.host = g.host AND r.hour = g.hour
+LEFT JOIN caches AS c ON c.host = g.host AND c.person = g.person AND c.hour = g.hour;
 
 -- 0015's v_host_waits with a gate queue wait's split; an agent admission's reads null.
 CREATE OR REPLACE VIEW v_host_waits AS
@@ -210,24 +120,11 @@ LEFT JOIN (SELECT harness, arrayJoin(snapshots) AS session, repository, pulls FR
 
 CREATE OR REPLACE VIEW ui_host_overview AS
 SELECT days, if(days = 30, toStartOfDay(h.hour), h.hour) AS hour, host,
-	100 * sumOrNull(cpu_ms) / nullIf(sumOrNull(cpu_capacity_ms), 0) AS cpu_pct,
-	100 * sumOrNull(memory_avg_bytes) / nullIf(sumOrNull(memory_bytes), 0) AS memory_pct,
 	sum(gate_queue_ms) / nullIf(sum(gate_runs), 0) AS gate_queue_ms_per_run,
 	sum(admit_wait_ms) / nullIf(sum(admit_waits), 0) AS admit_ms_per_wait
 FROM v_host_health AS h ARRAY JOIN [1, 7, 30] AS days
 WHERE h.hour + INTERVAL 1 HOUR > now64(3) - toIntervalDay(days) AND h.hour <= now64(3)
 GROUP BY days, if(days = 30, toStartOfDay(h.hour), h.hour), host;
-
-CREATE OR REPLACE VIEW ui_host_saturation AS
-SELECT days, h.hour AS hour, host, person, os, arch, cpu_model, cores,
-	round(100 * cpu_utilization, 2) AS cpu_pct, round(load_per_core, 2) AS peak_load_per_core,
-	round(100 * memory_peak_utilization, 2) AS peak_ram_pct, memory_available_bytes, swap_peak_bytes, oom_kills,
-	100 * psi_cpu AS cpu_stall_pct, 100 * psi_memory AS memory_stall_pct, 100 * psi_io AS io_stall_pct,
-	100 * psi_cpu_full AS cpu_full_stall_pct, 100 * psi_memory_full AS memory_full_stall_pct, 100 * psi_io_full AS io_full_stall_pct,
-	disk_free_bytes, 100 * disk_free_share AS disk_free_pct, quest_tasks_bytes, nix_store_bytes,
-	overlay_rx_bytes, overlay_tx_bytes, physical_rx_bytes, physical_tx_bytes, active_agents, active_gates, queued_gates
-FROM v_host_health AS h ARRAY JOIN [1, 7, 30] AS days
-WHERE h.cores IS NOT NULL AND h.hour + INTERVAL 1 HOUR > now64(3) - toIntervalDay(days) AND h.hour <= now64(3);
 
 -- Setup alone can put a gate in v_host_waits. Count only reasons it actually waited on.
 -- Older gates and agent admissions report just one reason and a wall-clock duration.

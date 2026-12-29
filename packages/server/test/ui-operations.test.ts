@@ -1,7 +1,12 @@
 // The host, cache and ingestion panels.
 
 import { expect, test } from "bun:test";
-import { HOST_METRICS_LIMITS, type HostGateRun, type HostMetricsUpload } from "@kixel-ai/quest-core/host-metrics";
+import {
+	type CacheSavingsSummary,
+	HOST_METRICS_LIMITS,
+	type HostGateRun,
+	type HostMetricsUpload,
+} from "@kixel-ai/quest-core/host-metrics";
 import { TASK_CACHE_EVENTS_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
 import { pages } from "../dashboards/pages";
 import { STALE_MINUTES } from "../src/health";
@@ -208,20 +213,19 @@ test("30-day operations panels roll up hourly samples within each UTC day", asyn
 	const sample = iso(midnight + 7_200_000 + 15 * 60_000);
 	await insert(
 		db,
-		"host_metrics",
-		hours.map((hour, i) => ({
-			host,
-			hour,
-			cores: 2,
-			cpu_ms: i * 7_200_000,
-			memory_bytes: 100,
-			memory_avg_bytes: i * 80,
-			gate_runs: i ? 3 : 1,
-			gate_queue_ms: i ? 120 : 80,
-			admit_waits: i,
-			admit_wait_ms: i * 50,
-		})),
+		"host_gate_runs",
+		[80, 40, 40, 40].map((wait, i) => {
+			const start = hours[i ? 1 : 0]!;
+			return {
+				host,
+				event_id: String(i),
+				start,
+				admitted: iso(Date.parse(start) + wait),
+				end: iso(Date.parse(start) + 100),
+			};
+		}),
 	);
+	await insert(db, "host_admit_waits", [{ host, start: hours[1], end: iso(midnight + 7_200_050) }]);
 	await insert(
 		db,
 		"quota_samples",
@@ -242,7 +246,6 @@ test("30-day operations panels roll up hourly samples within each UTC day", asyn
 		x: sample.slice(0, 19).replace("T", " "),
 	});
 	for (const [id, expected] of [
-		["hosts", { cpu_pct: 50, memory_pct: 40 }],
 		["hostQueueWaits", { gate_queue_ms_per_run: 50, admit_ms_per_wait: 50 }],
 		["quota", { remaining_pct: 25 }],
 	] as const) {
@@ -299,7 +302,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		psiMemMs: 80,
 		psiIoMs: 90,
 	};
-	const upload: HostMetricsUpload = {
+	const upload: Required<HostMetricsUpload> = {
 		host: "untrusted-host-label",
 		at: iso(now),
 		spec: {
@@ -441,7 +444,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		remoteLatencyMs: null,
 		reportBytes: null,
 	});
-	const summary = (at: string, units: HostMetricsUpload["cacheSavings"][number]["units"]) => ({
+	const summary = (at: string, units: CacheSavingsSummary["units"]) => ({
 		kind: "run" as const,
 		at,
 		repository,
@@ -486,6 +489,9 @@ test("host uploads, late events and record retries reach the distilled operation
 		summary(iso(hour - DAY + 2000), [{ ...unit("build", "ran", null, 100), unit: "build:a", crate: "a" }]),
 	);
 	expect((await post("host-metrics", upload, "wrong")).status).toBe(401);
+	const slim = { host: upload.host, at: upload.at, gateRuns: upload.gateRuns, admitWaits: upload.admitWaits };
+	for (const key of ["rollups", "cacheSavings", "cacheScrapes"] as const)
+		expect((await post("host-metrics", { ...slim, [key]: upload[key] })).status, key).toBe(400);
 	expect((await post("host-metrics", { ...upload, rollups: [{ ...upload.rollups[0], start }] })).status).toBe(400);
 	expect((await post("host-metrics", upload)).status).toBe(200);
 	expect((await post("host-metrics", upload)).status).toBe(200);
@@ -533,12 +539,12 @@ test("host uploads, late events and record retries reach the distilled operation
 	expect(
 		await rows(
 			db,
-			`SELECT host, cpu_utilization, gate_runs, gate_queue_ms, admit_waits
+			`SELECT host, gate_runs, gate_queue_ms, admit_waits
 			 FROM v_host_health WHERE host = 'ops-fixture' ORDER BY hour DESC`,
 		),
 	).toEqual([
-		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 3, gate_queue_ms: 1400, admit_waits: 1 },
-		{ host: "ops-fixture", cpu_utilization: null, gate_runs: 1, gate_queue_ms: 1000, admit_waits: 0 },
+		{ host: "ops-fixture", gate_runs: 3, gate_queue_ms: 1400, admit_waits: 1 },
+		{ host: "ops-fixture", gate_runs: 1, gate_queue_ms: 1000, admit_waits: 0 },
 	]);
 	// A sender's per-reason split lands beside its single reason; an older sender's run, without one, reads null.
 	expect(
@@ -562,21 +568,25 @@ test("host uploads, late events and record retries reach the distilled operation
 	).toEqual(cargoTasks.map((task) => ({ task, misses: cratesPerTask + (task === "build" ? 3 : 0) })));
 
 	const filter = "?host=ops-fixture";
-	expect((await data("saturation", filter)).rows).toEqual([
-		expect.objectContaining({
+	// Older senders still write hardware rows under the authenticated host.
+	expect(
+		await rows(
+			db,
+			`SELECT host, person, cores, cpu_ms, cpu_capacity_ms, memory_peak_bytes, queued_gates
+		FROM host_metrics FINAL WHERE host = 'ops-fixture'`,
+		),
+	).toEqual([
+		{
 			host: "ops-fixture",
 			person: "dev",
-			cpu_pct: 25,
-			peak_ram_pct: 50,
-			peak_load_per_core: 1.5,
-			cpu_stall_pct: 1,
-			overlay_rx_bytes: 25,
-			physical_rx_bytes: 100,
+			cores: 2,
+			cpu_ms: 1000,
+			cpu_capacity_ms: 4000,
+			memory_peak_bytes: 500,
 			queued_gates: 3,
-		}),
+		},
 	]);
-	expect((await data("saturation", "?host=untrusted-host-label")).rows).toEqual([]);
-	expect((await data("workloads", filter)).rows[0]).toMatchObject({ workload: "land", host_cpu_share_pct: 25 });
+	expect((await data("hostCommands", "?host=untrusted-host-label")).rows).toEqual([]);
 	expect((await data("hostCommands", filter)).rows).toEqual(
 		expect.arrayContaining([
 			expect.objectContaining({
@@ -1167,19 +1177,16 @@ test("v_cache_repeats lists each run of a digest another host passed by its look
 	expect(model.filter((r) => r.repository !== scenario).length).toBeGreaterThan(10);
 });
 
-test("an Antigravity caller's gate runs and admission waits are accepted and stored", async () => {
+test("a slim upload stores an Antigravity caller's gate runs and admission waits", async () => {
 	const now = Date.now();
 	const caller = { harness: "agy" as const, session: "5d3c2b1a-6f7e-4d8c-9b0a-1f2e3d4c5b6a" };
 	const [sample] = hostMetrics;
 	const span = { start: iso(now - 60_000), end: iso(now - 30_000) };
 	const upload: HostMetricsUpload = {
-		...sample,
+		host: sample.host,
 		at: iso(now),
-		rollups: [],
 		gateRuns: [{ ...sample.gateRuns[0], ...span, admitted: span.start, ...caller }],
 		admitWaits: [{ ...sample.admitWaits[0], ...span, ...caller }],
-		cacheSavings: [],
-		cacheScrapes: [],
 	};
 	const response = await fetch(new URL("/ingest/host-metrics", server.url), {
 		method: "POST",

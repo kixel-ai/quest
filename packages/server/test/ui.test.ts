@@ -133,8 +133,8 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 			value: 100,
 		},
 	]);
-	await insert(db, "host_metrics", [
-		{ host: "build", hour: at, cores: 2, cpu_ms: 3600000, gate_runs: 2, gate_queue_ms: 400 },
+	await insert(db, "host_gate_runs", [
+		{ host: "build", start: at, admitted: iso(Date.parse(at) + 200), end: iso(Date.parse(at) + 400) },
 	]);
 	await insert(db, "quota_samples", [
 		{ host: "build", person: "dev", resource: "core", at, limit: 5000, used: 1250, reset: at },
@@ -144,8 +144,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect(measured).toHaveLength(1);
 	expect(measured[0]).toMatchObject({
 		number: 1,
-		risk_tier: "medium",
-		risk_reason: "touches the CLI",
+		review_outcome: "passed",
 		sessions: 2,
 		sessions_without_turns: 2,
 	});
@@ -195,7 +194,6 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	]);
 	expect((await data("culprits", filter)).rows[0]).toMatchObject({
 		model: "writer",
-		risk_tier: "medium",
 		culprit_pct: 100,
 	});
 	expect((await data("finders", filter)).rows[0]?.reviewer).toBe("seat");
@@ -236,7 +234,6 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	]);
 	expect((await data("drops", filter)).rows[0]?.reason).toBe("failed");
 	expect((await data("benchmarks", filter)).rows[0]?.change_pct).toBe(20);
-	expect((await data("hosts", "?host=build")).rows).toEqual([expect.objectContaining({ cpu_pct: 50 })]);
 	expect((await data("hostQueueWaits", "?host=build")).rows).toEqual([
 		expect.objectContaining({ gate_queue_ms_per_run: 200 }),
 	]);
@@ -391,9 +388,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	expect((await data("breakdown", filter)).rows).toEqual([
 		expect.objectContaining({ series: repository, sessions: 2, spend_usd: 6, incomplete_costs: 2 }),
 	]);
-	expect((await data("culprits", filter)).rows).toEqual([
-		expect.objectContaining({ risk_tier: null, merged_prs: 1, culprits: 1 }),
-	]);
+	expect((await data("culprits", filter)).rows).toEqual([expect.objectContaining({ merged_prs: 1, culprits: 1 })]);
 });
 
 test("the monthly benchmark range rolls up by day while shorter windows keep per-run series", async () => {

@@ -58,7 +58,6 @@ const icons = {
 	warning: "M12 3 2 21h20zM12 9v4m0 4v.1",
 	close: "m5 5 14 14M19 5 5 19",
 	inbox: "M3 13 6 4h12l3 9v7H3zm0 0h6l1 3h4l1-3h6",
-	host: "M3 3h18v7H3zm0 11h18v7H3zM7 6.5h.2M7 17.5h.2",
 	branch: "M5 3v18m0-4q14 0 14-10M17 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0M3 5a2 2 0 1 0 4 0 2 2 0 1 0-4 0",
 	dot: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 8v4m0 4v.1",
 	check: "M4 12l5 5L20 6",

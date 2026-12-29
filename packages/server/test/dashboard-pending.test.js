@@ -68,16 +68,25 @@ async function render(hash, fixtures = {}, command = undefined) {
 	if (command) listeners.click({ target: { closest: () => ({ dataset: { do: command } }) } });
 	expect(elements.status.innerHTML).toBeUndefined();
 	expect(elements.app.innerHTML.includes("Loading…")).toBe(false);
-	return { html: elements.app.innerHTML, reads };
+	return { html: elements.app.innerHTML, drawer: elements.drawer.innerHTML, reads };
 }
 
-test("Fleet draws host cards from hourly hardware samples", async () => {
-	const { html } = await render("#system/fleet", {
-		"system/fleet": { work: [{ h: "build", x: new Date().toISOString(), c: 40, m: 75, d: 12, f: 30, k: 8 }] },
-	});
-	expect(html).toContain("Hourly");
+test("Fleet lists expected hosts and opens their heartbeat and activity summary", async () => {
+	const { html, drawer } = await render(
+		"#system/fleet",
+		{
+			"system/fleet": {
+				expected: ["build", "offline"],
+				beats: [{ h: "build", x: new Date().toISOString(), n: 3, r: 2 }],
+				quota: [{ h: "build", r: "core", p: 75 }],
+			},
+		},
+		"host:0",
+	);
+	expect(html).toContain("offline");
 	expect(html).toContain("75%");
-	expect(html).toContain("12 GiB");
+	expect(drawer).toContain("Heartbeat");
+	expect(drawer).toContain("3 sessions · 2 reviews in 24h");
 });
 
 test("every tab renders on empty data from its own reads", async () => {

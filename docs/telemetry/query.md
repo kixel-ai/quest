@@ -25,12 +25,12 @@ archived repositories), `v_landed` (PRs merged on
 GitHub or landed by the trusted merge queue, with the head the queue tested),
 `v_pr_review_coverage` (which landed head a passing review names),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
-`v_pr_benchmark` (tokens, observed CPU, measured, idle, and unknown time, and risk
+`v_pr_benchmark` (tokens, observed CPU, measured, idle, and unknown time, and the review outcome
 for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_review_scores` (weekly scores by seat, model and effort with distinct mature PRs
 and 7-day escapes per score), `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
-`v_host_health`, `v_sessions` (each session once: a resumed Claude Code session keeps
+`v_host_health` (hourly gate runs and admission waits with cache savings and quota headroom), `v_sessions` (each session once: a resumed Claude Code session keeps
 its latest snapshot, with the routing, experiments, and PRs of the earlier ones, whose
 IDs and roles it lists in `snapshots` and `roles`), `v_pr_writers` (the one harness,
 model, and effort that wrote most of each PR), `v_pr_rounds` (each PR's gating rounds and
