@@ -2,7 +2,7 @@
 
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -288,6 +288,7 @@ const PUSH = {
 	BASE_BRANCH: "main",
 	MBX: "true",
 	CHECK_PICKS: "false",
+	SUBMODULES: "false",
 	GITHUB_EVENT_NAME: "push",
 	GITHUB_REF: "refs/heads/quest-queue/main/candidate",
 };
@@ -296,7 +297,9 @@ test("checks the ref before anything else, and checks out before running the can
 	expect(steps.map(({ name }) => name)).toEqual([
 		"Check the inputs and the candidate ref",
 		"Find the base and the picks",
+		"Remember old gitlinks",
 		"Check out the candidate",
+		"Clean submodules and retired gitlinks",
 		"Check that each pick leaves its quest accurate",
 		"Set up mbx",
 		"Build the candidate",
@@ -319,10 +322,201 @@ test.each<[string, Partial<typeof PUSH>, string]>([
 	["a pattern as base", { BASE_BRANCH: "*" }, "base must be"],
 	["a mistyped mbx", { MBX: "no" }, "mbx must be"],
 	["a mistyped check-picks", { CHECK_PICKS: "True" }, "check-picks must be"],
+	["a mistyped submodules value", { SUBMODULES: "True" }, "submodules must be"],
+	["an unknown submodules value", { SUBMODULES: "yes" }, "submodules must be"],
 ])("the guard refuses %s", (_, env, why) => {
 	const ran = step("Check the inputs and the candidate ref", { ...PUSH, ...env });
 	expect(ran.status).toBe(1);
 	expect(ran.stderr).toContain(why);
+});
+
+test.each(["false", "true", "recursive"])("admits submodules=%s", (submodules) => {
+	const ran = step("Check the inputs and the candidate ref", { ...PUSH, SUBMODULES: submodules });
+	expect(ran).toEqual({ status: 0, stdout: "", stderr: "" });
+});
+
+function gitRepo() {
+	const work = scratchDir("queue-gitlinks-");
+	const git = (...args: string[]) => {
+		const result = run("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], process.env, {
+			cwd: work,
+		});
+		if (result.status !== 0) throw new Error(result.stderr);
+		return result.stdout.trim();
+	};
+	git("init", "--quiet");
+	return { work, git };
+}
+
+function runGitlinkCleanup(
+	mutate: (work: string, git: (...args: string[]) => string) => void,
+	submodules: string = "false",
+) {
+	const { work, git } = gitRepo();
+	const runnerTemp = join(work, "runner-temp");
+	mkdirSync(runnerTemp);
+	const old = join(work, "retired");
+	mkdirSync(old);
+	writeFileSync(join(old, "stale.txt"), "stale");
+	const object = git("hash-object", "-w", join(old, "stale.txt"));
+	rmSync(old, { recursive: true });
+	git("update-index", "--add", "--cacheinfo", `160000,${object},retired`);
+	mkdirSync(old);
+	writeFileSync(join(old, "stale.txt"), "stale");
+	mutate(work, git);
+	const remember = step("Remember old gitlinks", { RUNNER_TEMP: runnerTemp }, work);
+	if (remember.status !== 0) throw new Error(remember.stderr);
+	git("update-index", "--force-remove", "retired");
+	const clean = step(
+		"Clean submodules and retired gitlinks",
+		{ RUNNER_TEMP: runnerTemp, SUBMODULES: submodules },
+		work,
+	);
+	return { work, git, clean };
+}
+
+test("removes a retired gitlink even when submodules are disabled", () => {
+	const { work, clean } = runGitlinkCleanup(() => {});
+	expect(clean.status).toBe(0);
+	expect(() => readFileSync(join(work, "retired", "stale.txt"))).toThrow();
+});
+
+test("leaves untracked files in a surviving gitlink when submodules are false", () => {
+	const { work, git } = gitRepo();
+	const runnerTemp = join(work, "runner-temp");
+	mkdirSync(runnerTemp);
+	mkdirSync(join(work, "surviving"));
+	writeFileSync(join(work, "surviving", "tracked.txt"), "tracked");
+	const object = git("hash-object", "-w", join(work, "surviving/tracked.txt"));
+	rmSync(join(work, "surviving"), { recursive: true });
+	git("update-index", "--add", "--cacheinfo", `160000,${object},surviving`);
+	mkdirSync(join(work, "surviving"));
+	writeFileSync(join(work, "surviving", "tracked.txt"), "tracked");
+	const before = statSync(join(work, "surviving", "tracked.txt")).mtimeMs;
+	writeFileSync(join(work, "surviving", "ignored.txt"), "ignored");
+	writeFileSync(join(work, ".gitignore"), "ignored.txt\n");
+	const remember = step("Remember old gitlinks", { RUNNER_TEMP: runnerTemp }, work);
+	expect(remember.status).toBe(0);
+	const clean = step("Clean submodules and retired gitlinks", { RUNNER_TEMP: runnerTemp, SUBMODULES: "false" }, work);
+	expect(clean.status).toBe(0);
+	expect(readFileSync(join(work, "surviving", "tracked.txt"), "utf8")).toBe("tracked");
+	expect(readFileSync(join(work, "surviving", "ignored.txt"), "utf8")).toBe("ignored");
+	expect(statSync(join(work, "surviving", "tracked.txt")).mtimeMs).toBe(before);
+});
+
+test("cleans surviving submodules to the requested depth", () => {
+	const { work, git } = gitRepo();
+	const nested = scratchDir("queue-nested-");
+	const module = scratchDir("queue-module-");
+	const init = (directory: string, file: string) => {
+		const result = run("git", ["init", "--quiet", directory], process.env, { cwd: work });
+		if (result.status !== 0) throw new Error(result.stderr);
+		writeFileSync(join(directory, file), file);
+		run("git", ["-C", directory, "-c", "user.name=t", "-c", "user.email=t@example.com", "add", file], process.env);
+		run(
+			"git",
+			["-C", directory, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "init"],
+			process.env,
+		);
+	};
+	init(nested, "nested.txt");
+	init(module, "module.txt");
+	run("git", ["-C", module, "-c", "protocol.file.allow=always", "submodule", "add", nested, "nested"], process.env);
+	run(
+		"git",
+		["-C", module, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-am", "nested"],
+		process.env,
+	);
+	git("-c", "protocol.file.allow=always", "submodule", "add", module, "module");
+	git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-am", "module");
+	git("-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive");
+	writeFileSync(join(work, "module", "top.tmp"), "top");
+	writeFileSync(join(work, "module", "nested", "deep.tmp"), "deep");
+	const runnerTemp = join(work, "runner-temp");
+	mkdirSync(runnerTemp);
+	expect(step("Remember old gitlinks", { RUNNER_TEMP: runnerTemp }, work).status).toBe(0);
+	expect(
+		step("Clean submodules and retired gitlinks", { RUNNER_TEMP: runnerTemp, SUBMODULES: "true" }, work).status,
+	).toBe(0);
+	expect(() => readFileSync(join(work, "module", "top.tmp"))).toThrow();
+	expect(readFileSync(join(work, "module", "nested", "deep.tmp"), "utf8")).toBe("deep");
+	writeFileSync(join(work, "module", "top.tmp"), "top");
+	writeFileSync(join(work, "module", "nested", "deep.tmp"), "deep");
+	expect(step("Remember old gitlinks", { RUNNER_TEMP: runnerTemp }, work).status).toBe(0);
+	expect(
+		step("Clean submodules and retired gitlinks", { RUNNER_TEMP: runnerTemp, SUBMODULES: "recursive" }, work).status,
+	).toBe(0);
+	expect(() => readFileSync(join(work, "module", "top.tmp"))).toThrow();
+	expect(() => readFileSync(join(work, "module", "nested", "deep.tmp"))).toThrow();
+});
+
+test("removes a stale nested .git when a gitlink becomes regular files", () => {
+	const { work, git } = gitRepo();
+	mkdirSync(join(work, "replaced"));
+	writeFileSync(join(work, "replaced", "old.txt"), "old");
+	const object = git("hash-object", "-w", join(work, "replaced", "old.txt"));
+	rmSync(join(work, "replaced"), { recursive: true });
+	git("update-index", "--add", "--cacheinfo", `160000,${object},replaced`);
+	mkdirSync(join(work, "replaced"));
+	mkdirSync(join(work, "replaced", ".git"));
+	writeFileSync(join(work, "replaced", ".git", "HEAD"), "broken");
+	writeFileSync(join(work, "replaced", "new.txt"), "new");
+	const runnerTemp = join(work, "runner-temp");
+	mkdirSync(runnerTemp);
+	expect(step("Remember old gitlinks", { RUNNER_TEMP: runnerTemp }, work).status).toBe(0);
+	git("update-index", "--force-remove", "replaced");
+	git("update-index", "--add", "replaced/new.txt");
+	const clean = step("Clean submodules and retired gitlinks", { RUNNER_TEMP: runnerTemp, SUBMODULES: "false" }, work);
+	expect(clean.status).toBe(0);
+	expect(readFileSync(join(work, "replaced", "new.txt"), "utf8")).toBe("new");
+	expect(() => readFileSync(join(work, "replaced", ".git", "HEAD"))).toThrow();
+	expect(git("-C", "replaced", "rev-parse", "--show-toplevel")).toBe(work);
+});
+
+test("cleans retired gitlinks with literal special-character paths", () => {
+	const { work, git } = gitRepo();
+	const paths = ["odd [1]* dir", "-dash", "already-absent"];
+	for (const path of paths) {
+		mkdirSync(join(work, path), { recursive: true });
+		writeFileSync(join(work, path, "stale.txt"), "stale");
+		const object = git("hash-object", "-w", join(work, path, "stale.txt"));
+		rmSync(join(work, path), { recursive: true });
+		git("update-index", "--add", "--cacheinfo", `160000,${object},${path}`);
+		if (path !== "already-absent") {
+			mkdirSync(join(work, path));
+			writeFileSync(join(work, path, "stale.txt"), "stale");
+		}
+	}
+	mkdirSync(join(work, "odd 1x dir"));
+	writeFileSync(join(work, "odd 1x dir", "keep.txt"), "keep");
+	const runnerTemp = join(work, "runner-temp");
+	mkdirSync(runnerTemp);
+	expect(step("Remember old gitlinks", { RUNNER_TEMP: runnerTemp }, work).status).toBe(0);
+	for (const path of paths) git("update-index", "--force-remove", "--", path);
+	expect(
+		step("Clean submodules and retired gitlinks", { RUNNER_TEMP: runnerTemp, SUBMODULES: "false" }, work).status,
+	).toBe(0);
+	expect(() => readFileSync(join(work, "odd [1]* dir", "stale.txt"))).toThrow();
+	expect(() => readFileSync(join(work, "-dash", "stale.txt"))).toThrow();
+	expect(readFileSync(join(work, "odd 1x dir", "keep.txt"), "utf8")).toBe("keep");
+});
+
+test("remembering a corrupt index or a fresh checkout leaves an empty snapshot", () => {
+	for (const fresh of [false, true]) {
+		const { work } = gitRepo();
+		const runnerTemp = join(work, "runner-temp");
+		mkdirSync(runnerTemp);
+		if (fresh) {
+			// The step is intentionally run outside a checkout.
+			rmSync(join(work, ".git"), { recursive: true });
+			writeFileSync(join(work, ".git"), "");
+		} else {
+			writeFileSync(join(work, ".git", "index"), "corrupt");
+		}
+		const result = step("Remember old gitlinks", { RUNNER_TEMP: runnerTemp }, work);
+		expect(result.status).toBe(0);
+		expect(readFileSync(join(runnerTemp, "queue-index"))).toHaveLength(0);
+	}
 });
 
 /** Check two picks in a real repository with a quest that logs its run and exits as `quest` says. */

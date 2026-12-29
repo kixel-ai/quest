@@ -48,8 +48,9 @@ only trusted code posts itself:
 `.github/actions/queue-run` holds the steps of a repository's queue build, on
 runners with Nix. It fails before any checkout unless the run is a push to
 exactly `refs/heads/quest-queue/<base>/candidate`, then checks out the
-candidate without keeping credentials, runs `mbx setup --yes`, and runs
-`command`.
+candidate without keeping credentials, removes retired gitlink directories,
+cleans initialized submodules to the requested depth, runs `mbx setup --yes`,
+and runs `command`.
 
 Keep the job in your own repository's `queue-build.yml`, since a runner group's
 allowlist admits only workflows of its own organization, and call it at `main`
@@ -80,7 +81,7 @@ jobs:
 | `base` | `main` | The branch the candidate lands on: `main`, `nightly`, or `stable`. |
 | `command` | `nix develop --command just ci` | The Bash command that builds the candidate. |
 | `mbx` | `true` | Whether to run `mbx setup --yes` with the host's mbx. Pass `false` without Rust. |
-| `submodules`, `fetch-depth` | `false`, `1` | As `actions/checkout`'s. |
+| `submodules`, `fetch-depth` | `false`, `1` | `submodules` is `false`, `true`, or `recursive`, as `actions/checkout`'s. After checkout, retired gitlinks are removed and surviving submodules are cleaned to that depth. |
 | `check-picks` | `false` | Whether to run [`quest check --no-stubs --base`](quest-log.md#check-a-quests-pr) on each pick. |
 | `quest-bin` | `quest` | The quest `check-picks` runs: an absolute path, or a name on the host's `PATH`. |
 
