@@ -4,7 +4,7 @@ import { InvalidArgumentError, Option } from "commander";
 import { REVIEW_HARNESSES } from "../review/harness";
 import type { ReviewModel } from "../review/models";
 import { entryArgument } from "../telemetry/route-command";
-import { effortLevel, nonEmpty, reviews } from "./arguments";
+import { effortLevel, nonEmpty, requireUserAsked, reviews } from "./arguments";
 import { type Cli, DOCS, JsonOption, UsageError } from "./cli";
 import type { RunOptions } from "./review-run";
 
@@ -147,8 +147,9 @@ export function registerReview(cli: Cli): void {
 				if (accept === "") throw new UsageError("--reason needs a reason");
 				if (!options.userAsked && !options.orchestrator)
 					throw new UsageError(
-						'accepting findings needs the user\'s explicit pick; pass --user-asked only if they asked for it in their own words (or --orchestrator under [repo] decisions = "orchestrator")',
+						'accepting findings needs the user\'s explicit pick; pass QUEST_USER_ASKED=1 quest review accept --user-asked only if they asked for it in their own words (or --orchestrator under [repo] decisions = "orchestrator")',
 					);
+				if (options.userAsked) requireUserAsked(process.env, "quest review accept --user-asked");
 				const acceptedBy = options.orchestrator ? "orchestrator" : "maintainer";
 				interruptible(cli, (signal) => runReview(cli, { pr, accept, acceptedBy, json: options.json }, signal));
 			},

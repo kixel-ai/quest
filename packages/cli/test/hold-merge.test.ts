@@ -453,8 +453,45 @@ describe("merge --land", () => {
 		expect(error).toMatchObject({ message: "GitHub GraphQL error: Resource not accessible by integration" });
 	});
 
-	for (const auto of [false, true])
-		test(`merge queues a ${auto ? "coordinator" : "manual"} pick through an offline flush`, async () => {
+	test("the CLI defaults to automatic gates even when attested, and requires an explicit pick to override them", async () => {
+		const pull = new FakePull();
+		pull.required = ["quest land"];
+		pull.title = "feat!: change";
+		stubEnv("GH_TOKEN", "token");
+		stubGlobal("fetch", pull.deps().fetch);
+		const run = async (...flags: string[]) => {
+			let stderr = "";
+			const code = await main(["pr", "land", URL_, HEAD, ...flags], {
+				stdout: () => {},
+				stderr: (s) => {
+					stderr += s;
+				},
+			});
+			return { code, stderr };
+		};
+		try {
+			stubEnv("QUEST_USER_ASKED", undefined);
+			expect((await run("--auto")).code).toBe(2);
+			expect((await run("--allow-unreviewed")).stderr).toContain("QUEST_USER_ASKED=1");
+			expect((await run()).code).toBe(3);
+			stubEnv("CODEX_THREAD_ID", "test");
+			for (const flag of ["--pick", "--direct", "--allow-unreviewed"])
+				expect(await run(flag)).toMatchObject({ code: 2, stderr: expect.stringContaining("QUEST_USER_ASKED=1") });
+			stubEnv("QUEST_USER_ASKED", "1");
+			for (const flags of [[], ["--direct"]])
+				expect(await run(...flags)).toMatchObject({ code: 3, stderr: expect.stringContaining("quest pr land --pick") });
+			expect([pull.writes, pull.comments]).toEqual([[], []]);
+			expect((await run("--pick")).code).toBe(0);
+			expect(pull.comments[0]!.body).toStartWith(`Maintainer decision: land ${HEAD}\n`);
+			expect(pull.writes.at(-1)).toContain("manual-pick");
+		} finally {
+			unstubAllEnvs();
+			unstubAllGlobals();
+		}
+	});
+
+	for (const flag of ["", "--pick", "--allow-unreviewed"])
+		test(`merge queues a ${flag || "coordinator"} pick through an offline flush`, async () => {
 			const pull = new FakePull();
 			pull.queue = true;
 			pull.mergeState = "CLEAN";
@@ -464,7 +501,8 @@ describe("merge --land", () => {
 			stubEnv("QUEST_INGEST_TOKEN", "test");
 			stubGlobal("fetch", pull.deps().fetch);
 			try {
-				const code = await main(["pr", "land", URL_, HEAD, ...(auto ? ["--auto"] : [])], {
+				if (flag === "--allow-unreviewed") stubEnv("QUEST_USER_ASKED", "1");
+				const code = await main(["pr", "land", URL_, HEAD, ...(flag ? [flag] : [])], {
 					stdout: () => undefined,
 					stderr: () => undefined,
 				});
@@ -494,7 +532,7 @@ describe("merge --land", () => {
 							repository: "example/renamed",
 							number: 7,
 							head: HEAD,
-							mode: auto ? "auto_merge" : "manual",
+							mode: flag ? "manual" : "auto_merge",
 							at: expect.any(String),
 							rulesVersion: "dev",
 						},
@@ -647,9 +685,7 @@ describe("merge --land", () => {
 				gated.required = ["quest land"];
 				if (ruled) gated.rules = [{ type: "pull_request", parameters: { allowed_merge_methods: [...ruled] } }];
 				await land(PR, { sha: HEAD, check: clean }, gated.deps());
-				expect(gated.writes.at(-1)).toBe(
-					`enablePullRequestAutoMerge ${HEAD} ${signal} Quest-Land-Head: ${HEAD}\n<!-- quest land: manual-pick -->`,
-				);
+				expect(gated.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} ${signal} Quest-Land-Head: ${HEAD}`);
 			}
 			const refusing = allowing("merge", "squash");
 			refusing.required = ["quest land"];
@@ -692,9 +728,7 @@ describe("merge --land", () => {
 			head: HEAD,
 			outcome: "armed",
 		});
-		expect(pull.writes).toEqual([
-			`enablePullRequestAutoMerge ${HEAD} MERGE Quest-Land-Head: ${HEAD}\n<!-- quest land: manual-pick -->`,
-		]);
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE Quest-Land-Head: ${HEAD}`]);
 		expect(warnings).toEqual([`${URL_} lands through quest land, which applies its own merge method`]);
 	});
 
@@ -702,7 +736,7 @@ describe("merge --land", () => {
 		const pull = new FakePull();
 		pull.required = ["test", "quest land"];
 		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: `Quest-Land-Head: ${HEAD}` };
-		await land(PR, { sha: HEAD, check: clean }, pull.deps());
+		await land(PR, { sha: HEAD, auto: false, check: clean }, pull.deps());
 		expect(pull.writes).toEqual([
 			"disablePullRequestAutoMerge",
 			`enablePullRequestAutoMerge ${HEAD} SQUASH Quest-Land-Head: ${HEAD}\n<!-- quest land: manual-pick -->`,

@@ -116,7 +116,7 @@ test("Claude's Bash hook names each routing call in place, denies one in sh -c, 
 		"echo quest review | cat",
 		"grep -n 'quest records route' README.md",
 		// A review never reads the session.
-		"quest review accept --reason ok --user-asked && echo ok",
+		`${USER_ASKED} quest review accept --reason ok --user-asked && echo ok`,
 		"sh -c 'quest review --base origin/main'",
 		"quest review 7 --json | jq .disposition",
 	])

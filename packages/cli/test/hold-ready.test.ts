@@ -340,10 +340,10 @@ describe("ready", () => {
 			// A push, such as a conflict's merge, confirms nothing.
 			pull.head = "9".repeat(40);
 			expect(await refused(unpicked())).toContain("quest:awaiting-pick");
-			// Nor does a coordinator's pick, which `quest pr land --auto` makes.
+			// Nor does a coordinator's pick, which `quest pr land` makes.
 			const pick = { head: pull.head, method: null, direct: false };
-			const auto = new GitHubWrites(pull.deps(), clean).pick(PR, pick, { auto: true });
-			expect(await refused(auto)).toContain("without --auto");
+			const auto = new GitHubWrites(pull.deps(), clean).pick(PR, pick);
+			expect(await refused(auto)).toContain("quest pr land --pick");
 			expect(pull.autoMerge).toBeNull();
 			pull.labels = [];
 			expect(await unpicked()).toMatchObject({ outcome: "armed" });
@@ -363,7 +363,7 @@ describe("ready", () => {
 		expect(await land(PR, request, pull.deps())).toMatchObject({ outcome: "armed" });
 	});
 
-	test("quest pr land removes quest:awaiting-pick once it lands the PR, and only warns when it cannot", async () => {
+	test("quest pr land --pick removes quest:awaiting-pick once it lands the PR, and only warns when it cannot", async () => {
 		for (const fails of [false, true]) {
 			const pull = new FakePull();
 			pull.pickLabelId = "P";
@@ -373,7 +373,7 @@ describe("ready", () => {
 					throw new Error("no");
 				};
 			const warnings: string[] = [];
-			const receipt = await land(PR, { sha: HEAD, check: clean }, pull.deps(warnings));
+			const receipt = await land(PR, { sha: HEAD, auto: false, check: clean }, pull.deps(warnings));
 			expect(receipt).toEqual({ head: HEAD, outcome: "armed" });
 			expect(pull.labels).toEqual(fails ? ["quest:awaiting-pick"] : []);
 			expect(warnings).toEqual(

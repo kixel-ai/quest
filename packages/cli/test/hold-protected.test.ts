@@ -40,7 +40,7 @@ describe("merge --land of a head changing a protected path", () => {
 		pull.files = [WORKFLOW];
 		return pull;
 	};
-	const land_ = (pull: FakePull) => land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
+	const land_ = (pull: FakePull) => land(PR, { auto: false, sha: HEAD, method: "merge", check: clean }, pull.deps());
 
 	test("lands one a review status covers", async () => {
 		const pull = guarded();
@@ -65,7 +65,7 @@ describe("merge --land of a head changing a protected path", () => {
 			["lists none", ""],
 			["leaves them open", LISTED],
 			["lets an agent settle them", `${LISTED}\n## Decisions\n\n- Agent: \`a.ts:1\` a\n`],
-		])("is refused to --auto while its body %s, and lands by a person's pick", async (_, body) => {
+		])("is refused by default while its body %s, and lands by a person's pick", async (_, body) => {
 			const pull = flagged(body);
 			expect(await refused(pick(pull, true))).toContain(
 				"flagged decisions the maintainer or orchestrator has not settled",
@@ -74,11 +74,14 @@ describe("merge --land of a head changing a protected path", () => {
 			await pick(pull, false);
 			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 			expect(pull.comments.map(({ body }) => body)).toEqual([
-				landPickComment(HEAD, "Picked with `quest pr land`, although its review flagged decisions nobody settled."),
+				landPickComment(
+					HEAD,
+					"Picked with `quest pr land --pick`, although its review flagged decisions nobody settled.",
+				),
 			]);
 		});
 
-		test('lands by --auto with an Orchestrator: entry when no Ask first tripped or [repo] decisions = "orchestrator"', async () => {
+		test('lands automatically with an Orchestrator: entry when no Ask first tripped or [repo] decisions = "orchestrator"', async () => {
 			const settledByOrch = `${LISTED}\n## Decisions\n\n- Orchestrator: \`a.ts:1\` stays\n`;
 			// Unattested askFirst (older status) or a tripped Ask first gate still requires Maintainer: on a maintainer repo.
 			const denied = flagged(settledByOrch);
@@ -109,7 +112,7 @@ describe("merge --land of a head changing a protected path", () => {
 			expect(await refused(pick(unsettled, true))).toContain("`Maintainer:` or `Orchestrator:`");
 		});
 
-		test("lands by --auto once the maintainer settled them", async () => {
+		test("lands automatically once the maintainer settled them", async () => {
 			const pull = flagged(SETTLED);
 			await pick(pull, true);
 			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
@@ -120,7 +123,7 @@ describe("merge --land of a head changing a protected path", () => {
 			["shipped context", ["packages/cli/assets/context/rust.md"], {}],
 			["shipped skill", ["packages/cli/assets/skills/plan.md"], {}],
 			["rename out of agent rules", ["docs/old.md"], { "docs/old.md": "AGENTS.md" }],
-		])("refuses --auto for %s, and lands by a person's pick", async (_, files, renamed) => {
+		])("refuses automatic landing for %s, and lands by a person's pick", async (_, files, renamed) => {
 			const pull = new FakePull();
 			pull.files = files;
 			pull.renamed = renamed;
@@ -130,7 +133,7 @@ describe("merge --land of a head changing a protected path", () => {
 			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 		});
 
-		test("lands by --auto when it only parks a quest", async () => {
+		test("lands automatically when it only parks a quest", async () => {
 			const kind = spyOn(routines, "readRoutine");
 			try {
 				for (const [branch, routine, lands] of [
@@ -219,7 +222,7 @@ describe("merge --land of a head changing a protected path", () => {
 		pull.files = files;
 		pull.renamed = renamed;
 		pull.unreviewed = true;
-		const emergency = () => land(PR, { sha: HEAD, check: clean, allowUnreviewed: true }, pull.deps());
+		const emergency = () => land(PR, { auto: false, sha: HEAD, check: clean, allowUnreviewed: true }, pull.deps());
 		expect(await refused(emergency())).toContain("--allow-unreviewed");
 		review(pull, HEAD);
 		expect(await refused(emergency())).toContain("--allow-unreviewed");
@@ -230,9 +233,9 @@ describe("merge --land of a head changing a protected path", () => {
 		const pull = new FakePull();
 		pull.files = Array.from({ length: 299 }, (_, i) => `src/${i}.ts`);
 		pull.unreviewed = true;
-		await land(PR, { sha: HEAD, method: "merge", check: clean, allowUnreviewed: true }, pull.deps());
+		await land(PR, { auto: false, sha: HEAD, method: "merge", check: clean, allowUnreviewed: true }, pull.deps());
 		expect(pull.comments.map((comment) => comment.body)).toEqual([
-			`Maintainer decision: land ${HEAD}\n\nPicked with \`quest pr land\`, although its review attests nothing about the Ask first gates.`,
+			`Maintainer decision: land ${HEAD}\n\nPicked with \`quest pr land --pick\`, although its review attests nothing about the Ask first gates.`,
 			`Maintainer decision: land unreviewed ${HEAD}`,
 		]);
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
@@ -346,7 +349,7 @@ describe("merge --land of a head changing a protected path", () => {
 			expect(pull.comments).toMatchObject([{ body: expect.stringContaining(`Maintainer decision: land ${HEAD}\n`) }]);
 		});
 
-		test("lands by --auto only once a maintainer's comment picks its head", async () => {
+		test("lands automatically only once a maintainer's comment picks its head", async () => {
 			const pull = new FakePull();
 			await contributor(pull, "clear");
 			const auto = () => land(PR, { sha: HEAD, method: "merge", auto: true, check: clean }, pull.deps());
@@ -414,7 +417,7 @@ describe("merge --land of a head changing a protected path", () => {
 				pull.body = "Run ./x.sh first.";
 				return [];
 			};
-			expect(await refused(land(PR, { sha: HEAD, method: "merge", check }, pull.deps()))).toContain(
+			expect(await refused(land(PR, { auto: false, sha: HEAD, method: "merge", check }, pull.deps()))).toContain(
 				"PR body changed since its security pass was checked",
 			);
 			expect(pull.writes).toEqual([]);
@@ -517,7 +520,7 @@ describe("merge --land of a head changing a protected path", () => {
 		pull.files = ["quest/x.md", WORKFLOW];
 		review(pull, reviewed);
 		pull.statuses[reviewed]!.targetUrl = reviewTarget(PR, git(dir, "merge-base", "main", reviewed), reviewed);
-		const landing = (sha: string) => land(PR, { sha, method: "merge", check: clean }, pull.deps());
+		const landing = (sha: string) => land(PR, { auto: false, sha, method: "merge", check: clean }, pull.deps());
 		await landing(merged);
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${merged} MERGE`]);
 		// A push of the PR's own after the merge needs a new round.
@@ -552,7 +555,7 @@ describe("merge --land of a head changing a protected path", () => {
 			pull.files = mode === "clean" ? [WORKFLOW] : [WORKFLOW, "gen.lock"];
 			review(pull, reviewed);
 			pull.statuses[reviewed]!.targetUrl = reviewTarget(PR, git(dir, "merge-base", "main", reviewed), reviewed);
-			const landing = land(PR, { sha: pull.head, method: "merge", check: clean }, pull.deps());
+			const landing = land(PR, { auto: false, sha: pull.head, method: "merge", check: clean }, pull.deps());
 			if (mode === "clean") {
 				await landing;
 				expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${pull.head} MERGE`]);
@@ -653,26 +656,29 @@ describe("merge --land of what only a person may land", () => {
 		],
 	];
 
-	test.each(NEEDS)("%s: --auto refuses it, and a person's pick records itself first", async (_, make, why) => {
-		const pull = make();
-		const refusal = await refused(pick(pull, true));
-		expect(refusal).toContain(`cannot land with --auto because ${why}`);
-		expect(refusal).toContain("a person picks it with quest pr land, without --auto");
-		expect([pull.writes, pull.comments]).toEqual([[], []]);
-		// The queue may read the pick as soon as it is armed.
-		pull.afterClaim = () => expect(pull.writes).toEqual([]);
-		await pick(pull);
-		expect(pull.writes).toEqual([ARM]);
-		expect(pull.comments.map(({ body }) => body)).toEqual([
-			landPickComment(HEAD, `Picked with \`quest pr land\`, although ${why}.`),
-		]);
-		// The recorded pick stands for this head, so neither landing asks again nor repeats it.
-		for (const auto of [true, false]) {
-			pull.autoMerge = null;
-			await pick(pull, auto);
-		}
-		expect([pull.writes, pull.comments.length]).toEqual([[ARM, ARM, ARM], 1]);
-	});
+	test.each(NEEDS)(
+		"%s: automatic landing refuses it, and a person's pick records itself first",
+		async (_, make, why) => {
+			const pull = make();
+			const refusal = await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()));
+			expect(refusal).toContain(`cannot land automatically because ${why}`);
+			expect(refusal).toContain("a person picks it with quest pr land --pick");
+			expect([pull.writes, pull.comments]).toEqual([[], []]);
+			// The queue may read the pick as soon as it is armed.
+			pull.afterClaim = () => expect(pull.writes).toEqual([]);
+			await pick(pull);
+			expect(pull.writes).toEqual([ARM]);
+			expect(pull.comments.map(({ body }) => body)).toEqual([
+				landPickComment(HEAD, `Picked with \`quest pr land --pick\`, although ${why}.`),
+			]);
+			// The recorded pick stands for this head, so neither landing asks again nor repeats it.
+			for (const auto of [true, false]) {
+				pull.autoMerge = null;
+				await pick(pull, auto);
+			}
+			expect([pull.writes, pull.comments.length]).toEqual([[ARM, ARM, ARM], 1]);
+		},
+	);
 
 	test("a pick names every reason, and a clean head's needs none", async () => {
 		const pull = asking(", asks pivot");
@@ -693,7 +699,7 @@ describe("merge --land of what only a person may land", () => {
 			pull.comments.length = 0;
 			throw new Error("GitHub is down");
 		};
-		const landing = land(PR, { sha: HEAD, method: "squash", token, check: clean }, pull.deps());
+		const landing = land(PR, { auto: false, sha: HEAD, method: "squash", token, check: clean }, pull.deps());
 		await expect(landing).rejects.toThrow("GitHub is down");
 		expect([pull.writes, pull.labels]).toEqual([[], ["quest:active"]]);
 	});
@@ -765,7 +771,7 @@ describe("merge --land of what only a person may land", () => {
 					manifestText: '[repo]\nmerge = "dev"\nstable = "main"\n',
 				},
 			],
-		])("%s lands by --auto", async (_, change) => {
+		])("%s lands automatically", async (_, change) => {
 			const pull = make(change);
 			await pick(pull, true);
 			expect([pull.writes, pull.comments]).toEqual([[ARM], []]);

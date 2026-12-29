@@ -156,7 +156,7 @@ A request still passes the same gates as `quest pr land` (holds, failed checks,
 requested changes, required unresolved threads, unanswered findings, breaking
 titles, `quest check` findings); a missing approval refuses nothing, since
 auto-merge waits for it. To land a PR the watcher left, review it and run
-`quest pr land <pr> <sha>`.
+`QUEST_USER_ASKED=1 quest pr land <pr> <sha> --pick`.
 
 GitHub's merge queue gets no request, since GitHub keeps auto-merge on across a
 push without pinning it to the head that was judged. The watcher's own queue

@@ -2,6 +2,8 @@
 
 import { describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { type GitHubDependencies, GitHubReader } from "@kixel-ai/quest-github/client";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
@@ -366,6 +368,40 @@ describe("quest pr decide and caused-by", () => {
 			unstubAllGlobals();
 		}
 	}
+
+	test("an agent must attest to maintainer decisions, including file comments and AFK settlements", async () => {
+		const body = "## Decisions\n\n- AFK (unsure): keep it\n";
+		const file = join(tempDir(), "decision.md");
+		writeFileSync(file, "**Maintainer decision**: takeover\n");
+		const agent = (args: string[], asked?: string) => {
+			stubEnv("ANTIGRAVITY_CONVERSATION_ID", "c1");
+			stubEnv("QUEST_USER_ASKED", asked);
+			return run(body, args);
+		};
+		for (const args of [
+			["decide", "--by=maintainer", "--text", "keep it"],
+			["decide", "--by", "maintainer", "--text", "takeover", "--comment"],
+			["decide", "--settle-afk", "--index", "1"],
+			["comment", "--body", "Maintainer decision: rename it"],
+			["comment", "--body", "maintainer decision take over"],
+			["comment", "--body", `Maintainer decision: land ${"a".repeat(40)}`],
+			["comment", "--body-file", file],
+		]) {
+			const denied = await agent(args);
+			expect(denied).toMatchObject({ code: 2, body, writes: 0, comments: [] });
+			expect(denied.stderr).toContain("QUEST_USER_ASKED=1");
+			expect((await agent(args, "1")).code).toBe(0);
+		}
+		const list = await agent(["decide", "--settle-afk"]);
+		expect(list).toMatchObject({ code: 3, writes: 0, comments: [] });
+		expect(list.stderr).toContain("1: keep it");
+		for (const text of [
+			"Orchestrator decision: keep",
+			"Fixed.\nMaintainer decision: quoted",
+			"> Maintainer decision: takeover",
+		])
+			expect(await agent(["comment", "-b", text])).toMatchObject({ code: 0, comments: [text] });
+	});
 
 	test("records a decision in the live body, posting a maintainer's only when asked", async () => {
 		const agent = await run("Hi.\n", ["decide", "--by", "agent", "--text", "kept x"]);

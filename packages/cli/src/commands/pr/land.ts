@@ -1,4 +1,5 @@
 import { type Command, Option } from "commander";
+import { requireUserAsked } from "../arguments";
 import { type Cli, OWNERSHIP, PR_ARGUMENT, TOKEN, UsageError } from "../cli";
 
 /** Register `quest pr land`. */
@@ -16,7 +17,8 @@ export function registerLand(cli: Cli, pr: Command): void {
 				"Without --squash or --rebase it uses the only method the repository allows, else a merge commit; a " +
 				"merge queue applies its own. A quest PR into a branch other than the default first opens the PR " +
 				"that retires the quest there.\n\n" +
-				"Follow the repository's landing instructions, and never retry with --direct unless the user asks. " +
+				"Automatic landing gates apply by default. In an agent session, --pick and --direct require " +
+				"QUEST_USER_ASKED=1 after the user explicitly asks. Follow the repository's landing instructions. " +
 				"GitHub keeps auto-merge across a push, so disable it before pushing. Run an installed quest: a PR's " +
 				"own build never lands it.\n\n" +
 				`${OWNERSHIP}`,
@@ -29,13 +31,11 @@ export function registerLand(cli: Cli, pr: Command): void {
 		.option("--rebase", "Rebase and merge")
 		.option(
 			"--allow-unreviewed",
-			"Emergency maintainer landing without review for unprotected heads only. Requires QUEST_USER_ASKED=1 and cannot be combined with --auto",
+			"Emergency maintainer pick without review for unprotected heads only. Requires QUEST_USER_ASKED=1",
 		)
 		.option(
-			"--auto",
-			"Record a coordinator auto-merge pick (default: the user's own, which it comments on the PR when only they " +
-				"may land it). Refuses a PR labeled quest:awaiting-pick, one that changes agent rules, and one whose " +
-				"review tripped an Ask first gate or flagged unsettled decisions, or whose title marks a breaking change",
+			"--pick",
+			"Record a maintainer's pick of this head, clearing Ask first, breaking-title, agent-rule, and awaiting-pick gates",
 		)
 		.option("--direct", "Merge at once when repository auto-merge is disabled; wait for checks to pass first")
 		.action(
@@ -45,26 +45,27 @@ export function registerLand(cli: Cli, pr: Command): void {
 				options: {
 					land?: string;
 					token?: string;
-					auto?: boolean;
+					pick?: boolean;
 					squash?: boolean;
 					rebase?: boolean;
 					direct?: boolean;
 					allowUnreviewed?: boolean;
 				},
 			) => {
+				if (positional !== undefined && options.land !== undefined)
+					throw new UsageError("pass the SHA once, as an argument or with --land");
+				if (options.pick) requireUserAsked(process.env, "quest pr land --pick");
+				if (options.direct) requireUserAsked(process.env, "quest pr land --direct");
+				if (options.allowUnreviewed && process.env.QUEST_USER_ASKED !== "1")
+					throw new UsageError("--allow-unreviewed requires QUEST_USER_ASKED=1 after the user explicitly asks");
+				const auto = !(options.pick || options.allowUnreviewed);
+				const sha = positional ?? options.land;
+				if (sha === undefined || !/^[\da-f]{40}$/i.test(sha))
+					throw new UsageError("pass the full 40-character SHA of the head to land");
 				const { located } = await cli.forge();
 				const { OWN_MERGE, runsFromCheckout, runsFromHead } = await import("../../ci/own-build");
 				const { holdOf, forget, recordPick, treePrefix } = await import("../pr/ownership");
 
-				if (positional !== undefined && options.land !== undefined)
-					throw new UsageError("pass the SHA once, as an argument or with --land");
-				if (options.allowUnreviewed && options.auto)
-					throw new UsageError("--allow-unreviewed cannot be combined with --auto");
-				if (options.allowUnreviewed && process.env.QUEST_USER_ASKED !== "1")
-					throw new UsageError("--allow-unreviewed requires QUEST_USER_ASKED=1 after the user explicitly asks");
-				const sha = positional ?? options.land;
-				if (sha === undefined || !/^[\da-f]{40}$/i.test(sha))
-					throw new UsageError("pass the full 40-character SHA of the head to land");
 				// The URL names the PR whatever --root is, so the head it pins is checked as well.
 				if (runsFromCheckout(root(), out.entry) || runsFromHead(sha, out.entry)) throw new UsageError(OWN_MERGE);
 				const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
@@ -75,8 +76,8 @@ export function registerLand(cli: Cli, pr: Command): void {
 							pull,
 							{ head: sha, method, direct: options.direct ?? false },
 							{
-								picked: recordPick(cli, pull, options.auto ? "auto_merge" : "manual"),
-								auto: options.auto,
+								picked: recordPick(cli, pull, auto ? "auto_merge" : "manual"),
+								auto,
 								allowUnreviewed: options.allowUnreviewed,
 								prefix: treePrefix(root()),
 								token,

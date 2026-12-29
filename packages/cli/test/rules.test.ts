@@ -236,7 +236,7 @@ test("a rebase is blocked unless the user asked, or it ends one", () => {
 	expect(bash("git rebase --help")).toEqual([]);
 	expect(bash("git rebase --interactive -h")).toEqual([]);
 	expect(bash("git pull --no-rebase origin main")).toEqual([]);
-	expect(bash("gh pr merge 5 --rebase")).toEqual([]);
+	expect(bash("gh pr merge 5 --rebase")).toEqual([askable(RULES.landPick)]);
 });
 
 const denies = (rule: string, command: string) => {
@@ -648,16 +648,30 @@ const SHA = "a1".repeat(20);
 const PICK = `Maintainer decision: land ${SHA}`;
 
 test.each([
-	`quest pr land 5 ${SHA}`,
-	`quest pr land 5 ${SHA} --squash`,
-	`quest --root ../other pr land 5 ${SHA}`,
-	`bun run --silent quest pr land 5 ${SHA}`,
-	`nix run github:kixel-ai/quest/v0.39.40 -- pr land 5 ${SHA}`,
-	`nix run --refresh .#quest pr land 5 ${SHA}`,
-	`nix run github:kixel-ai/quest --refresh -- pr land 5 ${SHA}`,
-	`quest gate quest pr land 5 ${SHA}`,
-	`sh -c 'quest pr land 5 ${SHA}'`,
-	'quest pr land 5 "$(git rev-parse HEAD)"',
+	`quest pr land --pick 5 ${SHA}`,
+	`quest pr land --pick 5 ${SHA} --squash`,
+	`quest --root ../other pr land --pick 5 ${SHA}`,
+	`bun run --silent quest pr land --pick 5 ${SHA}`,
+	`nix run github:kixel-ai/quest/v0.39.40 -- pr land --pick 5 ${SHA}`,
+	`nix run --refresh .#quest pr land --pick 5 ${SHA}`,
+	`nix run github:kixel-ai/quest --refresh -- pr land --pick 5 ${SHA}`,
+	`quest gate quest pr land --pick 5 ${SHA}`,
+	`sh -c 'quest pr land --pick 5 ${SHA}'`,
+	'quest pr land --pick 5 "$(git rev-parse HEAD)"',
+	`quest pr land 5 ${SHA} --direct`,
+	"quest review accept 5 --reason ok --user-asked",
+	"quest review --root . accept 5 --user-asked --reason ok",
+	"quest pr decide 5 --by maintainer --text ok",
+	"quest pr decide 5 --by=maintainer --text ok",
+	"quest pr decide 5 --settle-afk --index 2",
+	"quest pr decide 5 --index=2 --settle-afk",
+	"quest pr hold 5 --interrupt-queue",
+	'quest pr comment 5 --body "Maintainer decision: takeover"',
+	'quest pr comment 5 --body "**maintainer decision** take over"',
+	"gh pr merge 5",
+	"gh -R o/r pr merge --auto 5",
+	'gh issue comment 5 --body "Maintainer decision: rename the flag"',
+	'gh api repos/o/r/issues/5/comments -f body="Maintainer decision: takeover"',
 	`quest pr decide 5 --comment --by maintainer --text "land ${SHA}"`,
 	`quest pr decide 5 --comment --by=maintainer --text="land unreviewed ${SHA}"`,
 	'quest pr decide 5 --comment --by maintainer --text "land $(git rev-parse HEAD)"',
@@ -668,19 +682,33 @@ test.each([
 	`gh pr -R o/r comment 5 -b "${PICK}"`,
 	`gh --repo o/r pr comment 5 -b "${PICK}"`,
 	`gh api graphql -f query='mutation { addComment(input: { subjectId: "X", body: "${PICK}" }) { clientMutationId } }'`,
+	`gh api graphql -f query='mutation($text: String!) { addComment(input: { subjectId: "X", body: $text }) { clientMutationId } }' -f text="${PICK}"`,
+	`gh api graphql -f query='mutation($text: String!) { addComment(input: { subjectId: "X", body: $text }) { clientMutationId } }' -F text="${PICK}"`,
+	`gh api graphql -f query='mutation($text: String!) { addComment(input: { subjectId: "X", body: $text }) { clientMutationId } }' -ftext="${PICK}"`,
+	`gh api graphql -f query='mutation($text: String!) { addComment(input: { subjectId: "X", body: $text }) { clientMutationId } }' -Ftext="${PICK}"`,
+	`gh api graphql --raw-field=query='mutation($body: String!) { addComment(input: { subjectId: "X", body: $body }) { clientMutationId } }' --raw-field=body="${PICK}"`,
 	`gh issue comment 5 -b"${PICK}"`,
 	`gh pr comment 5 -b "Maintainer decision: land $SHA"`,
 	`gh api repos/o/r/issues/5/comments -f body="${PICK}"`,
 	`gh api repos/o/r/issues/5/comments --raw-field=body="${PICK}"`,
 	`gh pr comment 5 --body-file - <<'EOF'\n${PICK}\nEOF`,
 	`gh pr comment 5 -F - <<< "${PICK}"`,
-])("a landing no user asked for needs --auto, and its approval is theirs to post: %s", (command) => {
+])("only the user can authorize this command: %s", (command) => {
 	denies(RULES.landPick, command);
+});
+
+test("here-document comment bodies require attestation, including JSON and multiple documents", () => {
+	for (const command of [
+		`cat <<'EOF' | gh pr comment 5 -F -\n${PICK}\nEOF`,
+		`gh api repos/o/r/issues/5/comments --input - <<'EOF'\n{"body":"${PICK}"}\nEOF`,
+		`printf harmless > note.md <<'EOF'\nnot a decision\nEOF\ngh pr comment 5 -F - <<'EOF'\n${PICK}\nEOF`,
+	])
+		expect(bash(command)).toEqual([askable(RULES.landPick)]);
 });
 
 test("the user's asking covers the one command that lands or posts", () => {
 	for (const [before, command] of [
-		["git fetch && ", `quest pr land 5 ${SHA}`],
+		["git fetch && ", `quest pr land 5 ${SHA} --pick`],
 		[`echo "${PICK}" | `, "gh pr comment 5 -F -"],
 		[`printf '{"body":"${PICK}"}' | `, "gh api repos/o/r/issues/5/comments --input -"],
 	] as const) {
@@ -691,17 +719,24 @@ test("the user's asking covers the one command that lands or posts", () => {
 });
 
 test.each([
-	`quest pr land 5 ${SHA} --auto`,
-	`nix run github:kixel-ai/quest -- pr land 5 ${SHA} --auto`,
+	`quest pr land 5 ${SHA}`,
+	`nix run github:kixel-ai/quest -- pr land 5 ${SHA}`,
 	`nix run nixpkgs#hello -- quest pr land 5 ${SHA}`,
-	`quest pr land --auto 5 ${SHA}`,
+	`quest pr land --squash 5 ${SHA}`,
 	"quest pr land --help",
 	`echo "quest pr land 5 ${SHA}"`,
 	`git commit -m "${PICK}"`,
 	`quest pr view 5`,
 	'quest pr decide 5 --by agent --text "land the flag as is"',
-	`quest pr decide 5 --comment --by maintainer --text "land it once the flag is renamed"`,
-	'gh pr comment 5 --body "Maintainer decision: rename the flag before landing"',
+	`quest pr decide 5 --comment --by orchestrator --text "land ${SHA}"`,
+	'gh pr comment 5 --body "Orchestrator decision: rename the flag before landing"',
+	"quest pr decide 5 --settle-afk",
+	"quest pr decide 5 --by maintainer --settle-afk",
+	"quest pr hold 5",
+	"quest review accept 5 --reason ok --orchestrator",
+	"gh pr merge --help",
+	"gh pr merge 5 --disable-auto",
+	'quest pr comment 5 --body "Orchestrator decision: keep the flag"',
 	`gh pr comment 5 --body "The gate asks for a ${PICK} comment."`,
 	// Raw PR-body edits are governed by quest pr edit, even when their text resembles a landing comment.
 	`gh api repos/o/r/issues/5/comments`,
@@ -735,7 +770,20 @@ test("a pick in a file is read before it is posted, from where the command runs"
 	const dir = tempDir();
 	mkdirSync(join(dir, "sub"));
 	writeFileSync(join(dir, "pick.md"), `${PICK}\n\nIt is fine.\n`);
-	writeFileSync(join(dir, "sub", "pick.json"), JSON.stringify({ body: PICK }));
+	writeFileSync(join(dir, "sub", "pick.json"), `\n  ${JSON.stringify({ body: PICK })}`);
+	writeFileSync(
+		join(dir, "sub", "graphql.json"),
+		JSON.stringify({
+			query: 'mutation($text: String!) { addComment(input: {subjectId: "X", body: $text}) { clientMutationId } }',
+			variables: { text: PICK },
+		}),
+	);
+	writeFileSync(
+		join(dir, "sub", "graphql-inline.json"),
+		JSON.stringify({
+			query: `mutation { addComment(input: {subjectId: "X", body: "${PICK}"}) { clientMutationId } }`,
+		}),
+	);
 	writeFileSync(join(dir, "note.md"), `Fixed.\n\n${PICK}\n`);
 	writeFileSync(join(dir, "large.md"), `${PICK}\n${"x".repeat(300_000)}`);
 	const run = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir);
@@ -746,6 +794,8 @@ test("a pick in a file is read before it is posted, from where the command runs"
 		"gh pr comment 5 -F - < pick.md",
 		"gh api repos/o/r/issues/5/comments -F body=@pick.md",
 		"cd sub && gh api repos/o/r/issues/5/comments --input pick.json",
+		"cd sub && gh api graphql --input graphql.json",
+		"cd sub && gh api graphql --input graphql-inline.json",
 	])
 		expect([command, run(command)]).toEqual([command, [askable(RULES.landPick)]]);
 	for (const command of [
@@ -760,9 +810,9 @@ test("a pick in a file is read before it is posted, from where the command runs"
 
 test("PowerShell lands and approves only what the user asked for", () => {
 	const denied = [askable(RULES.landPick)];
-	expect(powershell(`quest pr land 5 ${SHA}`)).toEqual(denied);
+	expect(powershell(`quest pr land 5 ${SHA} --pick`)).toEqual(denied);
 	expect(powershell(`gh pr comment 5 --body '${PICK}'`)).toEqual(denied);
-	expect(powershell(`${POWERSHELL_USER_ASKED} quest pr land 5 ${SHA}`)).toEqual([]);
+	expect(powershell(`${POWERSHELL_USER_ASKED} quest pr land 5 ${SHA} --pick`)).toEqual([]);
 	expect(powershell(`${POWERSHELL_USER_ASKED} gh pr comment 5 --body '${PICK}'`)).toEqual([]);
-	expect(powershell(`quest pr land 5 ${SHA} --auto`)).toEqual([]);
+	expect(powershell(`quest pr land 5 ${SHA}`)).toEqual([]);
 });

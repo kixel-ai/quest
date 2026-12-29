@@ -7,7 +7,7 @@ quest review 42                               # an open PR, without checking it 
 quest review --base origin/release --new      # a new session against another base
 quest review --size S --harness claude         # an S PR, with no record in its body, that only Claude reviews
 quest review --branch quest/m1/foo --responses .tmp/responses.md  # a detached checkout of that branch's head
-quest review accept 42 --reason "Out of scope." --user-asked      # the findings the user picked to accept
+QUEST_USER_ASKED=1 quest review accept 42 --reason "Out of scope." --user-asked      # the findings the user picked to accept
 quest review range --base v1.2.0 --head v1.3.0 --seat claude/claude-opus-5-6/high  # an audit that records nothing
 ```
 

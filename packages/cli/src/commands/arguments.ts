@@ -4,6 +4,23 @@ import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
 import { gateBoundary } from "@kixel-ai/quest-core/wrappers";
 import { InvalidArgumentError } from "commander";
+import { envSessions } from "../sys/session";
+
+/** A failure the user caused rather than the command, reported as a usage error. */
+export class UsageError extends Error {}
+
+/** Require the user's explicit attestation for a human-only override in an agent session. */
+export function requireUserAsked(
+	env: NodeJS.ProcessEnv,
+	what: string,
+	platform: NodeJS.Platform = process.platform,
+): void {
+	if (envSessions(env).length === 0 || env.QUEST_USER_ASKED === "1") return;
+	const hint = platform === "win32" ? " In PowerShell, set $env:QUEST_USER_ASKED = '1' for this command." : "";
+	throw new UsageError(
+		`${what} requires QUEST_USER_ASKED=1 in an agent session after the user explicitly asks.${hint}`,
+	);
+}
 
 /**
  * An agent's effort: any level but `max`, which costs as much as a stronger

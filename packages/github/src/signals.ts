@@ -4,7 +4,7 @@
 // checks, are suggestions and hold nothing.
 import type { PullRequest, Repository, Signal } from "@kixel-ai/quest-core/forge";
 import { holdClaimNonce } from "@kixel-ai/quest-core/hold";
-import { LAND_PICK } from "@kixel-ai/quest-core/land-pick";
+import { DECISION, LAND_PICK } from "@kixel-ai/quest-core/land-pick";
 import { ACTIONS_APP } from "./checks";
 import {
 	array,
@@ -26,11 +26,6 @@ export interface Carried {
 	picked: string;
 }
 
-/**
- * The marker a comment's first line opens with to record a maintainer or orchestrator decision, after markup such as
- * `**` but not in a quote or code, which four leading spaces or a tab also start.
- */
-const DECISION = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*(?:Maintainer|Orchestrator) decision\b/i;
 /** A body's first line of prose, past markup such as a bot's HTML comments and images, cut short. */
 const firstLine = (body: string) =>
 	body

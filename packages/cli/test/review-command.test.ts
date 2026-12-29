@@ -32,7 +32,7 @@ fakes("each form of the command refuses the others' flags, and runs no reviewer"
 		[["accept", "--user-asked"], "--reason"],
 		[["accept", "--orchestrator"], "--reason"],
 		[["accept", "--reason", " ", "--user-asked"], "--reason"],
-		[["accept", "--reason", "Fine."], "pass --user-asked only if they asked"],
+		[["accept", "--reason", "Fine."], "pass QUEST_USER_ASKED=1 quest review accept --user-asked only if they asked"],
 		[["accept", "--reason", "Fine.", "--user-asked", "--orchestrator"], "cannot be used with"],
 		[[...accepted, "--responses", "-"], "unknown option '--responses'"],
 		[[...accepted, "--size", "S"], "unknown option '--size'"],

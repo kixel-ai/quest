@@ -123,8 +123,8 @@ export function agyHook(
 	}
 	if (value.hookEventName === "PreToolUse" && value.toolCall?.name === "call_mcp_tool") {
 		const args = value.toolCall.args;
-		if (!isObject(args) || args.ServerName !== "t3-code" || args.ToolName !== "delegate_task") return "";
-		const reason = delegationDenied(value.cwd, args.Arguments, env);
+		if (!isObject(args) || args.ServerName !== "t3-code") return "";
+		const reason = delegationDenied(value.cwd, args.ToolName, args.Arguments, env);
 		return reason === null ? "" : JSON.stringify({ decision: "deny", reason });
 	}
 	const call = value.toolCall;

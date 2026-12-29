@@ -554,7 +554,7 @@ export async function resolveQueue(
 		} else if (blocked("agent_rules")) {
 			eject(
 				"agent_rules",
-				`${rules}; this head was not picked with the manual marker; run quest pr land directly, without --auto or quest pr ready`,
+				`${rules}; this head was not picked with the manual marker; a maintainer must pick it with quest pr land --pick`,
 			);
 		} else {
 			let unmet: { failing: string[]; pending: string[] } = { failing: [], pending: [] };

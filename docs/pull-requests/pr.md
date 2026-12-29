@@ -48,6 +48,11 @@ already there only once. GitHub has no conditional body edit, so two edits in th
 same moment can still lose one. `--by` takes `maintainer`, `orchestrator`,
 `afk`, `afk-unsure`, `agent`, or `triage`.
 
+Inside an agent session, prefix `quest pr decide --by maintainer`,
+indexed AFK settlements, and `quest pr comment` bodies opening with
+`Maintainer decision:` with `QUEST_USER_ASKED=1` only for the user's explicit
+decision. Listing unsettled items and recording orchestrator decisions need no prefix.
+
 `quest pr edit --body` validates a complete replacement and refuses malformed
 `## Caused by` or `## Waiting` content, `Implementer:` entries, and agent edits
 that remove governance decisions, cited review locations, `Supersedes:` lines,

@@ -6,7 +6,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { type ShellSyntax, type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
 import { isReference, lines } from "@kixel-ai/quest-core/init";
-import { typesLandDecision, typesLandPick } from "@kixel-ai/quest-core/land-pick";
+import { maintainerDecision } from "@kixel-ai/quest-core/land-pick";
 import {
 	gateBoundary,
 	programName,
@@ -55,7 +55,7 @@ export const RULES = {
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
 	ghJobLogs: ghJobLogsRule("posix"),
 	landPick:
-		"Land an autonomous pick with `quest pr land --auto`, whose gates leave the rest to the maintainer. `quest pr land` without `--auto`, a `Maintainer decision: land <sha>` pick, and an emergency `land unreviewed <sha>` override record the user's decision, so never run or post any unasked.",
+		"Use `quest pr land` for automatic landing. Only the user can authorize `--pick`, `--direct`, `--allow-unreviewed`, `gh pr merge`, `review accept --user-asked`, `pr hold --interrupt-queue`, or recording a maintainer decision (including settling AFK choices and posting `Maintainer decision:` comments).",
 	ghBodyFile:
 		"`gh` reads `--body-file <path>` from that file and ignores stdin, so a here-document or `<` beside it is lost and whatever the file held is posted. Pass `--body-file -` to post stdin, or drop the redirection to post the file.",
 	ghPrEdit:
@@ -589,51 +589,82 @@ function ghJobLogs(args: string[]): boolean {
 	return commands[0] === "run" && commands[1] === "view" && job && log;
 }
 
-/**
- * Whether `quest args` lands a person's pick of a PR, or posts the comment that records one, with `stdin` redirected as
- * the command line `line` shows and files read from `dir`.
- */
+/** Whether a Quest command exercises a maintainer override or posts a maintainer decision. */
 function questLandPick(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
-	const [group, command, ...rest] = args;
-	if (group !== "pr" || rest.includes("--help") || rest.includes("-h")) return false;
-	if (command === "land") return !rest.includes("--auto");
+	const [group, ...tail] = args;
+	const [command, ...rest] = questCommand(tail);
+	if (rest.includes("--help") || rest.includes("-h")) return false;
+	if (group === "review") return command === "accept" && rest.includes("--user-asked");
+	if (group !== "pr") return false;
+	if (command === "land") return rest.some((arg) => ["--pick", "--direct", "--allow-unreviewed"].includes(arg));
+	if (command === "hold") return rest.includes("--interrupt-queue");
 	if (command === "decide") {
-		if (!rest.includes("--comment")) return false;
-		// Settling a choice without new text posts what the body holds, which the command line never shows.
-		const text = optionValues(rest, /^--text$/, /^--text=(.*)$/s);
-		return text.some(typesLandDecision);
+		if (rest.includes("--settle-afk")) return rest.some((arg) => /^--index(?:=|$)/.test(arg));
+		return optionValues(rest, /^--by$/, /^--by=(.*)$/).includes("maintainer");
 	}
-	return command === "comment" && postsLandPick(rest, stdin, line, dir);
+	return command === "comment" && postsDecision(rest, stdin, line, dir);
 }
 
-/** Whether `gh args` posts the comment that records a person's pick of a PR, as {@link questLandPick} says. */
+/** Whether gh merges a PR or posts a maintainer decision. */
 function ghLandPick(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
 	const repo = /^(?:-R|--repo)$/;
 	// gh accepts options before either subcommand.
 	const [group, command] = args.filter((arg, i) => !arg.startsWith("-") && !repo.test(args[i - 1] ?? ""));
+	if (group === "pr" && command === "merge") return !args.includes("--disable-auto");
 	const comments =
 		group === "api"
 			? args.some((arg) => /(?:^|\/)comments(?:[/?]|$)|^graphql$/.test(arg))
 			: (group === "pr" || group === "issue") && command === "comment";
 	if (!comments) return false;
-	return args.some((arg) => arg.startsWith("query=") && written(arg)) || postsLandPick(args, stdin, line, dir);
+	return args.some((arg) => arg.startsWith("query=") && writtenDecision(arg)) || postsDecision(args, stdin, line, dir);
 }
 
-/** Whether a line or quoted string in `text`, such as a here-document, a pipe's first command, or JSON, is such a comment. */
-const written = (text: string): boolean => text.split(/["'\n]/).some(typesLandPick);
+/** A quoted string or line in JSON, a pipe, or a here-document may supply the body. */
+const writtenDecision = (text: string): boolean => {
+	return text.split(/["'\n]/).some(maintainerDecision);
+};
+
+/** Whether a complete body, including JSON supplied to `gh api --input`, opens with a maintainer decision. */
+const commentDecision = (text: string): boolean => {
+	if (!text.trimStart().startsWith("{")) return maintainerDecision(text);
+	try {
+		const hasDecision = (value: unknown, key?: string): boolean =>
+			typeof value === "string"
+				? key === "query"
+					? writtenDecision(value)
+					: maintainerDecision(value)
+				: Array.isArray(value)
+					? value.some((item) => hasDecision(item))
+					: typeof value === "object" && value !== null
+						? Object.entries(value).some(([name, item]) => hasDecision(item, name))
+						: false;
+		return hasDecision(JSON.parse(text));
+	} catch {
+		return writtenDecision(text);
+	}
+};
 
 /** The most UTF-8 bytes of a comment's body, which GitHub cuts off at 65,536 characters. */
 const BODY_LIMIT = 4 * 65_536;
 
-/** Whether a comment's body, in an argument, a file one names, or a redirection, records a person's pick of a PR. */
-function postsLandPick(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
+function postsDecision(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
 	const field = /^(?:-[a-zA-Z]|--[a-z-]+=)?(?:body=)?/;
-	if (args.some((arg) => typesLandPick(arg.replace(field, "")))) return true;
+	if (args.some((arg) => maintainerDecision(arg.replace(field, "")))) return true;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		let fieldValue: string | undefined;
+		if (["-f", "-F", "--field", "--raw-field"].includes(arg)) fieldValue = args[++i];
+		else if (/^-(?:f|F)=?/.test(arg)) fieldValue = arg.replace(/^-\w=?/, "");
+		else if (/^--(?:field|raw-field)=/.test(arg)) fieldValue = arg.slice(arg.indexOf("=") + 1);
+		const [, name, value] = /^([^=]+)=(.*)$/s.exec(fieldValue ?? "") ?? [];
+		if (name !== undefined && value !== undefined && maintainerDecision(value)) return true;
+	}
 	const named = [
 		...optionValues(args, /^(?:--body-file|--input|-F)$/, /^(?:--body-file=|--input=|-F=?(?!body=))(.+)$/s),
 		...args.flatMap((arg) => /(?:^|-F|=)body=@(.+)$/s.exec(arg)?.[1] ?? []),
 	];
-	if ((stdin === "text" || named.some((file) => ["-", "/dev/stdin"].includes(file))) && written(line)) return true;
+	if ((stdin === "text" || named.some((file) => ["-", "/dev/stdin"].includes(file))) && writtenDecision(line))
+		return true;
 	return [...named, ...(stdin === undefined || stdin === "text" ? [] : [stdin.file])].some((file) => {
 		let text: string;
 		try {
@@ -646,7 +677,7 @@ function postsLandPick(args: string[], stdin: SimpleCommand["stdin"], line: stri
 			return false;
 		}
 		// `gh api --input` reads JSON.
-		return text.startsWith("{") ? written(text) : typesLandPick(text);
+		return commentDecision(text);
 	});
 }
 

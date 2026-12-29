@@ -8,8 +8,8 @@ import { languageContext, repositoryContext } from "../context";
 import { attended, broken, callSyntax, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
-import { CLAUDE_DELEGATE, claudeRoute, routeCalls } from "./claude";
-import { CODEX_DELEGATE, CODEX_POLL_RULE, codexRoute, reachHead } from "./codex";
+import { CLAUDE_DELEGATE, CLAUDE_TOOL_CALL, claudeRoute, routeCalls } from "./claude";
+import { CODEX_DELEGATE, CODEX_POLL_RULE, CODEX_TOOL_CALL, codexRoute, reachHead } from "./codex";
 import { delegationDenied, keepStart } from "./shared";
 import type { HookDependencies, HookInput } from "./types";
 
@@ -105,8 +105,9 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				JSON.stringify({
 					hookSpecificOutput: { hookEventName: event, permissionDecision: "deny", permissionDecisionReason },
 				});
-			if (value.tool_name === (deps.codex ? CODEX_DELEGATE : CLAUDE_DELEGATE)) {
-				const reason = delegationDenied(value.cwd, value.tool_input, deps.env);
+			const wrapped = value.tool_name === (deps.codex ? CODEX_TOOL_CALL : CLAUDE_TOOL_CALL);
+			if (wrapped || value.tool_name === (deps.codex ? CODEX_DELEGATE : CLAUDE_DELEGATE)) {
+				const reason = delegationDenied(value.cwd, wrapped ? "tool_call" : "delegate_task", value.tool_input, deps.env);
 				return reason === null ? "" : deny(reason);
 			}
 			const respond = (result: object | undefined) => {

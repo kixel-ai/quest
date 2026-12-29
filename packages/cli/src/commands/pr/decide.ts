@@ -1,7 +1,7 @@
 // `quest pr decide`: record a decision in a PR's body.
 
 import { type Command, Option } from "commander";
-import { oneLine, positiveInteger } from "../arguments";
+import { oneLine, positiveInteger, requireUserAsked } from "../arguments";
 import { type Cli, PR_ARGUMENT, UsageError, WRITE_EXITS } from "../cli";
 
 /** Who `quest pr decide` records: everyone with a current workflow, which leaves out the retired advisor. */
@@ -52,6 +52,8 @@ export function registerDecide(cli: Cli, parent: Command): void {
 				},
 			) => {
 				const { by, text, index } = options;
+				if (by === "maintainer" && (!options.settleAfk || index !== undefined))
+					requireUserAsked(process.env, "quest pr decide --by maintainer");
 				if (options.comment && by !== "maintainer" && by !== "orchestrator")
 					throw new UsageError("--comment needs --by maintainer or --by orchestrator");
 				if (options.settleAfk && by !== "maintainer") throw new UsageError("--settle-afk needs --by maintainer");

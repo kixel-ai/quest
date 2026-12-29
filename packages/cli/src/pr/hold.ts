@@ -279,7 +279,7 @@ export async function untested(github: GitHubReader, pr: PullRequest, snapshot: 
 	throw new Refusal(
 		`${url} head ${head} is testing in ${native ? `the merge queue (${queueState})` : "quest land's queue"}, and working on it now would cancel that build; ` +
 			`leave auto-merge on, push nothing, and run quest wait land ${url}, then quest pr hold ${url} if the queue drops it. ` +
-			`Only when the user explicitly asks to cancel the build, run quest pr hold ${url}${token} --interrupt-queue`,
+			`Only when the user explicitly asks to cancel the build, run QUEST_USER_ASKED=1 quest pr hold ${url}${token} --interrupt-queue`,
 	);
 }
 
@@ -464,6 +464,7 @@ export interface LandRequest {
 	 * No person picked it, so refuse a PR that carries {@link AWAITING_PICK_LABEL}, which a person's pick removes, or
 	 * one only a person may land: its review flagged decisions the maintainer has not settled, tripped an `Ask first`
 	 * gate, or attests none, or its title marks a breaking change. A person's pick records itself on the PR instead.
+	 * Defaults to `true`. Set `false` for a maintainer's explicit pick.
 	 */
 	auto?: boolean;
 	/** A maintainer-approved emergency landing of an unprotected head without review coverage. */
@@ -501,11 +502,9 @@ export async function land(
 	reader?: RepositoryReader,
 	repositoryReader: RepositoryReader | undefined = reader,
 ): Promise<LandingReceipt> {
-	const { sha, method: named, direct = false, auto = false, prefix = "", token = null } = request;
+	const { sha, method: named, direct = false, auto = true, prefix = "", token = null } = request;
 	if (auto && request.allowUnreviewed)
-		throw new Refusal(
-			"--allow-unreviewed cannot be combined with --auto; only a person's emergency landing may use it",
-		);
+		throw new Refusal("--allow-unreviewed cannot land automatically; only a person's emergency landing may use it");
 	const labels = new Labels(
 		pr,
 		deps,
@@ -611,10 +610,10 @@ export async function land(
 		// Only a person picks a head, so a bot's comment would arm what the queue then ejects.
 		if ((await labels.commenter()).endsWith("[bot]"))
 			throw new Refusal(
-				`${fresh.url} needs a person's pick, and this token is a bot's; run quest pr land with a person's token`,
+				`${fresh.url} needs a person's pick, and this token is a bot's; run QUEST_USER_ASKED=1 quest pr land --pick with a person's token`,
 			);
 		const why = asks.map(({ detail }) => detail ?? "its review flagged decisions nobody settled").join("; ");
-		await labels.comment(landPickComment(sha, `Picked with \`quest pr land\`, although ${why}.`));
+		await labels.comment(landPickComment(sha, `Picked with \`quest pr land --pick\`, although ${why}.`));
 	};
 	const findings = await request.check(head);
 	if (findings.length > 0)
@@ -802,7 +801,7 @@ function refusal(
 			return miscaused(snapshot, detail!);
 		case "awaiting_pick":
 			return new Refusal(
-				`${url} is labeled ${AWAITING_PICK_LABEL} since quest pr ready dropped its ## Waiting section, so a person picks it with quest pr land, without --auto, or removes the label`,
+				`${url} is labeled ${AWAITING_PICK_LABEL} since quest pr ready dropped its ## Waiting section, so a person picks it with quest pr land --pick, or removes the label`,
 			);
 		case "maintainer_wait":
 			return new Refusal(
@@ -834,18 +833,18 @@ function refusal(
 			const reviewOrch = orchestratorSettlesReview(facts.orchestratorDecisions, facts.askFirst);
 			return new Refusal(
 				facts.trusted
-					? `${url}'s review flagged decisions the ${reviewOrch ? "maintainer or orchestrator has" : "maintainer has"} not settled: list each in \`## Review\` with /quest-review and record its answer as a ${reviewOrch ? "`Maintainer:` or `Orchestrator:`" : "`Maintainer:`"} entry in \`## Decisions\`, then land it again; a person may pick it as is with quest pr land, without --auto`
-					: `${url}'s review flagged decisions, and its author cannot push, so nothing in its body settles them; a person picks it with quest pr land, without --auto`,
+					? `${url}'s review flagged decisions the ${reviewOrch ? "maintainer or orchestrator has" : "maintainer has"} not settled: list each in \`## Review\` with /quest-review and record its answer as a ${reviewOrch ? "`Maintainer:` or `Orchestrator:`" : "`Maintainer:`"} entry in \`## Decisions\`, then land it again; a person may pick it as is with quest pr land --pick`
+					: `${url}'s review flagged decisions, and its author cannot push, so nothing in its body settles them; a person picks it with quest pr land --pick`,
 			);
 		}
 		case "ask_first":
 		case "breaking":
 			return new Refusal(
-				`${url} cannot land with --auto because ${detail}; ${detail === UNATTESTED ? "run quest review on its head, or " : ""}a person picks it with quest pr land, without --auto`,
+				`${url} cannot land automatically because ${detail}; ${detail === UNATTESTED ? "run quest review on its head, or " : ""}a person picks it with quest pr land --pick`,
 			);
 		case "agent_rules":
 			return new Refusal(
-				`${url} cannot land with --auto because ${detail}; a person picks it with quest pr land, without --auto`,
+				`${url} cannot land automatically because ${detail}; a person picks it with quest pr land --pick`,
 			);
 		default:
 			return new Refusal(`${url} is blocked by ${code}${detail === null ? "" : `: ${detail}`}`);

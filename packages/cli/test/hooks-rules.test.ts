@@ -171,8 +171,11 @@ test("T3 delegation requires an explicit route remotely or from Antigravity in r
 		for (const [codex, tool_name] of [
 			[false, "mcp__t3-code__delegate_task"],
 			[true, "mcp__t3_code__delegate_task"],
+			[false, "mcp__t3-code__tool_call"],
+			[true, "mcp__t3_code__tool_call"],
 		] as const) {
-			const result = hook({ hook_event_name: "PreToolUse", cwd, tool_name, tool_input: args }, { env, codex });
+			const tool_input = tool_name.endsWith("tool_call") ? { name: "delegate_task", arguments: args } : args;
+			const result = hook({ hook_event_name: "PreToolUse", cwd, tool_name, tool_input }, { env, codex });
 			if (denied)
 				expect(JSON.parse(result).hookSpecificOutput).toMatchObject({
 					permissionDecision: "deny",
@@ -180,12 +183,14 @@ test("T3 delegation requires an explicit route remotely or from Antigravity in r
 				});
 			else expect(result).toBe("");
 		}
-		const result = agyHook(
-			agyInput(cwd, "call_mcp_tool", { ServerName: "t3-code", ToolName: "delegate_task", Arguments: args }),
-			env,
-		);
-		if (denied) expect(agyDenial(result)).toBe(reason);
-		else expect(result).toBe("");
+		for (const [ToolName, Arguments] of [
+			["delegate_task", args],
+			["tool_call", { name: "delegate_task", arguments: args }],
+		]) {
+			const result = agyHook(agyInput(cwd, "call_mcp_tool", { ServerName: "t3-code", ToolName, Arguments }), env);
+			if (denied) expect(agyDenial(result)).toBe(reason);
+			else expect(result).toBe("");
+		}
 	};
 	writeFileSync(join(root, "AGENTS.md"), REFERENCE_LINE);
 	call({ target: remote }, agy, false);
@@ -207,26 +212,25 @@ test("T3 delegation requires an explicit route remotely or from Antigravity in r
 	).toBe("");
 });
 
-test("no harness delegates at max effort, locally or remotely, in a repository using Quest", () => {
+test.each(["delegate_task", "tool_call"])("no harness delegates at max effort through %s", (tool) => {
 	const cwd = checkout(REFERENCE_LINE);
 	const root = dirname(dirname(cwd));
 	const reason = "Never delegate at `max` effort; use a stronger model instead.";
 	const route = { providerInstanceId: "p", model: "m" };
 	const reasons = (target: Record<string, unknown>, at = cwd) => {
-		const args = { target };
+		const args = tool === "tool_call" ? { name: "delegate_task", arguments: { target } } : { target };
 		const results = [
-			hook({ hook_event_name: "PreToolUse", cwd: at, tool_name: "mcp__t3-code__delegate_task", tool_input: args }),
+			hook({ hook_event_name: "PreToolUse", cwd: at, tool_name: `mcp__t3-code__${tool}`, tool_input: args }),
 			hook(
-				{ hook_event_name: "PreToolUse", cwd: at, tool_name: "mcp__t3_code__delegate_task", tool_input: args },
+				{ hook_event_name: "PreToolUse", cwd: at, tool_name: `mcp__t3_code__${tool}`, tool_input: args },
 				{ env: {}, codex: true },
 			),
 		].map((result) =>
 			result === "" ? null : (JSON.parse(result).hookSpecificOutput.permissionDecisionReason as string),
 		);
-		const agy = agyHook(
-			agyInput(at, "call_mcp_tool", { ServerName: "t3-code", ToolName: "delegate_task", Arguments: args }),
-			{ ANTIGRAVITY_CONVERSATION_ID: "c1" },
-		);
+		const agy = agyHook(agyInput(at, "call_mcp_tool", { ServerName: "t3-code", ToolName: tool, Arguments: args }), {
+			ANTIGRAVITY_CONVERSATION_ID: "c1",
+		});
 		return [...results, agy === "" ? null : agyDenial(agy)];
 	};
 	const all = (value: string | null) => [value, value, value];
@@ -368,7 +372,7 @@ test("Antigravity's PreToolUse denies exactly what Claude Code's does, naming th
 		`git commit -m "a ${EM_DASH} b"`,
 		"quest admit &",
 		"quest pr land 5 abc",
-		"quest pr land 5 abc --auto",
+		"quest pr land 5 abc --pick",
 		"cargo test",
 	];
 	let denied = 0;

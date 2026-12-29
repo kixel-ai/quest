@@ -54,3 +54,4 @@ or use a full clone before reviewing.
 ## Accept open findings
 
 [`quest review accept`](review/accept.md) records the maintainer’s decision on open findings.
+Inside an agent session, `--user-asked` also requires `QUEST_USER_ASKED=1`.

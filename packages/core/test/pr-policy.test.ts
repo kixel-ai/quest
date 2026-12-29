@@ -466,7 +466,7 @@ test("only a review of its own diff or an unpicked landing guards a protected pa
 	expect(codes(enqueue({}, ["src/a.ts"], "feat(api)!: x"))).toEqual(["breaking"]);
 });
 
-test("agent rules, skills, and context require a human pick in triage, ready, and --auto, but manual land allows them", () => {
+test("agent rules, skills, and context require a human pick in triage, ready, and automatic landing, but manual land allows them", () => {
 	for (const path of [
 		"AGENTS.md",
 		"packages/cli/assets/CONTEXT.md",
@@ -539,7 +539,7 @@ function checkNesting(cases: readonly Changes[], files: string[]): number {
 		const unsettled = (given.decisions === "pending" || given.body === LISTED) && given.body !== SETTLED;
 		if (manual) expect(queue).toBe(!unsettled && !given.agentRules);
 		if (manual && !given.agentRules) expect(land("queue_tick", { ...given, landPick: true }).action).toBe("land");
-		// What --auto adds is exactly the label, the unsettled decisions, and agent rules.
+		// What automatic landing adds is exactly the label, the unsettled decisions, and agent rules.
 		expect(auto).toBe(manual && !given.awaitingPick && !unsettled && !given.agentRules);
 		if (candidate) landed++;
 	}

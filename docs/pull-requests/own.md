@@ -27,8 +27,14 @@ agent session, where no session can be told apart. After `quest pr handoff`,
 this session acts on the hold only with the token. A Claude Code session and its
 sub-agents count as one session, so hand a hold off before a sub-agent uses it.
 
-Pass `--auto` to `quest pr land` for a coordinator auto-merge pick. A user pick
-defaults to manual. This records how the PR was picked, independently of how
+By default, `quest pr land <pr> <sha>` applies the automatic landing gates.
+Pass `--pick` to record a maintainer's explicit pick of that head. Inside an agent
+session, prefix the command with `QUEST_USER_ASKED=1` only when the user
+explicitly asks for `--pick`, `--direct`, or `quest pr hold --interrupt-queue`.
+Outside an agent session, these commands need no prefix.
+`--direct` alone still applies the automatic gates.
+
+The pick records who authorized landing independently of how
 GitHub lands it. A `## Waiting` section refuses either, until `quest pr ready`
 removes it. A coordinator's pick is also refused while the PR has
 `quest:awaiting-pick`, while it changes agent instructions, skills, or context
@@ -51,13 +57,13 @@ maintainer: a `Maintainer:` item, or one naming no party, not checked off as
 `- [x]`. A PR with a settled `## Waiting` section is first marked ready, then labeled
 `quest:awaiting-pick` (skipped when the base's `quest.toml` sets `[repo] decisions = "orchestrator"` and no dropped item is a `Maintainer (action):` or `Maintainer (PC):` step), and only then loses the section. Rerun it after a failure
 at any step: the section or the label is still there, so the rerun does not land
-the PR either. The label is no hold, and pushes keep it. `quest pr land` removes it
-when a person picks the PR, or they remove it on GitHub; `quest pr land --auto`
+the PR either. The label is no hold, and pushes keep it. `quest pr land --pick` removes it
+when a person picks the PR, or they remove it on GitHub; `quest pr land`
 refuses the PR while it is on.
 
 ### What only a person may land
 
-`quest pr land --auto` and [`quest-land`](../merge-queue.md) both refuse a PR,
+`quest pr land` and [`quest-land`](../merge-queue.md) both refuse a PR,
 until a person picks its head, when:
 
 | Refusal | Why |
@@ -68,7 +74,7 @@ until a person picks its head, when:
 
 A person's pick is a comment whose first line is exactly
 `Maintainer decision: land <40-character SHA>`, by an account that can push and
-is no bot, with any reason on the lines below. `quest pr land` without `--auto`
+is no bot, with any reason on the lines below. `quest pr land --pick`
 posts it before landing a head that needs one, and lands nothing if it cannot.
 It picks that head and any the watcher proves it only
 [regenerated](../merge-queue.md#signals-that-hold-a-head) from it, and no later push. It clears these
@@ -78,8 +84,9 @@ pass, a `## Waiting` section, or a [signal](../merge-queue.md#signals-that-hold-
 For an urgent hotfix or revert, a maintainer can run
 `QUEST_USER_ASKED=1 quest pr land <pr> <sha> --allow-unreviewed`. It records
 `Maintainer decision: land unreviewed <sha>` to waive missing review coverage
-for that head. All other gates still apply. The command refuses the flag with
-`--auto` or on a [protected head](../review/protected-paths.md). The queue
+for that head. This flag implies a manual pick and requires `QUEST_USER_ASKED=1`
+even in a human terminal. The command refuses it on a
+[protected head](../review/protected-paths.md). The queue
 also ignores the override if a regenerated head is protected.
 
 The first two never apply to a PR no review judges, as long as it comes from the
@@ -114,7 +121,7 @@ the original, turns the original's auto-merge off, and releases its hold. It ref
 ### Land without a pick
 
 Once the PR is ready and its hold released, `quest pr ready` lands the head as
-`quest pr land --auto` does and prints `queued`, `armed`, or `merged` with
+`quest pr land` does and prints `queued`, `armed`, or `merged` with
 the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
 0, and leaves the PR for a pick.
 

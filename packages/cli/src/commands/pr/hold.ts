@@ -1,5 +1,6 @@
 import { InputError } from "@kixel-ai/quest-core/errors";
 import { type Command, Option } from "commander";
+import { requireUserAsked } from "../arguments";
 import { type Cli, OWNERSHIP, PR_ARGUMENT, TOKEN } from "../cli";
 
 /** Register `quest pr hold` and `quest pr handoff`. */
@@ -50,6 +51,7 @@ export function registerHold(cli: Cli, pr: Command): void {
 					remote?: string;
 				},
 			) => {
+				if (options.interruptQueue) requireUserAsked(process.env, "quest pr hold --interrupt-queue");
 				const { claimDependencies, ends, located, record: recordOwner } = await cli.forge();
 				const { checkpoint } = await import("../../pr/checkpoint");
 				const { sessionRecord, takingAlone } = await import("../../pr/session-holds");

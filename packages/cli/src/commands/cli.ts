@@ -22,8 +22,7 @@ export interface Output {
 	transport?: Transport;
 }
 
-/** A failure the user caused rather than the command, reported as a usage error. */
-export class UsageError extends Error {}
+export { UsageError } from "./arguments";
 
 /** The most characters of one non-writer's post `quest pr view` prints; `--json` has the rest. */
 export const NON_WRITER_POST_LIMIT = 10_000;

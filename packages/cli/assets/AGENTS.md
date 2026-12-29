@@ -70,12 +70,12 @@ Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any)
 - Size iterates by work left via `quest models <size> --pr <pr>` (size's writers, keeping any running arm). After 2 consecutive capacity, 429, or disconnect failures on a quest or PR, use its next entry with that entry's `routeCommand` and `--passed <entry>=limited`; retain the PR's arm and cohort.
 - Run advice and `advice`-role quests via `quest models <size> --role advice`, in order; never add Codex/Astra. Use a read-only pass for unclear trade-offs, not escalation.
 - Relay final results only, and resume agents that stopped on an interim update or transient error. Stop only your own workers.
-- Comment `Maintainer decision: ...` on the PR before dispatching the answer. Brief `quest pr hold --takeover=ended` for `abandoned` PRs.
+- Before dispatch, post the user's answer via `QUEST_USER_ASKED=1 quest pr comment <pr> -b 'Maintainer decision: ...'`. Brief `quest pr hold --takeover=ended` for `abandoned` PRs.
 - Remove a finished worktree you created only when clean, pushed, and free of nested `.git` checkouts; list any you leave.
 
 ## Merge picks
 
-- **Auto-merge**: after judge questions settle without Ask first, queue `merge_candidate` via `/quest-merge --auto`, unless `[repo] auto_merge = false`. `quest pr ready` lands clean PRs or leaves a pick.
+- **Auto-merge** via `/quest-merge` for `merge_candidate` after judge questions settle without Ask first, unless `[repo] auto_merge = false`. Only a user's pick warrants `--pick`. `quest pr ready` lands clean PRs or leaves a pick.
 - **Ask first** only for `ask_human` (including agent rules/skills/context, except minor `decisions_pending` with `asks none` and internal `review_stall`) or `judge`. This covers irreversible/high-blast-radius changes (releases, destructive prod data/schema), wider trust boundaries (`CODEOWNERS`, weaker gates, workflow write perms/secrets), and major pivots (settled-plan override, major API/wire/arch pivot, untracked feature, unpicked quest). On orchestrator bases, humans pick `trust_boundary`, `agent_rules`, and `ask_human`; the orchestrator picks `BREAKING`, `plan_override`, `pivot`, and schema changes.
 - **`decisions pending`**: each `## Review` item needs a `Maintainer:` (or `Orchestrator:` under `asks none` or `decisions = "orchestrator"`) entry in `## Decisions` citing `path:line`; settle minor items as `Orchestrator:`, ask only consequential ones. Merge picks answer none; review comments never approve.
 - **Landing stops**: repair and requeue conflicts and distinct failures without a round cap (`caused_by`: edit the body, push nothing). Ask once the same failure repeats twice without new understanding, or an Ask first or review lock hits. A manual dequeue ends the pick.

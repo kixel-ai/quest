@@ -466,6 +466,10 @@ describe("taking a PR", () => {
 		try {
 			expect(await main(["pr", "hold", URL_], out)).toBe(3);
 			expect(await main(["pr", "hold", URL_, "--token", "x", "--interrupt-queue"], out)).toBe(3);
+			stubEnv("CLAUDE_CODE_SESSION_ID", "test");
+			stubEnv("QUEST_USER_ASKED", undefined);
+			expect(await main(["pr", "hold", URL_, "--interrupt-queue"], out)).toBe(2);
+			stubEnv("QUEST_USER_ASKED", "1");
 			expect(pull.writes).toEqual([]);
 			expect(await main(["pr", "hold", URL_, "--interrupt-queue"], out)).toBe(0);
 			expect(pull.writes).toEqual(["add quest:active"]);
@@ -920,7 +924,14 @@ describe("sharing one account", () => {
 			expect(await run(pull, "one", "land", URL_, "9".repeat(40))).toMatchObject({ code: 3 });
 			expect(stored("one")).toBe("LabeledEvent_1");
 
-			const landed = await run(pull, "one", "land", URL_, HEAD);
+			expect(await run(pull, "one", "land", URL_, HEAD)).toMatchObject({
+				code: 3,
+				stderr: expect.stringContaining("quest:awaiting-pick"),
+			});
+			expect(stored("one")).toBe("LabeledEvent_1");
+			expect(pull.labels).toEqual(["quest:active", "quest:awaiting-pick"]);
+			stubEnv("QUEST_USER_ASKED", "1");
+			const landed = await run(pull, "one", "land", URL_, HEAD, "--pick");
 			expect(landed).toMatchObject({ code: 0, stdout: `armed ${HEAD}\n` });
 			expect(landed.stderr).toContain("released this session's hold");
 			expect(pull.labels).toEqual([]);

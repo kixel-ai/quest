@@ -1,6 +1,8 @@
 // `quest pr comment`: comment on a PR, or reply in a thread.
 
+import { maintainerDecision } from "@kixel-ai/quest-core/land-pick";
 import type { Command } from "commander";
+import { requireUserAsked } from "../arguments";
 import { type Cli, PR_ARGUMENT, UsageError, WRITE_EXITS } from "../cli";
 import { bodyOptions, bodyText } from "./body";
 
@@ -17,6 +19,7 @@ export function registerComment(cli: Cli, parent: Command): void {
 	).action(async (value: string, options: { thread?: string; body?: string; bodyFile?: string }) => {
 		const text = bodyText(options);
 		if (text === null) throw new UsageError("pass --body or --body-file");
+		if (maintainerDecision(text)) requireUserAsked(process.env, "quest pr comment (Maintainer decision)");
 		const { located } = await forge();
 		settle(
 			located(value).then(({ pull, writes }) => writes.comment(pull, { body: text, thread: options.thread ?? null })),

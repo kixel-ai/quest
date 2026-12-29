@@ -16,7 +16,7 @@ export function registerReady(cli: Cli, pr: Command): void {
 				"Refuses while a Maintainer: item under ## Waiting is not checked off as - [x], a head whose quest/* " +
 				"branch leaves its quest untouched, and an incomplete ## Caused by line. " +
 				"Dropping a Waiting section leaves the PR for a pick, which still exits 0, and labels it quest:awaiting-pick: no " +
-				"later quest pr ready or quest pr land --auto lands it until a person picks it with quest pr land or removes the " +
+				"later quest pr ready or quest pr land can land it until a person runs quest pr land --pick or removes the " +
 				'label (except when the base sets [repo] decisions = "orchestrator" and no dropped wait is a Maintainer (action) or (PC) step).\n\n' +
 				`${OWNERSHIP}`,
 		)

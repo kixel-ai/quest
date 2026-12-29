@@ -30,6 +30,25 @@ const next = (rounds: Round[], decisions: object[] = [], body?: string) =>
 		null,
 	).next;
 
+fakes("an agent accepting findings for the user needs their explicit request", async () => {
+	const s = setup("CODEX_THREAD_ID");
+	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
+	try {
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		const before = writes.statuses.length;
+		stubEnv("QUEST_USER_ASKED", "true");
+		const denied = await accept(s.repo, "Fine.");
+		expect(denied.code).toBe(2);
+		expect(denied.stderr).toContain("QUEST_USER_ASKED=1");
+		expect(writes.statuses).toHaveLength(before);
+		stubEnv("QUEST_USER_ASKED", "1");
+		expect((await accept(s.repo, "Fine.")).code).toBe(0);
+		expect(writes.statuses.at(-1)?.state).toBe("success");
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes("accepting a round whose post failed defers its findings on the PR the acceptance posts it to", async () => {
 	const s = setup();
 	const pulls = [{ number: 11, body: "" }];

@@ -57,6 +57,7 @@ describe("quest land", () => {
 		const pull = forge.pull("Rules", { "AGENTS.md": "new rules\n" });
 		let plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
 		expect(plan.eject).toMatchObject([{ number: pull.number, reason: "agent_rules" }]);
+		expect(plan.eject[0]!.detail).toContain("quest pr land --pick");
 		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true) };
 		plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
 		expect(plan.eject).toEqual([]);

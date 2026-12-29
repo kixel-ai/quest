@@ -10,13 +10,8 @@ export const LAND_PICK =
 /** The comment that records a person's pick of `sha`, and why it needed one. */
 export const landPickComment = (sha: string, why: string): string => `Maintainer decision: land ${sha}\n\n${why}`;
 
-/** What follows `land` in a pick a command line writes: a SHA, or what the shell would replace with one. */
-const TARGET = String.raw`land[ \t]+(?:unreviewed[ \t]+)?(?:[\da-f]{7,40}\b|[$\x60%\0])`;
-const TYPED = new RegExp(String.raw`^[^A-Za-z>\x60~\n]*Maintainer decision\b[*_ \t]*:?[*_ \t]*${TARGET}`, "i");
-const TYPED_DECISION = new RegExp(String.raw`^[*_ \t]*${TARGET}`, "i");
+/** A writer's decision at the start of a comment, outside quotes and indented code. */
+export const DECISION = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*(Maintainer|Orchestrator) decision\b/i;
 
-/** Whether a comment typed as `body` opens as {@link LAND_PICK} does, before the shell fills in its SHA. */
-export const typesLandPick = (body: string): boolean => TYPED.test(body);
-
-/** Whether `text` makes a `Maintainer decision: <text>` comment {@link typesLandPick} finds. */
-export const typesLandDecision = (text: string): boolean => TYPED_DECISION.test(text);
+/** Includes every spelling GitHub signals recognize, even a pick without a colon. */
+export const maintainerDecision = (body: string): boolean => DECISION.exec(body)?.[1]?.toLowerCase() === "maintainer";

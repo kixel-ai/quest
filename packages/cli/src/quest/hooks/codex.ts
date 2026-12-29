@@ -11,6 +11,7 @@ import type { HookEntry, HookInput } from "./types";
 export const CODEX_HOOK_COMMAND = "quest hook --harness codex";
 export const LEGACY_CODEX_HOOK_COMMAND = "quest hook --codex";
 export const CODEX_DELEGATE = "mcp__t3_code__delegate_task";
+export const CODEX_TOOL_CALL = "mcp__t3_code__tool_call";
 
 /**
  * The same for Codex, whose shell commands match as Bash, and whose question
@@ -27,7 +28,7 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 	},
 	{
 		event: "PreToolUse",
-		matcher: `Bash|request_user_input|request_user_input_async|${CODEX_DELEGATE}`,
+		matcher: `Bash|request_user_input|request_user_input_async|${CODEX_DELEGATE}|${CODEX_TOOL_CALL}`,
 		command: CODEX_HOOK_COMMAND,
 	},
 	{ event: "Stop", command: CODEX_HOOK_COMMAND },

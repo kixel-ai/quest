@@ -137,12 +137,15 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   `npm -g`, `pip --user`, or `nix profile`), or a `git clone` or `gh repo clone`
   into a system temp directory such as `/tmp` or `$TMPDIR`, with the same
   `QUEST_USER_ASKED=1` way through;
-- `quest pr land` without `--auto`, and a comment that opens with
-  `Maintainer decision: land <sha>` or `Maintainer decision: land unreviewed <sha>`,
-  posted by `quest pr decide --comment`, `quest pr comment`, `gh pr comment`,
-  `gh issue comment`, or `gh api`, from an argument, a file, or stdin. It
-  records [the user's own pick](pull-requests/own.md#what-only-a-person-may-land),
-  with the same `QUEST_USER_ASKED=1` way through;
+- [manual picks](pull-requests/own.md#what-only-a-person-may-land) with
+  `quest pr land --pick` or `--allow-unreviewed`, direct merges with `--direct`, and `gh pr merge`;
+- `quest review accept --user-asked`, `quest pr hold --interrupt-queue`,
+  `quest pr decide --by maintainer`, and `quest pr decide --settle-afk --index <n>`;
+- a comment opening with `Maintainer decision:` (including takeover and landing)
+  posted by `quest pr comment`, `gh pr comment`, `gh issue comment`, or `gh api`
+  from an argument, a file, or stdin. These overrides require the same
+  `QUEST_USER_ASKED=1` prefix. Quest also checks its own commands inside
+  agent sessions even when the hook is absent;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
 - loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
 - `gh run view --job` (or `-j`) with `--log` or `--log-failed`, which can drain
@@ -166,7 +169,8 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
 
 Antigravity gets this `PreToolUse` check, running `quest hook --harness agy` on
 its `run_command`, `ask_question`, and `call_mcp_tool` calls. Only T3 delegation
-is checked inside `call_mcp_tool`. Antigravity's
+is checked inside `call_mcp_tool`. All three harnesses check T3’s `delegate_task`
+both directly and through `tool_call`. Antigravity's
 hook output can only allow, deny, or ask. It blocks in every writable
 mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
 hook fails, so `quest hook --harness agy` denies the call instead, naming why; only a

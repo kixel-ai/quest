@@ -14,7 +14,7 @@ const ORCHESTRATOR = { "quest.toml": '[repo]\ndecisions = "orchestrator"\n' };
 const LISTED = "## Review\n\n- `pick` `one.txt:1`: keep it?\n";
 const picks = (sha: string, author = "maintainer") => ({
 	author,
-	body: `Maintainer decision: land ${sha}\n\nPicked with \`quest pr land\`.`,
+	body: `Maintainer decision: land ${sha}\n\nPicked with \`quest pr land --pick\`.`,
 	at: "2026-11-07T11:59:00Z",
 });
 const emergency = (sha: string) => [picks(sha), { ...picks(sha), body: `Maintainer decision: land unreviewed ${sha}` }];
@@ -54,6 +54,7 @@ describe("the own queue's picks only a person may land", () => {
 		}
 		expect(await pass()).toEqual(["ejected 1", "building 2"]);
 		expect(forge.comment(1)).toContain(`<!-- quest land: ${reason} -->`);
+		expect(forge.comment(1)).toContain("quest pr land --pick");
 		expect(bare.landing).toBe(false);
 		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);

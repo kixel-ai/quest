@@ -46,7 +46,11 @@ function maxEffort(options: unknown): boolean {
 }
 
 /** Why a T3 `delegate_task` call is denied, or null to let it through. */
-export function delegationDenied(cwd: string, input: unknown, env: NodeJS.ProcessEnv): string | null {
+export function delegationDenied(cwd: string, tool: unknown, input: unknown, env: NodeJS.ProcessEnv): string | null {
+	if (tool === "tool_call") {
+		if (!isObject(input) || input.name !== "delegate_task") return null;
+		input = input.arguments;
+	} else if (tool !== "delegate_task") return null;
 	const target = isObject(input) && isObject(input.target) ? input.target : {};
 	// Delegation follows the quest tree even when the checkout lacks the instruction stub used by other rules.
 	const tree = existsSync(join(checkoutRoot(cwd), "quest", "README.md"));

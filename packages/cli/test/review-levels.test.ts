@@ -474,7 +474,9 @@ fakes("an acceptance needs the user's attestation", async () => {
 		const before = s.calls().length;
 		const unasked = await quest("--root", repo, "review", "accept", "--reason", "Fine.");
 		expect(unasked.code).toBe(2);
-		expect(unasked.stderr).toContain("accepting findings needs the user's explicit pick; pass --user-asked");
+		expect(unasked.stderr).toContain(
+			"accepting findings needs the user's explicit pick; pass QUEST_USER_ASKED=1 quest review accept --user-asked",
+		);
 		expect(s.calls()).toHaveLength(before);
 		stubEnv("FAKE_DISPOSITION", "open");
 		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(0);

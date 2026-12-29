@@ -23,7 +23,7 @@ export type PrMode =
 	| "triage"
 	/** Whether a person's pick may land it. */
 	| "manual_land"
-	/** Whether a coordinator's `--auto` pick may. */
+	/** Whether the default automatic `quest pr land` pick may. */
 	| "auto_land"
 	/** Whether `quest pr ready` may land it with nobody picking it. */
 	| "cli_auto_enqueue"

@@ -10,7 +10,7 @@ At startup run standalone `quest records route --role coordinating`, the only ro
 
 Each round, fast-forward a clean default branch (reloading changed rules or skills), run `quest next --json` (`--afk` under `/quest-afk`), and work its actions in order, never re-deriving them from `quest pr list`, `quest pr status`, or `quest waiting`. Own every writer PR it lists, whoever opened it. Settle each `judge` question before acting. Without write access, advance only your own fork PRs. Dispatch code reviews and checks in the background, and never delegate `/quest-merge` or PR watching.
 
-- **`merge_candidate`**: auto-merge per Merge picks.
+- **`merge_candidate`**: auto-merge per Merge picks. Omit `--pick` on requeues.
 - **`dispatch_iterate`**: `/quest-iterate`, unasked, on `models[0]`. On `stale_blocked_draft`, run `quest pr park <pr>` instead, treating a refusal as `ask_human`. On `caused_by` and `landing_stopped`, follow Merge picks.
 - **`dispatch_review`**: `/quest-review`, unasked, read-only on a contributor's PR.
 - **`decide`**: under `[repo] decisions = "orchestrator"`, decide directly without prompting: quest waits via `quest-run/<slug>` (`Decided <date> (orchestrator, /quest-run): ...`), PR waits/`decisions_pending` (citing `path:line`)/`unsettled_choices` via `quest pr decide --by orchestrator` (`--comment` before `/quest-iterate`), `review_lock` (decide design and dispatch `/quest-iterate` to push a new head, or drop), and `review_stall` (rework, drop, or `quest review accept --orchestrator`).

@@ -13,6 +13,7 @@ const SESSION_END_TIMEOUT = 60;
 // PreToolUse probes with a t3-code MCP server: Claude Code 2.1.353 preserves the hyphen,
 // Codex 0.179.0 normalizes it, and agy 1.5.27 wraps MCP calls in call_mcp_tool.
 export const CLAUDE_DELEGATE = "mcp__t3-code__delegate_task";
+export const CLAUDE_TOOL_CALL = "mcp__t3-code__tool_call";
 
 /**
  * The entries `quest setup` installs for Claude Code. SessionStart prints the
@@ -27,7 +28,7 @@ export const CLAUDE_DELEGATE = "mcp__t3-code__delegate_task";
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
 	{ event: "SubagentStart" },
-	{ event: "PreToolUse", matcher: `Bash|PowerShell|AskUserQuestion|${CLAUDE_DELEGATE}` },
+	{ event: "PreToolUse", matcher: `Bash|PowerShell|AskUserQuestion|${CLAUDE_DELEGATE}|${CLAUDE_TOOL_CALL}` },
 	{ event: "Stop" },
 	{ event: "SubagentStop" },
 	{ event: "SessionEnd", settings: { timeout: SESSION_END_TIMEOUT } },

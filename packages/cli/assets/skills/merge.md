@@ -3,13 +3,13 @@ description: Use when a reviewed PR is picked to land, to check readiness and qu
 guide: PR hygiene, Deletion, Contributors, Questions, Summaries
 ---
 
-Requires write access to the PR's base repository. Run inline, never in a subagent, and never fix, push, or wait on GitHub: hand that work to `/quest-iterate`. Release any hold you have first.
+Requires base write access. Run inline, never in a subagent. Release your hold first. Leave fixes, pushes and waits to `/quest-iterate`.
 
-1. **Check** the PR's action in `quest next <pr> --json`, run from its base repository:
-   - `merge_candidate`: settle each `judge` question, asking about any the user's pick does not cover.
-   - `ask_human`: go on only if the pick answers every reason, never for a review lock, a failed security pass, or an open `## Waiting` or `AFK (unsure)` item.
-   - `wait`: go on for `checks_pending` or `checks_unreported`; otherwise stop.
-   - Anything else goes to `/quest-review`, `/quest-iterate`, or `decide`, then back here.
-2. **Queue** with an installed `quest` outside the PR checkout: `quest pr land <pr> <40-char head SHA>` (`--squash` or `--rebase` per the repository's rules), prefixed with `QUEST_USER_ASKED=1` only for the user's own pick, which it records, and with `--auto` for coordinator picks and their requeues. Add `--direct` only if asked. Follow refusals, report the outcome and SHA without waiting, and never close a PR to unstick it.
+1. **Check** `quest next <pr> --json` in the base repository.
+   - For `merge_candidate`, settle each `judge`, asking what the pick leaves open.
+   - For `ask_human`, require a pick covering every reason. Stop on a review lock, failed security pass or open `## Waiting` or `AFK (unsure)` item.
+   - For `wait`, proceed only on `checks_pending` or `checks_unreported`.
+   - Otherwise run `/quest-review`, `/quest-iterate` or `decide`, then return.
+2. **Queue** via installed `quest pr land <pr> <40-char head SHA>` outside the checkout (`--squash` or `--rebase` per repo). Automatic gates apply by default. Add `--pick` only for the user's explicit pick, `--direct` only if requested. Prefix either with `QUEST_USER_ASKED=1`. Follow refusals. Report outcome and SHA without waiting. Never close a stuck PR to unblock it.
 
 Ask for a pick with Questions' pick prompt.

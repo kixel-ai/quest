@@ -84,7 +84,7 @@ export async function unpicked(
 
 /** `blocker` as the watcher hands it back. A writer's head no review attests gets one; anything else takes a person. */
 function asked({ code, detail }: PrBlocker, trusted: boolean): { reason: Reason; detail: string } {
-	const pick = "a person picks it with quest pr land, without --auto";
+	const pick = "a person picks it with quest pr land --pick";
 	if (code === "decisions_pending")
 		return {
 			reason: code,
