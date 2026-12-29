@@ -22,8 +22,8 @@ export function registerCheck(cli: Cli): void {
 		.description(
 			"Report every structural mistake in the tree, the skill stubs, and quest.toml.\n\n" +
 				"--base fails only on findings introduced since HEAD's merge base with <ref>, printing older ones as " +
-				"warnings, and also checks that a PR from a quest's branch deletes or edits that quest and adds none; " +
-				"fetch <ref> first, since a stale base misjudges them all. --fix first drops links to finished quests, as " +
+				"warnings. It checks for new quests on implementation branches and edits or deletions of claimed quests. " +
+				"Fetch <ref> first, since a stale base misjudges them all. --fix first drops links to finished quests, as " +
 				"after merging the base, and repairs misleveled section headings, printing M for each document it " +
 				"edits and leaving the edits unstaged.\n\n" +
 				"--issues also reads GitHub for open issues labeled quest that no quest here mentions, and prints each one's " +
@@ -36,7 +36,7 @@ export function registerCheck(cli: Cli): void {
 		)
 		.option(
 			"--base <ref>",
-			"Fail only on findings introduced since this ref, and check that a quest branch deletes or edits its quest and adds none",
+			"Check new findings since this ref, quest additions on implementation branches, and edits to claimed quests",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option("--no-stubs", "Skip skill stub validation, and skip the quest.toml check")

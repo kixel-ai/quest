@@ -178,6 +178,11 @@ export function readDraftWait(entry: Pick<Entry, "line" | "parts">): { wait: Wai
 
 function read(entry: Pick<Entry, "line" | "parts">, draft: boolean): ReadWait {
 	const [lead, ...rest] = entry.parts;
+	const invalid = (message: string): ReadWait => ({ wait: null, problems: [{ line: entry.line, message }] });
+	if (!draft && typeof lead === "string" && /^\[[ xX]\]\s/.test(lead.trim()))
+		return invalid(
+			"checkboxes belong only in PR bodies; delete settled items in quests and omit checkboxes on open ones",
+		);
 	// Only the item's own opening names its party, so a nested `label: description` choice never does.
 	const match = typeof lead === "string" ? PARTY.exec(lead.replace(/\s+/g, " ").trim()) : null;
 	const text = render([match?.[2] ?? "", ...rest]);
@@ -192,14 +197,16 @@ function read(entry: Pick<Entry, "line" | "parts">, draft: boolean): ReadWait {
 	const party = match[1].trim();
 	const qualified = QUALIFIED.exec(party);
 	const qualifier = qualified?.[1].trim().toLowerCase();
-	if (qualifier !== undefined && qualifier !== "pc" && qualifier !== "action") {
-		const problem = {
-			line: entry.line,
-			message: `'${party}' qualifies the maintainer with neither '(action)' nor '(PC)'`,
-		};
-		return { wait: null, problems: draft ? [problem] : [] };
+	const plain = party.toLowerCase() === MAINTAINER.toLowerCase();
+	const alias =
+		/^(?:maintainers|human|user|owner)$/i.test(party) || (/^maintainer\b/i.test(party) && !plain && !qualified);
+	if ((qualifier !== undefined && qualifier !== "pc" && qualifier !== "action") || (!draft && alias)) {
+		return invalid(
+			draft
+				? `'${party}' qualifies the maintainer with neither '(action)' nor '(PC)'`
+				: `party '${party}' must be 'Maintainer:', 'Maintainer (action):', or 'Maintainer (PC):'`,
+		);
 	}
-	const plain = qualified === null && party.toLowerCase() === MAINTAINER.toLowerCase();
 	const base = { line: entry.line, party: qualified ? MAINTAINER : party, text };
 	const fallback: Wait =
 		qualifier === undefined ? { ...base, kind: "prose" } : { ...base, kind: "action", pc: qualifier === "pc" };
@@ -248,19 +255,19 @@ export interface WaitItem {
 	source: string;
 	/** The links the item holds: their destinations, which its rendered text drops, and their text. */
 	links: ItemLink[];
-	/** The malformed choice lists that made a draft's item prose; a quest's are `quest check`'s, so it has none. */
+	/** Problems on malformed items, which remain maintainer-held until `quest check` rejects them. */
 	problems: WaitProblem[];
 }
 
-/** `doc`'s waits, in source order, with their sources; an item without a party is left to `quest check`. */
+/** `doc`'s waits, in source order, with their sources; malformed items are held as maintainer prose. */
 export function waitItems(doc: Doc): WaitItem[] {
-	return entries(doc, WAITING).flatMap((entry) => {
-		const { wait } = readWait(entry);
-		if (wait === null) return [];
+	return entries(doc, WAITING).map((entry) => {
+		const { wait, problems } = readWait(entry);
+		const held = wait ?? { line: entry.line, party: MAINTAINER, kind: "prose" as const, text: entry.text };
 		const links = doc.links
 			.filter((link) => link.section === WAITING && link.line >= entry.line && link.line <= entry.end)
 			.map((link) => ({ url: link.target, text: link.text }));
-		return [question(wait, entry.text, links)];
+		return question(held, entry.text, links, problems);
 	});
 }
 
@@ -273,7 +280,7 @@ export function question(wait: Wait, source: string, links: ItemLink[], problems
 	return { wait, source: wait.text, links: links.filter((link) => wait.text.includes(link.text)), problems };
 }
 
-/** `doc`'s waits, in source order; an item without a party is left to `quest check`. */
+/** `doc`'s waits, in source order; malformed items are held as maintainer prose. */
 export function waits(doc: Doc): Wait[] {
 	return waitItems(doc).map((item) => item.wait);
 }

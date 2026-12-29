@@ -8,12 +8,18 @@ const ISSUE_URL = new RegExp(`^${URL}/?(?:[?#].*)?$`, "i");
 const REF = String.raw`(?:${URL}/?|(${REPO})?#${NUMBER})(?![\w/-])`;
 const KEYWORD = String.raw`\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?:\s*:\s*|\s+)`;
 
+/** Normalize a linked GitHub issue URL, or return null for another target. */
+export function issueUrl(target: string): string | null {
+	const match = ISSUE_URL.exec(target);
+	return match === null ? null : `${match[1].toLowerCase()}#${match[2]}`;
+}
+
 /** The issue links a quest owns, keyed independently of their display text. */
 export function issueOwners(doc: Doc): { issue: string; line: number }[] {
 	return doc.links.flatMap(({ target, section, line }) => {
 		if (section !== "Closes") return [];
-		const match = ISSUE_URL.exec(target);
-		return match === null ? [] : [{ issue: `${match[1].toLowerCase()}#${match[2]}`, line }];
+		const issue = issueUrl(target);
+		return issue === null ? [] : [{ issue, line }];
 	});
 }
 

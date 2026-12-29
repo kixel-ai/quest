@@ -201,8 +201,14 @@ export function questItems(body: string, title: "Waiting" | "Scheduled"): { item
 			const parts = itemParts(item);
 			if (typeof parts[0] === "string") parts[0] = parts[0].replace(TASK, "");
 			const entry = { line: item.position?.start.line ?? 1, parts };
-			if (title === "Waiting") problems.push(...readDraftWait(entry).problems.map(({ message }) => message));
-			const party = title === "Waiting" && readWait(entry).wait === null ? `${MAINTAINER}: ` : "";
+			let party = "";
+			if (title === "Waiting") {
+				const parsed = readWait(entry);
+				const draft = readDraftWait(entry);
+				const issues = draft.problems.length ? draft.problems : parsed.problems;
+				problems.push(...issues.map(({ message }) => message));
+				if (parsed.wait === null && issues.length === 0) party = `${MAINTAINER}: `;
+			}
 			items.push(`${marker} ${party}${source}`);
 		}
 	}

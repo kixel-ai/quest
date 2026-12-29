@@ -32,6 +32,7 @@ import { conflicted } from "./conflicted";
 
 /** Branches opened by `/quest-import`, which settle decisions before writing quests. */
 const IMPORT_BRANCH = /^quest-import\//;
+const QUEST_ADDING_BRANCH = /^(?:quest-(?:plan|import|run|land|sync)|takeover)\//;
 
 /** Non-physical `Maintainer:` waits in `docs`, refused when introduced on a `quest-import/*` branch. */
 function importMaintainerWaits(sources: Source[], docs: Doc[], branch: string): Keyed[] {
@@ -67,26 +68,43 @@ function introducedImportWaits(root: string, sources: Source[], docs: Doc[], for
 	return split(headWaits, [beforeWaits]).introduced.map(({ finding }) => finding);
 }
 
-/**
- * Findings when `branch` (default: the current branch) is a quest's branch and
- * `head` (default: the working tree, untracked files included) neither deletes
- * nor modifies that quest relative to its merge base with `base`, or adds any
- * quest document beyond moving existing ones.
- * Not a quest branch is no finding, and no such quest at the merge base skips
- * only the first check. With `head`, `root` is the repository's top level, as
- * in a bare repository.
- */
+/** Implementation PRs cannot add quests. A claim must also edit or delete the quest it names. */
 export function landed(root: string, base: string, options: { branch?: string; head?: string } = {}): Finding[] {
 	const name = options.branch ?? currentBranch(root);
-	if (!name.startsWith("quest/")) return [];
-	const commit = forkPoint(root, base, options.head ?? "HEAD");
+	if (name === "" || QUEST_ADDING_BRANCH.test(name)) return [];
+	const claim = name.startsWith("quest/");
+	const head = options.head ?? "HEAD";
+	const commit = forkPoint(root, base, head);
 	// Without a head, the pathspec and `<rev>:./path` are relative to the root,
 	// which may sit below the repository's top level; a bare repository has no
 	// work tree to be relative to.
 	const relative = options.head === undefined ? "./" : "";
 	const heads = options.head === undefined ? [] : [options.head];
-	const path = questAt(root, commit, name, relative);
-	const findings = added(root, base, commit, heads, relative).map(
+	// Other branches may adopt Quest or plan with a quest-only diff.
+	if (!claim && (!hasQuests(root, commit) || !changesOutsideQuests(root, commit, heads))) return [];
+	const path = claim ? questAt(root, commit, name, relative) : null;
+	const additions = added(root, base, commit, heads, relative);
+	const authored = claim
+		? additions
+		: additions.filter((file) => {
+				const literal = `:(literal)${relative}${file}`;
+				if (synced(root, commit, head, literal)) return false;
+				if (!name.startsWith("revert-")) return true;
+				// A GitHub revert may restore a completed quest, but cannot introduce unrelated work.
+				const deletion = git(root, [
+					"log",
+					"--first-parent",
+					"--no-renames",
+					"--diff-filter=D",
+					"-1",
+					"--format=%H",
+					commit,
+					"--",
+					literal,
+				]);
+				return !deletion || changed(root, `${deletion}^1`, heads, [literal]);
+			});
+	const findings = authored.map(
 		(file): Finding => ({
 			path: file,
 			line: null,
@@ -96,11 +114,7 @@ export function landed(root: string, base: string, options: { branch?: string; h
 		}),
 	);
 	if (path === null) return findings;
-	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", commit, ...heads, "--", `${relative}${path}`], {
-		allowFailure: true,
-	});
-	if (diff.status === 1) return findings;
-	if (diff.status !== 0) throw new Error(`git diff ${commit} -- ${path}: ${diff.stderr.trim()}`);
+	if (changed(root, commit, heads, [`:(literal)${relative}${path}`])) return findings;
 	return [
 		{
 			path,
@@ -111,6 +125,39 @@ export function landed(root: string, base: string, options: { branch?: string; h
 		},
 		...findings,
 	];
+}
+
+function changed(root: string, ref: string, heads: string[], paths: string[]): boolean {
+	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", ref, ...heads, "--", ...paths], { allowFailure: true });
+	if (diff.status === 0 || diff.status === 1) return diff.status === 1;
+	throw new Error(`git diff ${ref}: ${diff.stderr.trim()}`);
+}
+
+/** Include untracked work for local checks. Scope both Git commands to the same checkout subtree. */
+function changesOutsideQuests(root: string, fork: string, heads: string[]): boolean {
+	const scope = [".", ":(exclude)quest/"];
+	return (
+		changed(root, fork, heads, scope) ||
+		(!heads.length && git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...scope]) !== "")
+	);
+}
+
+/** The most recent addition on the first-parent line must have taken the path from another parent. */
+function synced(root: string, fork: string, head: string, literal: string): boolean {
+	const parents = git(root, [
+		"log",
+		"--first-parent",
+		"--no-renames",
+		"--diff-filter=A",
+		"-1",
+		"--format=%P",
+		`${fork}..${head}`,
+		"--",
+		literal,
+	]);
+	const exists = (ref: string) => git(root, ["ls-tree", "-z", ref, "--", literal]) !== "";
+	// A local re-creation after a committed deletion is new work, even if an earlier merge brought the path in.
+	return parents.split(" ").slice(1).some(exists) && exists(head);
 }
 
 /**
@@ -451,11 +498,7 @@ function owedIssues(
 	for (const issue of head.closing) owed.delete(issue);
 	for (const { doc } of after.values()) for (const { issue } of issueOwners(doc)) owed.delete(issue);
 	if (owed.size === 0) return owed;
-	const work = git(dir, ["diff", "--quiet", "--no-ext-diff", fork, head.sha, "--", ".", ":(exclude)quest/"], {
-		allowFailure: true,
-	});
-	if (work.status !== 0 && work.status !== 1) throw new Error(`git diff ${fork} ${head.sha}: ${work.stderr.trim()}`);
-	return work.status === 0 ? new Set() : owed;
+	return changesOutsideQuests(dir, fork, [head.sha]) ? owed : new Set();
 }
 
 /** A title or goal can survive a rewrite that shares too few lines for Git's rename detection. */

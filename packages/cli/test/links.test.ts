@@ -20,7 +20,10 @@ describe("percent-encoded Markdown links", () => {
 		["one.md", "/quest%2Fone.md"],
 	])("validation and dependency graph resolve %s", (name, target) => {
 		const t = linked(name, target);
-		t.append("quest/two.md", `\n## Closes\n\n- [One](${target})\n\n## Related\n\n- [One](${target})\n`);
+		t.append(
+			"quest/two.md",
+			`\n## Closes\n\n- [#1](https://github.com/o/r/issues/1) - [One](${target})\n\n## Related\n\n- [One](${target})\n`,
+		);
 		t.append(`quest/${name}`, `\n## Plan\n\n[Self](${target})\n`);
 		t.accepts();
 		expect(t.ready()).toEqual([`quest/${name}`]);

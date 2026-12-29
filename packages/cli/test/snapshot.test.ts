@@ -30,7 +30,7 @@ const fixtures = template((dir) => {
 	Tree.baseline()
 		.append(
 			"quest/m0/epic/one.md",
-			"\n## Related\n\n- [Dependency](../../../dependency/README.md) - the committed source\n",
+			"\n## Plan\n\n- [Dependency](../../../dependency/README.md) - the committed source\n",
 		)
 		.copy(tree);
 	initRepository(tree);

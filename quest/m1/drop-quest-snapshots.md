@@ -37,4 +37,4 @@ Implementation:
 
 ## Closes
 
-- https://github.com/kixel-ai/quest/issues/2874
+- [#2874](https://github.com/kixel-ai/quest/issues/2874)

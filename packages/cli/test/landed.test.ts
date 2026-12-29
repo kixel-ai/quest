@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { landingCheck, treeCheck } from "../src/pr/landed";
+import { landed, landingCheck, treeCheck } from "../src/pr/landed";
 import { checkout, REFERENCE_LINE, stubFindings } from "../src/quest/setup";
 import { committedCheckout } from "../src/quest/tree";
 import { initRepository, Tree, TWO, tempDir } from "./fixture";
@@ -73,7 +73,7 @@ test("a branch naming no quest at the merge base needs no edit", async () => {
 	expect((await tree.run("check", "--base", "main")).code).toBe(0);
 });
 
-describe("new quests on a quest branch", () => {
+describe("new quests on implementation branches", () => {
 	const ADDS = "adds a quest since main";
 	const NEW = "# [S] New\n\n## Goal\n\nNew.\n";
 
@@ -179,13 +179,54 @@ describe("new quests on a quest branch", () => {
 		expect(await adds(tree)).toEqual([]);
 	});
 
-	test("allows new quests on planning, import, and land branches", async () => {
-		const tree = repo("work");
-		tree.write("quest/m0/flaky/abc.md", NEW);
+	test("custom branches can plan quests until they also change files outside quest/", async () => {
+		const tree = repo("feat/work");
+		const file = "quest/m0/new.md";
+		tree.write(file, NEW);
+		expect((await tree.run("check", "--base", "main")).code).toBe(0);
 		commit(tree, "plan");
-		for (const branch of ["quest-plan/new", "quest-import/issues", "quest-land/flaky-abc", "quest-land/red-ci"])
-			expect(await adds(tree, "--branch", branch), branch).toEqual([]);
-		expect(await adds(tree, "--branch", "quest/m0/epic/one")).toEqual(["quest/m0/flaky/abc.md"]);
+		expect((await tree.run("check", "--base", "main")).code).toBe(0);
+		tree.write("src.ts", "work");
+		expect(await adds(tree)).toEqual([file]);
+		git(tree, "add", "src.ts");
+		expect(await adds(tree, "--branch", "fix/work")).toEqual([file]);
+		commit(tree, "work");
+		expect(await adds(tree, "--branch", "chore/work")).toEqual([file]);
+		tree.remove(file).remove("quest/m0/epic/two.md").write("quest/m0/two.md", TWO);
+		expect((await tree.run("check", "--base", "main")).code).toBe(0);
+	});
+
+	test("allows initial adoption alongside repository setup", async () => {
+		const tree = new Tree(initRepository());
+		commit(tree, "before Quest");
+		git(tree, "switch", "-qc", "chore/adopt-quest");
+		tree.write("quest/README.md", "# Quests\n\n## Goal\n\nPlan.\n").write("AGENTS.md", "Instructions.\n");
+		commit(tree, "adopt Quest");
+		expect(await tree.run("check", "--no-stubs", "--base", "main")).toMatchObject({ code: 0, stderr: "" });
+	});
+
+	test("allows planning and automation branches even alongside code", async () => {
+		const tree = repo("work");
+		tree.write("quest/m0/abc.md", NEW).write("src.ts", "work");
+		commit(tree, "plan");
+		for (const prefix of ["quest-plan", "quest-import", "quest-run", "quest-land", "quest-sync", "takeover"])
+			expect(await adds(tree, "--branch", `${prefix}/new`), prefix).toEqual([]);
+		expect(await adds(tree, "--branch", "quest/m0/epic/one")).toEqual(["quest/m0/abc.md"]);
+	});
+
+	test("a detached batch skips branch policy and a revert can only restore a deleted quest", async () => {
+		const tree = Tree.committed();
+		const file = "quest/m0/epic/two.md";
+		tree.remove(file).write("src.ts", "work");
+		commit(tree, "finish");
+		git(tree, "switch", "-qc", "revert-finish");
+		git(tree, "revert", "--no-edit", "HEAD");
+		expect((await tree.run("check", "--base", "main")).code).toBe(0);
+		expect(landed(tree.path, "main", { branch: "revert-finish", head: "HEAD" })).toEqual([]);
+		expect(await adds(tree, "--branch", "fix/restore")).toEqual([file]);
+		tree.write("quest/m0/new.md", NEW).append(file, "\n- [Extra](/quest/m0/new.md)\n");
+		expect((await adds(tree)).sort()).toEqual([file, "quest/m0/new.md"]);
+		expect((await tree.run("check", "--base", "main", "--branch", "")).code).toBe(0);
 	});
 });
 
@@ -694,6 +735,32 @@ describe("quest pr land's landing check", () => {
 			commit(tree, "delete");
 			expect(await inspect(tree, branch)).toEqual([]);
 		});
+	});
+
+	test("a sync exempts only quests inherited from another parent in local and committed checks", async () => {
+		const tree = repo("upstream");
+		const synced = "quest/m0/synced.md";
+		const authored = "quest/m0/authored.md";
+		const branch = "chore/sync";
+		const body = "# [S] New\n\n## Goal\n\nNew.\n";
+		tree.write(synced, body).write("src.ts", "upstream work");
+		commit(tree, "upstream plan");
+		git(tree, "switch", "-qc", branch, "main");
+		git(tree, "merge", "--no-ff", "--no-commit", "upstream");
+		tree.write(authored, body);
+		commit(tree, "sync and add a quest in the merge");
+		tree.append("src.ts", "more work");
+		commit(tree, "follow-up");
+		expect((await inspect(tree, branch)).map((f) => f.path)).toEqual([authored]);
+		const local = await tree.run("check", "--base", "main");
+		expect(local.stderr).toContain(`${authored}: branch ${branch} adds a quest`);
+		expect(local.stderr).not.toContain(synced);
+		tree.remove(synced).remove(authored);
+		commit(tree, "drop both quests");
+		tree.write(synced, body);
+		expect((await tree.run("check", "--base", "main")).stderr).toContain(`${synced}: branch ${branch} adds a quest`);
+		commit(tree, "author a new quest at the same path");
+		expect((await inspect(tree, branch)).map((f) => f.path)).toEqual([synced]);
 	});
 
 	test("reports both an untouched quest and an added quest", async () => {

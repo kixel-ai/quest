@@ -132,7 +132,7 @@ export interface Doc {
 	 * Every top-level block (or top-level list item) and its rendered text,
 	 * with its enclosing `## ` section, for rules that inspect section prose.
 	 */
-	blocks: { line: number; section: string | null; text: string }[];
+	blocks: { line: number; section: string | null; text: string; list: boolean }[];
 }
 
 /**
@@ -562,7 +562,7 @@ export function parse(path: string, text: string): Doc {
 	const offLevel: Heading[] = [];
 	const links: Link[] = [];
 	const found: Entry[] = [];
-	const blocks: { line: number; section: string | null; text: string }[] = [];
+	const blocks: Doc["blocks"] = [];
 	let entry: Entry | null = null;
 	let section: string | null = null;
 
@@ -778,10 +778,10 @@ export function parse(path: string, text: string): Doc {
 		if (child.type === "definition" || (child.type === "heading" && child.depth <= 2)) continue;
 		if (child.type === "list") {
 			for (const item of child.children) {
-				blocks.push({ line: lineOf(item), section, text: collapse(rendered(item)) });
+				blocks.push({ line: lineOf(item), section, text: collapse(rendered(item)), list: true });
 			}
 		} else {
-			blocks.push({ line: lineOf(child), section, text: collapse(rendered(child)) });
+			blocks.push({ line: lineOf(child), section, text: collapse(rendered(child)), list: false });
 		}
 	}
 

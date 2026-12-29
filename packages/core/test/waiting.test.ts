@@ -53,14 +53,45 @@ test("Maintainer (action) and (PC) are the maintainer's actions, and no other qu
 	expect(vault).toEqual({ line: 5, party: "Maintainer", kind: "action", pc: true, text: "unlock the vault." });
 	expect(camera).toMatchObject({ party: "Maintainer", kind: "action", pc: true });
 	expect(local).toBeNull();
-	expect(plural).toMatchObject({ party: "Maintainers", kind: "prose" });
+	expect(plural).toBeNull();
 	expect(install).toEqual({ line: 9, party: "Maintainer", kind: "action", pc: false, text: "approve the install." });
 	expect(onMaintainer(vault!)).toBe(true);
-	expect(onMaintainer(plural!)).toBe(false);
+	const outside = readWait({ line: 1, parts: ["User research: report results."] }).wait;
+	expect(outside).toMatchObject({ party: "User research", kind: "prose" });
+	expect(onMaintainer(outside!)).toBe(false);
 	expect(handBackWaits("## Waiting\n\n- Maintainer (PC): unlock.\n- Maintainer (home): log in.\n")).toEqual([
 		{ line: 3, party: "Maintainer", kind: "action", pc: true, text: "unlock." },
 		{ line: 4, party: "Maintainer", kind: "prose", text: "Maintainer (home): log in." },
 	]);
+});
+
+test.each([
+	"[ ] Maintainer",
+	"[x] Maintainer",
+	"[X] upstream",
+	"Human",
+	"USER",
+	"owner",
+	"Maintainers",
+	"Maintainer approval",
+])("rejects %s in a quest with just the specific diagnostic", (party) => {
+	const docs = tree({ "a.md": `\n## Waiting\n\n- ${party}: confirm.\n` });
+	const entry = docs.find((doc) => doc.path.endsWith("a.md"))!.entries[0]!;
+	expect(readWait(entry).wait).toBeNull();
+	expect(standingWaits(docs, docs.find((doc) => doc.path.endsWith("a.md"))!)).toMatchObject([
+		{ party: "Maintainer", kind: "prose", text: `${party}: confirm.` },
+	]);
+	const message = party.startsWith("[") ? "checkboxes belong only in PR bodies" : "'Maintainer (PC):'";
+	expect(check(docs, () => true)).toEqual([
+		{ path: "quest/m0/a.md", line: 9, message: expect.stringContaining(message) },
+	]);
+});
+
+test("parking reports a rejected party without inserting a second party", () => {
+	expect(questItems("## Waiting\n\n- [ ] Human: choose.\n", "Waiting")).toEqual({
+		items: ["- Human: choose."],
+		problems: [expect.stringContaining("party 'Human'")],
+	});
 });
 
 test("waiting drops PC steps on request, keeping other actions, and ranks by the items it keeps", () => {
@@ -300,7 +331,7 @@ test("check rejects a wait without a party and an empty section", () => {
 	});
 	expect(check(docs, () => true).map((f) => `${f.path}:${f.line}: ${f.message}`)).toEqual([
 		"quest/m0/a.md:9: '## Waiting' item must open with who acts, as 'Maintainer: ...', 'Maintainer (action): ...' for a step only they can take, 'Maintainer (PC): ...' for one only at their computer, or '<party>: ...'",
-		"quest/m0/a.md:10: '## Waiting' item must open with who acts, as 'Maintainer: ...', 'Maintainer (action): ...' for a step only they can take, 'Maintainer (PC): ...' for one only at their computer, or '<party>: ...'",
+		"quest/m0/a.md:10: '## Waiting' party 'Maintainer (local)' must be 'Maintainer:', 'Maintainer (action):', or 'Maintainer (PC):'",
 		"quest/m0/b.md:7: '## Waiting' is empty; remove the heading with its last entry",
 	]);
 });

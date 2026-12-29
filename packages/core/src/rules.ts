@@ -38,7 +38,7 @@ import {
 	treeIndex,
 	withoutFragment,
 } from "./doc";
-import { issueOwners } from "./issues";
+import { issueOwners, issueUrl } from "./issues";
 import { comparePaths, join } from "./path";
 import { MAINTAINER, readWait, WAITING } from "./waiting";
 
@@ -177,7 +177,15 @@ function headings(found: Finding[], index: TreeIndex, doc: Doc) {
 
 	if (!has(doc, "Goal")) found.push({ path: doc.path, line: null, message: "missing '## Goal'" });
 
+	const seenHeadings = new Set<string>();
 	for (const heading of doc.headings) {
+		if (seenHeadings.has(heading.text))
+			found.push({
+				path: doc.path,
+				line: heading.line,
+				message: `duplicate '## ${heading.text}'; merge its contents into the first`,
+			});
+		seenHeadings.add(heading.text);
 		// No PR finishes an unsized epic, so nothing would ever close its issues.
 		if (unsized && epic && heading.text === "Closes") {
 			found.push({
@@ -226,6 +234,20 @@ function headings(found: Finding[], index: TreeIndex, doc: Doc) {
 					: "; remove the heading with its last entry";
 			found.push({ path: doc.path, line: heading.line, message: `'## ${heading.text}' is empty${why}` });
 		}
+	}
+	const closes = new Set<string>();
+	for (const entry of entries(doc, "Closes")) {
+		const issue = entry.target === null ? null : issueUrl(entry.target);
+		if (issue === null) {
+			found.push({
+				path: doc.path,
+				line: entry.line,
+				message:
+					"'## Closes' item must open with a linked GitHub issue URL, as '[#123](https://github.com/owner/repo/issues/123)'",
+			});
+		} else if (closes.has(issue)) {
+			found.push({ path: doc.path, line: entry.line, message: `'## Closes' lists ${issue} twice; keep one entry` });
+		} else closes.add(issue);
 	}
 
 	// A dispatcher routes on these values, so a typo would strand the quest on no host.
@@ -286,7 +308,7 @@ function headings(found: Finding[], index: TreeIndex, doc: Doc) {
 	// list would hide its buttons.
 	for (const entry of entries(doc, WAITING)) {
 		const { wait, problems } = readWait(entry);
-		if (wait === null) {
+		if (wait === null && problems.length === 0) {
 			found.push({
 				path: doc.path,
 				line: entry.line,
@@ -300,6 +322,12 @@ function headings(found: Finding[], index: TreeIndex, doc: Doc) {
 	// A quest is settled work to build, never a deferred planning task; branch prefixes like `quest-plan/<slug>` stay allowed.
 	const QUEST_PLAN = /(?:^|[^\w-])quest-plan(?![\w-/])/i;
 	for (const block of doc.blocks) {
+		if (!block.list && block.section !== null && LIST_SECTIONS.includes(block.section))
+			found.push({
+				path: doc.path,
+				line: block.line,
+				message: `'## ${block.section}' holds only a bullet list; convert this block to a list item or move it to '## Plan'`,
+			});
 		if ((block.section === "Goal" || block.section === "Waiting") && QUEST_PLAN.test(block.text)) {
 			found.push({
 				path: doc.path,

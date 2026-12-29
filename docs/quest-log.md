@@ -20,6 +20,10 @@ quest/
       parse.md        # Ready
 ```
 
+Use each `##` section heading once per document. Keep `Role`, `Hosts`, `Waiting`,
+`Scheduled`, `Required`, `Closes`, and `Related` to lists. Put free-standing
+paragraphs, code blocks, and subheadings in `Goal` or `Plan`.
+
 Folders are **epics**. Directory membership defines their children. A README
 lists only external blockers, which also hold back its descendants.
 
@@ -153,6 +157,11 @@ needs:
   as a local login or a hardware check.
 - Every other item, the outside party's such as `moq-dev/moq:` and a
   `Maintainer:` item without a choice list, is **prose**.
+
+In quest files, omit checkboxes on open waits and delete settled waits.
+Checkboxes belong in PR bodies. Use the maintainer labels above for decisions
+and actions. `quest check` rejects aliases such as `Maintainers`, `Human`, `User`,
+and `Owner`.
 
 `quest check` rejects an item that names nobody, a maintainer qualifier other
 than `(action)` or `(PC)`, a malformed choice list (one outside a plain
@@ -340,7 +349,17 @@ each added quest pairs with a deleted one Git detects it renamed, as `quest mv`
 to a new name does, or else with a deleted one of the same file name (a README
 by its directory's name), whatever its content, as `quest mv` or rolling a
 recurring quest over to the next milestone does; a README in a new directory
-holding one and a quest the base already has pass too. Any other branch passes.
+holding one and a quest the base already has pass too.
+
+On custom branches, the same restriction on new quests applies when the PR
+also changes files outside `quest/`. Quest-only plans, initial adoption in a
+repository without quests, and quests brought in from another parent during
+a sync merge pass. The check exempts planning and automation branches under
+`quest-plan/`, `quest-import/`, `quest-run/`, `quest-land/`, `quest-sync/`, and
+`takeover/` from this restriction. A `revert-*` branch can restore the exact
+quest file from before its last deletion on the base. Use `quest-sync/*`
+for queued syncs, since a squash discards the second parent.
+
 The branch defaults to the current one; `--branch <name>` names the PR's head
 branch instead:
 
@@ -378,8 +397,10 @@ check of the PR's own quest, which the queue build above runs.
 The check is a floor, not a review: any edit to the quest passes, so reviewers
 still judge whether a rewrite matches what remains.
 
-`quest check` also allows each GitHub issue under `## Closes` in only one quest,
-and rejects the section on an unsized epic README, which no PR finishes. For
+Open each `## Closes` item with a GitHub issue link such as
+`[#123](https://github.com/owner/repo/issues/123)`. List each issue once
+across the whole tree. `quest check` rejects bare URLs, plain issue numbers,
+PR links, and the section on an unsized epic README, which no PR finishes. For
 split work, use the sized epic README or the final quest and cite the issue
 under `## Related` elsewhere. `quest pr land` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move. It

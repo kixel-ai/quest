@@ -664,8 +664,8 @@ describe("Required links to a later milestone", () => {
 	const REQ = "\n## Required\n\n- [Late](/quest/m1/late.md)\n";
 
 	test("a quest requiring a later quest", () => {
-		expect(later().append("quest/m0/epic/two.md", REQ).findings()).toEqual([
-			"quest/m0/epic/two.md:13: in milestone m0, requires quest/m1/late.md in later milestone m1; move quest/m1/late.md to m0 or move quest/m0/epic/two.md to m1 with `quest mv`, or remove the link",
+		expect(later().append("quest/m0/epic/two.md", "- [Late](/quest/m1/late.md)\n").findings()).toEqual([
+			"quest/m0/epic/two.md:10: in milestone m0, requires quest/m1/late.md in later milestone m1; move quest/m1/late.md to m0 or move quest/m0/epic/two.md to m1 with `quest mv`, or remove the link",
 		]);
 	});
 
@@ -684,9 +684,7 @@ describe("Required links to a later milestone", () => {
 	});
 
 	test("a later milestone README offers only moving the requirer", () => {
-		const findings = later()
-			.append("quest/m0/epic/two.md", "\n## Required\n\n- [M1](/quest/m1/README.md)\n")
-			.findings();
+		const findings = later().append("quest/m0/epic/two.md", "- [M1](/quest/m1/README.md)\n").findings();
 		expect(findings[0]).toContain("move quest/m0/epic/two.md to m1 with `quest mv`, or remove the link");
 	});
 
@@ -712,7 +710,7 @@ describe("Required links to a later milestone", () => {
 			.write("quest/0.22.x/a.md", "# [S] A\n\n## Goal\n\nA.\n")
 			.write("quest/backlog/README.md", "# Backlog\n\n## Goal\n\nSomeday.\n")
 			.write("quest/backlog/b.md", "# [S] B\n\n## Goal\n\nB.\n\n## Required\n\n- [A](/quest/0.22.x/a.md)\n")
-			.append("quest/m0/epic/two.md", "\n## Required\n\n- [B](/quest/backlog/b.md)\n");
+			.append("quest/m0/epic/two.md", "- [B](/quest/backlog/b.md)\n");
 		t.accepts();
 		t.write("quest/0.22.x/a.md", "# [S] A\n\n## Goal\n\nA.\n\n## Required\n\n- [B](/quest/backlog/b.md)\n").write(
 			"quest/backlog/b.md",
