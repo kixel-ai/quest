@@ -57,7 +57,7 @@ import { hostMetricsConsent } from "../telemetry/telemetry-config";
 import { changes, resolveBase } from "./changed";
 import { hostCpuFeatures } from "./cpu-features";
 import { worktree } from "./failures";
-import { COMMAND_CPUS, gate, LIGHT_MEMORY } from "./gate";
+import { COMMAND_CPUS, gate, LIGHT_MEMORY, Line } from "./gate";
 import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
 import { nativeOs, parseRoot, readManifest, toolchainProblem, workingTree } from "./manifest";
 import { miseEnvironment } from "./mise";
@@ -101,6 +101,7 @@ import {
 	type WorkspaceUnit,
 } from "./task-cache";
 import { remoteTaskCache, taskCacheEnvironment } from "./task-cache-remote";
+import { explicitWorkers, JS_WORKER_CAP } from "./workers";
 
 export { manifestProblems, nativeOs } from "./manifest";
 
@@ -1180,7 +1181,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let holder: Batch | undefined;
 	let heir: { batch: Batch; inherit: AbortController } | undefined;
 	// A run inside another's task, or under a caller's own limit, divides what it was given.
-	const workers = workerLimit(io.env);
+	const workers = explicitWorkers(io.env.QUEST_WORKERS);
 	/** How each unit that passed or ran got its outcome, for the summary: a cached pass, or its run's seconds. */
 	const results = new Map<Unit, "hit" | string>();
 	/** The bounded output tail of each failed process, repeated once after all parallel output. */
@@ -1474,13 +1475,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 								prefixed(prefix, stderr, io.stderr, (line) => tail.push(line)),
 							),
 						admitted: () => {
+							const limit = workers ?? hostWorkers(io);
 							started = io.now();
 							disinherit();
 							io.stderr(`quest: ${label} started\n`);
 							admitted.add(queued);
-							const share = workerShare(workers, queued, [...admitted, ...ready]);
+							const share = workerShare(limit, queued, [...admitted, ...ready]);
+							const capped = workers === undefined && task.workspace === "js";
 							asked();
-							return { QUEST_WORKERS: String(share) };
+							return { QUEST_WORKERS: String(capped ? Math.min(share, JS_WORKER_CAP) : share) };
 						},
 					},
 				}).catch((error: unknown) => {
@@ -1692,12 +1695,18 @@ function testFiles(units: Unit[], listed: string[]): number | null {
 	return count === 0 ? null : count;
 }
 
-/** The workers this run's tasks share: what an enclosing task or the caller allows it in `QUEST_WORKERS`, or one per CPU. */
-function workerLimit(env: NodeJS.ProcessEnv): number {
-	const given = env.QUEST_WORKERS;
-	if (!given) return availableParallelism();
-	if (!/^[1-9]\d*$/.test(given)) throw new Error(`QUEST_WORKERS must be a positive integer, not ${given}`);
-	return Number(given);
+/** Sample at admission, since the commands beside a batch may have changed while it waited. */
+function hostWorkers({ env, gate }: TestIO): number {
+	const cpus = availableParallelism();
+	if (gate !== undefined) return cpus; // A substitute gate holds no tickets.
+	// Our own commands already count in workerShare, including the one just admitted.
+	const others = new Line("commands", { env })
+		.tickets()
+		.filter(({ admitted, owner }) => admitted !== undefined && owner?.pid !== process.pid);
+	// QUEST_GATE_ADMITTED means this run already owns its enclosing gate ticket, which is parent-owned and therefore
+	// absent from the process-id filter above. Do not divide for that ticket a second time.
+	const own = env.QUEST_GATE_ADMITTED === "1" ? 0 : 1;
+	return Math.max(1, Math.floor(cpus / Math.max(1, others.length + own)));
 }
 
 /** The workers `own` starts with, from one to `limit`: its weighted share beside every batch in `active`. */

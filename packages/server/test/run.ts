@@ -8,8 +8,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { parallelArgs } from "@kixel-ai/quest-test-support/workers";
 import { POOL_SLOTS, POOL_URL, startClickHouse } from "./clickhouse";
 
+const args = parallelArgs(process.argv.slice(2), process.env.QUEST_WORKERS);
 let tests: ChildProcess | undefined;
 let signalled: NodeJS.Signals | undefined;
 // Stop the tests and fall through to the cleanup below, even when signalled before they start.
@@ -24,7 +26,7 @@ const server = await startClickHouse();
 const slots = mkdtempSync(join(tmpdir(), "quest-clickhouse-slots-"));
 try {
 	if (signalled === undefined) {
-		const child = spawn(process.execPath, ["test", ...process.argv.slice(2)], {
+		const child = spawn(process.execPath, ["test", ...args], {
 			stdio: "inherit",
 			env: { ...process.env, [POOL_URL]: server.admin.url, [POOL_SLOTS]: slots },
 		});

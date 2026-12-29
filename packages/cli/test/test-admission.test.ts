@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
-import { availableParallelism } from "node:os";
+import { availableParallelism, hostname } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { COMMAND_MEMORY, gate, LIGHT_MEMORY, Line, thisHost } from "../src/ci/gate";
 import { nativeOs } from "../src/ci/manifest";
@@ -303,6 +303,53 @@ test("host workers are shared by weight, from one to the limit each", () => {
 	expect(batches.map((own) => workerShare(32, own, batches))).toEqual([19, 6, 4, 1, 1, 1]);
 	expect(workerShare(32, batches[0]!, [batches[0]!])).toBe(32);
 	expect(workerShare(1, batches[5]!, batches)).toBe(1);
+});
+
+test.if(posix)(
+	"a run shares CPUs with other admitted commands, ignoring waiters and honoring an explicit budget",
+	async () => {
+		const dir = repository({ "quest.toml": task("one", "echo $QUEST_WORKERS") });
+		const env = { XDG_STATE_HOME: tempDir() };
+		const line = new Line("commands", { env });
+		// Use a live external owner, with two commands running and a third still queued.
+		const owner = { host: hostname(), pid: process.ppid };
+		for (const number of [1, 2, 3])
+			writeFileSync(
+				join(line.directory, String(number)),
+				JSON.stringify({ owner, admitted: number === 3 ? undefined : Date.now() }),
+			);
+		const host = await run(dir, env);
+		expect(host.code, host.stderr).toBe(0);
+		expect(host.stdout).toBe(`one | ${Math.max(1, Math.floor(availableParallelism() / 3))}\n`);
+		const nestedState = tempDir();
+		const nestedLine = new Line("commands", { env: { XDG_STATE_HOME: nestedState } });
+		writeFileSync(join(nestedLine.directory, "1"), JSON.stringify({ owner, admitted: Date.now() }));
+		const nested = await run(dir, { XDG_STATE_HOME: nestedState, QUEST_GATE_ADMITTED: "1" });
+		expect(nested.code, nested.stderr).toBe(0);
+		expect(nested.stdout).toBe(`one | ${availableParallelism()}\n`);
+		const pinned = await run(dir, { ...env, QUEST_WORKERS: "40" });
+		expect(pinned.stdout).toBe("one | 40\n");
+	},
+);
+
+test.if(posix)("a run divides its own admitted batches only once", async () => {
+	const names = ["a", "b", "c"];
+	const dir = repository({
+		"quest.toml": names.map((name) => task(name, `echo $QUEST_WORKERS; ${together(name, names)}`)).join(""),
+	});
+	const out = await run(dir);
+	expect(out.code, out.stderr).toBe(0);
+	const share = Math.max(1, Math.floor(availableParallelism() / names.length));
+	expect(out.stdout.trim().split("\n").sort()).toEqual(names.map((name) => `${name} | ${share}`));
+});
+
+test.if(posix)("the JS suite cap applies only to an automatic worker budget", async () => {
+	const dir = repository({
+		...jsFiles({ "packages/a": { name: "a" } }, {}),
+		"quest.toml": task("unit", "echo $QUEST_WORKERS", 'workspace = "js"'),
+	});
+	expect((await run(dir)).stdout).toBe(`unit | ${Math.min(24, availableParallelism())}\n`);
+	expect((await run(dir, { QUEST_WORKERS: "40" })).stdout).toBe("unit | 40\n");
 });
 
 test.if(posix)("each task gets its share of the workers, and all of them once it runs alone", async () => {

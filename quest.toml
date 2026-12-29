@@ -115,9 +115,9 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh examples/*/*.sh
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/mise-pins.test.ts", "mise.toml", "mise.lock", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "scripts/audit-messages.ts", "scripts/audit-messages.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/queue-run/", ".github/actions/setup-mbx/"]
+paths = ["scripts/nightly/", "scripts/records/", ".github/workflows/", "packages/cli/src/", "packages/cli/assets/", "packages/cli/package.json", "packages/cli/test/fixture.ts", "packages/core/src/", "packages/core/package.json", "packages/github/src/", "packages/github/package.json", "packages/protocol/src/", "packages/protocol/package.json", "scripts/release/", "scripts/shell.ts", "scripts/mise-pins.test.ts", "mise.toml", "mise.lock", "scripts/ci-alert.ts", "scripts/ci-alert.test.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/demo-svg.ts", "scripts/demo.test.ts", "scripts/audit-messages.ts", "scripts/audit-messages.test.ts", "design/demo.svg", "examples/export/", "packages/land/src/land-checks.ts", "scripts/nix-cache.test.ts", "scripts/queue-build.ts", "scripts/queue-build.test.ts", "scripts/setup-mbx.test.ts", ".github/actions/queue-run/", ".github/actions/setup-mbx/", "scripts/package-test.ts"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
-run = "bun test --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs}.test.ts' ./scripts/"
+run = "bun scripts/package-test.ts ./scripts/ --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs}.test.ts'"
 
 # Packages import each other by name, never by a relative path out of their own directory. Its own task, so a package's
 # test edit does not run the release scripts' tests.
@@ -263,10 +263,11 @@ exclude_units = ["@kixel-ai/quest-server", "@kixel-ai/quest-e2e"]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
 # What suites read through paths no relative literal names. The CLI's: its runner, which packages/land's shares, and the
-# installed skill stubs. The protocol's: the package test runner.
+# installed skill stubs. Protocol and test support use the package test runner.
 [tests.test-packages.unit_inputs]
 "@kixel-ai/quest-cli" = ["scripts/test.ts", ".claude/skills/", ".agents/skills/"]
 "@kixel-ai/quest-protocol" = ["scripts/package-test.ts"]
+"@kixel-ai/quest-test-support" = ["scripts/package-test.ts"]
 
 # The server and end-to-end suites, which need ClickHouse from the server shell, remain a separate task so the other
 # six workspace packages do not hash or build that shell.

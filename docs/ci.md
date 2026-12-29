@@ -250,12 +250,16 @@ down, then the rest as declared. A `fast` test or a small JavaScript suite with 
 and tasks using the `mbx` cache keep the full reservation. "started" and a task's
 seconds count from its admission.
 
-Each task gets `QUEST_WORKERS`, its weighted share of the host's workers beside the tasks
-running and ready as it starts, from 1 to the CPU count. JS packages share by their number of
-test files, and any other task counts as four. Pass it to the test runner, such as
-`bun test --parallel=$QUEST_WORKERS`, so concurrent suites do not each start a
-worker per CPU. It never enters a digest. A caller's own `QUEST_WORKERS` replaces
-the CPU count for the whole run, and a task's `environment` can pin its own.
+When a task starts, `quest test` divides the available CPUs equally between
+this run and each command admitted by another process on the host. It divides
+the run's share among its running and ready tasks, counting each JS package
+by its number of test files and other tasks as four. Each task gets its share
+in `QUEST_WORKERS`, with a minimum of one and a maximum of 24 for JS batches.
+
+Set `QUEST_WORKERS` to a positive integer to supply the run's budget directly,
+bypassing the host calculation and JS cap. A task's `environment` can pin its
+own value. Pass the assigned count to the test runner, for example with
+`bun test --parallel=$QUEST_WORKERS`. The assigned count never enters a digest.
 
 The effective toolchain determines the task's tools:
 

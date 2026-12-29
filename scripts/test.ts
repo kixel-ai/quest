@@ -15,6 +15,7 @@ import { spawn } from "node:child_process";
 import { readdirSync } from "node:fs";
 import { availableParallelism } from "node:os";
 
+import { explicitWorkers, JS_WORKER_CAP } from "../packages/cli/src/ci/workers";
 import { expectedClis, SANDBOX_CLIS_VAR, sandbox, summary } from "../packages/cli/test/sandbox";
 import scopes from "../packages/cli/test/scopes";
 import temp from "../packages/test-support/src/temp";
@@ -46,15 +47,14 @@ const ignored = [
 	...(windows ? ["packages/land"] : []),
 ];
 
-/** The worker count `quest test` gives each of its tasks, sharing the CPUs among those running, or undefined outside one. */
-const budget = process.env.QUEST_WORKERS ? Number(process.env.QUEST_WORKERS) : undefined;
+// On Windows, ten workers finish as fast as more with half the concurrent spawns (#1771).
+const budget = explicitWorkers(process.env.QUEST_WORKERS);
+const workers = budget ?? Math.min(availableParallelism(), process.platform === "linux" ? JS_WORKER_CAP : Infinity);
 
 const LIVE = ["--timeout", String(30 * 60_000), "test/live/"];
 const UNIT = [
-	// One worker per CPU by default, or what `quest test` gives this suite. On Windows, where process starts are slow and contended, ten workers
-	// finish as fast as more with half the concurrent spawns (measured in kixel-ai/quest#1771); a later
-	// `--parallel=<n>` argument overrides it.
-	`--parallel=${Math.min(windows ? 10 : Infinity, budget ?? availableParallelism())}`,
+	// A later `--parallel=<n>` argument overrides the default.
+	`--parallel=${windows ? Math.min(10, workers) : workers}`,
 	// A test's CPU budget (packages/test-support/src/budget.ts) bounds how slow it may be; this wall-clock
 	// limit only catches a test awaiting what never comes, so a loaded host never reaches it.
 	"--timeout",

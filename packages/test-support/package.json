@@ -7,6 +7,6 @@
 		"./*": "./src/*.ts"
 	},
 	"scripts": {
-		"test": "cd ../.. && bun test --timeout 300000 packages/test-support/"
+		"test": "cd ../.. && bun scripts/package-test.ts packages/test-support/ --timeout 300000"
 	}
 }
