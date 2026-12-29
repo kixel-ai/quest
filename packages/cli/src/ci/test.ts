@@ -398,6 +398,7 @@ function uncachedTask(task: ManifestTask, tasks: ManifestTask[]): string {
 function explainKey(name: string, key: { digest: string; material: KeyMaterial }): string {
 	const lines = [["digest", key.digest]];
 	for (const [part, value] of Object.entries(key.material)) {
+		if (part === "cargoConfig" && key.material.cargoConfig.length === 0) continue;
 		lines.push([part, value === undefined ? "unset" : digest(value)]);
 		if (part === "variables")
 			for (const [variable, text] of key.material.variables) lines.push([`${part}:${variable}`, digest(text)]);
@@ -887,6 +888,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (caching) {
 		const cargoInputs = new WeakMap<TreeFile[], Map<string, string>>();
 		const cargoHomes = new Map<string, CargoConfigs>();
+		const cargoRepos = new WeakMap<TreeFile[], boolean>();
 		// Read once, and only when a task keys on them, since a host may have no way to.
 		let cpuFeatures: string[] | undefined;
 		digestOf = (group, files, prior) => {
@@ -924,9 +926,17 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			if (foreign !== undefined)
 				return { uncached: `it reads what ${foreign.name} wrote on another platform, which no digest names` };
 			const shell = shells.get(shellOf(task)!)!;
+			// Inspect the full listing once, even when the task's paths exclude the manifest.
+			let hasCargoRepo = cargoRepos.get(files);
+			if (hasCargoRepo === undefined) {
+				hasCargoRepo = files.some(({ path }) =>
+					/(?:^|\/)(?:Cargo\.(?:toml|lock)|\.cargo\/config(?:\.toml)?)$/.test(path),
+				);
+				cargoRepos.set(files, hasCargoRepo);
+			}
 			// Cargo reads its configuration from the Cargo home the task runs with: the keyed environment's, then its
 			// pass list's, then its environment table's.
-			const cargoConfig = usesCargo(task, read)
+			const cargoConfig = usesCargo(task, read, hasCargoRepo)
 				? cargoConfigs(
 						top,
 						{ ...shell.env, ...Object.fromEntries(variables(taskEnv, task.pass)), ...task.environment },

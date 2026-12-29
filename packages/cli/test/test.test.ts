@@ -1267,6 +1267,46 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("explain-key isolates Cargo home changes from standalone Rust tasks", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"src/main.rs": "fn main() {}\n",
+		"quest.toml": [
+			'[tests.format]\ntier = "pr"\nrun = "rustfmt --check src/main.rs"\npaths = ["**/*.rs"]',
+			'[tests.compile]\ntier = "pr"\nrun = "rustc src/main.rs"\npaths = ["src/"]',
+			'[tests.build]\ntier = "pr"\nrun = "cargo build"\npaths = ["src/"]',
+			'[tests.mbx]\ntier = "pr"\nrun = "mbx test"\npaths = ["src/"]',
+			'[tests.wrapper]\ntier = "pr"\nrun = "just test"\npaths = ["src/"]',
+		].join("\n"),
+	});
+	// Let Cargo use each host's ~/.cargo instead of the stub dev shell's own Cargo home.
+	write(dir, { ".git/stub-hook": "unset CARGO_HOME" });
+	const host = (retry: number) => {
+		const home = tempDir();
+		write(home, { ".cargo/config.toml": `[net]\nretry = ${retry}\n` });
+		return { HOME: home, XDG_CACHE_HOME: tempDir() };
+	};
+	const hosts = [host(1), host(9)];
+	const compare = async (name: string, usesCargo: boolean) => {
+		const keys = [];
+		for (const env of hosts) {
+			const out = await runIn(dir, { all: true, explainKey: name }, env);
+			expect(out.code, out.stderr).toBe(0);
+			const key = explained(out);
+			expect(key[`${name} digest`]).toMatch(/^[0-9a-f]{64}$/);
+			if (usesCargo) expect(key[`${name} cargoConfig:home:config.toml`]).toBeDefined();
+			else expect(out.stdout).not.toContain("cargoConfig");
+			keys.push(key[`${name} digest`]);
+		}
+		expect(keys[0] !== keys[1], name).toBe(usesCargo);
+	};
+	for (const name of ["format", "compile", "wrapper"]) await compare(name, false);
+	for (const name of ["build", "mbx"]) await compare(name, true);
+	// A manifest outside the wrapper's selected files makes the same Rust source a Cargo signal.
+	write(dir, { "native/Cargo.toml": "" });
+	await compare("wrapper", true);
+});
+
 test.if(posix)("explain-key gives a Cargo selection one key, with each crate's digest", async () => {
 	const dir = repository({
 		"flake.nix": "{}",

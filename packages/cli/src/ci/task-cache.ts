@@ -207,28 +207,25 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 	return found;
 }
 
-/** A path pattern that names Rust sources or a file only Cargo and its toolchain read. */
-const CARGO_PATTERN = /\.rs$|(?:^|\/)(?:Cargo\.(?:toml|lock)|rust-toolchain(?:\.toml)?|\.cargo(?:\/.*)?)$/;
+const CARGO_PATTERN = /(?:^|\/)(?:Cargo\.(?:toml|lock)|\.cargo(?:\/.*)?)$/;
+const RUST_PATTERN = /\.rs$|(?:^|\/)rust-toolchain(?:\.toml)?$/;
 
 /**
- * Whether `task`, which reads `files`, may run Cargo, whose configuration its digest must then name: it says so through
- * its workspace, script, build cache, variables, or path patterns, or its script may run Cargo through another, since the
- * paths it declares, or its workspace's packages, hold Rust sources or a Cargo.toml, or it reads the whole tree of a
- * repository with a Cargo.lock or a root Cargo.toml. Any other task's digest would only tie its passes to a host's Cargo
- * settings.
+ * A wrapper may run Cargo without naming it. Count Rust inputs as evidence only in a Cargo repository,
+ * since standalone rustc and rustfmt never read Cargo's configuration.
  */
-export function usesCargo(task: ManifestTask, files: Iterable<TreeFile>): boolean {
-	if (task.workspace === "cargo" || task.caches.includes("mbx") || /\b(?:cargo|rustc|mbx)\b/.test(task.run))
-		return true;
+export function usesCargo(task: ManifestTask, files: Iterable<TreeFile>, hasCargoRepo: boolean): boolean {
+	if (task.workspace === "cargo" || task.caches.includes("mbx") || /\b(?:cargo|mbx)\b/.test(task.run)) return true;
 	if ([...Object.keys(task.environment), ...task.pass].some((name) => /^CARGO_/i.test(name))) return true;
+	const suggestsCargo = (path: string) => CARGO_PATTERN.test(path) || (hasCargoRepo && RUST_PATTERN.test(path));
 	const patterns = [...(task.paths ?? []), ...task.inputs, ...Object.values(task.unitInputs).flat()];
-	if (patterns.some((pattern) => CARGO_PATTERN.test(pattern))) return true;
+	if (patterns.some(suggestsCargo)) return true;
 	// A whole tree may hold a Rust fixture no task builds, but a lockfile marks a workspace something does.
 	const read =
 		task.paths === null && task.workspace === null
-			? /^(?:Cargo\.toml|\.cargo\/config(?:\.toml)?)$|(?:^|\/)Cargo\.lock$/
-			: /\.rs$|(?:^|\/)Cargo\.toml$/;
-	for (const { path } of files) if (read.test(path)) return true;
+			? (path: string) => /^(?:Cargo\.toml|\.cargo\/config(?:\.toml)?)$|(?:^|\/)Cargo\.lock$/.test(path)
+			: suggestsCargo;
+	for (const { path } of files) if (read(path)) return true;
 	return false;
 }
 

@@ -161,10 +161,13 @@ The digest a pass is recorded under covers:
   checkout and config directory.
   Unreadable configs and configs that include other files leave the task uncached.
   A Cargo lockfile override also leaves such a task uncached. A task may run Cargo when it sets
-  `workspace = "cargo"` or `caches = ["mbx"]`, its `run` names `cargo`, `rustc`, or `mbx`, its `environment` or `pass`
-  names a `CARGO_*` variable, its `paths`, `inputs`, or workspace packages name or hold Rust sources or a `Cargo.toml`,
-  or it reads the whole tree of a repository with a `Cargo.lock`, a root `Cargo.toml`, or a root `.cargo/config.toml` or `.cargo/config`.
-  Any other script that runs Cargo through another declares one of these.
+  `workspace = "cargo"` or `caches = ["mbx"]`, its `run` names `cargo` or `mbx`, its `environment` or `pass`
+  names a `CARGO_*` variable, or its `paths`, `inputs`, `unit_inputs`, or selected files name
+  `Cargo.toml`, `Cargo.lock`, or `.cargo/`. Rust sources and `rust-toolchain` or `rust-toolchain.toml`
+  count only if the repository contains a `Cargo.toml`, `Cargo.lock`, `.cargo/config`, or `.cargo/config.toml`.
+  Running `rustc` or `rustfmt` alone does not count. For whole-tree tasks, Quest checks the declared inputs
+  and looks for a lockfile anywhere or a manifest or Cargo config at the root.
+  Wrappers that run Cargo without these signals can declare `inputs = ["Cargo.toml"]`.
 - the digests of the tasks it runs after, since it may read what they wrote,
   which for a workspace task's units are its `after` and their own `unit_after`
 - the Git ids and tracked state of the files it reads: its `paths` and `inputs`, or every file

@@ -1301,41 +1301,47 @@ test("every unit reads exactly the files it reads without memoizing the task's p
 });
 
 test("a task's digest names Cargo's configuration only when the task may run Cargo", () => {
-	const uses = (extra: string, files: string[] = [], run = "x") => {
+	const uses = (extra: string, files: string[] = [], run = "x", hasCargoRepo = false) => {
 		const text = `[tests.a]\ntier = "pr"\nrun = ${JSON.stringify(run)}\n${extra}\n`;
 		const parsed = parseQuestManifest(text);
 		if (!parsed.ok) throw new Error(parsed.problems.join("\n"));
 		return usesCargo(
 			parsed.manifest.tasks[0]!,
 			files.map((path) => ({ path, mode: "100644", oid: "0" })),
+			hasCargoRepo,
 		);
 	};
-	for (const paths of [
-		"**/*.rs",
-		"Cargo.lock",
-		"crates/*/Cargo.toml",
-		".cargo/",
-		".cargo/config.toml",
-		"rust-toolchain.toml",
-	])
-		for (const key of ["paths", "inputs"]) expect(uses(`${key} = ["${paths}"]`), `${key} ${paths}`).toBe(true);
+	for (const key of ["paths", "inputs"]) {
+		for (const path of ["Cargo.lock", "crates/*/Cargo.toml", ".cargo/", ".cargo/config.toml"])
+			expect(uses(`${key} = ["${path}"]`), `${key} ${path}`).toBe(true);
+		for (const path of ["**/*.rs", "rust-toolchain", "rust-toolchain.toml"]) {
+			const extra = `${key} = ["${path}"]`;
+			expect(uses(extra), extra).toBe(false);
+			expect(uses(extra, [], "just test", true), extra).toBe(true);
+		}
+	}
 	expect(uses('workspace = "cargo"')).toBe(true);
 	expect(uses('paths = ["crates/"]\ncaches = ["mbx"]')).toBe(true);
 	expect(uses('paths = ["crates/"]\npass = ["CARGO_HOME"]')).toBe(true);
 	expect(uses('paths = ["crates/"]\nenvironment = { CARGO_NET_OFFLINE = "1" }')).toBe(true);
 	for (const run of ["cargo fmt --check", "env A=1 cargo nextest run", "mbx test"])
 		expect(uses('paths = ["crates/"]', [], run), run).toBe(true);
+	for (const run of ["rustfmt --check", "rustc src/main.rs"])
+		expect(uses('paths = ["**/*.rs"]', [], run), run).toBe(false);
 	// A whole-tree task may run Cargo through another script, where there is a root workspace to run it in.
 	expect(uses("", ["Cargo.toml", "ci.sh"], "just ci")).toBe(true);
 	expect(uses("", [".cargo/config.toml", "ci.sh"], "just ci")).toBe(true);
 	expect(uses("", ["rust/Cargo.toml", "rust/Cargo.lock"], "just ci")).toBe(true);
 	expect(uses("", ["test/fixtures/rust/Cargo.toml", "ci.sh"], "just ci")).toBe(false);
 	// So may a package's own script, for a native addon.
-	expect(uses('workspace = "js"', ["js/native/src/lib.rs"], "bun test")).toBe(true);
+	expect(uses('workspace = "js"', ["js/native/src/lib.rs"], "bun test")).toBe(false);
+	expect(uses('workspace = "js"', ["js/native/src/lib.rs"], "bun test", true)).toBe(true);
 	expect(uses('workspace = "js"', ["js/a.ts"], "bun test")).toBe(false);
 	// So may a task whose declared paths hold Rust sources.
-	for (const file of ["crates/a/src/lib.rs", "crates/a/Cargo.toml"])
+	for (const file of ["crates/a/Cargo.toml", "crates/Cargo.lock", "crates/.cargo/config"])
 		expect(uses('paths = ["crates/"]', [file], "just test"), file).toBe(true);
+	expect(uses('paths = ["crates/"]', ["crates/a/src/lib.rs"], "just test")).toBe(false);
+	expect(uses('paths = ["crates/"]', ["crates/a/src/lib.rs"], "just test", true)).toBe(true);
 	expect(uses('paths = ["docs/"]', ["docs/a.md"], "biome check .")).toBe(false);
 	expect(uses('workspace = "js"\npaths = ["js/"]', ["js/a.ts"], "bun test")).toBe(false);
 	expect(uses('paths = ["src/cargo-notes.rst", "Cargo.toml.md"]')).toBe(false);
