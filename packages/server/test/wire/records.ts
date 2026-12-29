@@ -17,8 +17,10 @@ import {
 
 type Body = ReturnType<typeof parse>;
 
-// quest reads no culprit's tier.
-type Unemitted = `breakages.culprit.tier=${string}`;
+type Unsent = "turns" | "emptyPolls";
+
+// quest reads no culprit's tier and no longer reports waits for a person.
+type Unemitted = `breakages.culprit.tier=${string}` | "records.waits.kind=person";
 
 export const canonical = [
 	{
@@ -71,8 +73,6 @@ export const canonical = [
 						until: "checks:passed",
 					},
 				],
-				emptyPolls: { turns: 1, tokens: 1 },
-				turns: [{ start: iso(NOW - HOUR), end: iso(NOW - 30 * MINUTE) }],
 				gated: GATE_COMMANDS.map((name) => ({
 					command: name,
 					start: iso(NOW - 20 * MINUTE),
@@ -165,7 +165,7 @@ export const canonical = [
 			},
 		],
 	},
-] satisfies Canonical<Body>;
+] satisfies Canonical<Body, Unsent>;
 
 const [records, unfound] = canonical;
 const [record] = records.records;
@@ -173,7 +173,7 @@ const breaking: Body = { ...records, records: [{ ...record, role: "breaking", ro
 /** The first records body with its wait naming nothing that ended it, as only a pull or merge-queue wait does. */
 const unended = { ...records, records: [{ ...record, waits: record.waits.map((w) => ({ ...w, until: null })) }] };
 
-export const payloads = bodies<Body, never, Unemitted>(canonical, {
+export const payloads = bodies<Body, Unsent, Unemitted>(canonical, {
 	"records.role": { ...ROLES, breaking: null },
 	"records.breakerVerdict": { clean: breaking, reproduced: breaking, outage: breaking },
 	"records.routing.arm": { A: null, B: null },
@@ -183,7 +183,6 @@ export const payloads = bodies<Body, never, Unemitted>(canonical, {
 		"gate-queue": unended,
 		"gate-run": unended,
 		"merge-queue": null,
-		person: unended,
 		pull: null,
 	},
 	"breakages.culprit.size": SIZES,

@@ -10,7 +10,7 @@ Non-goals: touching `POST /ingest/subscription-quota` or `subscription_quota_sam
 
 Decided 2026-12-25 (maintainer, `/quest-plan` rollout-gated retirements): ✅ plan both [#2505](https://github.com/kixel-ai/quest/issues/2505) and [#2506](https://github.com/kixel-ai/quest/issues/2506) together in `m1` gated on fleet rollout past `#2497` and `#2503`, dropping `/ingest/decisions`, `/ingest/quota`, `v_decision_convergence`, `ui_quota`, `ui_host_coverage` dead columns, `v_host_health` GitHub quota CTEs, dashboard panels, `turns`/`emptyPolls` parsers, `packages/protocol/src/quota.ts`, and dead columns cleanly once no host sends them (rejected: keeping historical `decisions` columns/views readable; leaving both unquested).
 
-Amended 2026-12-28 (maintainer, `/quest-plan` parallelism audit): ✅ split out [retire-wire-baselines.md](/quest/m1/slim-quest/retire-wire-baselines.md) so `v0.39.42`'s stale `wire/{decisions,quota,records}.ts` payloads stop blocking `server-skew`, and drop the 7-day wait once a release containing `retire-wire-baselines.md` ships (ClickHouse confirmed all 8 active fleet hosts upgraded by `2026-12-26 11:04 UTC` with 63+ hours of zero arrivals across `decisions`, `quota_samples`, `quota_requests`, `empty_poll_turns`, `timing.active_ms`, and `person` waits; rejected: keeping a 7-day soak until `2027-01-03`).
+Amended 2026-12-28 (maintainer, `/quest-plan` parallelism audit): ✅ split out [#2926](https://github.com/kixel-ai/quest/pull/2926) so `v0.39.42`'s stale `wire/{decisions,quota,records}.ts` payloads stop blocking `server-skew`, and drop the 7-day wait once a release containing this cleanup ships (ClickHouse confirmed all 8 active fleet hosts upgraded by `2026-12-26 11:04 UTC` with 63+ hours of zero arrivals across `decisions`, `quota_samples`, `quota_requests`, `empty_poll_turns`, `timing.active_ms`, and `person` waits; rejected: keeping a 7-day soak until `2027-01-03`).
 
 Implementation:
 
@@ -27,13 +27,9 @@ Implementation:
 - **Migrations, wire skew, and tests**:
   - Add any needed ClickHouse view drops / migration steps cleanly, update `packages/server/test/{wire,strict,ui,ui-operations,fixture}.test.ts` and `docs/telemetry/ingest.md`, and verify `server-skew`, `just check`, and `just test` pass.
 
-## Required
-
-- [Retire stale wire-skew baselines](/quest/m1/slim-quest/retire-wire-baselines.md) - marks `decisions` and `quota` `Unposted` and `records` `turns`/`emptyPolls`/`person` `Unsent`/`Unemitted` so `server-skew` passes after a release
-
 ## Waiting
 
-- kixel-ai/quest: a release tag containing the wire-baseline cleanup from `retire-wire-baselines.md` (verify `git show <latest-release-tag>:packages/server/test/wire/decisions.ts` and `quota.ts` export `Unposted` payloads and `records.ts` marks `turns`/`emptyPolls` `Unsent` and `person` `Unemitted`, and confirm via `quest query` zero arrivals since `2026-12-26 11:05:00` UTC)
+- kixel-ai/quest: a release tag containing the wire-baseline cleanup from [#2926](https://github.com/kixel-ai/quest/pull/2926) (verify `git show <latest-release-tag>:packages/server/test/wire/decisions.ts` and `quota.ts` export `Unposted` payloads and `records.ts` marks `turns`/`emptyPolls` `Unsent` and `person` `Unemitted`, and confirm via `quest query` zero arrivals since `2026-12-26 11:05:00` UTC)
 
 ## Closes
 

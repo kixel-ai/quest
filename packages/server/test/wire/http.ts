@@ -1,5 +1,5 @@
 // Sender requests, independent of the server's route table. The body fixtures determine which POSTs are in use.
-import { INGEST, INGEST_PRICES, INGEST_REPOSITORIES, REVIEW_DECISIONS } from "@kixel-ai/quest-protocol/ingest";
+import { INGEST, INGEST_PRICES, INGEST_REPOSITORIES } from "@kixel-ai/quest-protocol/ingest";
 import {
 	GITHUB_READ_TOKEN,
 	GITHUB_READ_TOKEN_EXHAUSTED,
@@ -40,21 +40,6 @@ export function* requests(payloads: Record<string, unknown[]>): Generator<Probe>
 			writer,
 			status: writer ? 200 : 404,
 			read: parseGitHubReadToken,
-		};
-		yield {
-			path: `${REVIEW_DECISIONS}?repositoryId=7&number=7&statuses=SC_1&unrecorded=1`,
-			token: "ingest",
-			writer,
-			status: writer ? 200 : 403,
-			read(value) {
-				if (
-					!Array.isArray(value) ||
-					value[0]?.status !== "SC_1" ||
-					!Array.isArray(value[0]?.coveredStatuses) ||
-					!Array.isArray(value[0]?.decisions)
-				)
-					throw new Error("unexpected review decisions");
-			},
 		};
 	}
 	yield {

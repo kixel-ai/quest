@@ -173,7 +173,7 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 			rules_version: "unknown",
 		},
 	]);
-	// Gate runs, turn boundaries and passed-over models live only in the original record.
+	// Gate runs and passed-over models live only in the original record.
 	const sessions = await read<{ raw: string }>("SELECT raw FROM sessions ORDER BY session");
 	expect(sessions.map(({ raw }) => JSON.parse(raw))).toEqual(recordsBodies.flatMap<unknown>(({ records }) => records));
 	expect(

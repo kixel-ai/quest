@@ -1,10 +1,7 @@
 import type { parse } from "../../src/endpoints/decisions";
-import { bodies, type Canonical, HOUR, iso, NOW, REPOSITORY, ROLES, seat } from "./shared";
+import { type Canonical, HOUR, iso, NOW, REPOSITORY, seat, type Unposted } from "./shared";
 
 type Body = ReturnType<typeof parse>;
-
-// The breaker emits sessions only, never decisions.
-type Unemitted = "decisions.actor.role=breaking";
 
 export const canonical = [
 	{
@@ -50,24 +47,4 @@ export const canonical = [
 	},
 ] satisfies Canonical<Body>;
 
-export const payloads = bodies<Body, never, Unemitted>(canonical, {
-	"decisions.actor.role": ROLES,
-	"decisions.answer": { agreed: null, "other-option": null, override: null },
-	"decisions.category": {
-		architecture: null,
-		"follow-up": null,
-		"local-choice": null,
-		"merge-pick": null,
-		import: null,
-		"maintainer-action": null,
-		plan: null,
-		"pr-close": null,
-		"pr-decision": null,
-		"public-api": null,
-		"quest-drop": null,
-		"quest-waiting": null,
-		"review-accept": null,
-		scope: null,
-		takeover: null,
-	},
-});
+export const payloads: Unposted = [];

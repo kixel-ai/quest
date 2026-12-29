@@ -1,5 +1,5 @@
 import type { parse } from "../../src/endpoints/quota";
-import { bodies, type Canonical, MINUTE, NOW } from "./shared";
+import { type Canonical, MINUTE, NOW, type Unposted } from "./shared";
 
 type Body = ReturnType<typeof parse>;
 
@@ -18,4 +18,4 @@ export const canonical = [
 	},
 ] satisfies Canonical<Body>;
 
-export const payloads = bodies<Body>(canonical, { "samples.resource": { core: null, graphql: null } });
+export const payloads: Unposted = [];
