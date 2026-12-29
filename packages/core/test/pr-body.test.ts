@@ -15,6 +15,7 @@ import {
 	retirementBody,
 	retires,
 	settlesReview,
+	validatePrBodyWrite,
 	withoutHandBack,
 } from "../src/pr-body";
 
@@ -239,6 +240,115 @@ test("hasActionWait flags checked-off and open Maintainer (action)/(PC) items bu
 	).toBe(true);
 	expect(hasActionWait("## Waiting\n\n- Maintainer (action): deploy\n")).toBe(true);
 	expect(hasActionWait("Summary.")).toBe(false);
+});
+
+describe("validated PR-body writes", () => {
+	const governed =
+		"Summary.\n\nSupersedes: #7\n\n## Waiting\n\n- [ ] Maintainer: pick one\n\n## Decisions\n\n- Agent: keep the flag\n\n## Review\n\n- pick src/a.ts:1: fix this\n\n## Models\n\n- Size: M\n";
+
+	test("refuses governance damage while allowing a waiting item to be checked off", () => {
+		expect(validatePrBodyWrite("Summary.", { before: governed, allowGovernanceBypass: false })).toEqual(
+			expect.arrayContaining([
+				expect.stringContaining("## Waiting"),
+				expect.stringContaining("## Decisions"),
+				expect.stringContaining("Review"),
+				expect.stringContaining("Supersedes"),
+				expect.stringContaining("Size: M"),
+			]),
+		);
+		const checked = governed.replace("- [ ] Maintainer", "- [x] Maintainer");
+		expect(validatePrBodyWrite(checked, { before: governed, allowGovernanceBypass: false })).toEqual([]);
+	});
+
+	test("always refuses malformed waits and Implementer lines", () => {
+		const body =
+			"## Waiting\n\n- Maintainer: choose\n  - A (Recommended)\n  - B (Recommended)\n\n## Models\n\n- Size: M\n- Implementer: someone\n";
+		expect(validatePrBodyWrite(body, { allowGovernanceBypass: true }).join("\n")).toContain("Implementer");
+		expect(validatePrBodyWrite(body, { allowGovernanceBypass: true }).join("\n")).toContain("Recommended");
+	});
+
+	test("replaceSection preserves every byte outside the target and inserts Summary after the preamble", () => {
+		const body =
+			"Claims x.\n\nSupersedes: #2\n\n## Models\n\n- Size: M\n\n## Validation\n\nold\n\n## Review\n\n- src/a.ts:1\n";
+		const replaced = patchPrBody(body, [{ op: "replaceSection", section: "Validation", text: "new" }]);
+		expect(replaced).toBe(
+			"Claims x.\n\nSupersedes: #2\n\n## Models\n\n- Size: M\n\n## Validation\n\nnew\n\n## Review\n\n- src/a.ts:1\n",
+		);
+		const summary = patchPrBody("Claims x.\n\n## Models\n\n- Size: M\n", [
+			{ op: "replaceSection", section: "Summary", text: "new summary" },
+		]);
+		expect(summary).toBe("Claims x.\n\n## Summary\n\nnew summary\n\n## Models\n\n- Size: M\n");
+		expect(patchPrBody(body, [{ op: "replaceSection", section: "Validation", text: "" }])).toBe(
+			"Claims x.\n\nSupersedes: #2\n\n## Models\n\n- Size: M\n\n## Validation\n\n## Review\n\n- src/a.ts:1\n",
+		);
+		const duplicated = patchPrBody("## Validation\n\nold\n\n## Validation\n\nolder\n\n## Models\n\n- Size: M\n", [
+			{ op: "replaceSection", section: "Validation", text: "## Validation\n\nnew" },
+		]);
+		expect(duplicated).toBe("## Validation\n\nnew\n\n## Models\n\n- Size: M\n");
+	});
+
+	test("protects parsed supersession markers, prose waits, all decisions, and review questions", () => {
+		const before =
+			"## Waiting\n\nWhich API should we ship?\n\n## Decisions\n\n- Triage: keep the quest\n\n## Review\n\n- pick: should this flag be public?\n\n## Supersedes\n\n- Supersedes: #7\n";
+		expect(
+			validatePrBodyWrite(before.replace("Which API should we ship?", ""), { before, allowGovernanceBypass: false }),
+		).toEqual(expect.arrayContaining([expect.stringContaining("deleting an unchecked ## Waiting item")]));
+		expect(
+			validatePrBodyWrite(before.replace("- pick: should this flag be public?", ""), {
+				before,
+				allowGovernanceBypass: false,
+			}),
+		).toEqual(expect.arrayContaining([expect.stringContaining("## Review")]));
+		expect(
+			validatePrBodyWrite(before.replace("- Supersedes: #7", ""), { before, allowGovernanceBypass: false }),
+		).toEqual(expect.arrayContaining([expect.stringContaining("Supersedes")]));
+		expect(
+			validatePrBodyWrite(before.replace("- Triage: keep the quest", ""), { before, allowGovernanceBypass: false }),
+		).toEqual(expect.arrayContaining([expect.stringContaining("## Decisions")]));
+	});
+
+	test("allows an agent to repair a pre-existing malformed wait but not delete it", () => {
+		const before = "## Waiting\n\n- Maintainer: choose\n  - A (Recommended)\n  - B (Recommended)\n";
+		const repaired = before.replace("B (Recommended)", "B");
+		expect(validatePrBodyWrite(repaired, { before, allowGovernanceBypass: false })).toEqual([]);
+		expect(validatePrBodyWrite("## Waiting\n", { before, allowGovernanceBypass: false })).toEqual(
+			expect.arrayContaining([expect.stringContaining("deleting an unchecked ## Waiting item")]),
+		);
+		const besideChecked =
+			"## Waiting\n\n- [x] Maintainer: confirm the name\n- Maintainer: choose\n  - A (Recommended)\n  - B (Recommended)\n";
+		expect(
+			validatePrBodyWrite("## Waiting\n\n- [x] Maintainer: confirm the name\n", {
+				before: besideChecked,
+				allowGovernanceBypass: false,
+			}),
+		).toEqual(expect.arrayContaining([expect.stringContaining("deleting an unchecked ## Waiting item")]));
+		expect(validatePrBodyWrite(repaired, { before: besideChecked, allowGovernanceBypass: false })).toEqual([]);
+		expect(validatePrBodyWrite("## Waiting\n\n- service: release\n", { before, allowGovernanceBypass: false })).toEqual(
+			expect.arrayContaining([expect.stringContaining("deleting an unchecked ## Waiting item")]),
+		);
+	});
+
+	test("settled waiting items may be removed", () => {
+		const settled = "## Waiting\n\n- [x] Maintainer: choose\n";
+		expect(validatePrBodyWrite("## Waiting\n", { before: settled, allowGovernanceBypass: false })).toEqual([]);
+	});
+
+	test("only a newly checked copy can settle an open wait with the same text", () => {
+		const settled = "## Waiting\n\n- [x] Maintainer: choose\n";
+		const before = `${settled}- Maintainer: choose\n  - A (Recommended)\n  - B (Recommended)\n`;
+		expect(validatePrBodyWrite(settled, { before, allowGovernanceBypass: false })).toEqual(
+			expect.arrayContaining([expect.stringContaining("deleting an unchecked ## Waiting item")]),
+		);
+		const both = `${settled}- [x] Maintainer: choose\n`;
+		expect(validatePrBodyWrite(both, { before, allowGovernanceBypass: false })).toEqual([]);
+	});
+
+	test("a settled physical action still requires a human pick when ready drops the section", () => {
+		const before = "## Waiting\n\n- [x] Maintainer (PC): sign the build\n";
+		expect(validatePrBodyWrite("## Waiting\n", { before, allowGovernanceBypass: false })).toEqual(
+			expect.arrayContaining([expect.stringContaining("human pick")]),
+		);
+	});
 });
 
 describe("## Caused by", () => {

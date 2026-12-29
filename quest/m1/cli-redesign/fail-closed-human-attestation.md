@@ -44,5 +44,4 @@ Implementation details:
 
 ## Related
 
-- [Protect PR governance sections in quest pr edit and validate PR bodies at write time](/quest/m1/cli-redesign/safe-pr-body-edits.md) - closes raw PR body overwrite bypasses of `## Decisions` and `## Waiting`
 - [Zero-LLM mechanical coordinator step spike](/docs/spikes/zero-llm-coordinator-step.md) - transcript baseline showing 168 coordinator `quest pr land` calls omitting `--auto`

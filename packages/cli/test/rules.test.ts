@@ -703,11 +703,32 @@ test.each([
 	`quest pr decide 5 --comment --by maintainer --text "land it once the flag is renamed"`,
 	'gh pr comment 5 --body "Maintainer decision: rename the flag before landing"',
 	`gh pr comment 5 --body "The gate asks for a ${PICK} comment."`,
-	`gh pr edit 5 --body "${PICK}"`,
+	// Raw PR-body edits are governed by quest pr edit, even when their text resembles a landing comment.
 	`gh api repos/o/r/issues/5/comments`,
 	"gh pr comment 5 --body-file missing.md",
 ])("%s records no pick", (command) => {
 	expect(bash(command)).toEqual([]);
+});
+
+test("gh pr edit body flags are denied while title-only edits and an asked raw edit pass", () => {
+	for (const command of [
+		"gh pr edit 5 --body text",
+		"gh pr edit 5 --body-file body.md",
+		"gh pr edit 5 -btext",
+		"gh pr edit 5 -Fbody.md",
+		'gh pr edit 5 -tb "Title"',
+		"gh pr edit 5 -dFbody.md",
+		"gh --repo o/r pr edit 5 --body=text",
+	])
+		expect(bash(command), command).toEqual([askable(RULES.ghPrEdit)]);
+	for (const command of [
+		"gh pr edit 5 --title '-b text'",
+		"gh pr edit 5 --base main",
+		'gh pr edit 5 -t"Fix parser"',
+		"gh pr edit 5 -Rfoo/bar --add-label x",
+		`${USER_ASKED} gh pr edit 5 --body text`,
+	])
+		expect(bash(command), command).toEqual([]);
 });
 
 test("a pick in a file is read before it is posted, from where the command runs", () => {
@@ -732,9 +753,9 @@ test("a pick in a file is read before it is posted, from where the command runs"
 		"gh pr comment 5 --body-file sub",
 		// GitHub refuses a comment this long.
 		"gh pr comment 5 --body-file large.md",
-		"gh pr edit 5 --body-file pick.md",
 	])
 		expect([command, run(command)]).toEqual([command, []]);
+	expect(run("gh pr edit 5 --body-file pick.md")).toEqual([askable(RULES.ghPrEdit)]);
 });
 
 test("PowerShell lands and approves only what the user asked for", () => {

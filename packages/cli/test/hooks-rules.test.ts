@@ -19,6 +19,8 @@ afterEach(() => {
 });
 
 const EM_DASH = String.fromCharCode(0x2014);
+const askable = (rule: string) =>
+	`${rule} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
 
 test("PreToolUse denies a call that breaks a checked rule, only where the repository uses Quest", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
@@ -325,7 +327,11 @@ test("PreToolUse denies a gh body file that ignores redirected stdin, across hos
 		`gh workflow run pr -F key=value --json ${heredoc}`,
 	];
 	for (const command of [...blocked, ...allowed]) {
-		const expected = blocked.includes(command) ? RULES.ghBodyFile : "";
+		const expected = command.includes("gh pr edit")
+			? askable(RULES.ghPrEdit)
+			: blocked.includes(command)
+				? RULES.ghBodyFile
+				: "";
 		const call = { hook_event_name: "PreToolUse", cwd, tool_name: "Bash", tool_input: { command } };
 		for (const codex of [false, true]) {
 			const result = hook(call, { ...deps, codex, platform: "linux" });
@@ -333,6 +339,14 @@ test("PreToolUse denies a gh body file that ignores redirected stdin, across hos
 		}
 		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }), process.env, undefined, "linux");
 		expect(agy && agyDenial(agy), command).toBe(expected);
+	}
+	const askedBodyFile = `${USER_ASKED} gh pr edit 21 --body-file /tmp/prbody ${heredoc}`;
+	const askedCall = { hook_event_name: "PreToolUse", cwd, tool_name: "Bash", tool_input: { command: askedBodyFile } };
+	for (const codex of [false, true]) {
+		const result = hook(askedCall, { ...deps, codex, platform: "linux" });
+		expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, askedBodyFile).toBe(
+			RULES.ghBodyFile,
+		);
 	}
 });
 

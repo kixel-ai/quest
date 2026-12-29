@@ -9,7 +9,13 @@ import {
 	type PullRequest,
 	Refusal,
 } from "@kixel-ai/quest-core/forge";
-import { handedBack, type PrBodyOp, patchPrBody } from "@kixel-ai/quest-core/pr-body";
+import {
+	type EditableSection,
+	handedBack,
+	type PrBodyOp,
+	patchPrBody,
+	sectionText,
+} from "@kixel-ai/quest-core/pr-body";
 import {
 	CLOCK_SKEW,
 	GitHub,
@@ -21,7 +27,7 @@ import {
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
-import { patchBody } from "./body";
+import { checkBodyWrite, patchBody } from "./body";
 import { type EnqueueOptions, enqueue } from "./enqueue";
 import { finish, type LandRequest, land, release, type TakeOptions, take } from "./hold";
 import type { LandingCheck } from "./landed";
@@ -84,11 +90,39 @@ export class GitHubWrites {
 		});
 	}
 
-	/** Replace a PR's title, body, or both; null keeps one. */
-	async edit(pull: PullRequest, { title, body }: { title: string | null; body: string | null }): Promise<void> {
+	/** Replace a PR's title, body, or both. Body edits passed by quest pr edit are validated and conflict-aware. */
+	async edit(
+		pull: PullRequest,
+		{ title, body, section }: { title: string | null; body: string | null; section?: EditableSection },
+		options?: { allowGovernanceBypass?: boolean },
+	): Promise<void> {
 		const reader = await this.#readerFor(pull);
+		if (body !== null && options !== undefined) {
+			await patchBody(
+				this.#github,
+				pull,
+				(before, initial) => {
+					if (
+						before !== initial &&
+						(section === undefined || sectionText(before, section) !== sectionText(initial, section))
+					)
+						throw new Refusal(
+							"the PR body changed during this edit. Reread it or use --section to keep concurrent edits",
+						);
+					const next =
+						section === undefined ? body : patchPrBody(before, [{ op: "replaceSection", section, text: body }]);
+					checkBodyWrite(next, before, options.allowGovernanceBypass);
+					return next;
+				},
+				reader,
+			);
+		}
+		if (title === null && options !== undefined) return;
 		const path = `${repositoryPath(pull)}/pulls/${pull.number}`;
-		const fields = { ...(title === null ? {} : { title }), ...(body === null ? {} : { body }) };
+		const fields = {
+			...(title === null ? {} : { title }),
+			...(body === null || options !== undefined ? {} : { body }),
+		};
 		await this.#github.request(path, {
 			method: "PATCH",
 			body: fields,

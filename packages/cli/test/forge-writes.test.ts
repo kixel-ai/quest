@@ -282,11 +282,16 @@ describe("quest pr decide and caused-by", () => {
 	const URL_ = "https://github.com/example/project/pull/3";
 
 	/** Run `quest pr <args>` on PR 3 with `body`, returning what it printed, the body it left, and its comments. */
-	async function run(body: string, args: string[], { commentFails = false, races = [] as string[] } = {}) {
+	async function run(
+		body: string,
+		args: string[],
+		{ commentFails = false, races = [] as string[], agent = false } = {},
+	) {
 		const comments: string[] = [];
 		let writes = 0;
 		const edits = [body];
 		stubEnv("GH_TOKEN", "token");
+		stubEnv("CODEX_THREAD_ID", agent ? "agent" : undefined);
 		stubGlobal("fetch", (async (_: unknown, init?: RequestInit) => {
 			const url = new URL(String(_));
 			const method = init?.method ?? "GET";
@@ -381,6 +386,29 @@ describe("quest pr decide and caused-by", () => {
 		expect(orch.stdout).toBe(`- Orchestrator: ship w\n${URL_}#c\n`);
 		expect(orch.body).toBe("## Decisions\n\n- Orchestrator: ship w\n");
 		expect(orch.comments).toEqual(["Orchestrator decision: ship w"]);
+	});
+
+	test("quest pr edit validates full replacements and merges section replacements", async () => {
+		const governed = "Summary.\n\n## Decisions\n\n- Agent: keep x\n\n## Models\n\n- Size: M\n";
+		const refused = await run(governed, ["edit", "--body", "Replaced."], { agent: true });
+		expect(refused.code).toBe(3);
+		expect(refused.stderr).toContain("Size: M");
+		const raced = await run(governed, ["edit", "--body", governed.replace("Summary.", "Replaced.")], {
+			agent: true,
+			races: ["\nTheirs.\n"],
+		});
+		expect(raced.code).toBe(3);
+		expect(raced.body).toBe(`${governed}\nTheirs.\n`);
+		const section = await run(governed, ["edit", "--section", "Summary", "--body", "New summary."], { agent: true });
+		expect(section).toMatchObject({
+			code: 0,
+			body: "Summary.\n\n## Summary\n\nNew summary.\n\n## Decisions\n\n- Agent: keep x\n\n## Models\n\n- Size: M\n",
+		});
+		const sectionRace = await run(governed, ["edit", "--section", "Summary", "--body", "New summary."], {
+			agent: true,
+			races: ["\n## Summary\n\nTheirs.\n"],
+		});
+		expect(sectionRace.code).toBe(3);
 	});
 
 	test("keeps an edit another session made between the read and the write", async () => {

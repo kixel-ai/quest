@@ -1,6 +1,17 @@
 // Editing part of a PR's body while other sessions edit the rest of it.
-import type { PullRequest } from "@kixel-ai/quest-core/forge";
+import { type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
+import { validatePrBodyWrite } from "@kixel-ai/quest-core/pr-body";
 import { type GitHub, GitHubReader, object } from "@kixel-ai/quest-github/client";
+
+import { envSessions } from "../sys/session";
+
+/** Validate a caller-supplied PR description before creating or editing a PR. */
+export function checkBodyWrite(after: string, before?: string, allowGovernanceBypass?: boolean): void {
+	const allow =
+		allowGovernanceBypass ?? (envSessions(process.env).length === 0 || process.env.QUEST_USER_ASKED === "1");
+	const reasons = validatePrBodyWrite(after, { before, allowGovernanceBypass: allow });
+	if (reasons.length) throw new Refusal(reasons.join("\n"));
+}
 
 const BODY_EDITS = `query BodyEdits($owner: String!, $repo: String!, $number: Int!) {
 	repository(owner: $owner, name: $repo) {
@@ -68,7 +79,7 @@ async function restBodyUpdate(
 }
 
 /**
- * Apply `edit` to the PR's live body and return the result. GitHub has no conditional update, so a write also replaces
+ * Apply `edit` to the live body, passing the initial read as its second argument for conflict detection. GitHub has no conditional update, so a write also replaces
  * an edit made since the body was read, but its answer names what it replaced: `edit` is then applied to that instead,
  * which keeps both. Fails rather than lose an edit silently when more than two overlap, since `edit` cannot remake
  * another session's.
@@ -76,7 +87,7 @@ async function restBodyUpdate(
 export async function patchBody(
 	github: GitHub,
 	pull: PullRequest,
-	edit: (body: string) => string,
+	edit: (body: string, initial: string) => string,
 	reader: GitHubReader = github,
 ): Promise<string> {
 	const read = reader === github ? new GitHubReader(github.deps) : reader;
@@ -84,7 +95,7 @@ export async function patchBody(
 	const value = object(await (await read.request(path)).json()).body;
 	const body = value === null ? "" : value;
 	if (typeof body !== "string") throw new Error("GitHub returned a pull request without a body");
-	const edited = edit(body);
+	const edited = edit(body, body);
 	if (edited === body) return body;
 	const write = (before: string, next: string) => restBodyUpdate(github, read, pull, before, next);
 	const written = await write(body, edited);
@@ -95,10 +106,11 @@ export async function patchBody(
 	if (written.live !== edited) throw overlapped;
 	let both: string;
 	try {
-		both = edit(written.replaced);
+		both = edit(written.replaced, body);
 	} catch (error) {
 		// It no longer applies, as when the other session settled the same decision, so put that body back.
-		await write(edited, written.replaced);
+		const restored = await write(edited, written.replaced);
+		if (restored.replaced !== edited) throw overlapped;
 		throw error;
 	}
 	if (both === edited) return both;

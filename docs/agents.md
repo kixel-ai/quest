@@ -153,6 +153,11 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
 - a `gh pr` or `gh issue` command whose `--body-file` (or `-F`) names a file
   while a here-document, here-string, or `<` redirects its stdin, which `gh`
   ignores. Pass `--body-file -` to post stdin.
+- a `gh pr edit` command that passes `--body`, `--body-file`, `-b`, or `-F`,
+  since it bypasses Quest's PR-body governance checks. Use `quest pr edit`, or
+  the dedicated `quest pr decide`, `quest pr caused-by`, or `quest pr ready`
+  commands. Prefix it with `QUEST_USER_ASKED=1` only when the user explicitly
+  asked for the raw `gh` edit.
 - a question dialog — Claude Code's `AskUserQuestion`, Codex's
   `request_user_input` or `request_user_input_async`, or Antigravity's
   `ask_question` — with a question of two or more options none of which starts

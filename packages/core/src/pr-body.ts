@@ -7,6 +7,7 @@ import { FINDERS, type Finder } from "./breakage";
 import { collectDefinitions, itemParts, markdown, rendered, SIZES, type Size } from "./doc";
 import { InputError, Refusal } from "./forge";
 import { SEVERITIES, type Severity } from "./reviews";
+import { supersededReferences } from "./supersedes";
 import {
 	type ItemLink,
 	isPhysicalWait,
@@ -21,7 +22,8 @@ import {
 } from "./waiting";
 
 /** A level-2 section of a PR body that `quest` reads or writes. */
-type PrSection = "Waiting" | "Scheduled" | "Decisions" | "Caused by" | "Models" | "Review" | "Validation";
+type PrSection = "Summary" | "Waiting" | "Scheduled" | "Decisions" | "Caused by" | "Models" | "Review" | "Validation";
+export type EditableSection = "Summary" | "Validation" | "Review" | "Models";
 
 /** One section of a PR body, as source offsets. */
 interface Section {
@@ -403,6 +405,167 @@ export function models(body: string): { sizes: string[]; implementers: string[] 
 export const recordedSize = (body: string): Size | null =>
 	(models(body).sizes.find((size) => (SIZES as readonly string[]).includes(size)) as Size | undefined) ?? null;
 
+/** Why a body's `## Caused by` lines cannot be written, or null when they all pass. */
+export function causedByRefused(body: string): string | null {
+	const missing: number[] = [];
+	const unnamed: number[] = [];
+	const unrated: number[] = [];
+	for (const line of causedBy(body)) {
+		if (line.found === null) missing.push(line.at);
+		else if (line.found === "reviewer" && line.reviewer === null) unnamed.push(line.at);
+		else if (line.severity === null) unrated.push(line.at);
+	}
+	const subject = (lines: number[]) =>
+		`its \`## Caused by\` ${lines.length === 1 ? "line" : "lines"} ${lines.join(", ")} of its description ${lines.length === 1 ? "names" : "name"}`;
+	const problems = [];
+	if (missing.length > 0)
+		problems.push(
+			`${subject(missing)} a culprit with no finder from ${FINDERS.join(", ")}. Use (found by <finder>; severity <low|medium|high>), such as "(found by check; severity medium)"`,
+		);
+	if (unnamed.length > 0)
+		problems.push(
+			`${subject(unnamed)} a reviewer without giving a name. Add the name of the reviewer who found the bug after "found by reviewer"`,
+		);
+	if (unrated.length > 0)
+		problems.push(
+			`${subject(unrated)} a culprit with no severity. Add "severity <${SEVERITIES.join("|")}>" to its parenthesized fields, such as "(found by check; severity medium)"`,
+		);
+	return problems.length === 0
+		? null
+		: `${problems.join(". ")} and pick it again, since editing the description is enough`;
+}
+
+const sizeRank = (size: Size): number => SIZES.indexOf(size);
+const decisionKey = ({ by, text }: DecisionItem): string => `${by ?? ""}\u0000${text}`;
+const causedKey = ({ repository, culprit, incident }: Caused): string =>
+	`${repository}#${culprit}\u0000${incident ?? ""}`;
+const counts = (values: readonly string[]) => {
+	const found = new Map<string, number>();
+	for (const value of values) found.set(value, (found.get(value) ?? 0) + 1);
+	return found;
+};
+const missingFrom = (before: readonly string[], after: readonly string[]): string[] => {
+	const remaining = counts(after);
+	return before.flatMap((value) => {
+		const count = remaining.get(value) ?? 0;
+		if (count > 0) {
+			remaining.set(value, count - 1);
+			return [];
+		}
+		return [value];
+	});
+};
+
+/** Every parsed `Supersedes:` reference, so a full-body edit cannot hide one from landing. */
+const supersedesKeys = (body: string): string[] =>
+	supersededReferences(body).map(({ repository, number, head }) => `${repository ?? ""}#${number}\u0000${head ?? ""}`);
+
+/** The question's own text stays the same when a malformed nested choice list is repaired. */
+const waitingItems = (body: string) => {
+	const open: string[] = [];
+	const checked: string[] = [];
+	for (const { nodes } of sections(body, WAITING)) {
+		const listed = nodes.filter((node) => node.type === "list").flatMap((list) => list.children);
+		if (listed.length === 0) {
+			const prose = oneLine(nodes.map(rendered).join(" "));
+			if (prose) open.push(prose);
+			continue;
+		}
+		for (const item of listed) {
+			const own = item.children.filter((child) => child.type !== "list" && child.type !== "code");
+			const text = oneLine(own.map((child) => body.slice(...span(child))).join(" "))
+				.replace(TASK, "")
+				.trim();
+			if (text) (settled(body, item) ? checked : open).push(text);
+		}
+	}
+	return { open, checked };
+};
+
+/** Valid review locations, ignoring malformed items so an edit can repair them. */
+const validReviewPlaces = (body: string): string[] =>
+	items(body, "Review")
+		.filter(({ node }) => !node.children.some(({ type }) => type === "list"))
+		.map((item) => reviewPlace(item))
+		.filter((place): place is string => place !== undefined && !/^:\d+(?:-\d+)?$/.test(place));
+
+/** Number of top-level review decisions, including prose that has no path citation yet. */
+const reviewItems = (body: string): number =>
+	items(body, "Review").filter(({ node }) => !node.children.some(({ type }) => type === "list")).length;
+
+const bodyWriteProblems = (body: string): string[] => {
+	const problems: string[] = [];
+	const caused = causedByRefused(body);
+	if (caused !== null) problems.push(caused);
+	for (const item of handBackItems(body))
+		if (item.problems.length > 0) problems.push(...item.problems.map(({ message }) => message));
+	if (models(body).implementers.length > 0)
+		problems.push("## Models cannot contain Implementer: lines; record the model size without naming an implementer");
+	return problems;
+};
+
+/**
+ * Reasons a PR-body write must be refused. The governance checks are intentionally pure so create, full replacement,
+ * and section-scoped edits all make the same decision before a forge write.
+ */
+export function validatePrBodyWrite(
+	after: string,
+	options: { before?: string; allowGovernanceBypass: boolean },
+): string[] {
+	const before = options.before;
+	const reasons = bodyWriteProblems(after);
+	if (options.allowGovernanceBypass) return reasons;
+
+	const afterDecisions = decisions(after);
+	if (before === undefined) {
+		if (afterDecisions.some(({ by }) => by === "maintainer"))
+			reasons.push("adding a Maintainer: decision requires quest pr decide --by maintainer with QUEST_USER_ASKED=1");
+		return reasons;
+	}
+
+	if (handedBack(before) && !handedBack(after))
+		reasons.push("removing ## Waiting belongs to quest pr ready, which records the hand-back before dropping it");
+	else if (hasActionWait(before) && !hasActionWait(after))
+		reasons.push("keep the physical action in ## Waiting so quest pr ready can require a human pick");
+	const previous = waitingItems(before);
+	const current = waitingItems(after);
+	// A retained checkmark cannot settle a second copy of the same question.
+	const newlyChecked = missingFrom(current.checked, previous.checked);
+	const removedWait = missingFrom(previous.open, [...current.open, ...newlyChecked]);
+	if (removedWait.length > 0) reasons.push(`deleting an unchecked ## Waiting item is forbidden: ${removedWait[0]}`);
+
+	const beforeDecisions = decisions(before);
+	const beforeMaintainer = beforeDecisions.filter(({ by }) => by === "maintainer").map(decisionKey);
+	const afterMaintainer = afterDecisions.filter(({ by }) => by === "maintainer").map(decisionKey);
+	if (
+		missingFrom(beforeMaintainer, afterMaintainer).length > 0 ||
+		missingFrom(afterMaintainer, beforeMaintainer).length > 0
+	)
+		reasons.push("adding, removing, or changing a Maintainer: decision belongs to quest pr decide --by maintainer");
+	const protectedDecisions = beforeDecisions.map(decisionKey);
+	const remainingDecisions = afterDecisions.map(decisionKey);
+	if (missingFrom(protectedDecisions, remainingDecisions).length > 0)
+		reasons.push("removing or relabeling an existing ## Decisions entry is forbidden");
+	if (missingFrom(causedBy(before).map(causedKey), causedBy(after).map(causedKey)).length > 0)
+		reasons.push("removing an existing ## Caused by culprit entry is forbidden; use quest pr caused-by to update it");
+
+	const beforePlaces = validReviewPlaces(before);
+	const afterPlaces = validReviewPlaces(after);
+	if (missingFrom(beforePlaces, afterPlaces).length > 0)
+		reasons.push("removing an already-cited ## Review location is forbidden");
+	if (missingFrom(supersedesKeys(before), supersedesKeys(after)).length > 0)
+		reasons.push("removing a Supersedes: line is forbidden because it protects takeover and parked drafts");
+	if (reviewItems(after) < reviewItems(before)) reasons.push("removing an existing ## Review decision is forbidden");
+
+	const sizeBefore = recordedSize(before);
+	if (sizeBefore !== null) {
+		const sizeAfter = recordedSize(after);
+		if (sizeAfter === null || sizeRank(sizeAfter) < sizeRank(sizeBefore))
+			reasons.push(`## Models must keep Size: ${sizeBefore} or a larger recorded size`);
+	}
+	return reasons;
+}
+
 // `## Caused by` lines, as the guide writes them:
 // `- [owner/repo#N](url) - what it got wrong (found by check|reviewer <name>|queue|canary|person|customer; severity
 // low|medium|high; replaces <PR URL>; incident <id>)`.
@@ -550,6 +713,8 @@ export type PrBodyOp =
 	| { op: "prepend"; section: PrSection; text: string }
 	/** Relabel the `AFK (unsure)` decision at `index` as the maintainer's, saying `text` instead when given. */
 	| { op: "settle"; index: number; text: string | null }
+	/** Replace the prose under a safe, non-governance section, preserving every other byte. */
+	| { op: "replaceSection"; section: EditableSection; text: string }
 	/** Remove every section of that title, heading included. */
 	| { op: "drop"; section: PrSection };
 
@@ -566,12 +731,53 @@ function patch(body: string, op: PrBodyOp): string {
 			return insert(body, op.section, op.text, ({ start }) => start);
 		case "settle":
 			return settle(body, op.index, op.text?.trim() ?? null);
+		case "replaceSection":
+			return replaceSection(body, op.section, op.text);
 		case "drop":
 			return sections(body, op.section).reduceRight(
 				(kept, { heading, end }) => kept.slice(0, heading) + kept.slice(end),
 				body,
 			);
 	}
+}
+
+function replaceSection(body: string, title: "Summary" | "Validation" | "Review" | "Models", text: string): string {
+	const eol = body.includes("\r\n") ? "\r\n" : "\n";
+	const found = sections(body, title);
+	const heading = new RegExp(`^\\s*##\\s+${title}\\s*(?:\\r?\\n|$)`, "i");
+	const content = text.replace(heading, "");
+	const block = (trailing: string) => {
+		if (content === "") return trailing;
+		const withTrailing = content.endsWith(trailing)
+			? content
+			: content.endsWith(eol)
+				? content + trailing.slice(eol.length)
+				: content + trailing;
+		return `${eol}${eol}${withTrailing}`;
+	};
+	if (found.length > 0) {
+		let withoutDuplicates = "";
+		let at = 0;
+		for (const section of found.slice(1)) {
+			withoutDuplicates += body.slice(at, section.heading);
+			at = section.end;
+		}
+		withoutDuplicates += body.slice(at);
+		const first = sections(withoutDuplicates, title)[0]!;
+		return (
+			withoutDuplicates.slice(0, first.start) +
+			block(first.end === withoutDuplicates.length ? eol : eol + eol) +
+			withoutDuplicates.slice(first.end)
+		);
+	}
+	if (title === "Summary") {
+		const firstHeading = markdown(body).children.find((node) => node.type === "heading" && node.depth === 2);
+		const at = firstHeading === undefined ? body.length : body.lastIndexOf("\n", span(firstHeading)[0] - 1) + 1;
+		const prefix = body.slice(0, at);
+		const gap = prefix === "" || /\n\r?\n$/.test(prefix) ? "" : prefix.endsWith("\n") ? eol : eol + eol;
+		return `${body.slice(0, at)}${gap}## Summary${block(eol + eol)}${body.slice(at)}`;
+	}
+	return insert(body, title, text, ({ start }) => start);
 }
 
 /** `body` with `block` after a blank line where `at` says in its first `title` section, or in a new one at the end. */

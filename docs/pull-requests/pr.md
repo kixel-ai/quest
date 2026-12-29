@@ -13,6 +13,7 @@ quest pr view 12
 quest pr list
 quest pr create --title "Plan the forge" --body-file .tmp/body.md --draft
 quest pr edit 12 --body-file .tmp/body.md
+quest pr edit 12 --section Validation --body-file .tmp/validation.md
 quest pr comment 12 --thread <thread-id> --body "Fixed in the head."
 quest pr resolve 12 <thread-id>
 quest pr decide 12 --by agent --text "Kept the flag, since dotfiles passes it."
@@ -46,6 +47,14 @@ before writing it, changes nothing else in it, prints the line, and adds a line
 already there only once. GitHub has no conditional body edit, so two edits in the
 same moment can still lose one. `--by` takes `maintainer`, `orchestrator`,
 `afk`, `afk-unsure`, `agent`, or `triage`.
+
+`quest pr edit --body` validates a complete replacement and refuses malformed
+`## Caused by` or `## Waiting` content, `Implementer:` entries, and agent edits
+that remove governance decisions, cited review locations, `Supersedes:` lines,
+or the recorded model size. It uses optimistic body-edit history and refuses a
+concurrent full replacement. Use `--section Summary|Validation|Review|Models`
+to replace one section while preserving the rest of the live body. `## Decisions`,
+`## Waiting`, and `## Caused by` have dedicated commands and cannot be selected.
 
 `quest pr decide 12 --settle-afk --index 2` relabels the second
 `## Decisions` item from `AFK (unsure):` to `Maintainer:`, and `--text` replaces

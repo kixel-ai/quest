@@ -58,6 +58,8 @@ export const RULES = {
 		"Land an autonomous pick with `quest pr land --auto`, whose gates leave the rest to the maintainer. `quest pr land` without `--auto`, a `Maintainer decision: land <sha>` pick, and an emergency `land unreviewed <sha>` override record the user's decision, so never run or post any unasked.",
 	ghBodyFile:
 		"`gh` reads `--body-file <path>` from that file and ignores stdin, so a here-document or `<` beside it is lost and whatever the file held is posted. Pass `--body-file -` to post stdin, or drop the redirection to post the file.",
+	ghPrEdit:
+		"Do not rewrite a pull request body with `gh pr edit --body`, `--body-file`, `-b`, or `-F`: use `quest pr edit` so governance sections and concurrent edits are checked, or use `quest pr decide`, `quest pr caused-by`, or `quest pr ready` for their dedicated sections.",
 	globalInstall: `${NO_GLOBAL_INSTALL} With a \`flake.nix\`, use its dev shell, adding tools builds need, or \`nix shell nixpkgs#<tool>\` for a one-off; otherwise use the repository's local toolchain, or ask the user first.`,
 	tempClone:
 		"Never clone into a system temp directory such as `/tmp` or `$TMPDIR`; put a throwaway clone under your checkout's `.tmp/`.",
@@ -229,6 +231,7 @@ const ASKABLE: ReadonlySet<Rule> = new Set<Rule>([
 	"landPick",
 	"globalInstall",
 	"tempClone",
+	"ghPrEdit",
 ]);
 
 /** The way through a denial, for a command written in `syntax` that the user asked for. */
@@ -444,7 +447,10 @@ function shell(
 			if (!asked && ghJobLogs(args)) found.add("ghJobLogs");
 			if (!asked && ghLandPick(args, simple.stdin, line, locate(start, cwd))) found.add("landPick");
 			// `xargs` reads the redirected stdin itself, for arguments.
-			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin)) found.add("ghBodyFile");
+			const directPrEdit = ghPrEdit(args);
+			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin) && (asked || !directPrEdit))
+				found.add("ghBodyFile");
+			if (!asked && directPrEdit) found.add("ghPrEdit");
 			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd))
 				found.add("tempClone");
 		} else if (program === "git") {
@@ -672,6 +678,32 @@ function ghIgnoresStdin(args: string[], stdin: SimpleCommand["stdin"]): boolean 
 	// Elsewhere `-F` is another option, such as `gh api`'s field.
 	if (group !== "pr" && group !== "issue") return false;
 	return file !== undefined && !["-", "/dev/stdin", "/dev/fd/0"].includes(file);
+}
+
+/** Whether `gh pr edit` writes a body directly, which bypasses Quest's governance checks. */
+function ghPrEdit(args: string[]): boolean {
+	let group: string | undefined;
+	let command: string | undefined;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") break;
+		if (/^(?:--repo|-R)$/.test(arg)) {
+			i++;
+			continue;
+		}
+		if (!arg.startsWith("-")) {
+			if (group === undefined) group = arg;
+			else if (command === undefined) command = arg;
+		}
+	}
+	if (group !== "pr" || command !== "edit") return false;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (/^--(?:body|body-file)(?:=|$)/.test(arg) || /^-(?:[defw]*[bF]|tb(?:=|$))/.test(arg)) return true;
+		if (/^(?:--(?:title|base|head|milestone|assignee|reviewer|project|add-label|remove-label)|-[tBHam])$/.test(arg))
+			i++;
+	}
+	return false;
 }
 
 /** Options of `git` itself that take the next word. */

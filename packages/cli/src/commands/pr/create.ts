@@ -32,6 +32,8 @@ export function registerCreate(cli: Cli, parent: Command): void {
 		}) => {
 			const text = bodyText(options);
 			if (text === null) throw new UsageError("pass --body or --body-file");
+			const { checkBodyWrite } = await import("../../pr/body");
+			checkBodyWrite(text);
 			const { upstream } = await import("../../pr/claims");
 			const { requireRemote } = await import("../../pr/github");
 			const { currentBranch, landingCheck } = await import("../../pr/landed");
