@@ -165,7 +165,7 @@ const scrape = (start: number) => ({
 	counters: { actionHits: 4, actionMisses: null },
 });
 
-const emptyLists = () => ({ gateRuns: [], admitWaits: [], cacheSavings: [] });
+const emptyLists = () => ({ gateRuns: [], admitWaits: [] });
 
 test("filtering a slim upload preserves omitted fields and drops expired entries", () => {
 	const now = T0 + HOUR;
@@ -325,12 +325,13 @@ test("draining reads only top-level daily logs, skips stale, malformed, and scra
 	expect(cursor).toEqual({ day: "2026-11-30", offset: size - '{"kind":"gate"'.length });
 	writeFileSync(
 		join(dir, "2026-11-30.jsonl"),
-		readFileSync(join(dir, "2026-11-30.jsonl"), "utf8").replace(/\{"kind":"gate"$/, "") + line(savings(T0)),
+		readFileSync(join(dir, "2026-11-30.jsonl"), "utf8").replace(/\{"kind":"gate"$/, "") +
+			line(savings(T0)) +
+			line(gateRun(T0 + 1)),
 	);
 	const more = emptyLists();
 	expect(drainLog(dir, cursor, now, more).skipped).toBe(0);
-	expect(more.cacheSavings).toHaveLength(1);
-	expect(more.gateRuns).toHaveLength(0);
+	expect(more).toEqual({ gateRuns: [gateRun(T0 + 1)], admitWaits: [] });
 });
 
 test("an earlier version's local-only fields are never drained into the upload", () => {
@@ -381,7 +382,7 @@ function optedIn(
 		if (!existsSync(dir)) return found;
 		for (const name of readdirSync(dir)) {
 			const pending = join(dir, name, "pending");
-			if (existsSync(pending)) found.push(...readdirSync(pending));
+			if (existsSync(pending)) found.push(...readdirSync(pending).map((name) => join(pending, name)));
 		}
 		return found;
 	};
@@ -393,11 +394,13 @@ function optedIn(
 	return { env, deps, clock, posted, queue, log };
 }
 
-test("an opted-in pass posts the entries logged since the last, with only the spec the wire requires", async () => {
+test("an opted-in pass posts only gate runs and admission waits logged since the last pass", async () => {
 	const host = optedIn();
 	// Nothing logged, nothing posted.
 	expect(await hostLogsPass(host.deps)).toEqual([]);
 	host.log(gateRun(T0 + 1000), T0);
+	const wait = { kind: "agent-admit", start: iso(T0), end: iso(T0 + 1), waitReason: "memory" };
+	host.log(wait, T0);
 	// What an older quest logged stays on the host.
 	write(
 		join(host.env.XDG_STATE_HOME!, "quest", "cache-savings", `${iso(T0).slice(0, 10)}.jsonl`),
@@ -409,25 +412,36 @@ test("an opted-in pass posts the entries logged since the last, with only the sp
 	const { url, token, body } = host.posted[0]!;
 	expect(url).toBe("https://ingest.example/ingest/host-metrics");
 	expect(token).toBe("Bearer host-token");
-	expect(body).toMatchObject({ host: "fixture", rollups: [], cacheScrapes: [], admitWaits: [] });
-	expect(body.gateRuns).toHaveLength(1);
-	expect(body.cacheSavings).toEqual([]);
-	expect(body.spec).toMatchObject({
+	expect(body).toStrictEqual({
 		host: "fixture",
-		os: process.platform,
-		arch: process.arch,
-		cpuModel: null,
-		physicalCores: null,
-		diskTotalBytes: null,
-		isBattery: null,
+		at: iso(host.clock.now),
+		gateRuns: [gateRun(T0 + 1000)],
+		admitWaits: [wait],
 	});
-	// What the server, old or new, takes.
 	expect(parseHostMetrics(body, host.clock.now)).toEqual(body);
 	expect(host.queue()).toEqual([]);
 	// The next pass drains only what was logged after the cursor.
 	host.log(gateRun(T0 + 2000), T0);
 	await hostLogsPass(host.deps);
 	expect(host.posted[1]!.body.gateRuns.map((run) => run.start)).toEqual([iso(T0 + 2000)]);
+});
+
+test("a retry sends only the current fields even if a previous version queued the upload", async () => {
+	const host = optedIn([() => new Response("down", { status: 503 })]);
+	host.log(gateRun(T0), T0);
+	await hostLogsPass(host.deps);
+	const path = host.queue()[0]!;
+	const queued = JSON.parse(readFileSync(path, "utf8"));
+	expect(queued).toStrictEqual({ host: "fixture", at: iso(host.clock.now), gateRuns: [gateRun(T0)], admitWaits: [] });
+	const legacy = { ...queued, spec, rollups: [], cacheSavings: [savings(T0)], cacheScrapes: [] };
+	write(path, JSON.stringify(legacy));
+	write(join(dirname(path), "cache-only.json"), JSON.stringify({ ...legacy, gateRuns: [] }));
+	host.clock.now += 60_000;
+	const lines = await hostLogsPass(host.deps);
+	expect(lines).toContain("dropped the queued host metrics cache-only.json: no recent gate runs or admission waits");
+	expect(host.posted).toHaveLength(2);
+	expect(host.posted[1]!.body).toStrictEqual(queued);
+	expect(host.queue()).toEqual([]);
 });
 
 test("with host metrics off a pass posts nothing and clears its queue", async () => {
@@ -514,7 +528,7 @@ test("the uploader backs off on 403, 404, and 503, honours Retry-After, expires 
 	// Its entries are past a week while the upload itself, built later, is not.
 	stale.clock.now = T0 + HOST_METRICS_AGE + 10_000;
 	const lines = await hostLogsPass(stale.deps);
-	expect(lines.some((line) => line.includes("older than a week"))).toBe(true);
+	expect(lines).toEqual([expect.stringContaining("no recent gate runs or admission waits")]);
 	expect(stale.queue()).toEqual([]);
 	expect(stale.posted).toHaveLength(1);
 });

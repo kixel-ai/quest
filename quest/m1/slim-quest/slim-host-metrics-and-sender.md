@@ -10,11 +10,11 @@ Non-goals: changing the retained gate-run or admission-wait entries, dropping hi
 
 Decided 2026-12-10 (maintainer, `/quest-plan` feature audit): ✅ move OS host and local cache metrics to `prometheus-node-exporter` + `grafana-alloy` in host config, and ✅ replace the resident sender with one-shot `quest records flush` (CLI side shipped in [kixel-ai/quest#1824](https://github.com/kixel-ai/quest/pull/1824)). Amended 2026-12-24 (maintainer, `/quest-plan` CLI deletion diet): ✅ also contract `cacheSavings` off `POST /ingest/host-metrics` once [kixel-ai/quest#2508](https://github.com/kixel-ai/quest/pull/2508) stops sending it.
 
-Amended 2026-12-28 (maintainer, `/quest-plan` parallelism audit): ✅ split out the server expansion ([#2925](https://github.com/kixel-ai/quest/pull/2925)) and [switch-host-metrics-sender.md](/quest/m1/slim-quest/switch-host-metrics-sender.md) (after `server-deployed`) so this quest holds only the final server contraction once a release with slim senders rolls out, dropping the stale `Scheduled: 2027-01-11` date (`host_metrics` has had zero rows since `2026-12-12 04:00 UTC` and `cache_savings` since `2026-12-26 10:49 UTC`).
+Amended 2026-12-28 (maintainer, `/quest-plan` parallelism audit): ✅ split out the server expansion ([#2925](https://github.com/kixel-ai/quest/pull/2925)) and the CLI sender change ([#2935](https://github.com/kixel-ai/quest/pull/2935)) (after `server-deployed`) so this quest holds only the final server contraction once a release with slim senders rolls out, dropping the stale `Scheduled: 2027-01-11` date (`host_metrics` has had zero rows since `2026-12-12 04:00 UTC` and `cache_savings` since `2026-12-26 10:49 UTC`).
 
 Implementation details:
 
-- **Pre-flight check**: verify via `quest query` that `SELECT max(reported_at) FROM host_metrics` and `SELECT max(ingested_at) FROM cache_savings` remain empty since `2026-12-26 10:50:00` UTC and that active hosts have upgraded to the release containing [switch-host-metrics-sender.md](/quest/m1/slim-quest/switch-host-metrics-sender.md).
+- **Pre-flight check**: verify via `quest query` that `SELECT max(reported_at) FROM host_metrics` and `SELECT max(ingested_at) FROM cache_savings` remain empty since `2026-12-26 10:50:00` UTC and that active hosts have upgraded to the release containing the CLI sender change ([#2935](https://github.com/kixel-ai/quest/pull/2935)).
 - **Contract `packages/core/src/host-metrics.ts` and `packages/server/src/endpoints/host-metrics.ts`:**
   - Delete the `spec`, `rollups`, `cacheScrapes`, and `cacheSavings` schemas, types (`HostSpec`, `CacheSavingsSummary`, `UnitSaving`), `WORKLOAD_GROUPS`, `SCRAPE_SOURCES`, `cacheRun`, `rollup`, `scrape`, and their `HOST_METRICS_LIMITS` entries from `packages/core/src/host-metrics.ts` (keeping `gateRuns` and `admitWaits` intact, and simplifying `freshHostMetrics`, `emptyHostMetrics`, and `logEntry`).
   - Delete `host_metrics` and `cache_savings` row mappers from `packages/server/src/endpoints/host-metrics.ts` so it writes only `host_gate_runs` and `host_admit_waits`.
@@ -27,13 +27,9 @@ Implementation details:
   - Update `docs/telemetry/ingest.md` and affected server/e2e tests (`packages/server/test/{ui-operations,pages,health,ui}.test.ts`).
 - **Verification**: `server-skew`, `just check`, and `just test` pass.
 
-## Required
-
-- [Switch CLI host-logs to slim host-metrics uploads](/quest/m1/slim-quest/switch-host-metrics-sender.md) - CLI senders must stop posting `spec`, `rollups`, `cacheScrapes`, and `cacheSavings` first
-
 ## Waiting
 
-- kixel-ai/quest: a release tag containing `switch-host-metrics-sender.md` has shipped and active hosts have upgraded to it (verify `git show <latest-release-tag>:packages/server/test/wire/host-metrics.ts` marks `spec`, `rollups`, `cacheScrapes`, and `cacheSavings` `Unsent`, and confirm via `quest query` that `host_metrics` and `cache_savings` have zero arrivals since `2026-12-26 10:50:00` UTC and active hosts report a post-release `rules_version`)
+- kixel-ai/quest: a release tag containing [#2935](https://github.com/kixel-ai/quest/pull/2935) has shipped and active hosts have upgraded to it (verify `git show <latest-release-tag>:packages/server/test/wire/host-metrics.ts` marks `spec`, `rollups`, `cacheScrapes`, and `cacheSavings` `Unsent`, and confirm via `quest query` that `host_metrics` and `cache_savings` have zero arrivals since `2026-12-26 10:50:00` UTC and active hosts report a post-release `rules_version`)
 
 ## Related
 

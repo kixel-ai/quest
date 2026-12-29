@@ -1,32 +1,16 @@
 import type { parse } from "../../src/endpoints/host-metrics";
-import {
-	bodies,
-	type Canonical,
-	GATE_COMMANDS,
-	HOUR,
-	HOUR_START,
-	iso,
-	MINUTE,
-	NOW,
-	REPOSITORY,
-	SESSION,
-} from "./shared";
+import { bodies, type Canonical, GATE_COMMANDS, iso, MINUTE, NOW, REPOSITORY, SESSION } from "./shared";
 
 type Body = ReturnType<typeof parse>;
 
-const usage = {
-	cpuMs: 1,
-	memMeanBytes: 2,
-	memMaxBytes: 3,
-	ioReadBytes: 4,
-	ioWriteBytes: 5,
-	psiCpuSomeMs: 6,
-	psiCpuFullMs: 7,
-	psiMemSomeMs: 8,
-	psiMemFullMs: 9,
-	psiIoSomeMs: 10,
-	psiIoFullMs: 11,
-};
+type Unsent = "spec" | "rollups" | "cacheScrapes" | "cacheSavings";
+type Unemitted =
+	| `cacheSavings.kind=${string}`
+	| `cacheSavings.tier=${string}`
+	| `cacheSavings.units.baselineProvenance=${string}`
+	| `cacheSavings.units.outcome=${string}`
+	| `cacheScrapes.kind=${string}`
+	| `cacheScrapes.source=${string}`;
 
 const command = {
 	cpuMs: 1,
@@ -50,70 +34,6 @@ export const canonical = [
 	{
 		host: "laptop",
 		at: iso(NOW - MINUTE),
-		spec: {
-			host: "laptop",
-			os: "linux",
-			arch: "x64",
-			cpuModel: "A CPU",
-			physicalCores: 8,
-			logicalCores: 16,
-			memTotalBytes: 32e9,
-			diskTotalBytes: 1e12,
-			isBattery: false,
-		},
-		rollups: [
-			{
-				start: iso(HOUR_START),
-				end: iso(HOUR_START + HOUR),
-				samples: 60,
-				cpu: {
-					userMs: 1,
-					systemMs: 2,
-					iowaitMs: 3,
-					idleMs: 4,
-					stealMs: 5,
-					load1mMean: 0.5,
-					load1mMax: 1.5,
-					groups: {
-						gated: usage,
-						worktree: usage,
-						nix: usage,
-						sender: usage,
-						agents: usage,
-						ci: usage,
-						land: usage,
-						other: usage,
-					},
-				},
-				memory: {
-					usedMeanBytes: 1,
-					usedP95Bytes: 2,
-					usedMaxBytes: 3,
-					availMinBytes: 4,
-					swapUsedMaxBytes: 5,
-					majorFaults: 6,
-					oomKills: 0,
-				},
-				psi: { cpuSome: 1, cpuFull: 2, memSome: 3, memFull: 4, ioSome: 5, ioFull: 6 },
-				disk: {
-					freeMinBytes: 1,
-					totalBytes: 2,
-					readBytes: 3,
-					writeBytes: 4,
-					ioTimeMs: 5,
-					caches: { questTasksBytes: 6, nixStoreBytes: 7 },
-				},
-				network: {
-					overlayRxBytes: 1,
-					overlayTxBytes: 2,
-					physicalRxBytes: 3,
-					physicalTxBytes: 4,
-					rxDrops: 0,
-					txDrops: 0,
-				},
-				slots: { activeAgentsMax: 1, activeGatesMax: 2, queuedGatesMax: 3 },
-			},
-		],
 		gateRuns: GATE_COMMANDS.map((name) => ({
 			kind: "gate",
 			context: "agent",
@@ -143,64 +63,10 @@ export const canonical = [
 				session: SESSION,
 			},
 		],
-		cacheSavings: [
-			{
-				kind: "run",
-				at: iso(NOW - 20 * MINUTE),
-				repository: REPOSITORY,
-				tier: "gate",
-				devShellEvalMs: 100,
-				devShellCaptureMs: 200,
-				nix: { substituters: { "cache.nixos.org": { paths: 1, downloadBytes: 2 } }, builds: 1 },
-				units: [
-					{
-						unit: "test:quest-cli",
-						task: "test",
-						crate: "quest-cli",
-						outcome: "hit-remote",
-						digest: "a".repeat(64),
-						lookedUpAt: iso(NOW - 19 * MINUTE),
-						passed: null,
-						finishedAt: null,
-						baselineProvenance: "remote",
-						seconds: 1,
-						cpuMs: 2,
-						peakMemBytes: 3,
-						savedSeconds: 4,
-						savedCpuMs: 5,
-						savedPeakMemBytes: 6,
-						remoteLatencyMs: 7,
-						reportBytes: 8,
-					},
-				],
-				cargoBaselines: [{ task: "test", seconds: 1, cpuMs: 2 }],
-			},
-		],
-		cacheScrapes: [
-			{
-				kind: "scrape",
-				source: "mbx",
-				start: iso(NOW - HOUR),
-				end: iso(NOW - MINUTE),
-				counters: { hits: 3, misses: null },
-			},
-		],
 	},
 	{
 		host: "laptop",
 		at: iso(NOW - MINUTE),
-		spec: {
-			host: "laptop",
-			os: "darwin",
-			arch: "arm64",
-			cpuModel: null,
-			physicalCores: null,
-			logicalCores: 8,
-			memTotalBytes: 16e9,
-			diskTotalBytes: null,
-			isBattery: null,
-		},
-		rollups: [],
 		gateRuns: [
 			{
 				kind: "gate",
@@ -227,34 +93,13 @@ export const canonical = [
 				waitReason: "queue",
 			},
 		],
-		cacheSavings: [
-			{
-				kind: "run",
-				at: iso(NOW - 20 * MINUTE),
-				repository: null,
-				tier: "pr",
-				devShellEvalMs: null,
-				devShellCaptureMs: null,
-				nix: null,
-				units: [],
-			},
-		],
-		cacheScrapes: [],
 	},
-] satisfies Canonical<Body>;
+] satisfies Canonical<Body, Unsent>;
 
-const [metrics] = canonical;
-const ran = {
-	...metrics,
-	cacheSavings: metrics.cacheSavings.map((run) => ({
-		...run,
-		units: run.units.map((unit) => ({ ...unit, passed: true, finishedAt: iso(NOW - 18 * MINUTE) })),
-	})),
-};
 const WAIT_REASONS = { load: null, memory: null, queue: null } as const;
 const HARNESSES = { agy: null, claude: null, codex: null } as const;
 
-export const payloads = bodies<Body>(canonical, {
+export const payloads = bodies<Body, Unsent, Unemitted>(canonical, {
 	"gateRuns.kind": { gate: null },
 	"gateRuns.context": { agent: null, ci: null, land: null, manual: null },
 	"gateRuns.harness": HARNESSES,
@@ -262,10 +107,4 @@ export const payloads = bodies<Body>(canonical, {
 	"admitWaits.kind": { "agent-admit": null },
 	"admitWaits.harness": HARNESSES,
 	"admitWaits.waitReason": WAIT_REASONS,
-	"cacheSavings.kind": { run: null },
-	"cacheSavings.tier": { gate: null, nightly: null, pr: null, "release-gate": null, weekly: null },
-	"cacheSavings.units.baselineProvenance": { local: null, remote: null },
-	"cacheSavings.units.outcome": { "hit-local": null, "hit-remote": null, ran, "skipped-diff": null },
-	"cacheScrapes.kind": { scrape: null },
-	"cacheScrapes.source": { mbx: null, nix: null },
 });

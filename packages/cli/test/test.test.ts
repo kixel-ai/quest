@@ -1493,9 +1493,9 @@ test.if(process.platform === "win32")(
 		});
 		expect(posted).toEqual([
 			expect.objectContaining({
-				spec: expect.objectContaining({ os: "win32" }),
+				host: "fixture",
 				gateRuns: [expect.objectContaining({ task: "lint-app", exit: 0 })],
-				cacheSavings: [],
+				admitWaits: [],
 			}),
 		]);
 	},

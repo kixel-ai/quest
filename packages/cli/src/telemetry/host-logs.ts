@@ -3,7 +3,6 @@
 // queues what was logged since and posts the queue, which keeps through an outage until a week old.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, totalmem } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -12,7 +11,6 @@ import {
 	HOST_METRICS_LIMITS,
 	type HostLogEntry,
 	type HostMetricsUpload,
-	type HostSpec,
 	parseHostLogEntry,
 	parseHostMetrics,
 } from "@kixel-ai/quest-core/host-metrics";
@@ -71,35 +69,15 @@ function readJson<T>(path: string): T | undefined {
 	}
 }
 
-/**
- * The spec the upload's wire still requires, from what Node reports on every OS. Only `os` and `arch` are stored with
- * the entries; the rest stays null where the wire allows it.
- */
-function hostSpec(host: string): HostSpec {
-	return {
-		host,
-		os: process.platform,
-		arch: process.arch,
-		cpuModel: null,
-		physicalCores: null,
-		logicalCores: availableParallelism(),
-		memTotalBytes: totalmem(),
-		diskTotalBytes: null,
-		isBattery: null,
-	};
-}
-
 /** Room left in an upload under construction, by entry kind. */
-type Lists = Required<Pick<HostMetricsUpload, "gateRuns" | "admitWaits" | "cacheSavings">>;
+type Lists = Pick<HostMetricsUpload, "gateRuns" | "admitWaits">;
 
 /** Put `entry` into its list, or false when that list or the upload's remaining `budget` of bytes is full. */
-function take(lists: Lists, entry: HostLogEntry, budget: { bytes: number }): boolean {
+function take(lists: Lists, entry: Lists[keyof Lists][number], budget: { bytes: number }): boolean {
 	const [list, limit] =
 		entry.kind === "gate"
 			? [lists.gateRuns, HOST_METRICS_LIMITS.gateRuns]
-			: entry.kind === "agent-admit"
-				? [lists.admitWaits, HOST_METRICS_LIMITS.admitWaits]
-				: [lists.cacheSavings, HOST_METRICS_LIMITS.cacheSavings];
+			: [lists.admitWaits, HOST_METRICS_LIMITS.admitWaits];
 	const bytes = Buffer.byteLength(JSON.stringify(entry)) + 1;
 	if (list.length >= limit || bytes > budget.bytes) return false;
 	budget.bytes -= bytes;
@@ -149,7 +127,9 @@ export function drainLog(
 					drained.skipped++;
 					drained.reason ??= (error as Error).message;
 				}
-				if (entry !== undefined && !take(lists, entry, budget)) return { ...drained, cursor: { day, offset } };
+				// Advance past older cache-savings lines without spending the upload budget.
+				if (entry && entry.kind !== "run" && !take(lists, entry, budget))
+					return { ...drained, cursor: { day, offset } };
 			}
 			offset = end + 1;
 		}
@@ -219,7 +199,6 @@ function coveredOnly(upload: HostMetricsUpload, covered: Coverage): HostMetricsU
 	return {
 		...upload,
 		gateRuns: upload.gateRuns.map((run) => ({ ...run, repository: name(run.repository) })),
-		cacheSavings: upload.cacheSavings?.map((run) => ({ ...run, repository: name(run.repository) })),
 	};
 }
 
@@ -247,8 +226,10 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 		const path = join(queue, name);
 		let upload: HostMetricsUpload;
 		try {
-			const raw = JSON.parse(readFileSync(path, "utf8")) as HostMetricsUpload;
-			upload = parseHostMetrics(freshHostMetrics(raw, deps.now()), deps.now());
+			// A previous version may have queued other fields before the upgrade.
+			const { host, at, gateRuns, admitWaits } = JSON.parse(readFileSync(path, "utf8")) as HostMetricsUpload;
+			const now = deps.now();
+			upload = parseHostMetrics(freshHostMetrics({ host, at, gateRuns, admitWaits }, now), now);
 		} catch (error) {
 			rmSync(path, { force: true });
 			lines.push(`dropped the queued host metrics ${name}: ${error instanceof Error ? error.message : String(error)}`);
@@ -256,7 +237,7 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 		}
 		if (emptyHostMetrics(upload)) {
 			rmSync(path, { force: true });
-			lines.push(`dropped the queued host metrics ${name}, older than a week`);
+			lines.push(`dropped the queued host metrics ${name}: no recent gate runs or admission waits`);
 			continue;
 		}
 		let body: string | Error;
@@ -324,27 +305,23 @@ export async function hostLogsPass(deps: HostLogsDependencies): Promise<string[]
 		mkdirSync(metricsDirectory(env), { recursive: true, mode: 0o700 });
 		writeFileSync(marker, "");
 		return [
-			`host metrics are on, but neither ${INGEST_URL} and ${INGEST_TOKEN} in the flush's environment nor ingest.json name an ingest server, so gate runs stay logged on this host`,
+			`host metrics are on, but neither ${INGEST_URL} and ${INGEST_TOKEN} in the flush's environment nor ingest.json name an ingest server, so gate runs and admission waits stay logged on this host`,
 		];
 	}
 	rmSync(join(metricsDirectory(env), "untargeted"), { force: true });
 	if (existsSync(refusedPath(env, target.url, target.token))) return [];
 	const now = deps.now();
 	const cursors = readJson<Cursors>(cursorsPath(env)) ?? {};
-	const lists: Lists = { gateRuns: [], admitWaits: [], cacheSavings: [] };
-	const head = { host: deps.host, at: new Date(now).toISOString(), spec: hostSpec(deps.host), rollups: [] };
-	const budget = {
-		bytes: INGEST["host-metrics"].limit - Buffer.byteLength(JSON.stringify({ ...head, ...lists, cacheScrapes: [] })),
-	};
+	const upload: HostMetricsUpload = { host: deps.host, at: new Date(now).toISOString(), gateRuns: [], admitWaits: [] };
+	const budget = { bytes: INGEST["host-metrics"].limit - Buffer.byteLength(JSON.stringify(upload)) };
 	const { cursor, skipped, reason } = drainLog(
 		logDirectory("host-runs", env),
 		cursors["host-runs"],
 		now,
-		lists,
+		upload,
 		budget,
 	);
 	cursors["host-runs"] = cursor;
-	const upload: HostMetricsUpload = { ...head, ...lists, cacheScrapes: [] };
 	await consent(() => {
 		mkdirSync(metricsDirectory(env), { recursive: true, mode: 0o700 });
 		if (!emptyHostMetrics(upload)) {

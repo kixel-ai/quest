@@ -55,16 +55,14 @@ a host goes quiet or a named record is missing. A failed heartbeat keeps its
 sessions, stays due for the next flush, and is said by the next stop. A 401
 stops records, reviews, and heartbeats until the ingest token changes.
 
-With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
-`QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, each
-flush also posts the `host-runs/` entries (gated command runs and agent admission
-waits) logged since the last to `/ingest/host-metrics`, as
-`HostMetricsUpload` in `packages/core/src/host-metrics.ts` defines, with
-only the `spec` fields Node reports on every OS and no rollups, cache scrapes, or
-cache savings, which only an older `quest` sent. Each entry's `repository` is kept only when the
-ingest server's `GET /ingest/repositories` lists it, read as each pass posts,
-and nulled otherwise. While that list cannot be read, nothing is posted. The flush says how many malformed or
-expired log lines it skipped.
+With host metrics on (`quest setup --host-metrics`), each flush posts the gated
+command runs and agent admission waits logged in `host-runs/` since the last pass
+to `/ingest/host-metrics`. Set `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` or use
+`ingest.json` to specify the server and this host's token.
+The upload contains only `host`, `at`, `gateRuns`, and `admitWaits`. A gate run
+keeps its `repository` only when the server's `GET /ingest/repositories` lists it
+at posting time. Otherwise the field is null. While that list cannot be read,
+nothing is posted. The flush reports how many malformed or expired log lines it skipped.
 `quest records flush` samples no OS or cache-server metrics.
 Linux cgroup v2 scopes report lower-bound CPU milliseconds and peak memory bytes for gate runs. Other platforms and hosts without a readable scope leave those fields null. Uploads stay queued under
 `$XDG_STATE_HOME/quest/records/host-metrics` through an outage, an unreadable repository list, a 403, a 404, or a 5xx,
