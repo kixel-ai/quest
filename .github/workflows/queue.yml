@@ -89,7 +89,8 @@ jobs:
           # shellcheck disable=SC2016
           job=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
             --jq '.jobs as $jobs | ($jobs[] | select(.name == "Queue build / Build" and .conclusion != "skipped"))
-              | .started_at = ([$jobs[] | select(.name == "Queue build / Linux" or (.name | startswith("Queue build / Windows / ")))
+              | .started_at = ([$jobs[] | select(.name == "Queue build / Select" or .name == "Queue build / Linux"
+                or (.name | startswith("Queue build / Windows / ")))
                 | select(.conclusion != "skipped") | .started_at] | min // .started_at)')
           # A post-only rerun has no build in this attempt.
           [[ -n "$job" ]] || exit 0

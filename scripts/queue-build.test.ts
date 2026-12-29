@@ -1,4 +1,4 @@
-// The queue-run action's steps, run in real shells: pick discovery against a mocked `gh`, the rest against mocked tools.
+// The queue workflow and queue-run action run in real shells against mocked tools.
 
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -13,11 +13,43 @@ import { mock, run } from "./shell";
 // Importing all of Bun's types would change the Node suite's global fetch signature.
 const { YAML } = (globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }).Bun;
 const ACTION = new URL("../.github/actions/queue-run/", import.meta.url);
-const { steps } = (
-	YAML.parse(readFileSync(new URL("action.yml", ACTION), "utf8")) as {
-		runs: { steps: { name: string; run?: string }[] };
-	}
-).runs;
+type Steps = { steps: { name: string; run?: string }[] };
+const { steps } = (YAML.parse(readFileSync(new URL("action.yml", ACTION), "utf8")) as { runs: Steps }).runs;
+const { jobs } = YAML.parse(readFileSync(new URL("../../workflows/queue-build.yml", ACTION), "utf8")) as {
+	jobs: { select: Steps; build: Steps };
+};
+
+const REPO = "kixel-ai/quest";
+const sha = (digit: string) => digit.repeat(40);
+const BASE = sha("0");
+const HEAD = sha("e");
+
+/** Give the workflow Git's NUL-delimited output and only the merge base from GitHub. */
+function selectWindows(paths: string[], base = BASE, diffStatus = 0) {
+	const work = scratchDir("queue-select-");
+	const output = join(work, "output");
+	mock(
+		work,
+		"gh",
+		`#!/usr/bin/env bash
+[[ "$*" == "api repos/${REPO}/compare/main...${HEAD}?per_page=1 --jq .merge_base_commit.sha" ]] || exit 2
+echo "${base}"
+`,
+	);
+	mock(
+		work,
+		"git",
+		`#!/usr/bin/env bash
+[[ "$*" == "diff -z --no-renames --name-only ${BASE} ${HEAD} --" ]] || exit 2
+cat
+exit ${diffStatus}
+`,
+	);
+	const env = { PATH: `${work}:${process.env.PATH}`, GITHUB_REPOSITORY: REPO, GITHUB_SHA: HEAD, GITHUB_OUTPUT: output };
+	const ran = step("Select the Windows gate", env, work, paths.map((path) => `${path}\0`).join(""));
+	if (ran.status !== 0) throw new Error(ran.stderr || `selection exited ${ran.status}`);
+	return readFileSync(output, "utf8");
+}
 
 test.each([
 	"packages/cli/src/ci/mise.ts",
@@ -34,8 +66,45 @@ test.each([
 	"packages/cli/src/sys/job-win.ts",
 	"packages/test-support/src/temp.ts",
 ])("selects the Windows gate for %s", (path) => {
-	expect(windowsNeeded([path])).toBe(true);
+	expect(selectWindows([path])).toBe("windows=true\n");
 });
+
+test("the Bash selector agrees with the reference on every pattern and its boundaries", () => {
+	for (const pattern of WINDOWS_SENSITIVE_PATHS) {
+		const prefix = pattern.replace(/\*$/, "");
+		for (const path of [prefix, `${prefix}sub/file.ts`, prefix.slice(0, -1), prefix.replaceAll("/", "\\")])
+			expect(selectWindows([path])).toBe(`windows=${windowsNeeded([path])}\n`);
+	}
+});
+
+test("selection handles filenames with newlines and matches beyond the compare API's 300 files", () => {
+	const paths = Array.from({ length: 301 }, (_, i) => `docs/${i}\npackages/cli/src/quest/rules.ts`);
+	expect(selectWindows(paths)).toBe("windows=false\n");
+	expect(selectWindows([...paths, "packages/cli/src/quest/rules.ts"])).toBe("windows=true\n");
+});
+
+test("a missing merge base or a failed diff fails selection", () => {
+	expect(() => selectWindows([], "null")).toThrow("Missing candidate merge base");
+	expect(() => selectWindows(["packages/cli/src/quest/rules.ts"], BASE, 7)).toThrow("selection exited 7");
+});
+
+test.each([
+	["success", "success", "true", "success", 0],
+	["success", "success", "false", "skipped", 0],
+	["failure", "skipped", "", "skipped", 1],
+	["cancelled", "skipped", "", "skipped", 1],
+	["success", "failure", "true", "success", 1],
+	["success", "cancelled", "false", "skipped", 1],
+	["success", "success", "true", "failure", 1],
+	["success", "success", "true", "cancelled", 1],
+	["success", "success", "true", "skipped", 1],
+	["success", "success", "", "skipped", 1],
+] as const)(
+	"build requires select=%s, Linux=%s, selected=%s, Windows=%s",
+	(SELECT, LINUX, SELECTED, WINDOWS, status) => {
+		expect(step("Require every selected gate", { SELECT, LINUX, SELECTED, WINDOWS }).status).toBe(status);
+	},
+);
 
 test("every Windows-sensitive pattern matches a tracked file", () => {
 	const result = spawnSync("git", ["ls-files"], {
@@ -51,25 +120,20 @@ test("every Windows-sensitive pattern matches a tracked file", () => {
 
 test.each(["README.md", "packages/cli/src/main.ts", "packages/server/src/ingest.ts", "packages/cli/test/main.test.ts"])(
 	"keeps unrelated changes on the Linux path (%s)",
-	(path) => expect(windowsNeeded([path])).toBe(false),
+	(path) => expect(selectWindows([path])).toBe("windows=false\n"),
 );
 
-/** Run the action's step `name` as GitHub runs `shell: bash`. */
-function step(name: string, env: Record<string, string>, cwd = scratchDir("queue-run-")) {
-	const script = steps.find((each) => each.name === name)?.run;
-	if (script === undefined) throw new Error(`queue-run has no step named ${name}`);
+/** Run the step `name` as GitHub runs `shell: bash`. */
+function step(name: string, env: Record<string, string>, cwd = scratchDir("queue-run-"), input?: string) {
+	const script = [...steps, ...jobs.select.steps, ...jobs.build.steps].find((each) => each.name === name)?.run;
+	if (script === undefined) throw new Error(`no queue step named ${name}`);
 	return run(
 		"bash",
 		["--noprofile", "--norc", "-eo", "pipefail", "-c", script],
 		{ PATH: process.env.PATH, ...env },
-		{ cwd },
+		{ cwd, input },
 	);
 }
-
-const REPO = "kixel-ai/quest";
-const sha = (digit: string) => digit.repeat(40);
-const BASE = sha("0");
-const HEAD = sha("e");
 
 interface Commit {
 	parents: string[];

@@ -787,7 +787,9 @@ export async function failingJobs(
 		// The queue's final status only repeats a failed gate. Classify the cause once, in the job that ran it.
 		const gateFailed = listedJobs.some(
 			(job) =>
-				(job.name === "Queue build / Linux" || String(job.name).startsWith("Queue build / Windows / ")) &&
+				(job.name === "Queue build / Select" ||
+					job.name === "Queue build / Linux" ||
+					String(job.name).startsWith("Queue build / Windows / ")) &&
 				typeof job.conclusion === "string" &&
 				job.conclusion !== "success" &&
 				job.conclusion !== "skipped",

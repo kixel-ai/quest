@@ -17,9 +17,8 @@ permissions:
   pull-requests: read
 
 jobs:
-  # Linux runs first so it can decide whether the native Windows gate is needed.
-  linux:
-    name: Linux
+  select:
+    name: Select
     # GitHub's allowlist matches this called workflow, not its caller, and the
     # `public-linux-arm64` pool also serves other repositories, so this admits only this
     # repository's protected candidate branch. A caller's own event and ref
@@ -30,10 +29,59 @@ jobs:
       github.event_name == 'push' && !github.event.deleted && github.ref_protected &&
       github.ref == 'refs/heads/quest-queue/main/candidate'
     runs-on: [self-hosted, public-linux-arm64]
-    # Backstop a hang so Kixel Quest's queue drops a stalled candidate.
-    timeout-minutes: 60
+    timeout-minutes: 10
+    permissions:
+      contents: read
     outputs:
       windows: ${{ steps.windows.outputs.windows }}
+    steps:
+      - name: Check out the candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the Windows gate
+        id: windows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only ask GitHub for the base. Its compare response lists at most 300 files.
+          BASE=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA?per_page=1" --jq .merge_base_commit.sha)
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "Missing candidate merge base" >&2; exit 1; }
+          # Keep the selector in main's workflow. Drain the diff even after a match so git never gets SIGPIPE.
+          git diff -z --no-renames --name-only "$BASE" "$GITHUB_SHA" -- | {
+            windows=false
+            while IFS= read -r -d '' path; do
+              case "${path//\\//}" in
+                packages/cli/src/ci/mise* | \
+                packages/cli/src/review/claude-sandbox.ts | \
+                packages/cli/src/review/harnesses/codex.ts | \
+                packages/cli/src/pr/worktree-root.ts | \
+                packages/cli/src/quest/hooks/* | \
+                packages/cli/src/quest/rules.ts | \
+                packages/cli/src/quest/codex-hooks.ts | \
+                packages/core/src/wrappers.ts | \
+                packages/cli/src/sys/disk-cache.ts | \
+                packages/cli/src/ci/job* | \
+                packages/cli/src/sys/job* | \
+                packages/test-support/src/temp.ts) windows=true ;;
+              esac
+            done
+            echo "windows=$windows" >> "$GITHUB_OUTPUT"
+          }
+
+  linux:
+    name: Linux
+    needs: select
+    if: >-
+      github.repository == 'kixel-ai/quest' &&
+      github.event_name == 'push' && !github.event.deleted && github.ref_protected &&
+      github.ref == 'refs/heads/quest-queue/main/candidate'
+    runs-on: [self-hosted, public-linux-arm64]
+    # Backstop a hang so Kixel Quest's queue drops a stalled candidate.
+    timeout-minutes: 60
     steps:
       # Validate quest completion with the CLI of `main`'s copy of this workflow, which the PR cannot weaken.
       - name: Check out main
@@ -41,6 +89,7 @@ jobs:
         with:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+      # Reuse Nix's evaluation cache and store on repeated builds of the same workflow commit.
       - name: Build quest from main
         run: nix build --out-link "$RUNNER_TEMP/quest-base" .#quest
       # `$/` is the action at this workflow's own commit; `./` would be the checkout's, which a PR could edit.
@@ -52,7 +101,6 @@ jobs:
       # `test-packages` stays in the smaller test shell. Landing goes ahead of other work on the
       # host, waiting only for memory.
       - name: Check and test
-        id: candidate
         uses: $/.github/actions/queue-run
         with:
           mbx: "false"
@@ -61,20 +109,11 @@ jobs:
           command: >-
             QUEST_GATE_PRIORITY=1 nix develop .#test --command bash -eo pipefail -c
             'bun install --frozen-lockfile && just gate --base "$BASE" --fail-fast --no-phases'
-      - name: Select the Windows gate
-        id: windows
-        shell: bash
-        env:
-          BASE: ${{ steps.candidate.outputs.base }}
-        run: |
-          [[ -n "$BASE" ]] || { echo "::error::queue-run did not report the candidate base" >&2; exit 1; }
-          git diff -z --no-renames --name-only "$BASE" "$GITHUB_SHA" |
-            nix develop .#js --command bun --no-env-file scripts/queue-build.ts windows
 
   windows:
     name: Windows
-    needs: linux
-    if: needs.linux.outputs.windows == 'true'
+    needs: select
+    if: needs.select.outputs.windows == 'true'
     permissions:
       contents: read
       actions: read
@@ -89,13 +128,12 @@ jobs:
 
   # Its context, `Queue build / Build`, is required by `main`'s ruleset. It is
   # the only result the queue needs, and includes the optional Windows gate.
-  # `always()` drops the implicit gate on `linux`, so its guard is repeated here
-  # to keep any other ref off the shared runners.
+  # Repeat the guard because `always()` runs even when selection fails and both gates skip.
   build:
     name: Build
-    needs: [linux, windows]
+    needs: [select, linux, windows]
     if: >-
-      always() && needs.linux.result != 'skipped' &&
+      always() &&
       github.repository == 'kixel-ai/quest' &&
       github.event_name == 'push' && !github.event.deleted && github.ref_protected &&
       github.ref == 'refs/heads/quest-queue/main/candidate'
@@ -106,10 +144,12 @@ jobs:
     steps:
       - name: Require every selected gate
         env:
+          SELECT: ${{ needs.select.result }}
           LINUX: ${{ needs.linux.result }}
-          SELECTED: ${{ needs.linux.outputs.windows }}
+          SELECTED: ${{ needs.select.outputs.windows }}
           WINDOWS: ${{ needs.windows.result }}
         run: |
+          [[ "$SELECT" == success ]] || { echo "Windows selection ended with $SELECT" >&2; exit 1; }
           [[ "$LINUX" == success ]] || { echo "Linux queue gate ended with $LINUX" >&2; exit 1; }
           [[ "$SELECTED:$WINDOWS" == true:success || "$SELECTED:$WINDOWS" == false:skipped ]] || {
             echo "Windows queue gate ended with $WINDOWS" >&2
