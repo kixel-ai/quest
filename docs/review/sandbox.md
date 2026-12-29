@@ -65,8 +65,11 @@ Linux, Seatbelt on macOS), while the CLI itself still reaches its model. A comma
   variable such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME` keeps elsewhere
 - inherits only plain variables such as `PATH`, `HOME`, and the locale, and the Git settings quest makes for a detached checkout
 
-The file tools run outside the sandbox, so Claude Code's rules limit them to
-the checkout, the diff files, those sources, `/usr`, and `/nix/store`, by where a symlink leads.
+The file tools run outside the sandbox, so on writer PRs Claude Code's rules
+limit them to the checkout, the diff files, those sources, `/usr`, `/nix/store`,
+and (on Apple Silicon macOS when present) `/opt/homebrew`, by where a symlink
+leads. On contributor or untrusted PRs, `dontAsk` restricts file tools to the
+checkout and diff files alone.
 
 On a PR whose author can push to the base, any command runs that way,
 pipelines and loops included. A script the change holds could then run, but not

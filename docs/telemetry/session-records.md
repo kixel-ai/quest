@@ -8,7 +8,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
 `parseUpload`, which refuse a malformed record whole:
 
 ```json
-{"harness":"claude","session":"7ef44bda-fb9b-436f-9ed8-9013d0f38d46","parent":null,"repository":"acme/app","branch":"quest/m0/login","quest":"quest/m0/login.md","pulls":[],"reachedBranches":[{"name":"quest/m0/login","first":"2026-11-14T00:06:12.270Z","last":"2026-11-14T00:31:40.120Z","headRepository":"acme/app","pull":null}],"role":"implementing","roleExplicit":false,"models":[{"model":"claude-opus-5-5","effort":"high","input":230,"cacheWrite":211500,"cacheRead":15800000,"output":88800,"cost":6.64,"complete":true}],"cost":6.64,"complete":true,"start":"2026-11-14T00:06:12.270Z","end":"2026-11-14T00:31:40.120Z","waits":[{"kind":"gate-queue","start":"2026-11-14T00:22:07.386Z","end":"2026-11-14T00:22:07.402Z","until":null},{"kind":"gate-run","start":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","until":null}],"gated":[{"command":"just test","start":"2026-11-14T00:22:07.386Z","admitted":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","cpu":1214300}],"shell":null,"split":null,"routing":null,"rulesVersion":"v0.37.0"}
+{"harness":"claude","session":"7ef44bda-fb9b-436f-9ed8-9013d0f38d46","parent":null,"repository":"acme/app","branch":"quest/m0/login","quest":"quest/m0/login.md","pulls":[],"reachedBranches":[{"name":"quest/m0/login","first":"2026-11-14T00:06:12.270Z","last":"2026-11-14T00:31:40.120Z","headRepository":"acme/app","pull":null}],"role":"implementing","roleExplicit":false,"models":[{"model":"claude-opus-5-5","effort":"high","input":230,"cacheWrite":211500,"cacheRead":15800000,"output":88800,"cost":6.64,"complete":true}],"cost":6.64,"complete":true,"start":"2026-11-14T00:06:12.270Z","end":"2026-11-14T00:31:40.120Z","waits":[{"kind":"gate-queue","start":"2026-11-14T00:22:07.386Z","end":"2026-11-14T00:22:07.402Z","until":null},{"kind":"gate-run","start":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","until":null}],"gated":[{"command":"just test","start":"2026-11-14T00:22:07.386Z","admitted":"2026-11-14T00:22:07.402Z","end":"2026-11-14T00:24:51.020Z","cpu":null}],"shell":null,"split":null,"routing":null,"rulesVersion":"v0.37.0"}
 ```
 
 - `pulls` holds only a PR this host knew: the one a `quest review` round
@@ -37,7 +37,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   token-max before 0.2.0). A flush remembers a session whose record, or a
   sub-agent's, was incomplete, and resends it, rebuilt from its stop, once by
   the first pass after a different token-max package version or
-  Quest [price catalog](../telemetry.md#prices) is installed. Automatic repricing stops 90
+  Quest [price catalog](prices.md) is installed. Automatic repricing stops 90
   days after session start, when routing and waits may expire. token-max builds
   with unchanged version strings need a manual backfill.
   In a checkout of this repository, `bun scripts/records/backfill.ts reprice
@@ -54,9 +54,8 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   whose repository, runner, or transcript it cannot tell, and routing and
   `rulesVersion` stay unknown. The store keeps one row per session, so running
   it twice adds nothing. `--dry-run` prints the counts and queues nothing.
-- `role` is reviewing when `quest review` ran it as a reviewer, an earlier PR's
-  `## Review` record names it so, or
-  Codex marks it a review, else the one the session recorded for itself with
+- `role` is `reviewing` when `quest review` ran it as a reviewer or Codex marks
+  it a review, else the one the session recorded for itself with
   [`quest records route --role`](../routing.md#headless-agents): implementing,
   iterating, reviewing, planning, or coordinating, so a writer that also runs
   `/quest-review` keeps its own. `roleExplicit` is true for these. It is false
@@ -102,11 +101,11 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   groups of overlapping calls with the session's cgroup CPU. `gated` is null
   for a session on another host and counts the runs that ended since the
   window's start.
-- A `command` is the name of the program the gate ran, such as `cargo` or
-  `just`: never its path or arguments, since a command line can carry a secret
-  and records leave the host. A name that could itself be data is `?`. An older
-  `quest` also gave the subcommand, and each program a shell script ran, such as
-  `cd; cargo build; tail`.
+- A `command` is the program the gate ran plus its allowlisted subcommand when
+  recognized, such as `cargo test` or `just test` — never its path or
+  arguments, since a command line can carry a secret and records leave the host.
+  A name that could itself be data is `?`. Older records may also contain
+  semicolon-separated shell-script program lists such as `cd; cargo build; tail`.
 - `split` is always null.
 - `rulesVersion` is the version of the `quest` that queued the session's stop,
   whose rules it ran under; a sub-agent takes its nearest queued ancestor's,
@@ -116,7 +115,7 @@ Transcripts stay on this host. Session records omit prompt and reply text.
 Without an ingest token, hooks queue nothing. Each stop names its ingest
 destination. A flush with no token or another destination leaves it queued.
 
-No hook runs in a reviewer, so `quest review` queues each Claude Code and Codex session it starts
+No hook runs in a reviewer, so `quest review` queues each Claude Code, Codex, and Antigravity (`agy`) session it starts
 the same way, each reviewer's, once the round's record names them, so reviewer spend reaches Kixel Quest
 beside the writer's. A round that reuses its sessions runs no turn and queues nothing; each later round starts a
 fresh CLI session and queues it. A failure to queue is said on stderr and never fails the round.

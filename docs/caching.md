@@ -53,7 +53,7 @@ true` so its digest also names the host's instruction-set features: from
 `/proc/cpuinfo` on Linux, and `sysctl hw.optional` and `machdep.cpu` on
 macOS, less the kernel, hypervisor, and mitigation flags that vary across hosts
 taking the same paths. Its pass then replays only on such hosts, and `quest
-test` fails when it cannot read them. A host task cannot set it. Mise tasks may
+test` fails when it cannot read them (including on Windows, which has no CPU-feature reader). A host task cannot set it. Mise tasks may
 set it because their pinned tools are part of the cache key.
 
 A host task is never cached, since nothing pins the host's toolchain. A mise
@@ -80,38 +80,36 @@ keeps evaluating it live. External paths, nested or uninitialized submodules,
 links out of an input, missing lockfiles and other custom existence probes also
 keep evaluation live.
 
-Quest evaluates each distinct shell of the selected tasks, cached or not, once per run. The
-run's shell evaluation and capture times sum the work across those shells.
+Quest evaluates each distinct shell of the selected tasks, cached or not, once
+per run (the run's shell evaluation and capture times sum across those shells).
+
 When the cache has no environment for a shell's derivation, `quest test`
-captures its environment with `nix develop --command env -0`, after the shell's
-hook runs, starting from only the stable non-secret inputs below, less the
-temporary directories `nix develop` removes when it exits. It persists only the
-non-secret environment delta under `$XDG_CACHE_HOME/quest/dev-shell-env` (never
-secrets or session IDs), keyed by the derivation path and the stable non-secret
-inputs but `PATH`, and merges live carried credentials and session variables
-from the caller's environment at runtime. `QUEST_DEV_SHELL` and each output
-variable, such as `out`, which `nix develop` points at the checkout's
-`outputs/out`, are set again for the checkout that applies the delta, so every
-checkout of the same shell, such as each agent's worktree, shares one capture. A
-delta that names the checkout anywhere else, or replaces the caller's `PATH`
-rather than only putting the shell's tools in front of it, is keyed by the
-canonical repository root and the caller's `PATH` too. A repository whose
-custom `shellHook` reads mutable untracked files outside the derivation, acts on
-the checkout (such as installing dependencies), names the checkout other than by
-its path (such as `basename "$PWD"`), or reads caller variables besides those
-inputs opts out
-with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`, and
-`--no-local-cache` neither reads nor writes it;
-those options capture fresh with the original carried inputs. Quest also captures
-fresh when the cached Nix shell has been collected or the stock hook's mbx Cargo
-shim changes. A capture that exports live-only variables, or receives an inline
-`NIX_CONFIG`, uses the original carried inputs and stays in memory; a shell
-whose hook exports live-only variables is marked so later runs capture it that
-way at once.
-`--no-cache` bypasses all caches. Each keyed task, and `cargo metadata` while
-the run uses the cache, runs directly in that merged environment, without
-entering the shell again, so it gets the toolchain its digest names even inside
-a stale entered shell. A keyed task gets:
+captures it with `nix develop --command env -0` after the shell hook runs,
+starting from the stable non-secret inputs below and stripping temporary
+directories `nix develop` deletes on exit. It persists only the non-secret delta
+under `$XDG_CACHE_HOME/quest/dev-shell-env` (never secrets or session IDs),
+keyed by derivation path and stable non-secret inputs (except `PATH`), and
+merges live credentials and session variables at runtime. `QUEST_DEV_SHELL` and
+output variables such as `out` are rewritten for the active checkout, so
+worktrees of the same shell share one capture. A delta that references the
+checkout path elsewhere, or replaces `PATH` instead of prepending the shell's
+tools, is keyed by the canonical repository root and caller `PATH` as well.
+
+Repositories whose custom `shellHook` reads mutable untracked files, mutates the
+checkout (such as installing dependencies), derives values from the checkout
+name (such as `basename "$PWD"`), or reads other caller variables should opt out
+with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`.
+`--no-local-cache` neither reads nor writes `dev-shell-env`, capturing fresh
+with the original carried inputs. Quest also recaptures if the cached Nix shell
+was garbage-collected or the stock mbx Cargo shim changes. A capture that
+exports live-only variables stays in memory and marks the shell so later runs
+capture that way directly; a run with an inline `NIX_CONFIG` also stays in
+memory without marking the shell.
+
+`--no-cache` bypasses all caches. Each keyed task (and `cargo metadata` when
+caching is enabled) runs directly in that merged environment without re-entering
+the shell, getting the exact toolchain its digest names even inside a stale
+entered shell. A keyed task gets:
 
 - its `environment` and `--env` variables, `QUEST_TIER`, `QUEST_PLATFORM`, `QUEST_BASE`, and, for a workspace task,
   `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`
@@ -165,7 +163,7 @@ The digest a pass is recorded under covers:
   A Cargo lockfile override also leaves such a task uncached. A task may run Cargo when it sets
   `workspace = "cargo"` or `caches = ["mbx"]`, its `run` names `cargo`, `rustc`, or `mbx`, its `environment` or `pass`
   names a `CARGO_*` variable, its `paths`, `inputs`, or workspace packages name or hold Rust sources or a `Cargo.toml`,
-  or it reads the whole tree of a repository with a `Cargo.lock`, a root `Cargo.toml`, or a root `.cargo/config.toml`.
+  or it reads the whole tree of a repository with a `Cargo.lock`, a root `Cargo.toml`, or a root `.cargo/config.toml` or `.cargo/config`.
   Any other script that runs Cargo through another declares one of these.
 - the digests of the tasks it runs after, since it may read what they wrote,
   which for a workspace task's units are its `after` and their own `unit_after`
@@ -254,7 +252,7 @@ The batch digest reads:
 - the registry and Git packages the selected crates resolve to, with their features
 - the full `Cargo.lock`, the root `Cargo.toml`, and every local package manifest
   discovered by Cargo
-- `.cargo/config.toml`, `rust-toolchain.toml`, and `.config/nextest.toml`
+- `.cargo/config.toml`, `.cargo/config`, `rust-toolchain.toml`, `rust-toolchain`, and `.config/nextest.toml`
 - files outside the member crates that the task's `paths` select
 - the commit of a submodule holding any of those crates
 - the task's `inputs` and the selected crates' and their dependencies' `unit_inputs`
@@ -295,8 +293,9 @@ its misses in one run instead, naming them all, and a failed run records none
 of their passes. That report, written from the repository root as `bun test
 --reporter=junit` and Vitest write it, gives each package the testsuites whose
 file lies in its directory, which `--report` copies to
-`<dir>/<task>/<package>/junit.xml`, a scoped name's `@` escaped as `%40`; a
-testsuite outside the run's packages fails them all.
+`<dir>/<task>/<package>/junit.xml`, URL-encoding the package segment (`@` as
+`%40`, `/` as `%2F`, and a trailing `.` as `%2E`, so `@scope/pkg` is a single
+segment `%40scope%2Fpkg`); a testsuite outside the run's packages fails them all.
 
 Each package's digest reads:
 
@@ -324,10 +323,6 @@ one relative literal. A package whose tests read another's `*.test.*` file, even
 through a literal, must name it, and what it reads outside its package, in
 `inputs` or `unit_inputs`.
 
-Leaving dependencies' `*.test.*` files out of these digests changed the key of
-each package whose workspace dependencies hold any, so such packages miss the
-cache once after upgrading.
-
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
 most 256 MiB, least recently used first out. Shell derivation paths and
 sanitized environment deltas live beside them in `dev-shell-drv` and
@@ -351,16 +346,9 @@ primary cache and then query `https://kixel.quest` anonymously when
 lookups with `X-Quest-Cache-Caller`. Its bounded values are `fallback` for a
 fallback URL, `gha-no-oidc` for a GitHub Actions run without a usable OIDC or
 cache token, and `local` for a direct local public checkout. The header is
-omitted for authenticated lookups, uploads, and non-Kixel servers.
-
-The Worker writes a `task_cache_lookup` entry to Cloudflare Workers Logs for
-each completed lookup. It includes `auth_kind`, `allowed_org`, and numeric
-`lookups`, `hits`, and `misses`. Anonymous entries also include the allowlisted
-`anonymous_caller` value, with `none` for a missing or empty header and `other`
-for every unknown value. Filter Workers Logs by `event = task_cache_lookup`
-and then `auth_kind = anonymous` with `anonymous_caller = gha-no-oidc`,
-`fallback`, or `local` to distinguish those traffic classes. Authenticated
-entries never include `anonymous_caller`.
+omitted for authenticated lookups, uploads, and non-Kixel servers. See
+[Cache Worker](../packages/cache/README.md#task-results) for Workers Logs
+filtering fields.
 
 To share passes across accounts or hosts, first set `task_cache = "public"`
 or `"private"` under `[repo]` in the client repository’s `quest.toml`. Without
@@ -400,10 +388,12 @@ accounts that never run unreviewed code. Only the configured server gets its
 token. A presigned Kixel Quest storage URL gets none.
 `QUEST_TASK_CACHE_FALLBACK_URL`, such as `https://kixel.quest`, is looked up
 read-only for what the first server misses, and its hits are not copied back.
-It accepts only `https://kixel.quest` or a loopback `quest cache serve` without
-`--read-token-file`, which gets no token. Other fallback URLs are rejected
-because a non-loopback `quest cache serve` requires authentication. Over plain HTTP,
-name the loopback server `127.0.0.1` or `[::1]`, not `localhost`, in either variable.
+It accepts only `https://kixel.quest` (which still uses `QUEST_TASK_CACHE_TOKEN`
+or Actions OIDC when present in the environment) or a loopback `quest cache
+serve` without `--read-token-file` (which gets no token). Other fallback URLs
+are rejected because a non-loopback `quest cache serve` requires authentication.
+Over plain HTTP, name a loopback server `127.0.0.1` or `[::1]`, not `localhost`,
+in either variable (`https://localhost` is accepted over HTTPS).
 
 Instead of the variables, a host can keep these settings in
 `$XDG_CONFIG_HOME/quest/task-cache.json` (`~/.config/quest/task-cache.json`),

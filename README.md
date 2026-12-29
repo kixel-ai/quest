@@ -54,8 +54,8 @@ mise use -g github:kixel-ai/quest@latest
 nix profile add github:kixel-ai/quest
 ```
 
-You need Git 2.41 or later, the [GitHub CLI](https://cli.github.com) logged in, and Claude Code, Codex, or both; the
-[prerequisites](docs/getting-started.md#before-you-start) list the GitHub settings too. Nix and a server are optional.
+You need Git 2.41 or later, the [GitHub CLI](https://cli.github.com) logged in, and Claude Code, Codex, or Antigravity (`agy` 1.6.1 or later) — one for `XS`/`S` reviews, two for larger or guarded PRs. See the
+[prerequisites](docs/getting-started.md#before-you-start) for GitHub settings; Nix and a server are optional.
 
 Native Windows has a [verified ZIP](docs/windows.md). Update it or a shell
 install with `quest upgrade`; add `--check` to preview, or `--version <tag>` to
@@ -140,11 +140,12 @@ prints. [`llms.txt`](llms.txt) sums up the CLI for a coding agent. These pages e
 | Page | Covers |
 | --- | --- |
 | [The quest log](docs/quest-log.md) | Layout, ranking, dates, waits, claims, checks, moves, and list merges |
-| [Pull requests](docs/pull-requests.md) | `wait`, `status`, `pr`, and the ownership commands |
-| [Review](docs/review.md) | `review` and protected paths |
-| [Routing](docs/routing.md) | Which model writes which size, and briefing delegated agents |
+| [Pull requests](docs/pull-requests.md) | `wait`, `status`, `pr`, `next`, and the ownership commands |
+| [Review](docs/review.md) | `review`, sandboxes, and protected paths |
+| [Issue triage](docs/triage.md) | Confined triage for external GitHub issues |
+| [Routing](docs/routing.md) | Which model writes which size, `models.json`, and briefing delegated agents |
 | [Agents](docs/agents.md) | Skills, `setup`, and the hooks it installs |
-| [Gate](docs/gate.md) | How `gate` shares a host's CPU and memory |
+| [Gate](docs/gate.md) | How `gate` and `admit` share a host's CPU and memory |
 | [Windows](docs/windows.md) | Native installation and removal |
 
 These cover optional CI, Nix, and server features:

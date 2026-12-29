@@ -16,7 +16,7 @@ worktree.
 
 [`quest pr status`](pull-requests/status.md) prints a PR's head, checks, reviews, holds, and what keeps it from landing.
 
-### GitHub reads and review posts
+### GitHub credentials and rate limits
 
 [Which credential each GitHub read and write uses](pull-requests/github.md), and how rate limits are waited out.
 
@@ -26,7 +26,7 @@ worktree.
 
 ### Land Dependabot pull requests
 
-[`quest-land --dependabot`](pull-requests/bots.md) selects eligible updates for landing.
+[`quest-land --dependabot`](merge-queue.md#dependabot-pull-requests) selects eligible updates for landing.
 
 ## Plan the next actions
 

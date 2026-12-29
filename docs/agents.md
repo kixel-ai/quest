@@ -15,7 +15,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push, or [checkpoint](pull-requests.md#checkpoint-unfinished-work) what it cannot finish. |
 | `quest-review` | Review a PR's branch locally with the models its size seats, then mark it ready for review. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
-| `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access and reviewed `security-pass exempt` bot PRs (pausing only for irreversible/high-blast-radius changes, dramatic changes in direction, external human PRs, open/disputed decisions including `AFK (unsure)`, or review locks), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
+| `quest-run` | Orchestrate a project from one session: start ready quests, auto-merge clean write-access and review-exempt bot PRs (pausing only for irreversible/high-blast-radius changes, dramatic changes in direction, external human PRs, open/disputed decisions including `AFK (unsure)`, or review locks; repos setting `[repo] decisions = "orchestrator"` let the coordinator settle non-physical decisions directly), and settle what quests and drafts wait on you, in a loop until only your decisions remain. Pass `afk` / `afk soon` to run under `quest-afk` from the start; remaining args such as `m0`, or `prs` to start none, narrow only which quests start; PR work always covers every open PR. |
 | `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers packed onto this machine and reachable T3 linked environments in placement order, filling one host until `quest admit --try` reports it busy before spilling to the next, and placing each with [`quest next --hosts`](pull-requests/next.md#choose-a-host) over the hosts placement rules allow, preferred first. Each remote host needs a version of Quest that supports `quest admit --probe` and `quest admit --try`. Workers start only after admission, with at most one task per host where SSH cannot probe. Questions and merges stay local. Arguments matching a linked environment's label limit which remote hosts join alongside local, `afk` / `afk soon` runs under `quest-afk` from the start, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
 | `quest-afk` | Keep a session such as `quest-run`, `quest-yolo`, or `quest-import` going while you are away: makes decisions automatically and records each in the PR's `## Decisions`, auto-merges confident reversible PRs within the `Merge picks` rules, settles an online reviewer's lock once, and holds ready any PR carrying `AFK (unsure)` decisions (which `quest pr land` refuses) for `quest-back`. It waits for you on decisions a review flagged, `quest review accept`, PR closes, issue closes it would ask about, external comments, untrusted PRs lacking a security pass, teammates' stale claims, releases, and human-only actions; `afk soon` asks pending questions in one batch before you leave. |
@@ -70,29 +70,39 @@ prompt-cache TTL, without the agent passing a timeout or backgrounding it.
 It also loads the rules once. The repository's `Quests: ` line has agents run
 `quest context` before any work, which costs a turn and is summarized away
 when the session compacts. Instead, `quest setup` installs a `SessionStart`
-hook (startup, resume, clear, and compact), and for Claude Code a
-`SubagentStart` hook, each running `quest hook` (`quest hook --harness codex` for Codex), which adds `quest context` to
-the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
-`Quests: ` line, or one naming `` `quest context` ``, and nothing elsewhere. They also add the primary language
-packs for the manifests at the checkout's root (`rust` for `Cargo.toml`, `ts`
-for `package.json` or `tsconfig.json`, `python` for `pyproject.toml`, and `nix`
-for `flake.nix`), once per session in one hook output well under Claude Code's 10,000-character limit; agents print other packs with
-`quest context <pack>` when their work needs them. Codex holds the rules and
-packs in full through the hook's `additionalContextLimit`. Quest loads no rule files: Claude Code reads its
-native `.claude/rules/`, and Codex its own instruction files (`AGENTS.md` and
-overrides) from the project root down to the directory it starts in. A new session's `SessionStart` (startup or clear) and a Claude Code
-`SubagentStart` also keep the GitHub repositories the checkout's origin
+hook (startup, resume, clear, and compact), `Stop`, `SubagentStop`, and
+`SessionEnd` hooks for Claude Code and Codex, plus a Claude Code
+`SubagentStart` hook, each running `quest hook` (`quest hook --harness codex`
+for Codex). On session or subagent start, `quest hook` adds `quest context` in a
+repository whose root `AGENTS.md` or `CLAUDE.md` has the `Quests: ` line (or one
+naming `` `quest context` ``), and nothing elsewhere. It also adds:
+
+- primary language packs for manifests at the checkout root (`rust` for
+  `Cargo.toml`, `ts` for `package.json` or `tsconfig.json`, `python` for
+  `pyproject.toml`, and `nix` for `flake.nix`), in one hook output well under
+  Claude Code's 10,000-character limit (Codex holds them in full via
+  `additionalContextLimit`; agents print other packs with `quest context <pack>`);
+- repository decision-mode context when `quest.toml` sets
+  `[repo] decisions = "orchestrator"`;
+- Codex shell polling guidance (`yield_time_ms`), runaway-session rotation
+  notices when flagged, and a warning when skill stubs have findings.
+
+Quest loads no rule files itself: Claude Code reads `.claude/rules/`, and Codex
+reads its own instruction files (`AGENTS.md` and overrides) from the project
+root down to its working directory.
+
+A new session's `SessionStart` (startup or clear) and a Claude Code
+`SubagentStart` also record the GitHub repositories the checkout's `origin`
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
-[record](telemetry/session-records.md) still names its repository and PR once the checkout
-is deleted. Codex transcripts name only the branch a session started on, and
-token-max names no branch for an Antigravity conversation, so Codex's `Stop` and
-`SubagentStop` hooks and Antigravity's `Stop` hook also note there each branch a
-turn ends on in the hook's checkout, and
-`quest start` notes the branch it claims for a lone Codex or Antigravity session
-(only one of `CODEX_THREAD_ID` or `ANTIGRAVITY_CONVERSATION_ID` set, without
-`CLAUDE_CODE_SESSION_ID`). The record sender matches those branches to PRs too.
-Rerun `quest setup` after upgrading to remove obsolete Claude Code worktree hooks.
+[record](telemetry/session-records.md) still names its repository and PR once
+the checkout is deleted. Because Codex transcripts record only the starting
+branch and `token-max` records no branch for Antigravity, Codex's `Stop` and
+`SubagentStop` hooks and Antigravity's `Stop` hook also record each branch a
+turn ends on, and `quest start` records the branch it claims for a lone Codex
+or Antigravity session (only one of `CODEX_THREAD_ID` or
+`ANTIGRAVITY_CONVERSATION_ID` set, without `CLAUDE_CODE_SESSION_ID`). The
+record sender matches those branches to PRs too.
 
 The rules a program can check are enforced instead of read. A `PreToolUse`
 hook denies the following calls and explains why. It checks calls made in a
@@ -119,8 +129,8 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   when `push.default` or the remote's own `push` or `mirror` setting could send
   it elsewhere;
 - a push to the repository's default branch (`origin/HEAD`, or `main` when unset),
-  by name, wildcard, `--delete`, `--all`, or `--mirror`, with the same
-  `QUEST_USER_ASKED=1` way through as the next rule;
+  by name, wildcard, bare `:`, `--delete`, `--all`, `--branches`, or `--mirror`,
+  with the same `QUEST_USER_ASKED=1` way through as the next rule;
 - a force-push, `git rebase`, or `git pull --rebase`, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
 - `git push --no-verify`, a global package install (`apt`, `dnf`, `brew`,
@@ -128,9 +138,10 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   into a system temp directory such as `/tmp` or `$TMPDIR`, with the same
   `QUEST_USER_ASKED=1` way through;
 - `quest pr land` without `--auto`, and a comment that opens with
-  `Maintainer decision: land <sha>`, posted by `quest pr decide --comment`,
-  `quest pr comment`, `gh pr comment`, `gh issue comment`, or `gh api`, from
-  an argument, a file, or stdin. It records [the user's own pick](pull-requests/own.md#what-only-a-person-may-land),
+  `Maintainer decision: land <sha>` or `Maintainer decision: land unreviewed <sha>`,
+  posted by `quest pr decide --comment`, `quest pr comment`, `gh pr comment`,
+  `gh issue comment`, or `gh api`, from an argument, a file, or stdin. It
+  records [the user's own pick](pull-requests/own.md#what-only-a-person-may-land),
   with the same `QUEST_USER_ASKED=1` way through;
 - killing processes by name with `pkill` or `killall`, which can hit sibling agents;
 - loading the CPU with `stress` or `stress-ng`, which starves sibling agents;
@@ -142,10 +153,11 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
 - a `gh pr` or `gh issue` command whose `--body-file` (or `-F`) names a file
   while a here-document, here-string, or `<` redirects its stdin, which `gh`
   ignores. Pass `--body-file -` to post stdin.
-- a question dialog, Claude Code's `AskUserQuestion`, Codex's
-  `request_user_input`, or Antigravity's `ask_question`, with a question of two
-  or more options none of which starts or ends with `(Recommended)`. A yes/no
-  question of fact, such as "Is the screen on?", needs no mark.
+- a question dialog — Claude Code's `AskUserQuestion`, Codex's
+  `request_user_input` or `request_user_input_async`, or Antigravity's
+  `ask_question` — with a question of two or more options none of which starts
+  or ends with `(Recommended)`. A yes/no question of fact, such as "Is the
+  screen on?", needs no mark.
 
 Antigravity gets this `PreToolUse` check, running `quest hook --harness agy` on
 its `run_command`, `ask_question`, and `call_mcp_tool` calls. Only T3 delegation
@@ -159,8 +171,8 @@ reached, and queue its record, which `token-max` prices from the
 conversation's transcript.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
-while a gated command or `quest wait`
-it started still runs in the background. The hook names each command so the
+while a gated command (other than `quest gate status`) or `quest wait` (other
+than `quest wait decisions`) it started still runs in the background. The hook names each command so the
 agent can wait for it through the harness or stop it if it no longer needs
 the result. Claude Code stops a subagent's background commands when it ends,
 and a print-mode or Agent SDK session's when its turn ends. A session someone
@@ -190,8 +202,9 @@ the hook leaves out, for agents without it.
 changes them, through `/hooks`; until then it silently skips them. `quest
 setup status` asks Codex which of Quest's hooks it trusts when `codex` is on
 `PATH`. Without it, status checks the installed file and tells you to verify
-trust with `/hooks` in Codex. It exits 1 unless every detected agent's hooks
-are current and, when checked, Codex trusts them. `quest review` runs
+trust with `/hooks` in Codex. It exits 1 if no supported agent is detected, or
+unless every detected agent's hooks are current and, when checked, Codex trusts
+them. `quest review` runs
 Codex without your config, so its reviewers run none of them.
 
 It discovers Claude Code when `claude` is on `PATH`, its configuration directory

@@ -1,9 +1,10 @@
 # Read a pull request's state
 
 `quest pr status` prints a GitHub PR's current state in one call, such as after
-`quest wait` wakes. It accepts the same PR argument and authentication as
-`quest wait`, and reports facts without deciding whether the PR is ready, except
-that it counts only a review a writer's `quest review` run attested as a commit status:
+`quest wait` wakes. It accepts the same PR argument as `quest wait`, uses
+[GitHub read credentials](github.md), and reports facts without deciding whether
+the PR is ready, except that it counts only a review a writer's `quest review`
+run attested as a commit status:
 
 ```console
 $ quest pr status 128
@@ -42,7 +43,7 @@ comes last, and a missing value prints as `-`:
 | `author` | The PR author's login, then `write` when they can push to the base (an owner, or a collaborator whose permission allows it) or `read` otherwise, a bot included, which marks a contributor's PR. `-` when unavailable. A permission GitHub fails to answer fails the command. |
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, optional [deterministic quest cleanup](../merge-queue.md#quest-links), `stale` otherwise, or `unknown` when they cannot be compared, such as a diff too large for the forge or a clone that cannot check the head's merges; then `local-review`, or `no-local-review` for an older run that passed a low-risk head with none. `-` when none counts. The review that counts is the newest passing [`quest review`](../review.md) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs or the clone at `--root` cannot check the head's merges of the base, fetching the commits it lacks from GitHub, which `--json` gives as `reviewUnread` and a warning explains. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it. |
-| `decisions` | Only with a review that counts: `pending` when the counted pass ends in `, decisions`, otherwise `clear`. `pending` holds automatic merge selection under `/quest-run` and `quest pr land --auto` and the queue only while [flagged choices remain unsettled](own.md#what-only-a-person-may-land); a maintainer's pick still lands it. A Kixel Quest older than this line prints none, which reads as unknown. |
+| `decisions` | Only with a review that counts: `pending` when the counted pass ends in `, decisions`, otherwise `clear`. `pending` holds automatic merge selection under `/quest-run`, `quest pr land --auto`, and the queue only while [flagged choices remain unsettled](own.md#what-only-a-person-may-land); a maintainer's pick still lands it. |
 | `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass, or `exempt` for a bot's head in the base repository, which needs no pass (a bot's fork head does). `quest pr land` and `quest-land` read it live from GitHub and refuse all but `clear` or `exempt`. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
@@ -56,7 +57,7 @@ comes last, and a missing value prints as `-`:
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](../merge-queue.md#signals-that-hold-a-head) holding the head. |
 | `fleet-runaway-sessions` | Plain output only, after the PR records: how many sessions of any agent, ended or updated in the last hour, cost at least the p98 across the coordinating, planning, implementing, and interactive roles over the prior 7 days and, except for coordinating, the p98 of their own role over the prior 28. A baseline with fewer than 50 sessions flags none. Only printed when nonzero. |
 | `this-session-runaway` | Plain output only, after `fleet-runaway-sessions`: `rotate` when the invoking session is one of them, asking it to hand off to a fresh session. |
-| `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (whatever markup the label wears, outside code fences), which `quest pr land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero, and never through a Kixel Quest older than this line. |
+| `afk-unsure` | How many `AFK (unsure):` items `/quest-afk` left in the body's `## Decisions` (whatever markup the label wears, outside code fences), which `quest pr land` refuses, the queues hold, and the native-queue watcher dequeues and disarms (as `afk_unsure`) until `/quest-back` rewrites each to `Maintainer:`. Only printed when nonzero. |
 | `hold` | Label, acquisition token, acquisition time, verified GitHub event API URL, and age; `hold -` when no label holds it. Unknown acquisition facts print as `-` and `unknown age`. |
 | `idle` | Only on an open PR: what it waits on, when work last happened, and how long ago, as [`quest pr list`](../pull-requests.md#work-on-pull-requests-with-quest-pr) gives them. |
 | `starter-hold` | A draft its starter owns: last activity time, PR URL, and `last active` age. Last activity is not when ownership began. |

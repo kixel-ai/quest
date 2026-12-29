@@ -68,7 +68,7 @@ change; every size you leave out keeps its built-in ladder:
 | `writers` | By size (`XS` to `XL`), the models that write code, best first |
 | `advice` | By size, the models that run `advice` quests and second opinions, best first; unlike the built-in ladder, it may name Codex |
 | `reviews` | By size, how many `seats` (1 or 2) review at once, and the `models` that fill them in order: at least one per seat, and at most one per harness, never the same model twice, since two seats take two of different families |
-| `experiments` | `false` keeps this host out of the built-in writer A/B; `true` by default |
+| `experiments` | `false` keeps this host out of every built-in A/B (both writer and reviewer experiments); `true` by default |
 
 - `harness` is `claude`, `codex`, or `agy`. `effort` is `low`,
   `medium`, `high`, or `xhigh`, never `max`.
@@ -76,7 +76,8 @@ change; every size you leave out keeps its built-in ladder:
   seats one ([Levels and seats](review/seats.md)). List models of at least two harnesses at every size you
   change, or `quest review` refuses a guarded PR there.
 - Replacing any size of `writers` keeps the host out of the writer A/B at every
-  size, so your ladder always leads. Work kept out records `excluded`, so the
+  size, and replacing any size of `reviews` keeps it out of the reviewer A/B
+  ([`review-opus-medium`](review/seats.md)), so your ladder always leads. Work kept out records `excluded`, so the
   experiments panel does not count it as a missing draw.
 - `quest next --hosts` ranks writers by the file of the host it runs on, and checks that each
   host's reviewers can run by that host's own `reviews`.
@@ -98,7 +99,7 @@ waiting. `quest next` sizes the work left on the PR, not the quest, and gives ea
 | Size | Work left |
 |---|---|
 | XS | Mechanical: a conflict, a culprit line, an ended hold on a reviewed head, parking a draft, or one failed formatting check |
-| S | One or two fixes: failed checks, open findings, unresolved threads, or signals, or a cleared wait on a reviewed head |
+| S | One or two fixes: failed checks, open findings, unresolved threads, signals, a stopped landing, or a cleared wait on a reviewed head |
 | M, or the quest's own size up to L | More than two fixes, any high-severity finding, or an ended hold or cleared wait on an unreviewed head |
 
 It counts findings from the PR's last review run as Kixel Quest records it. When
@@ -181,8 +182,7 @@ the other, a call outside Claude Code's hook must name its harness, a role recor
 alone included (`--role coordinating --harness agy`).
 
 Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
-the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
-with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
+the Quest hooks and support rewriting Bash input with `PreToolUse`. Its hook saves the routing outside the shell sandbox.
 A Codex call the hook did not rewrite fails. `quest setup status` names why:
 Quest's hooks missing or drifted from `hooks.json`, untrusted or modified since
 trusted (re-trust them with `/hooks`), or trust Codex could not report.

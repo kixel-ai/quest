@@ -2,7 +2,7 @@
 
 `quest review accept [pr] --reason <text> --user-asked` records acceptance of the findings the
 head's last rounds left open, as when the maintainer sides with the author. `--user-asked` attests that the user
-picked acceptance; `--orchestrator` accepts as the coordinator only when the base's `quest.toml` sets `[repo] decisions = "orchestrator"` (and is refused on contributor PRs or PRs changing protected paths, `quest.toml`, or agent rules). Leaving both out is a usage error. A checkout's own acceptance is for the PR into origin's default branch, so
+picked acceptance; `--orchestrator` accepts as the coordinator only when the base's `quest.toml` sets `[repo] decisions = "orchestrator"` (and is refused on contributor PRs, PRs with open `Security pass:` findings or tripped `trust_boundary` Ask first gates, or PRs changing protected paths, `CODEOWNERS`, `quest.toml`, or agent rules). Leaving both out is a usage error. A checkout's own acceptance is for the PR into origin's default branch, so
 name a PR into any other. It
 runs no reviewer: it repeats each reviewer's last round of
 the last reviewed diff against this base, sets the `quest review` status to

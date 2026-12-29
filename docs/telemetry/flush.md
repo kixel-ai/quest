@@ -1,10 +1,10 @@
 # Send records
 
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
-Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
+Code and Codex, plus a `Stop` hook for Antigravity (`agy`). They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
 children. In Codex it queues the child. Each hook that queues a record,
-and `quest review` start `quest records flush`
+`quest review`, and `quest pr land` (for `/ingest/merges`) start `quest records flush`
 in the background at low priority. Passes start at least 15 minutes apart, since
 a pass runs token-max. The background flush is the scheduler: one per user takes requests
 from the others and waits out the interval. Run by hand or from a timer,
@@ -12,7 +12,7 @@ from the others and waits out the interval. Run by hand or from a timer,
 running or started less than 15 minutes ago, it says so, leaves its request for a later flush, and
 exits 0. After a pass that failed, or left a repository backing off, it doesn't wait out the 15 minutes. Queued sending scans transcripts at most once per destination,
 from its earliest eligible session start. A separate OS lock keeps passes from overlapping,
-which a [backfill](../telemetry.md#session-records) also waits for and holds. The scheduler exits once no stop queued since its
+which a [backfill](session-records.md) also waits for and holds. The scheduler exits once no stop queued since its
 last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. A resend or partly read
 transcript from a pass run by hand or a timer waits for the next flush. The scheduler never stays to wait
@@ -94,7 +94,7 @@ is split until each refused record is alone, so the rest are stored. A record re
 by the check before posting, moves to `$XDG_STATE_HOME/quest/records/quarantine/`
 with the reason. The flush and the next stop say so. PR holds refused with 400, 413, or 422
 are split and set aside the same way. Nothing sends or deletes a quarantined file, so remove it once read.
-A 422 drops the repository's group of records.
+A 422 checks GitHub live (except for fork reviews already resolved by ID): if the repository was renamed or transferred, the flush clears the cached served name and requests another pass instead of dropping the group; otherwise it drops the repository's group of records.
 Any other failure keeps them queued, and the next stop says so once. A failing
 repository retries on the first flush after its backoff, which starts
 at one minute and doubles up to six hours. A flush checks for a missing token-max again on the next pass.

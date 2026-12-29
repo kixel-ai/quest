@@ -29,7 +29,10 @@ writes no wait telemetry.
 
 A number uses the repository's `origin`, so it needs a checkout or `--root`
 naming one; a URL works from any directory.
-Authentication comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
+`quest wait pr` and single-repository `quest wait land` prefer a
+repository-scoped read token ([GitHub credentials](github.md)) before falling
+back to `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`; multi-repository
+`quest wait land` uses `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`.
 Quest revalidates cached REST answers by ETag. It keeps them per token
 under `$XDG_CACHE_HOME/quest/github.sqlite` (`~/.cache/quest/github.sqlite`, 256 MiB), so an
 unchanged read costs none of the token's GitHub quota. A repository's own

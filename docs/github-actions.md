@@ -81,12 +81,13 @@ jobs:
 | `command` | `nix develop --command just ci` | The Bash command that builds the candidate. |
 | `mbx` | `true` | Whether to run `mbx setup --yes` with the host's mbx. Pass `false` without Rust. |
 | `submodules`, `fetch-depth` | `false`, `1` | As `actions/checkout`'s. |
-| `check-picks` | `false` | Whether to run [`quest check --base`](quest-log.md#check-a-quests-pr) on each pick. |
+| `check-picks` | `false` | Whether to run [`quest check --no-stubs --base`](quest-log.md#check-a-quests-pr) on each pick. |
 | `quest-bin` | `quest` | The quest `check-picks` runs: an absolute path, or a name on the host's `PATH`. |
 
-`check-picks` also needs `pull-requests: read`, always fetches full history, and
-sets `BASE` and `QUEST_LAND_BASE` to the commit the candidate builds on, for
-`command` to diff against. `quest test` reads `QUEST_LAND_BASE` when passed no
+`check-picks` also needs `pull-requests: read`, always fetches full history,
+sets `BASE` and `QUEST_LAND_BASE` to the commit the candidate builds on, and
+exposes that commit as `outputs.base`, for `command` and later steps to diff
+against. `quest test` reads `QUEST_LAND_BASE` when passed no
 `--base`. Without `check-picks`, a `quest test` that diffs needs
 `fetch-depth: "0"`, and its own `--base` when `base` is not the repository's
 `[repo] merge` branch.
@@ -187,26 +188,32 @@ Pin shared actions and reusable workflows to a release tag's commit.
   which keep their own cache.
 - `.github/actions/setup-mise` puts a pinned mise on `PATH` and installs no tool,
   for tasks with [`toolchain = "mise"`](ci.md#pin-tools-with-mise).
+- `.github/actions/setup-bun` installs the Bun version declared in `package.json`'s
+  `packageManager` field (used by Quest's reusable workflows).
 - `.github/actions/queue-run` checks out and builds a queue candidate. See
   [Build a queue candidate](#build-a-queue-candidate).
-- `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks and Linux nightly batches on
-  GitHub's runners, one job per operating system, with `quest` run from the
-  workflow's own commit. Each job uploads its `--report` directory as is, even
-  when a task failed, as `kixel-metrics-<os>-<arch>`. A small `post` job per
-  operating system then posts that job's result and reports with
-  [`quest ci post`](#post-ci-results) to `ingest-url` (`https://kixel.quest`
-  unless set) as the job `<os>-<arch>`. Its caller grants `actions: read` for
-  checkpoint lookups and `id-token: write` for reporting and protected caches.
-  Windows and uncached macOS tests have only contents and Actions read
-  permissions. Protected Linux batches and weekly jobs plus opted-in macOS
-  jobs can mint OIDC tokens. This includes manual batch dispatches on main.
-  `quest test` strips OIDC from task environments, but code with access to
-  its parent process can still mint a token. Pass `no-cache: false` to use
-  the task cache, which a Windows job only reads, and only a public one. When the tested SHA differs from the authenticated
-  workflow SHA, post only run status and omit the metrics artifact. A
-  `post` job never fails the run, and re-running one alone posts nothing, since
-  its token covers only its own attempt. Without `base` it runs every task
-  (`--all`).
+- `.github/workflows/platform.yml` runs a tier's (`nightly`, `weekly`, or
+  `release-gate`) platform tasks on GitHub's runners (`os` defaults to
+  `'["macos", "windows"]'`, plus Linux nightly batches), running `quest` from
+  the workflow's own commit:
+  - Each OS job uploads its `--report` directory (even on task failure) as
+    `kixel-metrics-<os>-<arch>`, and a separate `post` job posts the result and
+    reports with [`quest ci post`](#post-ci-results) to `ingest-url` (default
+    `https://kixel.quest`) as `<os>-<arch>`. When the tested SHA differs from
+    the workflow SHA, it posts only run status and omits the metrics artifact. A
+    `post` job never fails the run, and rerunning one alone posts nothing since
+    its token covers only its own attempt.
+  - Callers grant `actions: read` for checkpoint lookups and `id-token: write`
+    for reporting and protected caches. Windows and uncached macOS jobs get only
+    `contents: read` and `actions: read`; protected Linux batches, weekly jobs,
+    and opted-in macOS jobs can mint OIDC tokens (including manual batch
+    dispatches on `main`; `quest test` strips OIDC from task environments,
+    though code reaching its parent process could still mint a token).
+  - Pass `no-cache: false` to enable the task cache on Linux and macOS:
+    protected Linux and macOS runs enter `platform-cache` (without
+    `--no-local-cache`, so eligible runs can publish passes), whereas ordinary
+    macOS runs pass `--no-local-cache` (read-only); Windows jobs always run
+    `--no-cache`. Without `base`, it runs every task (`--all`).
 - `.github/workflows/npm-publish.yml` runs a publish script in the dev shell
   on a GitHub-hosted runner with `id-token: write`, for npm's trusted
   publishing, which accepts no other runner. npm checks the calling workflow's
@@ -326,9 +333,6 @@ jobs:
       DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
 ```
 
-Grant `checks: read` in the same pull request that moves an older pin here:
-GitHub refuses to start a caller that grants less than the workflow asks for.
-
 The workflow reads the run from GitHub and fails without sending anything when
 its event is not one listed above, its code came from another repository, or its
 ref is none of these:
@@ -408,9 +412,10 @@ schedule with `tier: weekly` and no batch inputs for signal-only work.
 Each selection, promotion check or suite recheck reads at most 60 GitHub REST
 requests of history, and a suite not found by then counts as never tested.
 So that a quiet suite doesn't cost a deep scan, a scheduled batch without
-`promote` uploads every suite's last checkpoint as the artifact
-`quest-checkpoints-<attempt>`, for the next schedule to read once job names
-no longer settle a suite. It never proves the current head. Call `batch.yml`
+`promote` uploads every suite's last checkpoint as `quest-checkpoints-<attempt>`
+whenever `pending` is non-empty (when nothing is pending, its `cancel` job
+self-cancels the run, so callers without `promote: true` grant `actions: write`),
+for the next schedule to read once job names no longer settle a suite. It never proves the current head. Call `batch.yml`
 once per workflow run, since a second call would reuse that name. An expired
 artifact falls back to scanning. A corrupt one fails the batch until you
 delete it.

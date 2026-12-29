@@ -23,8 +23,8 @@ come a `record` line and a `next` line. `--json` prints one object, whose
 fields `quest schema review` prints: `disposition`, `done`, `respond`, or `unrecorded` when GitHub does not attest the
 round, `recordError`, why recording failed or null, `rounds`, one per reviewer, `tallies`, every reviewer's findings across the
 branch's rounds, `level`, `skipped`, `unneeded`, the second reviewer the round skipped or null,
-`decisions`, the branch's flagged decisions, `accepted`, the acceptance reason under `quest review accept` or null, `stalled` and
-`stallReason`, whether and why the review stopped converging, so a `respond` waits for the maintainer, `record`, where the round went or null, and `next`.
+`decisions`, the branch's flagged decisions, `askFirst`, the tripped `Ask first` gates (or null when unattested), `accepted`, the acceptance reason under `quest review accept` or null, `stalled` and
+`stallReason`, whether and why the review stopped converging, so a `respond` waits for the maintainer, `record`, where the round went or null, and `next`. When `--if-needed` skips a covered head, `--json` prints `{covered, disposition: "done", recordError: null, next}`.
 
 Only GitHub validation is required for attestation. The records uploader
 checks the host's ingest token and `GET /ingest/repositories` before posting.
@@ -54,11 +54,9 @@ unattested gate for a pick. [`quest next`](../pull-requests/next.md) asks the
 maintainer about tripped gates and dispatches a fresh review for a missing
 writer attestation unless the head is exempt or already picked.
 Bot and contributor statuses bind the PR body and omit Ask first gates.
-On an orchestrator-decides base, only `trust_boundary` requires a human pick. An older `quest` or `quest-land` reads no review in a status that
-names them.
-Open findings keep the unsuffixed failure
-format. Choices first flagged in a failed round mark the next pass. The land gate still
-reads the `Risk <tier>` descriptions an older `quest` set.
+On an orchestrator-decides base, only `trust_boundary` requires a human pick.
+Open findings keep the unsuffixed failure format. Choices first flagged in a
+failed round mark the next pass.
 The status targets the diff from the head's merge base with the PR's base. The land gate counts it only from
 someone who can push, and a failing one blocks `quest pr land` as any
 failed check does. A token that cannot push sets none, printing `; status
@@ -68,7 +66,7 @@ It queues the run for `quest records flush` and prints `record
 <url>`: the PR, its head, base branch, and merge base, its review level, the run's outcome as the status names it, the version of the `quest` that ran it as `rulesVersion`, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` on
 two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings and notes,
-each with its file, line, severity, title, and body. A run names the reviewer it did not need as `unneeded`. Deploy the server with migration 0007 before releasing a CLI that sends it. The status's numeric ID orders one person's reviewer sessions in a seat across hosts.
+each with its file, line, severity, title, and body. A run names the reviewer it did not need as `unneeded`. The status's numeric ID orders one person's reviewer sessions in a seat across hosts.
 Beside the run go the outcomes of the findings an earlier posted round
 raised that this one fixed, refuted, carried forward, or dropped with `--new`.
 A carried or dropped finding is marked `superseded`. Each outcome includes its reason,

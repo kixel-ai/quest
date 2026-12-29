@@ -12,6 +12,6 @@ when the watcher regenerated the head from one that qualified for the override.
 
 The PR's size determines its review level. Changes to workflows, actions, or
 `CODEOWNERS` require [two reviewers](seats.md) at every size, and
-`quest review accept --orchestrator` refuses their findings.
-
-In an interactive `/quest-run` session (unless the base's `quest.toml` sets `[repo] auto_merge = false`), clean write-access and reviewed `security-pass exempt` bot PRs auto-merge without a pick unless they hit an `Ask first` gate (irreversible/high-blast-radius changes, dramatic changes in direction, or hard stops); `/quest-run` carries active picks and prompts only when maintainer attention is genuinely needed.
+`quest review accept --orchestrator` refuses their findings. For which ready PRs
+auto-merge without a pick, see [`quest next`](../pull-requests/next.md) and
+[Land without a pick](../pull-requests/own.md#land-without-a-pick).

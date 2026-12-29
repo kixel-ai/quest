@@ -14,9 +14,9 @@ On your machine:
 - Git 2.41 or later, which `quest review` needs.
 - The [GitHub CLI](https://cli.github.com), signed in with `gh auth login`, or a
   token in `GH_TOKEN`.
-- Claude Code, Codex, or both, logged in. Either one can review an `XS` or `S`
-  pull request; [larger and guarded ones](review/seats.md) need two of Claude Code,
-  Codex, and Antigravity (`agy`).
+- Claude Code, Codex, or Antigravity (`agy` 1.6.1 or later), logged in. Either
+  one can review a writer's `XS`, `S`, or docs-only pull request;
+  [larger and guarded ones](review/seats.md) need two of them.
 - On Linux, `bwrap` and `socat` on `PATH`, for the
   [sandbox](review/sandbox.md#claude-codes-sandbox) of Claude Code reviews.
 
@@ -97,31 +97,26 @@ quest unblocked
 ```
 
 Review the plan, then commit it and push it to the upstream default branch:
-`quest start` reads quests there, not from your checkout. `/quest-start` claims one quest and opens a
-pull request; `/quest-run` runs several agents when your session supports them,
-starting each once your host has room, auto-merging clean write-access and reviewed `security-pass exempt` bot PRs, and
-asking only when a PR genuinely needs your attention.
-Use `$quest-start` and `$quest-run` in Codex.
-Both claim through `quest start`, which pushes the quest's branch and opens a
-draft PR right away, and refuses a quest whose branch or PR, including one from
-a fork, already exists. `quest unblocked --unclaimed` lists the ready quests
-nobody holds.
+`quest start` reads quests there, not from your checkout.
 
-Standalone `/quest-review` has the models its size seats review a
-draft locally, marks it ready, and asks for your pick; `/quest-merge`
-(`$quest-merge` in Codex) queues it once a review covers its head, and the merge
-queue lands it once its checks pass. `/quest-run` queues a write-access author's or reviewed `security-pass exempt`
-bot's ready PR without asking (unless `quest.toml` sets
-`[repo] auto_merge = false`), and
-asks only when landing genuinely needs you: irreversible/high-blast-radius
-changes (releases, destructive production data/schema changes, `CODEOWNERS` or
-merge-gate/workflow-permission widenings), dramatic changes in direction
-(overriding a settled plan/goal, major API/wire/architecture pivots, untracked
-feature/API PRs), non-bot external PRs, review locks, or unsettled
-decisions. If a push leaves the review stale, even a documentation or
-comment edit needs a fresh review to attest the Ask first gates.
-The quest is complete, its plan leaves the tree, and the quests that required it
-can become ready.
+- `/quest-start` (`$quest-start` in Codex) claims one quest via `quest start`,
+  pushing its branch and opening a draft PR (refusing if a branch or PR already
+  exists, including from a fork). `quest unblocked --unclaimed` lists ready
+  quests nobody holds.
+- `/quest-review` reviews a draft locally with the models its size seats, marks
+  it ready, and leaves it for a pick; `/quest-merge` (`$quest-merge` in Codex)
+  queues a reviewed head to land.
+- `/quest-run` (`$quest-run` in Codex) orchestrates the whole loop: starting
+  ready quests once the host has room, auto-merging clean write-access PRs
+  (unless `quest.toml` sets `[repo] auto_merge = false`), and asking only when a
+  PR genuinely needs your attention — irreversible/high-blast-radius changes,
+  dramatic direction changes, non-bot external PRs, review locks, or unsettled
+  decisions (repositories with `[repo] decisions = "orchestrator"` let the
+  coordinator settle non-physical decisions directly; see
+  [Work with your agents](agents.md)).
+
+When a PR merges, its plan leaves the tree and the quests that required it
+become ready.
 
 ## Update or remove it
 

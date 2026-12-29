@@ -1,4 +1,4 @@
-# GitHub reads and review posts
+# GitHub credentials and rate limits
 
 Quest prefers a repository-scoped read-only GitHub App installation token for
 reads — resolved in order from `QUEST_GITHUB_READ_TOKEN` (`owner/repo=token`,
@@ -45,13 +45,3 @@ A command that does not wait on GitHub fails at once when the hourly quota is
 spent, and on a secondary rate limit that asks for over 15 seconds or outlasts
 one wait. `quest wait` waits both out, and a finished `quest review` waits out one
 secondary limit to set its status.
-
-`quest review` posts to `/ingest/reviews` with the host's ingest token and the repository's GitHub ID,
-`{"repositoryId", "runs", "outcomes"}`, as `parseReviews` reads it. A run's
-`order`, when present, must be the id of a `quest review` status its sender set
-on its head. The newest ordered session a
-person posts in a seat supersedes the open findings of their older ones there,
-whichever arrives first, while a run with no order supersedes nothing beyond
-its explicit outcomes. An explicit outcome always outranks a supersession.
-An acceptance after a base merge can include a `carried` run naming the
-original head and reason alongside the rounds on the reviewed commit.

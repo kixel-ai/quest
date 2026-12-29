@@ -103,13 +103,13 @@ refuses keeps the changes in the worktree. Either says so in `## Waiting` and ex
 
 ### Take over a contributor's PR
 
-`quest takeover <pr> [--token <id>]` continues a contributor's PR once a writer commented
+`quest takeover <pr> [--branch <name>] [--remote <name>] [--token <id>]` continues a contributor's PR once a writer commented
 `Maintainer decision: takeover` and the [security pass](../review.md#review-a-contributors-pr)
-is clear on that exact head and body. It checks the head out in a worktree under
-`.worktrees/` or the configured worktree root, pushes it to a branch of yours (retrying past failed checks as a checkpoint does), opens a draft PR whose body credits the
+is `clear` (or `exempt`) on that exact head and body. It checks the head out in a worktree under
+`.worktrees/` or the configured worktree root, pushes it to a branch of yours (default `takeover/pr-<number>` on `origin`, retrying past failed checks as a checkpoint does), opens a draft PR whose body credits the
 author and carries a [`Supersedes:`](../pull-requests.md#supersede-a-pull-request) line, links it on
 the original, turns the original's auto-merge off, and releases its hold. It refuses an original that lands or moves meanwhile. The contributor's `## Waiting`,
-`## Decisions`, and `## Models` are left out, so give the replacement its own `Size:`.
+`## Decisions`, `## Models`, and `Supersedes:` lines are stripped (hidden `Supersedes:` lines are refused), so give the replacement its own `Size:`.
 
 ### Land without a pick
 
@@ -143,16 +143,13 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   merge queue or `quest land`, and otherwise only those it requires, since
   landing waits for no other. A base that requires none also needs one reported,
   except for a `quest-park/*` PR.
-- A `quest review` of this exact head passed, or a writer's passing status covers its diff through a clean base merge or
-  watcher-proven regeneration. This applies to ordinary paths as well as protected ones. Validated in-base sync PRs,
-  bot-only branches from installed Apps, validated `quest-park/*` parking PRs, and validated `retire/*` deletion PRs
-  are exempt only when their diff is not protected. When review coverage is required, it must attest that no
+- A `quest review` of this exact head passed (`current` `local-review` status; `diff-identical` and regenerated heads require `quest pr land`), except for a valid `quest-park/*` PR, which needs no review. When review coverage is required, it must attest that no
   [`Ask first` gate](../review.md) was tripped (under
   `[repo] decisions = "orchestrator"`, only `trust_boundary` gates block here),
   with no decision flagged there or listed in the PR's `## Review` unless
   settled by `Maintainer:` or `Orchestrator:` entries naming each `path:line` or a
   code span or link around the path for a whole-file decision when the review
-  attests no Ask first gate tripped or on an orchestrator-decides base. A `quest-park/*` PR skips only this.
+  attests no Ask first gate tripped or on an orchestrator-decides base.
 - Nothing is open on it: no `## Waiting` (even one this call just dropped,
   unless the base sets `[repo] decisions = "orchestrator"` and no dropped wait
   was `Maintainer (action)` or `(PC)`), `quest:awaiting-pick`, `AFK (unsure)`,
@@ -161,14 +158,17 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
 - It changes no `.github/workflows/`, `.github/actions/`, `CODEOWNERS`,
   `quest.toml`, or agent instructions, skills, or context (`AGENTS.md`,
   `CLAUDE.md`, `GEMINI.md`, `REVIEW.md`, `VISION.md`, `SKILL.md`, `AGENTS.override.md`,
-  `.claude/settings*.json`, `.claude/`, `.agents/`, `.codex/`, and `.gemini/`
+  `.claude/settings.json`, `.claude/settings.local.json`, `.claude/`, `.agents/`, `.codex/`, and `.gemini/`
   rule/skill directories, or `packages/cli/assets/{CONTEXT.md,context/,skills/}`),
   and (unless `[repo] decisions = "orchestrator"`) its title marks no breaking
-  change (`feat!:`), and no migration drops a table or column or truncates one.
+  change (`feat!:`), and no migration drops a table or column, truncates one, or
+  has an unread diff (when GitHub omits `patch`).
 - Its merge method is not in doubt: the base has a merge queue or `quest land`,
   or the repository allows a single method.
 
 The PR's own build never lands it, so run an installed `quest`.
+
+## Hold tokens and fork PRs
 
 A taken PR carries the `quest:active` label while an agent works on it.
 Sessions often share a GitHub account, so taking it prints a hold token: the
@@ -208,6 +208,8 @@ no hold to release, so fork sessions must coordinate before editing a shared
 PR. A contributor's review can still be recorded, with the upstream
 review status left to a maintainer.
 
+## Landing with `quest pr land`
+
 `quest pr land` takes no label: the head-pinned auto-merge or merge-queue entry
 it creates is the queue signal, so a queued PR shows no hold. It refuses while
 another session holds the PR, and releases this session’s hold after the checks pass. It needs the full 40-character
@@ -246,8 +248,9 @@ base touches a [protected path](../review.md#protected-paths) or reaches GitHub'
 compare limit. Every non-exempt head lands only once the newest `quest review`
 status, by when it was set, that a user with write access set on that head or on
 another of the PR's commits with an identical diff from the base, its target the
-diff from the head's merge base, passes. A protected head additionally needs the
-protected-path review seats. So any push after the last review that changes the
+diff from the head's merge base, passes. Protected heads disallow exemptions and
+`--allow-unreviewed` (two-seat review for guarded paths and contributors is
+enforced by `quest review` itself). So any push after the last review that changes the
 diff, a person's or a helper's, waits for a new round.
 It enables auto-merge bound to that SHA, or merges at once when nothing is
 left to wait for. `--squash` or `--rebase` picks the method, and it refuses one

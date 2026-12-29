@@ -1,7 +1,8 @@
 # Gate CPU-heavy commands
 
-`quest gate [--timeout <duration>] <command> [args...]` holds a CPU-heavy command until the host has room for it,
-across all of a user's repositories and worktrees:
+`quest gate [--timeout <duration>] [--tail <lines>] <command> [args...]` holds a CPU-heavy command until the host has room for it,
+across all of a user's repositories and worktrees (`quest gate status` prints
+the host snapshot below):
 
 ```sh
 quest gate bun run test
@@ -114,8 +115,9 @@ for tickets.
 ## Cancellation and descendants
 
 Once the command exits, the gate kills any descendant still running, so a build
-or test run leaves nothing behind. A gate that cannot confirm within ten
-seconds that a systemd scope emptied exits 1, naming the command's own status.
+or test run leaves nothing behind. On Linux and macOS, if the gate cannot
+confirm within ten seconds that its systemd scope or process groups emptied, it
+exits 1, naming the command's own status.
 
 Cancelling the gate with SIGINT, SIGTERM, or SIGHUP delivers that signal once to
 every process of the command's session. Each runs its own handling, even behind
@@ -175,7 +177,8 @@ slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `need`, and `headroom`, which is `available` minus what pending agents still
 reserve). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
 are taken to use, `runningCpu` and `queuedCpu` (4 each), the `budget` those are
-held to, `backlog` (no slot is free), and `pressure`: Linux's stall percentages
+held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
+decaying slot reservations reach `budget`), and `pressure`: Linux's stall percentages
 `avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
 where neither exists. A busy probe still exits zero with `ready: false` and
 `reason` of `memory`, `load` (the CPUs are saturated over a minute: on Linux,
@@ -205,8 +208,10 @@ accepts Codex and Claude tasks. External host tooling writes
 `$XDG_STATE_HOME/quest/provider-quota.json` (overridable via
 `QUEST_PROVIDER_QUOTA_PATH`) atomically with
 `{ "updatedAt": "<ISO>", "providers": { "<harness>": { "remainingPercent": <0-100>, "resetsAt"?: "<ISO>", "models"?: { "<model>": { "remainingPercent": <0-100>, "resetsAt"?: "<ISO>" } } } } }`.
-Missing, unreadable, malformed, stale (`updatedAt` older than 30 minutes), or
-expired (`resetsAt` in the past) snapshots are treated as unknown and omitted.
+Missing, unreadable, malformed, or stale (`updatedAt` older than 30 minutes)
+snapshots are omitted. An expired provider (`resetsAt` in the past) is omitted
+unless it still has unexpired per-model entries, in which case it stays with
+`remainingPercent` set to the maximum of those models' readings.
 
 `quest admit --rank <file>`, or `-` for stdin, ranks probes you gathered as
 [`quest next --hosts`](pull-requests/next.md#choose-a-host) does, for a dispatch that
@@ -222,7 +227,8 @@ command did not list. It reads this JSON and prints that `fleet`:
 
 `models` is `quest models <size> --json`'s list, `hosts` a quest's as
 `quest unblocked --json` prints it, and `action` is `dispatch_start` or
-`dispatch_iterate`. Only `hosts`, `arm`, and `cohort` may be left out.
+`dispatch_iterate`. `hosts`, `arm`, `cohort`, and each host's `error` are
+optional, and extra fields (such as `routeCommand`) are ignored.
 
 Before dispatch, run `quest admit --try` on the target host. On busy
 (exit 3), leave one `quest admit` waiting in the background there while

@@ -8,6 +8,19 @@ the repository default. Keep the App key and the state directory private.
 QUEST_LAND_KEY=/run/credentials/quest-land/key result/bin/quest-land --app-id 1039466
 ```
 
+Sections:
+[Transient infrastructure failures](#transient-infrastructure-failures) ·
+[Dependabot pull requests](#dependabot-pull-requests) ·
+[Stop and restart](#stop-and-restart) ·
+[Alerts](#alerts) ·
+[Regenerated files](#regenerated-files) ·
+[Quest links](#quest-links) ·
+[Emptied grouping epics](#emptied-grouping-epics) ·
+[Landing checks](#landing-checks) ·
+[The watcher's own queue](#the-watchers-own-queue) ·
+[Signals that hold a head](#signals-that-hold-a-head) ·
+[This repository's queue](#this-repositorys-queue)
+
 The watcher polls GitHub's merge queue when the base has a `merge_queue`
 rule. Otherwise it runs [its own queue](#the-watchers-own-queue). It reads
 the rules again each full pass. GitHub's queue needs App writes to contents,
@@ -114,37 +127,44 @@ to three times unless GitHub was down.
 
 ## Dependabot pull requests
 
-`--dependabot` requests landing for the base's
-[eligible Dependabot PRs](pull-requests.md#land-dependabot-pull-requests) on
-each full pass of the watcher's own queue. It is off by default, and needs no
-App key or workflow in the watched repository. Leave it off where a dependency
-bump deploys a live service.
+`--dependabot` requests landing for eligible Dependabot PRs on each full pass of
+the watcher's own queue. It is off by default, reads only GitHub (never the PR's
+code), and needs no App key or workflow in the watched repository. Leave it off
+where a dependency bump deploys a live service.
 
 ```sh
 quest-land --app-id 1039466 --dependabot --allow '**/Cargo.lock' --deny 'fuzz/'
 ```
 
-By default it leaves a PR to a maintainer when it changes a Nix file or a
-lockfile whose packages can run code as they install or build, or makes a major
-bump. Each flag changes that:
+| PR | Outcome |
+| --- | --- |
+| Open, non-draft `dependabot[bot]` update | Requested once per head |
+| Changes `.github/workflows/`, `.github/actions/`, `CODEOWNERS`, agent instructions, or a `--deny` path | Left to a maintainer |
+| Changes a Nix file or a lockfile (such as `bun.lock` or `Cargo.lock`) whose packages can run install/build code | Left to a maintainer, unless `--allow` matches the file |
+| Makes a major bump, or commits carry no semantic `update-type` (such as flake inputs) | Left to a maintainer, unless `--allow-major` is set |
+| Targets a base on GitHub's merge queue, or a base whose `quest.toml` sets `[repo] auto_merge = false` | Left to a maintainer |
+| Holds a commit Dependabot did not make, a push by anyone else, comes from a fork, or changes 300+ files | Left to a maintainer |
+| Any other author (other bots included) | Ignored |
 
-- `--allow <pattern>` (repeatable) lets a matching lockfile or Nix file land.
-- `--allow-major` lets major bumps land, and those Dependabot gives no semantic
-  version for, such as a flake input's.
-- `--deny <pattern>` (repeatable) holds any PR changing a matching path, even one
-  `--allow` matches.
+Both sides of a rename count, and bump size comes from Dependabot's signed
+commits (`update-type`). Repeatable `--allow <pattern>` admits matching
+lockfiles or Nix files, `--allow-major` admits major and unsized bumps, and
+repeatable `--deny <pattern>` overrides `--allow`. No flag allows workflows,
+actions, `CODEOWNERS`, or agent instructions.
 
-No flag lets a change to a workflow, an action, `CODEOWNERS`, or agent
-instructions land.
+A request still passes the same gates as `quest pr land` (holds, failed checks,
+requested changes, required unresolved threads, unanswered findings, breaking
+titles, `quest check` findings); a missing approval refuses nothing, since
+auto-merge waits for it. To land a PR the watcher left, review it and run
+`quest pr land <pr> <sha>`.
 
 GitHub's merge queue gets no request, since GitHub keeps auto-merge on across a
 push without pinning it to the head that was judged. The watcher's own queue
-pins each request to its head.
+pins each request to its head:
 
 - It requests each head at most once, and never one anybody already queued or
   armed. A head that failed or was dequeued stays out until a maintainer lands
   it, even after a restart, a reopen, or a push back to it.
-- A base whose `quest.toml` sets `[repo] auto_merge = false` gets no request.
 - A refusal, such as a hold or a failed check, spends nothing. The watcher
   tries again once the PR changes, or within 15 minutes, as after a check's
   rerun.
@@ -560,33 +580,8 @@ The own queue's token asks for `contents: write` and `pull_requests: write`,
 to arm and disarm auto-merge and comment, `actions: write` to read logs and
 cancel runs, `checks: write` for its check runs, `statuses: read`, and
 `issues: read` for the issues each pick links as closing. Its
-pushes ask for `contents: write`, and `workflows: write` for one that carries a
+pushes ask for `contents: write` and `pull_requests: write`, plus `workflows: write` for one that carries a
 workflow change. Pushes share each token for 50 minutes, or until GitHub refuses it.
-
-Upgrading a daemon from the per-PR queue switches it to the candidate and the
-fast-forward at once, even at `--batch-size 1`: first make its base's queue
-workflow build `quest-queue/<base>/**` with its diff base from `merge-base`
-rather than `HEAD^2`, move any classic protection or ruleset the App cannot
-bypass to one it can, and upgrade only with the queue idle, with no
-`queue.json` or `fallback.json` in the state directory, since neither carries
-over; a daemon finding either refuses to start a pass. Upgrade a squash daemon
-with an explicit `--batch-size 1` first, and drop the flag once it runs clean so
-the default of 8 takes over; passing `--batch-size 1` rolls back, and
-downgrading the binary needs `queue.json` removed first.
-
-Before upgrading to a daemon that names closing issues in its squash commits,
-grant the App `Issues: read` on the installation: GitHub refuses to mint the
-own queue's token without it, which stops every pass. Upgrade with the queue
-idle, as above, since a `queue.json` from an older daemon is refused. The same
-goes for a daemon that lands sync PRs as merge commits, whose `queue.json`
-records how each pick lands.
-
-## Downstream pins
-
-Use Renovate to update the Quest input in downstream `flake.lock` files.
-For Windows workflows that still pin an archive, manually update `QUEST_TAG`
-and `QUEST_SHA256` together. Use the digest for the exact archive in that
-release's `SHA256SUMS`. The watcher never updates other repositories.
 
 ## Signals that hold a head
 

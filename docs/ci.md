@@ -97,40 +97,44 @@ quest test --explain-key test --all        # a hash of each part of its cache ke
 
 By default `quest test` diffs the working tree, untracked files included, against the
 merge base of `HEAD` and a base ref: `--base`, else [the first one found
-offline](#changed-paths). A changed path selects a test when it matches one of
-its `paths`, `inputs`, or `unit_inputs`, each a path from the root where `*` and `?` stay within
-one segment, a whole `**` segment spans any number, and a matched directory
-covers everything under it, and none of its `exclude` patterns. A changed path can also select tests that
-depend on an affected test or setup step through `after`, as long as it
-survives the exclusions of each one along the chain in the selected tier and
-platform. With `paths = []`, inputs and affected producers can still select
-a test. `--only` selects the named tests or setup steps and their
-prerequisites, though the change still picks a workspace task's units. A test
-can declare `tags`, a non-empty list of distinct labels. Setup steps cannot.
-`--tag` filters the selection (including `--only`) to tests matching any
-requested tag, then adds their prerequisites even if untagged. Repeat
-`--tag` to match more labels. Each tag must appear on at least one test in
-`quest.toml` or the command fails. `--skip` leaves a named test or setup step
-out, with `--json` too. The command fails if `--only` also names it, or if
-another selected task runs after it. A change to `quest.toml`'s
-`[repo]` table, other than its `include`, or to a path `invalidate_all` matches, selects every test of the
-tier, as does any change to `quest.toml` when the base has no valid one. A change to a `[tests.<name>]`
-or `[setup.<name>]` table selects that task and those that run after it, whatever their
-exclusions, and a comment or `[fmt]` or `[land]` edit only the tests whose paths match
-`quest.toml`. An edit to an included manifest selects only the tasks it declares
-and those that run after them. Included manifests never match task input or
-workspace patterns, even an explicit `**/quest.toml`. A change to `flake.nix`, `flake.lock`, or
-a path `[repo] shell` matches selects every Nix test and tests that depend
-on Nix tasks. Only tasks whose own paths or inputs match the change read its
-bytes. The rest name the dev shell by its derivation, so a change that leaves
-the shell alone takes their cached passes. So `[repo] shell` suits files the
-flake evaluates, whose effect reaches the derivation; a file the shell's hook
-reads as it runs belongs in `invalidate_all` or the tasks' `inputs`. `--all` skips the diff. A run of `pr`,
-`gate`, `nightly`, or `release-gate` also runs the tiers before it, so the gate
-repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
-there. `weekly` stands alone: `--tier weekly` runs only weekly tests, and no
-other tier's run includes them, so a weekly suite never holds a release. A
-weekly test runs `after` only other weekly tests and setup steps.
+offline](#changed-paths). `--all` skips the diff.
+
+### Task selection and tiers
+
+- **Path matching**: a changed path selects a test when it matches one of its
+  `paths`, `inputs`, or `unit_inputs` (root-relative globs where `*` and `?`
+  stay within one segment, `**` spans any number, and a directory matches
+  everything under it) and none of its `exclude` patterns. A changed path also
+  selects tests that depend on an affected test or setup step through `after`,
+  as long as it survives exclusions along the chain in the selected tier and
+  platform. With `paths = []`, inputs and affected producers can still select a
+  test.
+- **Filtering (`--only`, `--tag`, `--skip`)**: `--only` selects the named tests
+  or setup steps and their prerequisites (the diff still picks a workspace
+  task's units). A test can declare `tags` (non-empty list of distinct labels;
+  setup steps cannot); repeatable `--tag` filters the selection (including
+  `--only`) to tests matching any requested tag and adds their prerequisites
+  even if untagged, failing if a tag appears on no test. `--skip` omits a named
+  test or setup step (including with `--json`), failing if `--only` also names
+  it or another selected task runs after it.
+- **Manifest and toolchain edits**: changing `quest.toml`'s `[repo]` table
+  (other than `include`) or any `invalidate_all` path selects every test in the
+  tier, as does any `quest.toml` change when the base lacks a valid one.
+  Changing `[tests.<name>]` or `[setup.<name>]` selects that task and those
+  after it (ignoring exclusions); comments or `[fmt]`/`[land]` edits select only
+  tests whose paths match `quest.toml`. Editing an included manifest selects
+  only its tasks and dependents (included manifests never match task input or
+  workspace patterns, even `**/quest.toml`). Changing `flake.nix`, `flake.lock`,
+  or `[repo] shell` selects every Nix task and its dependents (unchanged dev
+  shell derivations still hit cached passes, so put files read by the shell
+  hook at runtime in `invalidate_all` or task `inputs`). Changing `mise.toml` or
+  `mise.lock` selects every `mise` task (bypassing `exclude`) and its
+  dependents.
+- **Tiers**: running `pr`, `gate`, `nightly`, or `release-gate` includes all
+  earlier tiers, so `gate` repeats `pr` checks and a macOS `nightly` includes
+  Linux `gate` tasks. `weekly` stands alone: `--tier weekly` runs only weekly
+  tests, no other tier includes them, and a weekly test runs `after` only other
+  weekly tests and setup steps.
 
 When a change router already knows the crates or packages to test, repeat
 `--unit <name>` to select that exact set without a diff. Each name must belong
@@ -156,7 +160,8 @@ after. This form combines with `--base` and `--all`, but not with a bare
 `--unit <name>`, `--units-empty`, or `--json`.
 
 `--env <task>:<NAME>=<VALUE>` sets a variable over that task's `environment`
-for this run, following the same rules. Only that task's process and cache key
+for this run, following the same rules (it cannot be combined with `--json`, and
+rejects setting the same `<task>:<NAME>` twice). Only that task's process and cache key
 see it, plus the keys of tasks that run after it, while a variable
 exported to `quest test` can reach every task. A task the run doesn't select
 ignores its variables. `cargo metadata`, which tasks share, doesn't see them
@@ -216,8 +221,8 @@ release may run `after` such a test, directly or through others, since a
 release-gate run would pull it back in.
 
 A `[setup.<name>]` step, such as code generation or a dependency install, is a
-prerequisite rather than a verification: it takes no `tier`, `paths`, or
-`cache`. It runs when a selected test that depends on it needs to execute,
+prerequisite rather than a verification: it takes no `tier`, `paths`, `cache`,
+`tags`, `phase`, or `release_gate`. It runs when a selected test that depends on it needs to execute,
 or when `--only` requests it or a setup step that depends on it. These
 dependencies can be direct or through other tasks. Its `inputs`, less its
 `exclude` patterns, select and key only the tests after it. A setup step runs
@@ -227,8 +232,9 @@ each `after` entry names one. On this page, a task is either.
 Tests and setup steps can set `dev_shell = "rust"` to run in
 `devShells.<system>.rust`. Use a single attribute name starting with a letter
 or `_`, followed by letters, digits, `_` or `-`. Omit it for the default
-`nix develop` shell. A missing named shell fails the run. Tasks with
-`nix = false` cannot set `dev_shell`.
+`nix develop` shell. A missing named shell fails the run. Tasks whose effective
+toolchain is not `"nix"` (`toolchain = "mise"`, `toolchain = "host"`, or
+`nix = false`) cannot set `dev_shell`.
 
 Each task's digest includes its own shell derivation and the digests of its
 `after` prerequisites. A Rust upgrade can therefore leave a JS pass intact
@@ -251,31 +257,29 @@ test files, and any other task counts as four. Pass it to the test runner, such 
 worker per CPU. It never enters a digest. A caller's own `QUEST_WORKERS` replaces
 the CPU count for the whole run, and a task's `environment` can pin its own.
 
-The effective toolchain determines the task's tools. A task with
-`toolchain = "host"` (or `nix = false`) runs on the host's own tools. A task
-with `toolchain = "mise"` runs with the versions in the repository's
-`mise.toml` and `mise.lock`. A Nix task needs the repository's `flake.nix`, a
-regular file, and runs in the task's selected shell. An uncached task runs directly when `quest test` is already inside
-that shell, or inside one that holds all of it, such as a default shell with every
-task's tools. Otherwise it uses the environment [the cache](caching.md#cached-passes)
-captured for that shell over the caller's whole environment, even when no
-task in it is cached. When there is no reusable capture, including with `--no-cache`, each such task starts
-its own `nix develop --command`. The shell names the checkout by setting
-`QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](nix.md) does, and
-`quest test` checks that it holds every variable `nix derivation show` gives for
-the task's `dev_shell` (all but its name and outputs), where it may list more packages and run
-more in its hook. Each of the task shell's tools must still come first among the
-entered shell's own packages. Other `PATH` entries are not compared. It reuses
-[the cache's](caching.md#cached-passes) evaluation of it or makes one. Without `nix` on
-`PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
-`QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
-the repository, or one entered before a toolchain change, is not inside it either. A task [the cache](caching.md#cached-passes) keys runs in the dev shell's captured
-environment instead. Each task gets `QUEST_TIER`, `QUEST_PLATFORM` (the `<os>/<arch>` it runs as), `QUEST_BASE` (the merge base,
-only when diffing), and its `environment`, exported inside the dev shell, and every line
-it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
-[Quest's setup-mbx action](github-actions.md#shared-github-actions) sets it, a task in the dev
-shell runs with that directory back in front of the shell's tools, so mbx's
-Cargo shim, not the shell's Cargo, builds.
+The effective toolchain determines the task's tools:
+
+- `toolchain = "host"` (or `nix = false`) runs on the host's own tools.
+- `toolchain = "mise"` runs with the versions in the repository's `mise.toml`
+  and `mise.lock`.
+- `toolchain = "nix"` (default) needs a regular root `flake.nix` and runs in the
+  task's `dev_shell`.
+
+An uncached Nix task runs directly when `quest test` is already inside that
+shell (or a superset shell holding all of its `nix derivation show` variables
+and putting its tools first among the shell's own packages, verified via
+`QUEST_DEV_SHELL` set to the checkout root as [`quest.lib.mkFlake`](nix.md)
+does; without `nix` on `PATH`, `QUEST_DEV_SHELL` alone counts). Otherwise it
+uses the captured environment from [the cache](caching.md#cached-passes) over
+the caller's environment, or starts `nix develop --command` when no capture is
+reusable (including with `--no-cache`). A keyed task runs in the dev shell's
+captured environment instead.
+
+Each task receives `QUEST_TIER`, `QUEST_PLATFORM` (`<os>/<arch>`), `QUEST_BASE`
+(the merge base, only when diffing), and its `environment`, with every output
+line prefixed by its name. When `MBX_CARGO_SHIM_DIR` is set (as by
+[setup-mbx](github-actions.md#shared-github-actions)), Nix tasks put that
+directory back ahead of the shell's tools so mbx's Cargo shim builds.
 
 A failed task skips the tasks that run after it, while independent ones finish;
 `--fail-fast` stops them too.
@@ -329,7 +333,7 @@ only those two files: no other configuration, and no version file such as `.node
 refuse what would let a tool depend on more than they pin:
 
 - a `mise.toml` table besides `min_version`, `settings`, `tasks`, `tool_alias`, and `tools`
-- a setting that does more than shape how mise downloads, verifies, or prints, such as `experimental` or `jobs`
+- a `settings` key outside the allowlist of download/verify/output controls (and `experimental`, `jobs`, or `lockfile = true`)
 - a template, which can read variables and run commands, in `settings`, `tool_alias`, or `tools`
 - a tool's `postinstall` or `virtualenv` option, or one taken from the host with `system` or `path:`
 - a backend whose downloads `mise.lock` holds no checksum for, such as `npm:`, `cargo:`, or `pipx:`, even behind a bare
@@ -454,7 +458,7 @@ scopes its own work to a change, replacing a copied `sh/changed.sh`:
 ```sh
 quest changed                       # paths changed since the merge base, one per line
 quest changed origin/release        # against another base
-quest changed -z | xargs -0 wc -l   # NUL-terminated, for a path holding a newline
+quest changed -z | xargs -0 wc -l   # NUL-terminated (--null), for a path holding a newline
 quest changed --base                # only the base ref, resolved or not
 quest changed --merge-base          # only the merge base's commit SHA
 quest changed --offline             # without the open PR lookup

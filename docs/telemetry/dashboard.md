@@ -4,7 +4,40 @@ Set both `CF_ACCESS_TEAM` and `CF_ACCESS_AUD` to serve the dashboard at `/`. Wit
 dashboard is disabled. Cloudflare Access protects the page, assets and named read-only reports.
 The browser never needs a SQL token. Keep the Access policy separate from machine routes.
 
-`GET /api/health` answers 503 while any of its checks degrades. `sessionAttribution` degrades once sessions have gone unmatched to PRs for as long as a stalled stream (`refreshedAt`), and an empty table never does. `storedViews` degrades while any view ClickHouse refreshes on a schedule has gone an hour without a successful refresh, or has only failed since ClickHouse started, and lists each in `stale` with the failure. `webhookRedelivery` degrades while a GitHub delivery has failed and no retry has succeeded (`unresolvedGuids`). One still failing after GitHub's three-day redelivery window is lost: it is logged, moves to `expiredCount`, and no longer degrades. `reviewSessions` lists the repositories whose review rounds of the last day name sessions the store lacks once the heartbeat staleness threshold has passed, and degrades when more than half of a repository's are missing, from more than one host. `workflowRedStreaks` never degrades: its `status` is `red` while it lists any streak. It lists each workflow of an admitted, unarchived repository whose latest completed `push` runs on the default branch, or `schedule` runs, concluded `failure`, `timed_out`, or `startup_failure` on GitHub, longest red first. A failed job its workflow tolerates does not count, and runs stored before their conclusion was recorded count by their jobs. Workflows are told apart by path. Two consecutive failures make a streak, or one for a workflow named for a release or deploy. Cancelled and skipped runs neither count nor end it, a green run or rerun does (of any event or branch for a failure that started no job, such as an invalid workflow file), and a workflow with no completed run in 30 days drops out. Each streak lists its repository's open `red/` quests, which may be about something else. `runawaySessions` never degrades: it lists the last hour's sessions costing at least both their role's p98 over the prior 28 days (`thresholds.roles`) and the p98 across roles over the prior 7 (`thresholds.costUsd`), whose higher is `thresholdUsd`. Coordinating sessions answer to the shared p98 alone, since their own is set by the runaway sessions it should catch. Below 50 sessions a `costUsd` is null and flags none: that role's (coordinating excepted), or every role's when it is the shared one. `unpricedModels` never degrades either: it counts the last 24 hours' sessions of each model the price catalog lacks, whose cost reads $0. Nor does `alertEscalations`: it counts the failures (`active`) whose alert was escalated to a person in the last 30 days and has not been resolved since, by that alert or a later one with its key, and whose PR (the one a `queue` alert names, else its fix) has not closed since, and lists the latest 50.
+`GET /api/health` answers 503 while any alerting check degrades:
+
+- **Alerting checks**: `clickhouse`, `heartbeats`, `treeSync`, `cacheHitRate`,
+  `queue`, plus:
+  - `sessionAttribution`: degrades once sessions have gone unmatched to PRs for
+    as long as a stalled stream (`refreshedAt`); an empty table never degrades.
+  - `storedViews`: degrades while any scheduled ClickHouse view has gone an hour
+    without a successful refresh (or has only failed since startup), listing
+    each in `stale`.
+  - `webhookRedelivery`: degrades while a GitHub delivery has failed with no
+    successful retry (`unresolvedGuids`). One still failing after GitHub's
+    three-day redelivery window is logged, moves to `expiredCount`, and no
+    longer degrades.
+  - `reviewSessions`: lists repositories whose review rounds of the last day
+    name sessions the store lacks past the heartbeat staleness threshold, and
+    degrades when more than half of a repository's are missing from more than
+    one host.
+- **Informational checks** (never degrade health): `spendAnomaly`, `escapeRate`,
+  `streams`, plus:
+  - `workflowRedStreaks`: `status` is `red` while any admitted, unarchived
+    repository has a red streak on default-branch `push` or `schedule` runs
+    (two consecutive failures, or one for release/deploy workflows; ignores
+    cancelled/skipped runs and tolerated job failures; cleared by a green run or
+    30 days of inactivity), listing each repository's open `red/` quests.
+  - `runawaySessions`: up to 50 top-level sessions (`parent IS NULL`) in roles
+    `coordinating`, `planning`, `implementing`, and `interactive` from the last
+    hour costing at least both their role's 28-day p98 (`thresholds.roles`) and
+    the 7-day cross-role p98 (`thresholds.costUsd`), using the higher as
+    `thresholdUsd` (`coordinating` uses the shared p98 alone; baselines under 50
+    sessions flag none).
+  - `unpricedModels`: counts the last 24 hours' sessions whose model is absent
+    from the price catalog ($0 cost).
+  - `alertEscalations`: counts active escalated failures from the last 30 days
+    not yet resolved and whose PR (if any) is still open, listing the latest 50.
 
 Callers share one evaluation of the checks for up to a minute, and the server renews it in the background, so `checkedAt` can trail the request. All queries in an evaluation share a five-second deadline. Slower informational checks can appear unavailable on the dashboard without degrading health. `webhookRedelivery` is always current, and an evaluation that could not read an alerting check is not reused. A `?stale=` other than the configured threshold has its own evaluation.
 
@@ -18,5 +51,3 @@ Spend & Quality (`#models/spend`, `#models/quality`, `#models/health`; `#models/
 Spend by day (`ui_spend`) is stored and refreshed every five minutes, and stream freshness (`ui_ingestion_health`) and red workflows every minute.
 
 While visible, the page refreshes every minute and pauses in an open detail drawer.
-The dashboard migration removes the old database account. Coordinate the package upgrade with removal
-of external dashboard provisioning and take a database backup before upgrading.

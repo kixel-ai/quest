@@ -40,9 +40,9 @@ When finishing the last child, keep a sized README for its own PR. Remove
 an empty grouping README with the last child. Root and milestone READMEs stay.
 
 `quest-land` removes an emptied grouping README by default
-(`[land] prune_empty_epics` in `quest.toml`). Before it first does so on a base
-branch, whether newly enrolled or served by an older `quest-land` until now,
-size every epic README there that holds a final task of its own, or opt out.
+(`[land] prune_empty_epics` in `quest.toml`). Before enabling it on a base
+branch, size every epic README there that holds a final task of its own, or opt
+out.
 
 When a quest is complete, its PR removes the plan and the links that depended
 on it, so the quests that required it can become ready. A PR that leaves work
@@ -185,7 +185,8 @@ blocked quests the quest's own waits stall alone and jointly with other
 waits, whether the quest is otherwise ready or still blocked, its path or the draft's URL, and
 the item with a decision's choices; `--maintainer` keeps only the
 maintainer's, `--no-pc` drops the `Maintainer (PC):` ones for a session away
-from your computers, and `--json` prints an array, whose fields `quest schema waiting`
+from your computers, `--limit <count>` caps the output, `--remote <name>` picks
+a remote other than `origin`, and `--json` prints an array, whose fields `quest schema waiting`
 prints. Quest entries also carry `hosts` as in `unblocked --json`.
 The `gates` field is `{alone, jointly}`, `problems` listing a draft's malformed choice lists as
 `{line, message}`. Each wait is `{line, party, kind, text}`: a decision adds `choices:
@@ -193,7 +194,8 @@ The `gates` field is `{alone, jointly}`, `problems` listing a draft's malformed 
 and an action adds `pc`. A draft's item that names no party is the
 maintainer's prose, warning when it holds a choice list, and since `quest check` never reads PR bodies, a draft's
 malformed choice list reads as prose with a warning, keeping `pc: true`
-under `Maintainer (PC):` so `--no-pc` still drops it. Drafts come from
+under `Maintainer (PC):` (so `--no-pc` still drops it) and `action: true` under
+`Maintainer (action):` (so it stays human-only). Drafts come from
 the upstream's open PRs, found as for `unblocked --unclaimed`; without the
 remote, off GitHub, or when GitHub cannot be read, it lists the tree's items
 and warns that drafts were skipped. `quest unblocked` names each such gating
@@ -212,7 +214,8 @@ paths the upstream default branch deleted (not moved), and dates passed that a c
 [{kind, ref, detail}]` (`pr-merged`, `pr-closed`, `issue-closed`, `quest-done`,
 or `date-passed`), and plain output adds a column listing it. Evidence shows a
 reference went stale, never that the whole condition cleared. It reads GitHub
-on your token and fails instead of skipping drafts.
+(via [the configured read credential](pull-requests/github.md)) and fails instead
+of skipping drafts.
 
 ## Claim a quest
 
@@ -259,8 +262,7 @@ when GitHub marks it so, or when Kixel Quest's queue, or a `quest-land`
 running as another App that posted its `quest queue` check on the head it
 tested, closed it with its landing comment, at the head the queue tested or the
 commit that landed, with that commit on its base; `quest review` reads a saved review's PR
-the same way. A landing by the retiring host `quest land` daemon, which comments
-under a person's token, does not count. Off GitHub, it pushes the branch without a PR.
+the same way. Pass `--remote <name>` to use a remote other than `origin`. Off GitHub, it pushes the branch without a PR.
 
 `--cleared` claims a waiting quest once you have verified every outside
 party's wait on it and its epics has cleared, without first landing a PR that
@@ -308,8 +310,7 @@ same repository only at an ancestor of the target branch or an empty claim
 on the base. An unrelated directory or another branch blocks checkout.
 Before `git worktree remove <path>`, check for nested checkouts, including
 ignored ones. Keep their parents even when Git reports a clean tree. Quest does not prune checkouts
-or their build artifacts. Older Quest checkouts may be locked. Verify that no
-session still uses one before running `git worktree unlock <path>`.
+or their build artifacts.
 
 `quest start` exits 0 when done, 3 when it refuses (blocked, waiting, held, on
 the wrong host, a branch in the way, or work on the branch), 2 for invalid arguments, and 1 for other
@@ -388,7 +389,7 @@ only quests, as one abandoning its quest does.
 
 `quest check --issues` also lists the upstream's open issues labeled `quest`
 that no quest in the checkout mentions, oldest first, for you to close, plan, or
-unlabel. It reads GitHub and changes nothing, and what it lists fails no check:
+unlabel (pass `--remote <name>` to pick a remote other than `origin`). It reads GitHub and changes nothing, and what it lists fails no check:
 
 ```console
 $ quest check --issues
@@ -507,10 +508,9 @@ three versions, and each whole link comes from the side that changed it. A
 changed link that opens a list entry or sits in a heading, a link both sides
 changed differently, other edits to prose or headings, an entry both sides
 rewrote, or one side removed while the other edited, keep the usual conflict
-markers. A binary file the driver still receives, through an older
-`quest/**` line, is left as ours with an exit status of 1 when this version's
-`quest resolve` is on the merge's PATH, so git records an ordinary binary
-conflict instead of aborting the merge. A repository
+markers. A binary file passed to `quest resolve` is left as ours with exit
+status 1, so git records an ordinary binary conflict instead of aborting the
+merge. A repository
 command such as `quest check` registers the driver in a fresh clone or worktree whose
 `.gitattributes` names it. Without `quest` on the merge's PATH, the driver
 falls back to `git merge-file` and, when conflicts remain, prints to stderr
@@ -535,8 +535,7 @@ history of `HEAD`, and of `MERGE_HEAD` during a merge, that the working tree
 lacks, and every epic's `Required` entry naming a quest in its own folder,
 which the epic already waits for, turns any other link to such a deleted
 quest, such as one in prose, into its plain text, and prints `M path` for each
-edited document. That part also migrates a tree from before epics stopped listing
-their children. It then promotes a section heading written below `##` to `##`
+edited document. It then promotes a section heading written below `##` to `##`
 where nothing but its own content follows it before the next `##` heading, and
 no `##` section of that name exists. It leaves the edits unstaged and refuses
 while a quest file has unresolved conflicts. A quest moved rather than deleted,

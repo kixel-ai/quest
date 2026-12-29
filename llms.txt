@@ -4,7 +4,7 @@
 
 Quest has two parts, and most repositories need only the first:
 
-- **Standalone CLI**: the quest tree, the GitHub pull request workflow, and local reviews by Claude Code and Codex. It needs no Nix, server, or Quest account.
+- **Standalone CLI**: the quest tree, the GitHub pull request workflow, and local reviews by Claude Code, Codex, and Antigravity (`agy`). It needs no Nix, server, or Quest account.
 - **Optional infrastructure**: `quest.toml` CI tasks and Nix dev shells, the `quest-land` merge queue, and Kixel Quest's telemetry and caches. A `quest.toml` needs no Nix by itself: `quest check` requires a root `flake.nix` only for a Nix task or `[fmt]` (the default toolchain), `[repo] shell`, or `[repo] cache`, and a root `mise.toml` and `mise.lock` only for `toolchain = "mise"`. It requires that `flake.nix` to list the `nix.kixel.quest` cache only for `[repo] cache`, or for `[repo] task_cache` beside any of those.
 
 **Install**: `curl -LsSf https://github.com/kixel-ai/quest/releases/latest/download/quest-installer.sh | sh` (macOS on Apple Silicon, or Linux), `mise use -g github:kixel-ai/quest@latest`, or `nix profile add github:kixel-ai/quest`. Then run `quest init` in the repository, and `quest setup` once per host to add the agent hooks.
@@ -13,12 +13,12 @@ Quest has two parts, and most repositories need only the first:
 
 - Git; `quest review` needs 2.41 or later.
 - `gh auth login`, or `GH_TOKEN` or `GITHUB_TOKEN`, for every command that reads or writes GitHub. `quest check` and `quest unblocked` work offline.
-- Claude Code, Codex, or both, logged in. One reviews an `XS` or `S` pull request. `M` and larger, a contributor's, or one that changes workflows, actions, or `CODEOWNERS` needs both.
+- Claude Code, Codex, or Antigravity (`agy` 1.6.1 or later), logged in. One reviews a writer's `XS`, `S`, or docs-only pull request; `M` and larger, a contributor's, or one that changes workflows, actions, or `CODEOWNERS` needs two of them.
 - On Linux, `bwrap` and `socat` on `PATH`, for the sandbox of Claude Code reviews.
 - To land with `quest pr land`, "Allow auto-merge" in the GitHub repository's settings, unless the base has GitHub's own merge queue. `quest-land` needs the setting too. On a base with neither queue, `--direct` merges at once without it, but only when the user asks.
 - Quests pushed to the default branch: `quest start` reads them there, not from the checkout.
 
-**Exit codes**: 0 done, 1 failure, 2 invalid arguments or input, 3 refused, timed out, or no reviewer available. `quest review` exits 0 once GitHub attests the round, whatever it found, and 1 when it does not; read its last line, or `disposition` with `--json`. `quest gate` and `quest fmt` exit with the status of what they ran.
+**Exit codes**: 0 done, 1 failure, 2 invalid arguments or input, 3 refused, timed out, or no reviewer available. `quest review` exits 0 once GitHub attests the round (whatever it found), 1 when it does not or a reviewer crashes, 2 for invalid arguments, and 3 on refusal or reviewer outage; read its last line, or `disposition` with `--json`. `quest gate` exits with the status of what it ran (124 on deadline, `128 + signal` on cancellation), `quest admit` exits `128 + signal` on cancellation, and `quest fmt` exits with the formatter's status.
 
 **Commands** (`quest <command> --help` has each one's flags):
 

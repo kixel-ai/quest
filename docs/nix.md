@@ -25,8 +25,7 @@ auto-detected language toolchains and formatters, so its `flake.nix` pins only
 ```
 
 `perSystem` receives these helpers beside `pkgs` and `system`, so it must
-accept extra arguments with `...` (a caller written as `{ pkgs, system }:`
-adds it when bumping Quest):
+accept extra arguments with `...`:
 
 - `mkShell`: `pkgs.mkShell` that also sets `QUEST_DEV_SHELL` and runs
   `quest.lib.mbxShellHook` last, without the default shell's tools.
@@ -45,13 +44,13 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 `aarch64-linux`, and `aarch64-darwin` unless set), with nixpkgs imported with
 `overlays`:
 
-- `devShells.default`, `mkShell` called with `shell`, holding `shell.packages`
+- `devShells.default`, `mkShell` called with `perSystem`'s `shell` attribute, holding `shell.packages`
   (each replacing the preset of the same name) ahead of
   the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
   `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `arbitre`,
   `actionlint` and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
   and auto-detected language presets:
-  - **Rust** (`Cargo.toml`, override with `rust = false` or `{ toolchain, profile, extensions, targets, tools }`):
+  - **Rust** (`Cargo.toml`, override with `rust = true | false` or `{ toolchain, profile, extensions, targets, tools }`, where `toolchain` is a path to a `rust-toolchain.toml` file):
     adds `rust-overlay`'s toolchain from `rust-toolchain.toml` (defaulting to
     `minimal` with `rustfmt`, `clippy`, `rust-src`, `rust-analyzer`, and
     `llvm-tools`, or `stable.latest` when absent; list `rust-toolchain.toml` in
@@ -59,10 +58,10 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
     `cargo-nextest`, `cargo-deny`, `cargo-shear`, and `cargo-sort`, and enables
     `treefmt`'s `rustfmt` using that toolchain.
   - **TypeScript / JS** (`package.json` or `tsconfig.json`, override with
-    `ts = false` or `{ bun, tsc, biome, checkBunPin }`): adds `bun` and `typescript`, plus
+    `ts = true | false` or `{ bun, tsc, biome, checkBunPin }`): adds `bun` and `typescript`, plus
     `biome` (and `treefmt`'s `biome` using the checkout's config) when
     `biome.jsonc` or `biome.json` exists.
-  - **Python** (`pyproject.toml`, override with `python = false` or
+  - **Python** (`pyproject.toml`, override with `python = true | false` or
     `{ uv, ruff, pyright, pytest }`): adds `uv`, `ruff` (and `treefmt`'s
     `ruff-format`), `pyright`, and Python with `pytest`/`pytest-asyncio`/`pytest-timeout`.
   It sets `QUEST_DEV_SHELL` to the nearest
@@ -98,7 +97,7 @@ Hosted runners without Quest can use `nix run github:kixel-ai/quest -- check`.
 
 `quest.toml` does not itself require a flake. `quest check` asks for `flake.nix`
 and Kixel Quest's binary cache only when a feature it declares uses them, as
-[the CI guide](ci.md#run-ci-tests-from-questtoml) lists.
+[the CI validation table](ci.md#validation) lists.
 
 `devShells.default` and `formatter` are always these; `perSystem` adds other
 shells and outputs. A flake that does not use `mkFlake` runs the same mbx
@@ -128,8 +127,9 @@ root itself and reads paths from the current directory: directly inside the dev 
 one cached Nix evaluation confirms its toolchain, and through `nix develop --command` outside it. A
 `[fmt]` table in `quest.toml` replaces it: `quest fmt` runs its `run` script
 from the repository root, with its `environment`, the arguments as `$1`
-onward, and the dev shell unless it sets `nix = false` or `toolchain`, on the `os` it lists
-(Linux and macOS by default, or all three without Nix):
+onward, and its effective toolchain (inheriting `[repo] toolchain` unless `[fmt]`
+sets `toolchain` or `nix = false`, supporting `nix`, `mise`, and `host`), on the
+`os` it lists (Linux and macOS by default for Nix, or all three otherwise):
 
 ```toml
 [fmt]

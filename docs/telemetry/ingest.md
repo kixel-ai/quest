@@ -16,10 +16,11 @@ The watcher refreshes unchanged and empty queues on its minute cadence so a
 stalled queue can be distinguished from a missing watcher.
 
 The server also takes the session behind each PR hold at `POST /ingest/holds`,
-which `quest start`, `quest pr hold`, the session-start hook, and
+which `quest start`, `quest pr hold`, `quest pr handoff`, the session-start hook, and
 `quest records flush` post, for repositories it serves. `v_hold_owners` reads each hold's newest
 owner. Its `gone_at` is when that session's own host found its process gone;
-null means unknown, not alive.
+null means unknown, not alive. Only the host that posted a session holding that
+key may report `goneAt` (another host gets HTTP 422).
 
 `POST /ingest/pr-state` answers, with the same ingest token, what Kixel Quest
 knows of a batch of PRs. `packages/protocol/src/pr-state.ts` holds both parsers.
@@ -38,10 +39,19 @@ review level and open findings. They need only the ingest token, never the query
 Each `progress` entry's `attempts` are its runs, oldest first. One whose `ordered` is
 false had no review status to order it, so it sorts last whatever ran after it.
 
-Reviewed runs posted to `/ingest/reviews` can include the `askFirst` gates the
+`quest review` posts to `POST /ingest/reviews` with the host's ingest token and
+the repository's GitHub ID, `{"repositoryId", "runs", "outcomes"}`, as
+`parseReviews` reads it. A run's `order`, when present, must be the ID of a
+`quest review` status its sender set on its head. The newest ordered session a
+person posts in a seat supersedes the open findings of their older ones there,
+whichever arrives first, while a run with no order supersedes nothing beyond its
+explicit outcomes. An explicit outcome always outranks a supersession. Both a
+moved-head acceptance and a moved-head clean replay on an identical diff can
+include a `carried` run naming the original head and reason alongside the rounds
+on the reviewed commit. Reviewed runs can also include the `askFirst` gates the
 reviewers judged. The endpoint still accepts `diffDigest` and `rulesDigest` from
-older clients. PR state omits these digests. Only local sessions can supply a
-passing round to replay on an identical diff.
+older clients, while PR state omits those digests; only local sessions can
+supply a passing round to replay on an identical diff.
 
 Hosts that read subscription quotas outside `quest` post them to
 `POST /ingest/subscription-quota` with an ingest token, as `{"samples": [...]}`
@@ -107,7 +117,9 @@ ID and name, every review outcome's round, and that the holder can push to each
 repository named. It stores no rows of a post it refuses, and answers HTTP 422,
 which senders, unlike a 403, do not retry. When the post's
 own repository is uncovered, closed to the holder, or its name and ID disagree, the 422
-refuses it whole. The sender drops the refused group, reports it once, and
+refuses it whole. The sender drops the refused group (except `/ingest/records`, which first checks
+GitHub live and keeps the group queued if the repository was renamed or
+transferred), reports it once, and
 continues with other repositories. When only some review outcomes are on rounds of
 such repositories, the 422 lists them as `{"error", "outcomes": [...]}`,
 and `quest records flush` posts the run again without them and drops them.
@@ -123,11 +135,16 @@ changes with a deployed refresh or when a dated rate ends, and a request naming 
 in `If-None-Match` gets an empty 304. It takes no OIDC, broker or query token,
 reads neither ClickHouse nor GitHub, and spends no rate limit.
 
-The server still takes `POST /ingest/decisions` from an older `quest`, which
-read each answered question and unasked `Agent:` choice from the transcript.
-This one posts none. For these batches and `POST /ingest/ci` with a static
-ingest token, the server looks up each repository by its posted name. It refuses
-the whole post before storing any rows if the App does not admit a repository
-or the token holder cannot push to it (422), or if GitHub cannot confirm push
-access (503). A [CI job using OIDC](../github-actions.md#post-ci-results)
-can post only its own verified run attempt.
+The Cache Worker reports anonymous and authenticated task-cache lookups to
+`POST /ingest/task-cache` using `QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256` (64 KiB
+body limit, returning HTTP 204).
+
+The server still takes `POST /ingest/decisions` and `POST /ingest/quota` (4 KiB
+limit) from older `quest` versions, which this CLI no longer sends. For legacy
+decision batches and `POST /ingest/ci` with a static ingest token (rate-limited
+to 512 posts/minute per sender or run), the server looks up each repository by
+its posted name. It refuses the whole post before storing any rows if the App
+does not admit a repository or the token holder cannot push to it (422), or if
+GitHub cannot confirm push access (503). A
+[CI job using OIDC](../github-actions.md#post-ci-results) can post only its own
+verified run attempt.

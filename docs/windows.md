@@ -10,11 +10,9 @@ The Windows builds target x64 and ARM64, using the repository's pinned Bun.
 Bun requires [Windows 10 version 1809 or later](https://bun.sh/docs/installation)
 and an x64 processor with SSE4.2; ARM64 uses its native build. The release and
 lifecycle CI verify [Windows Server 2022 x64 and Windows 11 ARM64 runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners);
-the nightly unit-test suite runs on Windows Server 2022 x64 (with `workflow_dispatch`
-able to target `arm64` on demand).
-
-Releases from v0.3.0 on ship the Windows ZIPs; v0.1.0 does not. See the
-[release list](https://github.com/kixel-ai/quest/releases).
+the nightly unit-test suite runs on Windows Server 2022 x64 (`workflow_dispatch`
+can target `arm64` for a single-task bisect when `only` is set). See the
+[release list](https://github.com/kixel-ai/quest/releases) for Windows ZIPs.
 
 ## Install
 
@@ -89,8 +87,7 @@ Quest does not bundle or start an agent. Install the native tools separately:
 [Quest's hooks](agents.md#configure-your-agent) check PowerShell commands from
 both and from Antigravity. They also check commands inside `cmd /c`, Git Bash's
 `cmd //c`, and `pwsh` or `powershell` with `-Command` or `-c`. They do not
-evaluate `Invoke-Expression`. Rerun `quest setup` after upgrading to cover Claude Code's
-`PowerShell` tool.
+evaluate `Invoke-Expression`.
 
 The skills remain the same workflows. Claims and PR work need Git for Windows
 and the appropriate GitHub credentials, and repository builds need that project's
@@ -99,10 +96,13 @@ own native toolchain, which its `quest.toml` can
 its supported environment; installing Quest does not port the repository.
 Parallel spawn depends on the foreground agent's subagent support.
 
-`quest review` can run Claude Code on native Windows. Quest
-starts its native executable or resolves supported npm and pnpm command shims to
-the installed executable or Node script. Base instructions are passed to Claude
-Code in a file, including instructions with percent signs or multiple lines.
+`quest review` can run Claude Code on native Windows for writer PRs (in
+`dontAsk` mode, since Claude Code has no native Windows sandbox). Quest starts
+its native executable or resolves supported npm and pnpm command shims to the
+installed executable or Node script, passing base instructions in a file
+(including instructions with percent signs or multiple lines). Because
+contributor PRs and `quest triage` require a native sandbox, Claude Code fails
+closed for both on native Windows.
 
 Quest runs Codex reviewers in Codex's MXC sandbox, read-only and offline with
 user configuration disabled. Before a review, it checks that the sandbox starts
@@ -116,11 +116,7 @@ queue's land daemon still runs on Linux or macOS.
 
 Agent hooks queue session records and start `quest records flush` in the
 background, so no service or scheduled task runs. Run `quest records flush`
-yourself to send the queue, at most once every 15 minutes. A release before `quest records flush` ran a
-scheduled task named `Quest Records <SID>`; on a host that still has it, stop it with
-`Stop-ScheduledTask -TaskName 'Quest Records <SID>'`, then delete it with
-`Unregister-ScheduledTask -TaskName 'Quest Records <SID>'`, giving the user's
-SID.
+yourself to send the queue, at most once every 15 minutes.
 
 For mise, update globally with `mise upgrade github:kixel-ai/quest`.
 For a ZIP install, run `quest upgrade --check`
@@ -129,7 +125,9 @@ to see the latest release. Run `quest upgrade` to install it or
 against `SHA256SUMS`, extracts it with Windows’ `tar.exe`, and moves the
 running executable aside before installing the new one. Windows may keep the old image locked
 until exit. The next upgrade cleans up unlocked `.quest-upgrade-*.old` files.
-For older versions without this command, repeat the verified ZIP installation.
+For Windows CI workflows that pin a release archive directly, update `QUEST_TAG`
+and `QUEST_SHA256` together using the archive's digest from that release's
+`SHA256SUMS`.
 
 Before removing the executable, follow [SETUP.md's removal workflow](../SETUP.md#remove)
 to export active quests if requested and run `quest uninstall`. It removes
@@ -145,14 +143,14 @@ explicitly choose to discard it.
 A source build needs [Bun](https://bun.sh), and the checks also need
 [just](https://just.systems), [jq](https://jqlang.org), [mise](https://mise.jdx.dev)
 2026.12.0 or later, and Git for Windows' Bash.
-From the checkout, run `just install` first, then `just check`, which checks
-formatting and lint with the Biome `mise.lock` pins and type-checks every package but the
-cache Worker, and `just test`, which also runs `bun run test`, `bun run build`, and
-`bun scripts/release/lifecycle-check.ts dist/quest.js dev`: the native suite's tests in
-`quest.toml`, which stand in for the Nix gate on Windows. They run on the Bun
-`mise.lock` pins and reuse passes for the same inputs, shared only between
-hosts on the same mise version, which CI's
-[setup-mise](../.github/actions/setup-mise/action.yml) pins. Each runs only when the
+From the checkout, run `just install` first, then `just check` (formatting and
+lint via `mise exec -- biome` against `mise.lock`, plus `tsc -b` for every
+package except the cache Worker) and `just test` (`bun run test`, `bun run
+build`, and `bun scripts/release/lifecycle-check.ts dist/quest.js dev`). In
+`quest.toml`, these Windows tasks (`windows-install`, `windows-check`,
+`windows-test`) run under `nix = false` (`toolchain = "host"`) in the `nightly`
+tier, standing in for the Nix gate on Windows, and run uncached on the host's
+Bun (`setup-mise` pins mise on CI). Each runs only when the
 branch changed something; `just gate --all` runs the whole suite on a fresh checkout. `shfmt` and `nixfmt`
 do not run on Windows; only the merge queue checks shell and Nix formatting. The shared lifecycle checks
 paths containing spaces, actual Git worktrees, CRLF plans/instructions, existing

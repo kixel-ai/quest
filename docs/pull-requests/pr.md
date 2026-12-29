@@ -54,7 +54,7 @@ no other; without `--index` it exits 3 and lists the unsettled ones. `--comment`
 also posts a maintainer or orchestrator decision as a `Maintainer decision:` or
 `Orchestrator decision:` comment, which
 [holds the head](../merge-queue.md#signals-that-hold-a-head) until answered. Only a
-maintainer's `land <sha>` holds nothing: it
+maintainer's `land <sha>` or `land unreviewed <sha>` holds nothing: it
 [picks that head](own.md#what-only-a-person-may-land).
 
 `--found` takes `check`, `reviewer` (with `--reviewer <name>`), `queue`,
@@ -87,9 +87,7 @@ a rename. It fails if it cannot establish the complete list.
 date), hold change, `quest review` status, or comment by a person with a role in
 the repository. `idleReason` is the first that applies: `abandoned` (your own hold, whose session is
 proven ended), `held`, `queued` (or
-auto-merge on, unless it conflicts, a required check failed, or, as `quest pr status` alone can tell, it was enabled on an older head), `maintainer` or `outside` (`## Waiting`), `locked` (a review
-checkpoint), `outage` (`## Waiting` records only a reviewer outage), `checks`
+auto-merge on, unless it conflicts, a required check failed, or, as `quest pr status` alone can tell, it was enabled on an older head), `maintainer` or `outside` (`## Waiting`), `locked` (an online reviewer's
+checkpoint — reported by `quest pr status` only; `quest pr list` never reports `locked`), `outage` (`## Waiting` records only a reviewer outage), `checks`
 (a required check is running), or `actionable`. `quest pr status` prints both, and
-the age, as `idle <reason> <time> <age>`, and reads more locks: `quest pr list`
-sees only one posted on the head itself, not an online reviewer's `checkpoint`
-or one on an earlier commit with the same diff.
+the age, as `idle <reason> <time> <age>`.
