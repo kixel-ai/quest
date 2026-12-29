@@ -573,6 +573,111 @@ async function prepare(
 	return { url, token, client, groups: resolved, since, served: repositories, failed, refuseAll };
 }
 
+// Allow a parent and grandparent plus a peer hop into each of the other two harnesses.
+// Even a transcript chain that keeps naming fresh IDs must stop launching token-max.
+const CONTEXT_ROUNDS = 4;
+
+async function readSessions(
+	deps: SendDependencies,
+	{ groups, since, failed }: Prepared,
+	catalog: PriceCatalog,
+	waits: LoggedWait[],
+): Promise<Session[] | null> {
+	const queued = [...groups];
+	const requested = new Set(queued.flatMap(([, { group }]) => group.map(({ pending }) => pending.session)));
+	const initial = await deps.sessions(catalog, new Date(since), { roots: [...requested] });
+	if (initial === null) return null;
+	const listed: Session[] = [];
+	const selected = new Map<string, Session>();
+	const name = ({ harness, session }: EnvSession) => `${harness}\0${session}`;
+	const add = (rows: Session[]) => {
+		for (const s of rows) {
+			if (s.id !== null) {
+				const key = `${s.harness}\0${s.id}`;
+				if (selected.has(key)) continue;
+				selected.set(key, s);
+			}
+			listed.push(s);
+		}
+	};
+	add(initial);
+
+	// A newly read ancestor or wait peer can itself need context. Trace a failed
+	// lookup back through its requesters and up descendant trees to queued stops.
+	const requestedBy = new Map<string, Set<Session>>();
+	const groupsFor = (affected: Set<Session>, fullWindow = false) => {
+		for (const s of affected) {
+			const parent = s.parent === null ? undefined : selected.get(`${s.harness}\0${s.parent}`);
+			if (parent) affected.add(parent);
+			if (s.id !== null) for (const source of requestedBy.get(`${s.harness}\0${s.id}`) ?? []) affected.add(source);
+		}
+		const fallbackGroups = new Set<string>();
+		for (const [id, { group }] of queued) {
+			for (const { pending } of group) {
+				const root = selected.get(name(pending));
+				// A full window could also have recovered a missing queued root.
+				if (root ? affected.has(root) : fullWindow) fallbackGroups.add(id);
+			}
+		}
+		// An unnamed or disconnected session may have no traceable queued root.
+		return fallbackGroups.size ? [...fallbackGroups].filter((id) => groups.has(id)) : [...groups.keys()];
+	};
+	const fail = (error: unknown, ids: string[]) => {
+		if (error instanceof Interrupted) throw error;
+		for (const id of ids) {
+			failed(id, groups.get(id)!.group[0]!.pending.origin, error);
+			groups.delete(id);
+		}
+	};
+
+	for (let round = 0; round < CONTEXT_ROUNDS; round++) {
+		const extra = new Set<string>();
+		const sources = new Set<Session>();
+		const request = (target: EnvSession, source: Session) => {
+			const key = name(target);
+			// --session searches all harnesses, even when it returns no matching row.
+			if (requested.has(target.session) || selected.has(key)) return;
+			extra.add(target.session);
+			sources.add(source);
+			const from = requestedBy.get(key) ?? new Set();
+			from.add(source);
+			requestedBy.set(key, from);
+		};
+		for (const s of listed) if (s.parent !== null) request({ harness: s.harness, session: s.parent }, s);
+		for (const wait of waits) {
+			for (const each of wait.sessions) {
+				const source = selected.get(name(each));
+				if (source) for (const peer of wait.sessions) request(peer, source);
+			}
+		}
+		if (!extra.size) break;
+		for (const id of extra) requested.add(id);
+		let more: Session[] | null;
+		try {
+			more = await deps.sessions(catalog, new Date(since), { roots: [...extra] });
+		} catch (error) {
+			fail(error, groupsFor(sources));
+			break;
+		}
+		if (more === null) return null;
+		add(more);
+	}
+
+	// Only a deleted checkout can require a folder-mate whose ID we don't know.
+	const borrowers = listed.filter(
+		(s) => s.cwd !== null && ownRepositories(s, (h, id) => readStarted(deps.env, h, id)) === null,
+	);
+	const fallbackGroups = borrowers.length ? groupsFor(new Set(borrowers), true) : [];
+	if (fallbackGroups.length) {
+		try {
+			return await deps.sessions(catalog, new Date(since));
+		} catch (error) {
+			fail(error, fallbackGroups);
+		}
+	}
+	return listed;
+}
+
 async function sendTo(deps: SendDependencies, ready: Prepared, prices: Pricing, out: Pass): Promise<void> {
 	const { url, token, client, groups, since, served, failed, refuseAll } = ready;
 	const { sent, notes } = out;
@@ -583,69 +688,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, prices: Pricing, 
 		const catalog = await prices.catalog();
 		// Read first, so a token-max upgraded during the run only retries its incomplete sessions once more.
 		pricing = await prices.key();
-		const roots = [
-			...new Set([...groups.values()].flatMap(({ group }) => group.map(({ pending }) => pending.session))),
-		];
-		const targeted = await deps.sessions(catalog, new Date(since), { roots });
-		sessions = targeted;
-		const listed = targeted ?? [];
-		const selected = new Set(listed.flatMap((s) => (s.id === null ? [] : [`${s.harness}\0${s.id}`])));
-		// Attribution can depend on an ancestor, another session in the same folder, or
-		// a later-starting session named by the same wait in another harness.
-		const included = ({ harness, session }: EnvSession) => selected.has(`${harness}\0${session}`);
-		const fallbackGroups = new Set<string>();
-		const missingRoots = new Set<string>();
-		for (const [id, found] of groups)
-			if (found.group.some(({ pending }) => !selected.has(`${pending.harness}\0${pending.session}`)))
-				missingRoots.add(id);
-		const markGroupFor = (session: Session | undefined) => {
-			if (session?.id === null || session?.id === undefined) return;
-			for (const [id, found] of groups) {
-				for (const queued of found.group) {
-					if (queued.pending.harness !== session.harness) continue;
-					let at: Session | undefined = session;
-					for (let depth = 0; at !== undefined && depth <= listed.length; depth++) {
-						if (at.id === queued.pending.session) {
-							fallbackGroups.add(id);
-							break;
-						}
-						at =
-							at.parent === null
-								? undefined
-								: listed.find((candidate) => candidate.harness === at!.harness && candidate.id === at!.parent);
-					}
-					if (fallbackGroups.has(id)) break;
-				}
-			}
-		};
-		const missingContext = listed.filter(
-			(s) =>
-				(s.parent !== null && !selected.has(`${s.harness}\0${s.parent}`)) ||
-				(s.cwd !== null && ownRepositories(s, (h, id) => readStarted(deps.env, h, id)) === null),
-		);
-		for (const each of missingContext ?? []) markGroupFor(each);
-		for (const wait of waits)
-			if (wait.sessions.some(included) && !wait.sessions.every(included))
-				for (const each of wait.sessions)
-					if (included(each)) markGroupFor(listed.find((s) => s.harness === each.harness && s.id === each.session));
-		for (const id of missingRoots) fallbackGroups.add(id);
-		const needsFallback =
-			(missingContext?.length ?? 0) > 0 || waits.some((w) => w.sessions.some(included) && !w.sessions.every(included));
-		if (needsFallback) {
-			try {
-				sessions = await deps.sessions(catalog, new Date(since));
-			} catch (error) {
-				if (error instanceof Interrupted) throw error;
-				const affected = fallbackGroups.size === 0 ? new Set(groups.keys()) : fallbackGroups;
-				for (const id of affected) {
-					const found = groups.get(id);
-					if (!found) continue;
-					failed(id, found.group[0]!.pending.origin, error);
-					groups.delete(id);
-				}
-				sessions = targeted;
-			}
-		}
+		sessions = await readSessions(deps, ready, catalog, waits);
 	} catch (error) {
 		if (error instanceof Interrupted) throw error;
 		for (const [id, { group }] of groups) failed(id, group[0]!.pending.origin, error);

@@ -239,9 +239,15 @@ test.each(["known", "deleted", "private"])("child-only exports match the window 
 		const pass = sender(env, 200, [parent, ...tree]);
 		forkOfAcme(pass.deps, { fork: true, parent: false });
 		const window = pass.deps.sessions;
-		pass.deps.sessions = async (prices, since, selection) =>
-			targeted && selection ? tree : await window(prices, since);
+		pass.deps.sessions = async (prices, since, selection) => {
+			const all = await window(prices, since, selection);
+			return targeted && selection?.roots.includes("s1") ? tree : all;
+		};
 		await sendPass(pass.deps);
+		if (targeted) {
+			expect(pass.selections).toEqual([["s1"], ["parent"]]);
+			expect(pass.windows).toHaveLength(kind === "known" ? 2 : 3);
+		}
 		return parseUpload(pass.uploads[0]!.body).records;
 	};
 	const expected = await send(false);
@@ -255,14 +261,74 @@ test.each(["known", "deleted", "private"])("child-only exports match the window 
 	expect(await send(true)).toEqual(expected);
 });
 
+test("targeted ancestors supply the grandparent's role even across overlapping descendant results", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const child = session("s1", "main", { parent: "parent" });
+	const parent = session("parent", "main", { parent: "grandparent" });
+	const grandparent = session("grandparent", "main", { review: true });
+	const pass = sender(env, 200, [child, parent, grandparent]);
+	const read = pass.deps.sessions;
+	pass.deps.sessions = async (prices, since, selection) => {
+		const all = await read(prices, since, selection);
+		if (selection?.roots.includes("s1")) return [child];
+		if (selection?.roots.includes("parent")) return [parent, child];
+		return all;
+	};
+	await sendPass(pass.deps);
+	expect(pass.selections).toEqual([["s1"], ["parent"], ["grandparent"]]);
+	expect(pass.windows).toEqual(Array(3).fill(new Date(child.start)));
+	expect(parseUpload(pass.uploads[0]!.body).records).toMatchObject([{ session: "s1", role: "reviewing" }]);
+});
+
+test("a cycle and an absent parent each stop at one targeted lookup", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	queue({ ...stopped(root), session: "s2" }, env);
+	const roots = [session("s1", "main", { parent: "cycle" }), session("s2", "main", { parent: "absent" })];
+	const pass = sender(env, 200, roots);
+	const read = pass.deps.sessions;
+	pass.deps.sessions = async (prices, since, selection) => {
+		const initial = await read(prices, since, selection);
+		return selection?.roots.includes("s1") ? initial : [session("cycle", "main", { parent: "s1" })];
+	};
+	await sendPass(pass.deps);
+	expect(pass.selections.map((ids) => [...ids].sort())).toEqual([
+		["s1", "s2"],
+		["absent", "cycle"],
+	]);
+	expect(pass.windows).toHaveLength(2);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a lineage that keeps naming new parents stops after four targeted rounds", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const pass = sender(env, 200, []);
+	const read = pass.deps.sessions;
+	pass.deps.sessions = async (prices, since, selection) => {
+		await read(prices, since, selection);
+		const id = selection?.roots[0];
+		if (!id || pass.windows.length > 5) throw new Error("unbounded lookup");
+		return [session(id, "main", { parent: `s${pass.windows.length + 1}` })];
+	};
+	await sendPass(pass.deps);
+	expect(pass.selections).toEqual([["s1"], ["s2"], ["s3"], ["s4"], ["s5"]]);
+	expect(pending(env)).toEqual([]);
+});
+
 test("a gate run owned by another harness stays off the queued session", async () => {
 	const env = home();
 	queue(stopped(checkout()), env);
 	const outer = session("s1", "main");
 	const inner = session("thread", "main", { harness: "codex", start: outer.start + 1000 });
 	const pass = sender(env, 200, [outer, inner]);
-	pass.deps.sessions = async (_prices, _since, selection) =>
-		selection && !selection.roots.includes("thread") ? [outer] : [outer, inner];
+	const read = pass.deps.sessions;
+	pass.deps.sessions = async (prices, since, selection) => {
+		await read(prices, since, selection);
+		return selection?.roots.includes("s1") ? [outer] : [inner];
+	};
 	pass.deps.waits = () => [
 		{
 			kind: "gate",
@@ -279,6 +345,8 @@ test("a gate run owned by another harness stays off the queued session", async (
 		},
 	];
 	await sendPass(pass.deps);
+	expect(pass.selections).toEqual([["s1"], ["thread"]]);
+	expect(pass.windows).toHaveLength(2);
 	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => r.gated)).toEqual([[]]);
 });
 
@@ -290,8 +358,13 @@ test("a child in a deleted checkout borrows its repository from outside the targ
 	const tree = [session("s1", "quest/m0/a"), session("child", "quest/m0/a", { parent: "s1", cwd, repositories: null })];
 	const pass = sender(env, 200, [...tree, session("other", "main", { cwd, recorded: true })]);
 	const window = pass.deps.sessions;
-	pass.deps.sessions = async (prices, since, only) => (only ? tree : await window(prices, since));
+	pass.deps.sessions = async (prices, since, only) => {
+		const all = await window(prices, since, only);
+		return only ? tree : all;
+	};
 	await sendPass(pass.deps);
+	expect(pass.selections).toEqual([["s1"]]);
+	expect(pass.windows).toHaveLength(2);
 	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1", "child"]);
 });
 

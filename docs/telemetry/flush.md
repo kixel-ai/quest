@@ -72,7 +72,12 @@ backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 stops uploads until the token changes, which sends what stayed queued.
 
 Each pass runs token-max asynchronously on this host from the earliest queued session's first
-instant. The scan has a ten-minute bound, captures at most 1 GiB, forwards interrupts, and reaps its complete process tree on POSIX and Windows. A timed-out scan fails the affected groups, retains their pending files for backoff retry, and never posts an empty session list. It then posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
+instant. It requests queued sessions and their descendants by ID, then makes up to
+four more targeted queries for missing ancestors and sessions named by the same waits.
+Each ID is requested at most once per destination. A full scan is needed only when a
+session has a directory but no repository of its own and may need to borrow one from
+another session in that directory after checkout deletion.
+Each scan has a ten-minute bound, captures at most 1 GiB, forwards interrupts, and reaps its complete process tree on POSIX and Windows. A timed-out scan fails the affected groups, retains their pending files for backoff retry, and never posts an empty session list. It then posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
 with `Authorization: Bearer <token>`, one upload per repository, each
 queued session with its sub-agents. It lists no PRs: each record carries the
 branches its session reached, and Kixel Quest [names the PRs](session-records.md)

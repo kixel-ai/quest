@@ -265,25 +265,35 @@ test("a failing group backs off, doubling, without widening the others' window",
 	expect(pending(env)).toEqual([]);
 });
 
-test("a fallback token-max timeout only backs off the group needing unfiltered context", async () => {
-	const env = home();
-	const first = checkout();
-	const second = checkout();
-	execFileSync("git", ["-C", second, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
-	queue(stopped(first), env);
-	queue({ ...stopped(second), session: "s2" }, env);
-	const selfSufficient = session("s1", "quest/m0/a");
-	const needsFallback = session("s2", "quest/m0/b", { repositories: ["acme/other"], parent: "missing" });
-	const pass = sender(env, 200, [selfSufficient, needsFallback], undefined, ["acme/proj", "acme/other"]);
-	pass.deps.sessions = async (_prices, _since, only) => {
-		if (only) return [selfSufficient, needsFallback];
-		throw new Error("token-max sessions timed out after 0.1s");
-	};
-	await expect(sendPass(pass.deps)).rejects.toThrow("token-max sessions timed out after 0.1s");
-	expect(pass.uploads).toHaveLength(1);
-	expect(parseUpload(pass.uploads[0]!.body).records.map((record) => record.session)).toEqual(["s1"]);
-	expect(pending(env)).toHaveLength(1);
-});
+test.each(["parent", "grandparent", "folder"])(
+	"a %s lookup timeout backs off only the group needing it",
+	async (lookup) => {
+		const env = home();
+		const first = checkout();
+		const second = checkout();
+		execFileSync("git", ["-C", second, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
+		queue(stopped(first), env);
+		queue({ ...stopped(second), session: "s2" }, env);
+		const selfSufficient = session("s1", "quest/m0/a");
+		const needsFallback = session("s2", "quest/m0/b", {
+			// Even if the failed group also needed a folder lookup, the other one does not.
+			repositories: lookup === "grandparent" ? ["acme/other"] : null,
+			parent: lookup === "folder" ? null : "parent",
+		});
+		const pass = sender(env, 200, [selfSufficient, needsFallback], undefined, ["acme/proj", "acme/other"]);
+		pass.deps.sessions = async (_prices, _since, only) => {
+			if (only?.roots.includes("s1")) return [selfSufficient, needsFallback];
+			if (lookup === "grandparent" && only?.roots.includes("parent"))
+				return [session("parent", "main", { parent: "grandparent" })];
+			if (lookup === "folder" ? only !== undefined : only?.roots[0] !== lookup) throw new Error("unexpected scan");
+			throw new Error("token-max sessions timed out after 0.1s");
+		};
+		await expect(sendPass(pass.deps)).rejects.toThrow("token-max sessions timed out after 0.1s");
+		expect(pass.uploads).toHaveLength(1);
+		expect(parseUpload(pass.uploads[0]!.body).records.map((record) => record.session)).toEqual(["s1"]);
+		expect(pending(env)).toHaveLength(1);
+	},
+);
 
 test.each([
 	["cost", { cost: -1 }],
