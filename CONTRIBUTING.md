@@ -67,8 +67,11 @@ installing.
 
 `tsc -b` type-checks every project but `packages/cache`, which has its own
 `check` script. One Biome config at the root formats and lints, and `quest.toml`
-declares each check. `quest test --only test-packages` runs the suites of the packages a change reaches, `--unit @kixel-ai/quest-core`
-exactly one, and `quest test --tier gate --tag check` the checks alone.
+declares each check. `quest test --only test-packages` runs the non-server
+package suites a change reaches, while `quest test --only test-server-packages`
+runs the server and end-to-end suites. `--unit @kixel-ai/quest-core` selects
+exactly one in `test-packages`, and `quest test --tier gate --tag check` runs
+the checks alone.
 
 ## Pull requests
 

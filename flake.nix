@@ -110,7 +110,7 @@
           # The cache Worker's own toolchain: Wrangler, Vitest, and miniflare need Node.
           devShells.cache = jsShell { packages = [ pkgs.nodejs_24 ]; };
           devShells.server = jsShell {
-            # Runs every package's suite, so the test shell's tools and ClickHouse.
+            # Runs the server and end-to-end suites, which need the test tools, just, jq, and ClickHouse.
             packages = testTools ++ [
               pkgs.just
               pkgs.jq

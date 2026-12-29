@@ -61,9 +61,27 @@ phase = "fast"
 run = """
 bun -e '
 import { tests } from "./quest.toml";
+import { unitMatches } from "@kixel-ai/quest-core/manifest";
 for (const [name, { tags = [] }] of Object.entries(tests)) {
     if (tags.includes("check") === tags.includes("test")) {
         console.error("quest.toml: [tests." + name + "] must have exactly one of check or test");
+        process.exitCode = 1;
+    }
+}
+const { workspaces } = JSON.parse(await Bun.file("package.json").text());
+const manifests = [];
+for (const pattern of workspaces) {
+    for await (const path of new Bun.Glob(pattern + "/package.json").scan(".")) manifests.push(path);
+}
+const units = [];
+for (const path of manifests) units.push(JSON.parse(await Bun.file(path).text()).name);
+const packageTasks = ["test-packages", "test-server-packages"].map((name) => tests[name]);
+for (const unit of units) {
+    const count = packageTasks.filter(({ exclude_units = [] }) =>
+        exclude_units.some((pattern) => unitMatches(pattern, unit))
+    ).length;
+    if (count !== 1) {
+        console.error("quest.toml: " + unit + " must be excluded from exactly one package test task");
         process.exitCode = 1;
     }
 }
@@ -237,18 +255,39 @@ run = "bun test scripts/bun-run.test.ts && bun run --cwd packages/cache test"
 # import.
 [tests.test-packages]
 tags = ["test"]
+dev_shell = "test"
+tier = "gate"
+workspace = "js"
+inputs = ["packages/test-support/src/"]
+exclude_units = ["@kixel-ai/quest-server", "@kixel-ai/quest-e2e"]
+run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
+
+# What suites read through paths no relative literal names. The CLI's: its runner, which packages/land's shares, and the
+# installed skill stubs. The protocol's: the package test runner.
+[tests.test-packages.unit_inputs]
+"@kixel-ai/quest-cli" = ["scripts/test.ts", ".claude/skills/", ".agents/skills/"]
+"@kixel-ai/quest-protocol" = ["scripts/package-test.ts"]
+
+# The server and end-to-end suites, which need ClickHouse from the server shell, remain a separate task so the other
+# six workspace packages do not hash or build that shell.
+[tests.test-server-packages]
+tags = ["test"]
 dev_shell = "server"
 tier = "gate"
 workspace = "js"
 inputs = ["packages/test-support/src/"]
+exclude_units = [
+	"@kixel-ai/quest-cli",
+	"@kixel-ai/quest-core",
+	"@kixel-ai/quest-github",
+	"@kixel-ai/quest-land",
+	"@kixel-ai/quest-protocol",
+	"@kixel-ai/quest-test-support",
+]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
-# What suites read through paths no relative literal names. The CLI's: its runner, which packages/land's shares, and the
-# installed skill stubs. The server's: the price recipe.
-[tests.test-packages.unit_inputs]
-"@kixel-ai/quest-cli" = ["scripts/test.ts", ".claude/skills/", ".agents/skills/"]
+[tests.test-server-packages.unit_inputs]
 "@kixel-ai/quest-server" = ["justfile"]
-"@kixel-ai/quest-protocol" = ["scripts/package-test.ts"]
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
 # that built quest there, runs it. Nix runs no gate test on Windows, so there `just check` and `just test` run its check

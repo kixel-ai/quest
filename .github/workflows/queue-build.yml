@@ -48,7 +48,8 @@ jobs:
       # The command runs the gate tests in quest.toml (including the flake's checks in `[tests.package-*]`) that the
       # candidate changes since the base affects, in parallel; a test that already passed on the same files here is not
       # run again. Most candidates passed the fast tests locally, so `--no-phases` starts every test at once. The test
-      # shell has no ClickHouse; `test-packages` enters its own shell for it. Landing goes ahead of other work on the
+      # shell has no ClickHouse; `test-server-packages` enters the server shell for the ClickHouse suites, while
+      # `test-packages` stays in the smaller test shell. Landing goes ahead of other work on the
       # host, waiting only for memory.
       - name: Check and test
         id: candidate

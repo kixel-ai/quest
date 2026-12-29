@@ -28,12 +28,23 @@ runCommand "kixel-quest-server-check"
     listen_host: 127.0.0.1
     http_port: 18123
     mark_cache_size: 67108864
+    # Measured 2026-12-28: the parallel=6 package suite peaked at 2,540 MiB RSS per server and volume.test.ts at
+    # 2,750 MiB RSS in isolation. Three concurrent servers peaked at 5,180 MiB RSS total, and a 4 GiB cap failed
+    # during volume migration because ClickHouse tracked more memory than RSS, so eight GiB bounds that overhead.
+    max_server_memory_usage: 8589934592
+    background_schedule_pool_size: 4
+    background_fetches_pool_size: 1
+    background_move_pool_size: 1
     user_directories:
       users_xml: { path: users.yaml }
       local_directory: { path: $dir/access/ }
     EOF
     cat > users.yaml <<EOF
-    profiles: { default: {} }
+    profiles:
+      default:
+        fsync_metadata: 0
+        async_insert: 0
+        max_threads: 1
     users:
       default: { password: "", networks: { ip: "127.0.0.1" }, profile: default, quota: default, access_management: 1 }
     quotas: { default: {} }
