@@ -28,8 +28,13 @@ auto-detected language toolchains and formatters, so its `flake.nix` pins only
 can compile. Set `cc = false` at the top level of the `mkFlake` arguments to
 use `pkgs.mkShellNoCC` for `mkShell`, `devShells.default`, `devShells.js` and
 `devShells.py`. Evaluation fails if Rust is enabled, including by auto-detection.
-This omits the shell's compiler. Packages can still depend on one, as
-[Git and actionlint do through Python on macOS](https://github.com/kixel-ai/quest/issues/2923).
+This omits the shell's compiler, but packages can still depend on one.
+Task shells use `pkgs.gitMinimal`, so `devShells.js` and shells derived from it
+avoid pulling in Python and Clang through Git on macOS. `devShells.default`
+keeps `pkgs.git` for `git-credential-osxkeychain`. In repositories with
+`.github/`, `devShells.lint` also pulls in Python through `pkgs.actionlint`
+and `pyflakes`. Both paths retain Clang until nixpkgs removes
+[Python's Darwin reference to `clang-wrapper`](https://github.com/kixel-ai/quest/issues/2923).
 
 `perSystem` receives these helpers beside `pkgs` and `system`, so it must
 accept extra arguments with `...`:

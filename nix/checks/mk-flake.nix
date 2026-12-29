@@ -174,6 +174,19 @@ assert noCC.js.stdenv.cc == null;
 assert noCC.py.stdenv.cc == null;
 assert noCC.extra.stdenv.cc == null;
 assert pkgs.lib.all (s: s.stdenv.cc == null) (builtins.attrValues self.devShells.${system});
+# Only the interactive shell needs Git's macOS keychain helper.
+assert builtins.elem pkgs.git noCC.default.nativeBuildInputs;
+assert pkgs.lib.all
+  (
+    s:
+    builtins.elem pkgs.gitMinimal s.nativeBuildInputs && !(builtins.elem pkgs.git s.nativeBuildInputs)
+  )
+  [
+    noCC.js
+    noCC.lint
+    noCC.py
+  ];
+assert !(builtins.elem pkgs.python3 noCC.js.nativeBuildInputs);
 assert
   !(builtins.tryEval (mixed {
     cc = false;

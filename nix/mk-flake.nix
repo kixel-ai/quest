@@ -256,7 +256,7 @@ let
       taskShells = lib.mapAttrs (
         name: tools:
         (if name == "lint" then pkgs.mkShellNoCC else shellBuilder) {
-          packages = [ pkgs.git ] ++ tools ++ linuxTools;
+          packages = [ pkgs.gitMinimal ] ++ tools ++ linuxTools;
           shellHook = rootHook + lib.optionalString (name == "rust") quest.lib.mbxShellHook;
         }
       ) presets;
