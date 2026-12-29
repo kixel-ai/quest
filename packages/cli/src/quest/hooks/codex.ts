@@ -1,6 +1,6 @@
 // Codex's hooks.
 
-import { reachBranch, saveRoute } from "../../review/routing";
+import { reachBranch, readRouting, saveRoute } from "../../review/routing";
 import { git } from "../../sys/git";
 import { type RouteOptions, routeCommand, routeOptions } from "../../telemetry/route-command";
 import { questRoot } from "../rules";
@@ -39,6 +39,22 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 /** Codex-only exec guidance keeping long builds/tests from burning model turns on 1s empty write_stdin polls. */
 export const CODEX_POLL_RULE =
 	"Codex shell waits: for long-running commands (`quest gate`, builds, tests, `quest review`, `quest wait`), pass a long `yield_time_ms` (e.g. `60000`–`300000`) to `exec_command` and `write_stdin`, or loop `write_stdin` inside one `exec` script until the command outputs or exits; never burn separate model turns polling with `yield_time_ms: 1000`.";
+
+/** The session making a tool call. Codex sends a native child's calls with its parent's `session_id` and its own `agent_id`. */
+export const codexCaller = (value: Partial<HookInput>): string | undefined => value.agent_id || value.session_id;
+
+const DELEGATE_QUESTION =
+	'This is a delegated session, whose questions nobody is waiting to answer: a pending one keeps its thread from ever settling. Hand the question back to your caller in your final reply, with a recommendation. If it blocks a PR you hold, run `quest pr hold <pr> --checkpoint "<what blocks it>"` first. If a person has taken over this thread, list numbered choices in your reply and end your turn.';
+
+/**
+ * Why a delegate may not call a Codex question tool, or null when it may. A native child names itself by `agent_id`,
+ * and a briefed worker saved its routing with `quest records route`. A role alone does not make a session a delegate.
+ */
+export function questionDenied(value: Partial<HookInput>, env: NodeJS.ProcessEnv): string | null {
+	if (value.tool_name !== "request_user_input" && value.tool_name !== "request_user_input_async") return null;
+	if (value.agent_id) return DELEGATE_QUESTION;
+	return value.session_id && readRouting(env, "codex", value.session_id) !== null ? DELEGATE_QUESTION : null;
+}
 
 /** Handle only the literal routing command. Shell syntax and checkout code stay in the sandbox. */
 export function codexRoute(

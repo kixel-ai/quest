@@ -166,6 +166,10 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   `ask_question` — with a question of two or more options none of which starts
   or ends with `(Recommended)`. A yes/no question of fact, such as "Is the
   screen on?", needs no mark.
+- a Codex question dialog from a delegate: a native child, or a session that
+  saved its routing with `quest records route`. Nobody answers it, and the
+  pending question keeps its T3 thread from settling. A session with only a
+  role may still ask.
 
 Antigravity gets this `PreToolUse` check, running `quest hook --harness agy` on
 its `run_command`, `ask_question`, and `call_mcp_tool` calls. Only T3 delegation

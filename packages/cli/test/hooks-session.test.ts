@@ -1,6 +1,6 @@
 // `quest hook` as sessions and subagents start and end their turns: the rules it adds and the origins and branches it notes.
 
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -13,7 +13,16 @@ import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
 import { CHECKED_CONTEXT } from "../src/quest/rules";
 import { init } from "../src/quest/setup";
 import { CONTEXT } from "../src/quest/skills";
-import { noteBranch, readStarted, saveRole, saveStarted, sweepRoutingState } from "../src/review/routing";
+import {
+	noteBranch,
+	readRole,
+	readRouting,
+	readStarted,
+	saveRole,
+	saveRouting,
+	saveStarted,
+	sweepRoutingState,
+} from "../src/review/routing";
 import * as upgrades from "../src/sys/upgrade";
 import * as release from "../src/telemetry/release";
 import { cachedStale, staleRelease } from "../src/telemetry/release";
@@ -351,4 +360,77 @@ test("a session's start tells the person once that quest is stale, from the last
 	expect(start("startup").systemMessage).toBe("quest is old");
 	expect(start("compact").systemMessage).toBeUndefined();
 	expect(start("resume").systemMessage).toBeUndefined();
+});
+
+describe.each(["request_user_input", "request_user_input_async"])("a Codex %s call", (tool) => {
+	const recommended = { questions: [{ title: "Pick", options: ["A (Recommended)", "B"] }] };
+	const unmarked = { questions: [{ title: "Pick", options: ["A", "B"] }] };
+	const ROUTE = "quest records route --size S --harness codex --model gpt-6.3-astra --effort high";
+
+	/** A Codex session in `cwd` with fresh state: what the hook answers each call, or null when it stays silent. */
+	function session(cwd: string) {
+		const env = { XDG_STATE_HOME: tempDir() };
+		const call = (tool_name: string, tool_input: object, agent_id?: string) => {
+			// As Codex 0.177.4 sends it: a child's calls name its parent's session.
+			const base = { hook_event_name: "PreToolUse", cwd, session_id: "parent", turn_id: "t1" };
+			const out = hook({ ...base, tool_name, tool_input, ...(agent_id && { agent_id }) }, { env, codex: true });
+			return out === "" ? null : JSON.parse(out).hookSpecificOutput;
+		};
+		return {
+			env,
+			ask: (agent?: string, input: object = recommended) => call(tool, input, agent),
+			route: (command: string, agent?: string) =>
+				expect(call("Bash", { command }, agent).permissionDecision).toBe("allow"),
+		};
+	}
+	const inside = () => session(checkout(`${REFERENCE_LINE}\n`));
+	const denied = (output: { permissionDecision: string; permissionDecisionReason: string }) => {
+		expect(output.permissionDecision).toBe("deny");
+		expect(output.permissionDecisionReason).toContain("Hand the question back to your caller");
+		expect(output.permissionDecisionReason).toContain("quest pr hold <pr> --checkpoint");
+		expect(output.permissionDecisionReason).toContain("list numbered choices");
+	};
+
+	test("is denied once the session saved its routing", () => {
+		const { ask, route } = inside();
+		expect(ask()).toBeNull();
+		route(ROUTE);
+		denied(ask());
+	});
+
+	test("is denied to a native child that saved none", () => {
+		denied(inside().ask("child"));
+	});
+
+	test("is allowed to a person's session after its child saved its routing", () => {
+		const { env, ask, route } = inside();
+		route(`${ROUTE} --role implementing`, "child");
+		expect(readRouting(env, "codex", "child")).toMatchObject({ size: "S" });
+		expect(readRole(env, "codex", "child")).toBe("implementing");
+		expect(readRouting(env, "codex", "parent")).toBeNull();
+		expect(readRole(env, "codex", "parent")).toBeNull();
+		expect(ask()).toBeNull();
+		denied(ask("child"));
+	});
+
+	test("is allowed to a session with only a role, which must still recommend an option", () => {
+		const { env, ask, route } = inside();
+		route("quest records route --role coordinating");
+		expect(readRole(env, "codex", "parent")).toBe("coordinating");
+		expect(ask()).toBeNull();
+		expect(ask(undefined, unmarked).permissionDecisionReason).toContain("(Recommended)");
+	});
+
+	test("is allowed outside a checkout that uses Quest, with either signal", () => {
+		const { env, ask } = session(checkout(null));
+		saveRouting(env, "codex", "parent", {
+			size: "S",
+			picked: { harness: "codex", model: "gpt-6.3-astra", effort: "high" },
+			arm: null,
+			cohort: null,
+			passed: [],
+		});
+		expect(ask()).toBeNull();
+		expect(ask("child")).toBeNull();
+	});
 });

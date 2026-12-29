@@ -9,7 +9,15 @@ import { attended, broken, callSyntax, pinPush, questRoot, reachedRoot, runningT
 import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
 import { CLAUDE_DELEGATE, CLAUDE_TOOL_CALL, claudeRoute, routeCalls } from "./claude";
-import { CODEX_DELEGATE, CODEX_POLL_RULE, CODEX_TOOL_CALL, codexRoute, reachHead } from "./codex";
+import {
+	CODEX_DELEGATE,
+	CODEX_POLL_RULE,
+	CODEX_TOOL_CALL,
+	codexCaller,
+	codexRoute,
+	questionDenied,
+	reachHead,
+} from "./codex";
 import { delegationDenied, keepStart } from "./shared";
 import type { HookDependencies, HookInput } from "./types";
 
@@ -119,6 +127,8 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			const syntax = callSyntax(value.tool_name, deps.codex, deps.platform);
 			const call = { tool: value.tool_name, input: value.tool_input, syntax };
 			const inside = questRoot(value.cwd) !== null;
+			const question = inside && deps.codex ? questionDenied(value, deps.env) : null;
+			if (question !== null) return deny(question);
 			const reached = inside ? null : reachedRoot(call, value.cwd);
 			if (inside || reached !== null) {
 				const rules = broken(call, value.cwd, reached);
@@ -138,7 +148,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 						return respond(
 							pinned
 								? { permissionDecision: "allow", updatedInput: input }
-								: codexRoute(input, command, value.session_id, deps.env, deps.entry),
+								: codexRoute(input, command, codexCaller(value), deps.env, deps.entry),
 						);
 					}
 					if (pinned) return respond(claudeRoute({ ...value, tool_input: input }) ?? { updatedInput: input });
