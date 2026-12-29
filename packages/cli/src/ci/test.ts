@@ -797,6 +797,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					throw new Error(
 						`${MANIFEST_FILE}: ${task.name} ${key === "unitInputs" ? "unit_inputs" : "unit_after"} names unknown unit ${name}`,
 					);
+		for (const pattern of task.excludeUnits)
+			if (!all.some((member) => unitMatches(pattern, member.name)))
+				throw new Error(
+					`${MANIFEST_FILE}: ${task.name} exclude_units pattern \`${pattern}\` matches no workspace member`,
+				);
 		const members = all.filter((member) => !task.excludeUnits.some((pattern) => unitMatches(pattern, member.name)));
 		const explicit = prerequisites.has(task.name) ? undefined : (options.units ?? options.taskUnits?.get(task.name));
 		let selected: WorkspaceMember[] = members;

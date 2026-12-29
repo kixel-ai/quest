@@ -255,7 +255,9 @@ a merge conflicts only in the declared paths, the watcher takes the base's
 side and regenerates those files regardless of `on_failure_units`.
 
 For `failed_checks`, list the exact names of units that detect stale output
-in `on_failure_units`. The watcher runs the command only if it finds at least
+in `on_failure_units`. When the manifest declares tasks, each entry must name
+a test. Only workspace tests can use `test:member`, and a batched failure
+can report the test name alone. The watcher runs the command only if it finds at least
 one failing unit across all jobs and every reported failing unit is listed.
 With the configuration above, a failed `check-hashes` triggers regeneration
 unless another unit such as `lint` also fails. Omit the list or set it to
@@ -348,6 +350,7 @@ artifact = "kuic-landing"           # the artifact each run uploads
 file = "landing.json"               # the report's path inside the artifact
 ```
 
+The workflow must be a regular file under `.github/workflows/`.
 Only the base's `quest.toml` counts. Each attempt must upload the artifact,
 even when the job fails, holding a report with these required keys:
 

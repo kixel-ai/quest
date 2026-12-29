@@ -107,8 +107,9 @@ offline](#changed-paths). `--all` skips the diff.
   everything under it) and none of its `exclude` patterns. A changed path also
   selects tests that depend on an affected test or setup step through `after`,
   as long as it survives exclusions along the chain in the selected tier and
-  platform. With `paths = []`, inputs and affected producers can still select a
-  test.
+  platform. Omit `paths` to match any change outside `exclude`. When present,
+  `paths` and each `unit_inputs` entry need at least one pattern. Literal paths
+  in `paths` or `inputs` must survive the task's own exclusions.
 - **Filtering (`--only`, `--tag`, `--skip`)**: `--only` selects the named tests
   or setup steps and their prerequisites (the diff still picks a workspace
   task's units). A test can declare `tags` (non-empty list of distinct labels;
@@ -167,6 +168,9 @@ exported to `quest test` can reach every task. A task the run doesn't select
 ignores its variables. `cargo metadata`, which tasks share, doesn't see them
 either. The value is visible in the host's process list, so pass credentials
 through `pass` instead.
+
+Each `exclude_units` pattern must match at least one workspace member.
+Quest checks this when it resolves the workspace for the task.
 
 On a workspace task, `unit_inputs` maps exact member names to extra
 repository-relative patterns. A matching file selects that unit and its

@@ -4,7 +4,7 @@
 
 Eliminate five silent-pass holes in `quest check` where malformed quest Markdown or out-of-policy branch edits currently pass validation and silently corrupt readiness, issue ownership, or maintainer-wait enforcement.
 
-Non-goals: changing PR-body checkbox semantics (where `- [x]` settles a draft PR wait before `quest pr ready`), changing `quest.toml` validation (tracked in [strict-quest-toml-validation.md](/quest/m1/cli-redesign/strict-quest-toml-validation.md)), or disallowing quest-only planning PRs on custom branch names.
+Non-goals: changing PR-body checkbox semantics (where `- [x]` settles a draft PR wait before `quest pr ready`), changing `quest.toml` validation, or disallowing quest-only planning PRs on custom branch names.
 
 ## Plan
 
@@ -43,5 +43,4 @@ Implementation details:
 
 ## Related
 
-- [Fail closed in quest check on silent quest.toml misconfigurations](/quest/m1/cli-redesign/strict-quest-toml-validation.md) - companion `quest check` hardening for `quest.toml`
 - [Drop quest_snapshots once its compact replacements have proved out](/quest/m1/drop-quest-snapshots.md) - contains live bare-URL `## Closes` entry at line 128 to update when adding `## Closes` validation

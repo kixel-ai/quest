@@ -41,6 +41,10 @@ terminal JUnit failure or error is a cache miss.
 | `true`, or on by default | as `"remote"` for a Nix test, and as `"local"` for a mise test or one that runs after a mise task |
 | `false` | nothing |
 
+Explicit `cache = "remote"` requires `task_cache = "public"` or
+`task_cache = "private"` in `[repo]`. Without that setting, the default and
+`cache = true` reuse passes only on this host.
+
 A mise test defaults to `"local"` because mise pins only its own tools: the
 rest of the host's `PATH` stays in reach, and the digest names none of it. Set
 `cache = "remote"` on one whose script uses nothing else.
@@ -139,6 +143,10 @@ entered shell. A keyed task gets:
   `GITHUB_STEP_SUMMARY` or a proxy, which locates or authorizes rather than
   changes a result
 
+A task cannot list the same variable in `pass` and `environment`, even with
+different capitalization. Host tasks already inherit the caller's environment
+and cannot declare a nonempty `pass` list.
+
 A task with `ci = false`, its own or `[repo] ci`'s, never gets the caller's
 `CI`, cached or not, and its digest records none, so a pass on a CI runner
 (`CI=true`) serves a host without `CI` on the same commit; set it only on a task
@@ -231,6 +239,12 @@ files hold. One it reaches only through a [`unit_after`](ci.md) task selects the
 crates that inherit that entry, their own or a dependency's.
 
 The cache reuses passes only for the same complete selection and build inputs.
+
+For a workspace task, a direct Cargo `--workspace` or `--all` flag, or Bun
+`--workspaces` or a whole-workspace `--filter`, is refused unless the command
+references the matching `$QUEST_CARGO_PACKAGES`, `$QUEST_BUN_FILTERS`, or
+`$QUEST_UNITS` variable. Wrapper scripts remain allowed because they can read
+the exported selection themselves.
 Cargo unifies dependency features across the crates it builds together, so a
 miss for any selected crate runs the entire selection in one invocation, with
 `QUEST_UNITS` naming them, space-separated, and `QUEST_CARGO_PACKAGES` holding

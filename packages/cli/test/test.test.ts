@@ -1908,6 +1908,16 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("each exclude_units pattern must match a workspace member before exclusions", async () => {
+	const dir = repository({
+		...jsWorkspaceFiles(),
+		"quest.toml": task("js", "true", 'workspace = "js"\nexclude_units = ["@s/*", "@s/a", "missing-*"]'),
+	});
+	await expect(runIn(dir, { all: true })).rejects.toThrow(
+		"quest.toml: js exclude_units pattern `missing-*` matches no workspace member",
+	);
+});
+
 test.if(posix)(
 	"a change selects the packages it reaches, --only included, unless --all takes them all, less the excluded ones",
 	async () => {

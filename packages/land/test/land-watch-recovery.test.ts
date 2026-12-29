@@ -44,7 +44,8 @@ describe("the watcher's recovery of a failed build", () => {
 	]) {
 		test(`generated files after failed checks when ${scenario}`, async () => {
 			const { repo, state, context } = recoverySetup();
-			const manifest = '[land.generated]\npaths = ["hash"]\ncommand = ["cp", "lock", "hash"]\n';
+			const manifest =
+				'[tests.hash]\ntier = "gate"\nrun = "hash"\n[tests.lock]\ntier = "gate"\nrun = "lock"\n[land.generated]\npaths = ["hash"]\ncommand = ["cp", "lock", "hash"]\n';
 			const built = repo.advance({
 				"quest.toml": manifest + (triggers ? `on_failure_units = ${JSON.stringify(triggers)}\n` : ""),
 				lock: "1",

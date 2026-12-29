@@ -78,7 +78,7 @@ test.if(posix)("a cache miss keeps setup behind a cached prerequisite test", asy
 	const dir = repository({
 		"flake.nix": "{}",
 		"quest.toml": [
-			'[tests.check]\ntier = "pr"\nrun = "cat out/generated"\nafter = ["gen"]\ncache = true\npaths = []\n',
+			'[tests.check]\ntier = "pr"\nrun = "cat out/generated"\nafter = ["gen"]\ncache = true\npaths = [".gitignore"]\n',
 			'[tests.integration]\ntier = "pr"\nrun = "cat out/generated input"\nafter = ["check"]\npaths = ["input"]\n',
 			'[setup.gen]\nrun = "mkdir -p out; echo generated > out/generated"\n',
 		].join(""),

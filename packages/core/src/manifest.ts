@@ -536,7 +536,14 @@ export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 					continue;
 				}
 				tasks.push(task);
-				if ((table as Table).cache === "remote") shared.add(task);
+				if ((table as Table).cache === "remote") {
+					shared.add(task);
+					if (repo.taskCache === null)
+						read.problem(
+							`${header(task)} cache`,
+							'cache = "remote" requires [repo] task_cache = "public" or "private"',
+						);
+				}
 				if (task.cpuFeatures && task.toolchain === "host")
 					read.problem(`${header(task)} cpu_features`, "a host task has no digest to name the host's CPU features in");
 				if (task.cache && task.toolchain === "host")
@@ -569,6 +576,18 @@ export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 			return usesMise(before, seen);
 		});
 	for (const task of tasks) if (task.cache === "remote" && !shared.has(task) && usesMise(task)) task.cache = "local";
+	if (land.generated !== null && tasks.length > 0) {
+		read.source = MANIFEST_FILE;
+		const where = "[land.generated] on_failure_units";
+		for (const unit of land.generated.onFailureUnits) {
+			const [name, member] = unit.split(":", 2);
+			const task = byName.get(name!);
+			if (task?.kind !== "test") read.problem(where, `no test is named \`${name}\``);
+			else if (member !== undefined && task.workspace === null)
+				read.problem(where, `\`${unit}\` names a member but \`${name}\` has no workspace`);
+			else if (member?.trim() === "") read.problem(where, `\`${unit}\` needs a member name after the colon`);
+		}
+	}
 	checkAfter(read, tasks);
 	checkReleaseGate(read, tasks);
 	checkReports(read, tasks);
@@ -1037,6 +1056,17 @@ function readTask(
 		junit: table.junit === undefined ? null : read.file(field("junit"), table.junit),
 		metrics: table.metrics === undefined ? null : read.file(field("metrics"), table.metrics),
 	};
+	if (Array.isArray(table.paths) && table.paths.length === 0)
+		read.problem(
+			field("paths"),
+			"selects no files on diffs. Omit paths to run on any change, or list at least one pattern",
+		);
+	for (const key of ["paths", "inputs"] as const)
+		for (const path of task[key] ?? []) {
+			if (/[*?]/.test(path)) continue;
+			const excluded = task.exclude.find((pattern) => matches(pattern, path));
+			if (excluded !== undefined) read.problem(field(key), `\`${path}\` is excluded by \`${excluded}\``);
+		}
 	// A task that strips `CI` cannot also ask for it.
 	if (!task.ci) {
 		const from =
@@ -1046,6 +1076,11 @@ function readTask(
 		if (Object.keys(task.environment).some((name) => name.toUpperCase() === "CI"))
 			read.problem(field("environment"), `sets \`CI\`, which ${from}`);
 	}
+	if (toolchain === "host" && task.pass.length > 0)
+		read.problem(field("pass"), "host tasks already receive the caller's environment");
+	const assigned = new Set(Object.keys(environment).map((name) => name.toUpperCase()));
+	for (const name of task.pass)
+		if (assigned.has(name.toUpperCase())) read.problem(field("pass"), `\`${name}\` is also set by \`environment\``);
 	if (kind === "test" && table.release_gate !== undefined) {
 		const gate = read.boolean(field("release_gate"), table.release_gate);
 		if (tier !== "nightly")
@@ -1072,9 +1107,19 @@ function readTask(
 		if (!isTable(table.unit_inputs)) read.problem(at, "expected a table of input patterns by unit name");
 		else
 			for (const [name, patterns] of Object.entries(table.unit_inputs)) {
-				if (read.string(at, name) !== undefined) task.unitInputs[name] = read.patterns(`${at} ${name}`, patterns);
+				if (read.string(at, name) === undefined) continue;
+				task.unitInputs[name] = read.patterns(`${at} ${name}`, patterns);
+				if (Array.isArray(patterns) && patterns.length === 0)
+					read.problem(`${at} ${name}`, "expected at least one pattern");
 			}
 	}
+	for (const [unit, patterns] of Object.entries(task.unitInputs))
+		for (const path of patterns) {
+			if (/[*?]/.test(path)) continue;
+			const excluded = task.exclude.find((pattern) => matches(pattern, path));
+			if (excluded !== undefined)
+				read.problem(`${field("unit_inputs")} ${unit}`, `\`${path}\` is excluded by \`${excluded}\``);
+		}
 	if (table.unit_after !== undefined) {
 		const at = field("unit_after");
 		if (task.workspace === null) read.problem(at, "applies only to a task with `workspace`");
@@ -1087,11 +1132,55 @@ function readTask(
 			}
 	}
 	if (task.workspace !== null) {
+		const cargo = task.workspace === "cargo";
+		const selection = cargo
+			? /\$\{?(?:QUEST_CARGO_PACKAGES|QUEST_UNITS)\b/
+			: /\$\{?(?:QUEST_BUN_FILTERS|QUEST_UNITS)\b/;
+		if (!selection.test(run) && selectsWorkspace(run, task.workspace))
+			read.problem(
+				field("run"),
+				`selects the whole workspace without referencing $${cargo ? "QUEST_CARGO_PACKAGES" : "QUEST_BUN_FILTERS"} or $QUEST_UNITS`,
+			);
 		// Each unit's pass needs its own metrics, which one run of several units cannot attribute.
 		if (task.metrics !== null)
 			read.problem(field("metrics"), "a workspace task runs many units at once, so no metrics file can be one unit's");
 	}
 	return task;
+}
+
+/** Check direct Cargo and Bun invocations only. Wrappers may consume the selection internally. */
+function selectsWorkspace(run: string, workspace: WorkspaceKind): boolean {
+	const tool = workspace === "cargo" ? "cargo" : "bun";
+	// Keep quoted arguments together, and stop at comments, command boundaries and forwarded arguments.
+	const tokens = /#[^\n]*|[;&|()\n]|(?:[^\s;&|()'"]|'[^']*'|"[^"]*")+/g;
+	let command: string | undefined;
+	let filter = false;
+	for (const [token] of run.replaceAll("\\\n", "").matchAll(tokens)) {
+		if (/^[;&|()\n]$/.test(token)) {
+			command = undefined;
+			filter = false;
+			continue;
+		}
+		const word = token.replace(/['"]/g, "");
+		if (command === undefined) {
+			if (!/^(?:\w+=|(?:env|exec|command|then|do|if|else|!)$)/.test(word)) command = word;
+		} else if (word === "--") {
+			if (command !== tool) command = undefined;
+			else command = "";
+		} else if (command === tool && workspace === "js" && (word === "--filter" || word === "-F")) filter = true;
+		else if (filter) {
+			const whole = word === "*";
+			filter = false;
+			if (whole) return true;
+		} else if (
+			command === tool &&
+			(workspace === "cargo"
+				? word === "--workspace" || word === "--all"
+				: word === "--workspaces" || word === "--filter=*")
+		)
+			return true;
+	}
+	return false;
 }
 
 /** Whether `name`, a unit's name, matches `pattern`, where `*` matches any run of characters and `?` any one. */

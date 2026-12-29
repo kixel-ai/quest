@@ -252,13 +252,20 @@ export function manifestProblems(read: ReadFile): string[] {
 	const parsed = parseRoot(read);
 	if (parsed === null) return [];
 	if (parsed.manifest === null) return parsed.problems;
-	const { repo, fmt, tasks } = parsed.manifest;
+	const { repo, fmt, tasks, land } = parsed.manifest;
 	const users = (toolchain: ManifestTask["toolchain"]) => [
 		...using(tasks, toolchain),
 		...(fmt?.toolchain === toolchain ? ["[fmt]"] : []),
 	];
 	const mise = miseProblem(read, users("mise"));
 	const problems = mise === null ? [] : [mise];
+	for (const check of land.landingChecks) {
+		const path = `.github/workflows/${check.workflow}`;
+		if (read(path)?.kind !== "file")
+			problems.push(
+				`${MANIFEST_FILE}: [land.landing_checks.${check.name}] workflow: expected a regular file at ${path}`,
+			);
+	}
 	const nix = users("nix");
 	const features = [...nix];
 	if (repo.shell.length > 0) features.push("[repo] shell");
