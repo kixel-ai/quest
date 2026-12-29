@@ -669,6 +669,19 @@ describe("a command that keeps failing", () => {
 		expect(await repeated(["x"], "/w", "A", 1)).toContain("failed 9 times");
 	});
 
+	test("a second SIGKILL in a row, or one after another failure without a change, names memory", async () => {
+		stubEnv("XDG_STATE_HOME", tempDir());
+		const fail = (tree: string, exit: number) => repeated(["x"], "/w", tree, exit);
+		const oom = expect.stringContaining("likely for running out of memory");
+		expect(await fail("A", 137)).toBeUndefined();
+		expect(await fail("B", 137)).toEqual(oom);
+		expect(await fail("C", 137)).toEqual(oom);
+		expect(await fail("C", 1)).toContain("failed 2 times in a row with no change");
+		expect(await fail("C", 137)).toEqual(oom);
+		expect(await fail("C", 0)).toBeUndefined();
+		expect(await fail("C", 137)).toBeUndefined();
+	});
+
 	test("the gate prints the notice across processes, keeps the exit status, and stays quiet in CI", () => {
 		const { dir } = checkout();
 		const attempt = (env: NodeJS.ProcessEnv = {}) =>

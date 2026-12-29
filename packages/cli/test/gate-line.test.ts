@@ -4,7 +4,7 @@ import { afterEach, expect, test, vi } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { admission } from "../src/ci/admission";
@@ -14,11 +14,13 @@ import {
 	blocked,
 	COMMAND_MEMORY,
 	cgroupMemory,
+	cgroupMemoryPressure,
 	commandName,
 	darwinMemory,
 	darwinPressure,
 	type Host,
 	LIGHT_MEMORY,
+	linuxMemory,
 	linuxPressure,
 	type Pressure,
 	RAMP_MS,
@@ -463,7 +465,7 @@ test("CPU pressure reads Linux's stalls, and macOS's load per CPU", () => {
 	writeFileSync(file, `some avg10=50.50 avg60=7.02 avg300=3.10 total=10018168115\n${full}\n`);
 	expect(linuxPressure(file)).toEqual({ avg10: 50.5, avg60: 7.02 });
 	writeFileSync(file, `${full}\n`);
-	expect(() => linuxPressure(file)).toThrow("cannot read CPU pressure");
+	expect(() => linuxPressure(file)).toThrow("cannot read pressure");
 	// The 15-CPU Mac of issue 2493.
 	expect(darwinPressure([43.61, 30, 9], 15)).toEqual({ load1: 2.91, load5: 2 });
 	if (process.platform === "win32") expect(thisHost.pressure()).toBeNull();
@@ -471,12 +473,61 @@ test("CPU pressure reads Linux's stalls, and macOS's load per CPU", () => {
 		expect(thisHost.pressure()).toEqual({ load1: expect.any(Number), load5: expect.any(Number) });
 });
 
+test("memory pressure is that of the cgroup commands run in, or without it the host's", () => {
+	const root = tempDir();
+	const stalls = (file: string, avg10: number) => {
+		mkdirSync(join(root, dirname(file)), { recursive: true });
+		writeFileSync(join(root, file), `some avg10=${avg10}.00 avg60=1.00 avg300=0.00 total=1\n`);
+	};
+	const read = (manager = "user") => cgroupMemoryPressure(root, manager, () => "/caller", join(root, "host"));
+	expect(read()).toBeNull();
+	stalls("host", 1);
+	stalls("caller/memory.pressure", 2);
+	mkdirSync(join(root, "user"));
+	// The slice exists only while it holds something, and the caller's own cgroup is not where commands run.
+	expect(read()).toEqual({ avg10: 1, avg60: 1 });
+	stalls("user/background.slice/memory.pressure", 3);
+	expect(read()).toEqual({ avg10: 3, avg60: 1 });
+	expect(read("none")).toEqual({ avg10: 2, avg60: 1 });
+});
+
+test("a memory stall holds every command, a spike or a lower level both averages hold", () => {
+	for (const [avg10, avg60, holds] of [
+		[25, 0, true],
+		[24.99, 14.99, false],
+		[15, 15, true],
+		[14.99, 90, false],
+	] as const) {
+		const host: Host = { ...testHost(), memoryPressure: () => ({ avg10, avg60 }) };
+		for (const priority of [false, true])
+			expect(blocked(host, [{ number: 1 }], 1, 0, priority)?.reason).toBe(holds ? "memory" : undefined);
+	}
+	expect(blocked({ ...testHost(), memoryPressure: () => null }, [{ number: 1 }], 1, 0)).toBeUndefined();
+});
+
+test("Linux has no memory available once memory and swap both near systemd-oomd's limits, never for full swap alone", () => {
+	const meminfo = (available: number, swap: number, swapFree: number) =>
+		`MemTotal: 1000 kB\nMemFree: 1 kB\nMemAvailable: ${available} kB\nSwapTotal: ${swap} kB\nSwapFree: ${swapFree} kB\n`;
+	expect(linuxMemory(meminfo(200, 100, 20))).toBe(0);
+	expect(linuxMemory(meminfo(201, 100, 0))).toBe(201 * 1024);
+	expect(linuxMemory(meminfo(200, 100, 21))).toBe(200 * 1024);
+	expect(linuxMemory(meminfo(200, 0, 0))).toBe(200 * 1024);
+	expect(() => linuxMemory("MemTotal: 1000 kB\n")).toThrow("cannot read Linux's MemAvailable");
+	// With none available, even a light command alone waits.
+	expect(blocked(testHost({ available: 0 }), [{ number: 1, memory: LIGHT_MEMORY }], 1, 0)?.reason).toBe("memory");
+});
+
 test("a cap on the cgroup commands run in bounds their memory, whose file cache counts as free", () => {
 	const root = tempDir();
 	const files = (group: string, high: string, max: string) => {
 		mkdirSync(join(root, group), { recursive: true });
 		const stat = `anon ${2 * GiB}\ninactive_file ${GiB}\nactive_file ${GiB}\nshmem 5\n`;
-		const contents = { "memory.high": high, "memory.max": max, "memory.current": String(6 * GiB), "memory.stat": stat };
+		const contents = {
+			"memory.high": high,
+			"memory.max": max,
+			"memory.current": String(6 * GiB),
+			"memory.stat": stat,
+		};
 		for (const [name, text] of Object.entries(contents))
 			writeFileSync(join(root, group, name), `${text}\n`.replace(/\n\n$/, "\n"));
 	};
@@ -500,6 +551,12 @@ test("a cap on the cgroup commands run in bounds their memory, whose file cache 
 	rmSync(join(root, "user/background.slice"), { recursive: true });
 	expect(cgroupMemory(root, "user", own)).toEqual({ total: 6 * GiB, available: 2 * GiB });
 	expect(cgroupMemory(root, "none", () => "/container/nested")).toEqual({ total: 8 * GiB, available: 4 * GiB });
+	// Swapped pages count as used, on top of the 4 GiB that is not file cache, and never as less file cache.
+	const swap = (bytes: number) => writeFileSync(join(root, "container/memory.swap.current"), `${bytes}\n`);
+	swap(3 * GiB);
+	expect(cgroupMemory(root, "none", own).available).toBe(GiB);
+	swap(5 * GiB);
+	expect(cgroupMemory(root, "none", own).available).toBe(0);
 });
 
 test("macOS available memory counts file cache and purgeable memory as free", () => {

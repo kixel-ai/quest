@@ -1,16 +1,17 @@
 // quest test's scheduling: how it admits its tasks through the host's gate line, shares workers among them, and tells
 // an entered dev shell that holds a task's own.
 
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { COMMAND_MEMORY, LIGHT_MEMORY, Line, thisHost } from "../src/ci/gate";
+import { COMMAND_MEMORY, gate, LIGHT_MEMORY, Line, thisHost } from "../src/ci/gate";
 import { nativeOs } from "../src/ci/manifest";
 import { inDevShell, test as questTest, type TestOptions, workerShare } from "../src/ci/test";
+import { canceller } from "../src/sys/interrupt";
 import { initRepository, tempDir } from "./fixture";
-import { STALLED } from "./gate-shared";
+import { STALLED, until } from "./gate-shared";
 import { jsFiles } from "./js-fixture";
 
 // The tasks and the stub Nix are shell scripts.
@@ -24,6 +25,7 @@ beforeEach(() => {
 		slots: { value: 8, configurable: true },
 		memory: { value: memory, writable: true, configurable: true },
 		pressure: { value: () => null, writable: true, configurable: true },
+		memoryPressure: { value: () => null, writable: true, configurable: true },
 	});
 });
 afterEach(() => void Object.defineProperties(thisHost, real));
@@ -47,7 +49,7 @@ const task = (name: string, run: string, extra = "") =>
 	`[tests.${name}]\ntier = "gate"\nnix = false\nrun = ${JSON.stringify(run)}\n${extra}\n`;
 
 /** Run every gate task of `dir`, gated in a line of the run's own unless `env` says it is already admitted. */
-async function run(dir: string, env: NodeJS.ProcessEnv = {}, options: Partial<TestOptions> = {}) {
+async function run(dir: string, env: NodeJS.ProcessEnv = {}, options: Partial<TestOptions> = {}, gated?: typeof gate) {
 	const state = tempDir();
 	let [stdout, stderr] = ["", ""];
 	const code = await questTest(
@@ -80,6 +82,7 @@ async function run(dir: string, env: NodeJS.ProcessEnv = {}, options: Partial<Te
 				...env,
 			},
 			now: () => 0,
+			gate: gated,
 		},
 	);
 	const line = new Line("commands", { env: { XDG_STATE_HOME: state } });
@@ -172,6 +175,127 @@ test.if(posix)("a failure stops the tasks still waiting for room, leaving no tic
 	expect(out.stderr).toContain("next   | quest gate: waiting for free memory (0 waiting ahead, 1 running)\n");
 	expect(out.stderr).toContain("quest: 1 failed, 2 cancelled\n");
 	expect(out.tickets).toEqual([]);
+});
+
+const nested = { QUEST_GATE_ADMITTED: "1" };
+
+for (const [full, reason] of [
+	["slots", "a free slot"],
+	["memory", "free memory"],
+	["memoryPressure", "free memory"],
+] as const)
+	test.if(posix)(
+		`inside a gate on a host with no other room (${full}), tasks take turns on its admission`,
+		async () => {
+			const names = ["a", "b", "c"];
+			const state = tempDir();
+			const line = new Line("commands", { env: { XDG_STATE_HOME: state } });
+			const outer = line.take();
+			line.admit(outer);
+			// Each ends only once the next waits for room.
+			const dir = repository({
+				"quest.toml": names
+					.map((name, i) => task(name, i === 2 ? "true" : `while ! [ -e out/held${i} ]; do sleep 0.01; done`))
+					.join(""),
+			});
+			const held = new Set<number>();
+			const probe =
+				<T>(value: T) =>
+				() => {
+					for (const { number, admitted } of line.tickets()) if (admitted === undefined) held.add(number);
+					if (held.size > 0) write(dir, { [`out/held${held.size - 1}`]: "" });
+					return value;
+				};
+			const probes = {
+				slots: { get: probe(1) },
+				memory: { value: probe({ total: 64 * 2 ** 30, available: 0 }) },
+				memoryPressure: { value: probe(STALLED) },
+			};
+			Object.defineProperty(thisHost, full, { ...probes[full], configurable: true });
+			const out = await run(dir, { ...nested, XDG_STATE_HOME: state });
+			expect(out.code, out.stderr).toBe(0);
+			expect(out.started).toEqual(names);
+			expect(out.stderr).not.toContain("a | quest gate");
+			for (const name of ["b", "c"]) expect(out.stderr).toContain(`${name} | quest gate: waiting for ${reason}`);
+			expect(line.tickets().map(({ number }) => number)).toEqual([outer]);
+		},
+	);
+
+test("inside a gate, a task that ends before it starts leaves the admission to the next", async () => {
+	const names = ["a", "b", "c"];
+	const dir = repository({ "quest.toml": names.map((name) => task(name, "true")).join("") });
+	const scope = "/slice/quest-gate-outer.scope";
+	const envs: NodeJS.ProcessEnv[] = [];
+	let queued = false;
+	const out = await run(dir, { ...nested, QUEST_GATE_SCOPE: scope }, {}, async (_command, options) => {
+		const { env, inherit, admitted } = options!.run!;
+		const call = envs.push(env);
+		if (call === 2) throw new Error("no ticket");
+		if (call === 3) {
+			const handed = new Promise((resolve) => inherit!.addEventListener("abort", resolve));
+			queued = true;
+			await handed;
+		}
+		admitted();
+		if (call === 1) await until(() => queued);
+		return 0;
+	});
+	expect(out.code).toBe(1);
+	expect(out.started).toEqual(["a", "c"]);
+	expect(out.stderr).toContain("quest: 2 passed, 1 failed\n");
+	expect(envs.map((env) => env.QUEST_GATE_ADMITTED)).toEqual(["1", undefined, undefined]);
+	expect(envs.map((env) => env.QUEST_GATE_SCOPE)).toEqual([scope, scope, scope]);
+});
+
+/** Run `command` as a task beside another inside a gate, returning its status and every timer's delay. */
+async function beside(inherit: AbortSignal | undefined, cancel = canceller()) {
+	const state = tempDir();
+	const timers = spyOn(globalThis, "setTimeout");
+	try {
+		const code = await gate(["true"], {
+			run: {
+				cwd: state,
+				env: { PATH: process.env.PATH, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: state },
+				cancel,
+				inherit,
+				output: () => {},
+				say: () => {},
+				admitted: () => ({}),
+				tree: () => null,
+			},
+		});
+		const { directory } = new Line("commands", { env: { XDG_STATE_HOME: state } });
+		return { code, delays: timers.mock.calls.map(([, delay]) => delay), tickets: readdirSync(directory) };
+	} finally {
+		timers.mockRestore();
+	}
+}
+
+test.if(posix)("a task beside another inside a gate has no deadline of its own", async () => {
+	const deadline = 55 * 60_000;
+	expect((await beside(undefined)).delays).toContain(deadline);
+	const inside = await beside(new AbortController().signal);
+	expect(inside).toMatchObject({ code: 0, tickets: [] });
+	expect(inside.delays).not.toContain(deadline);
+});
+
+test.if(posix)("a task cancelled before it asks for room never waits, even handed the admission", async () => {
+	thisHost.memory = () => ({ total: 64 * 2 ** 30, available: 0 });
+	for (const inherit of [new AbortController().signal, AbortSignal.abort()]) {
+		const cancel = canceller();
+		cancel.stop("SIGTERM");
+		expect(await beside(inherit, cancel)).toMatchObject({ code: 143, tickets: [] });
+	}
+});
+
+test.if(posix)("inside a gate, a task that keeps getting killed is noticed", async () => {
+	const dir = repository({ "quest.toml": task("big", "exit 137") });
+	const env = { ...nested, XDG_STATE_HOME: tempDir() };
+	expect((await run(dir, env)).stderr).not.toContain("SIGKILL");
+	const again = await run(dir, env);
+	expect(again.code).toBe(1);
+	expect(again.stderr).toContain("big | quest gate: this command failed again, now killed by SIGKILL");
+	expect((await run(dir, { ...env, CI: "true" })).stderr).not.toContain("SIGKILL");
 });
 
 test("host workers are shared by weight, from one to the limit each", () => {

@@ -27,6 +27,9 @@ const KEPT = 500;
 const ADVICE =
 	"Stop varying it blindly: test the assumption the attempts share, or commit a checkpoint and hand it back or ask the user.";
 
+const OOM_ADVICE =
+	"Do not retry it blindly: wait for memory pressure to clear, or reduce its concurrency, such as with fewer build jobs.";
+
 /**
  * The Git tree of everything in `directory`'s checkout, untracked files included, so committing alone does not change
  * it; null outside a checkout. It leaves the checkout's index and objects alone.
@@ -77,7 +80,8 @@ function read(path: string): Record<string, Failure> {
 /**
  * Record how `command`, started in `directory` on `tree`, exited, and return the notice its caller should read, if
  * any: on every repeat without a change, and on every third failure in a row with the same exit status across changes,
- * since editing between failures is ordinary work. A success forgets the command.
+ * since editing between failures is ordinary work. Exit status 137, a SIGKILL most often sent for lack of memory, is
+ * noticed from the second in a row, since an edit seldom changes what a build uses. A success forgets the command.
  */
 export async function repeated(
 	command: string[],
@@ -109,6 +113,8 @@ export async function repeated(
 				.sort(([, a], [, b]) => b.at - a.at)
 				.slice(0, KEPT - 1);
 			save(path, { [key]: { exit, tree, unchanged, repeats, at: now } satisfies Failure, ...Object.fromEntries(kept) });
+			if (exit === 137 && (unchanged > 1 || repeats > 1))
+				return `this command failed again, now killed by SIGKILL (exit status 137), likely for running out of memory. ${OOM_ADVICE}`;
 			if (unchanged > 1)
 				return `this command has failed ${unchanged} times in a row with no change to this checkout. ${ADVICE}`;
 			if (repeats % 3 === 0)

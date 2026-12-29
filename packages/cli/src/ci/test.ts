@@ -1161,6 +1161,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let asking = false;
 	/** Batches whose command runs now. */
 	const admitted = new Set<Batch>();
+	/**
+	 * Inside a gate, one batch at a time runs on that gate's admission, and any beside it waits for room of its own. The
+	 * heir is the batch waiting now, if any, which takes the admission over once its holder ends: on a host with no
+	 * other room, nothing else would let it start.
+	 */
+	const enclosed = io.env.QUEST_GATE_ADMITTED === "1";
+	let holder: Batch | undefined;
+	let heir: { batch: Batch; inherit: AbortController } | undefined;
 	// A run inside another's task, or under a caller's own limit, divides what it was given.
 	const workers = workerLimit(io.env);
 	/** How each unit that passed or ran got its outcome, for the summary: a cached pass, or its run's seconds. */
@@ -1423,13 +1431,26 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					: first.name;
 				const prefix = `${(workspaceTask ? task.name : first.name).padEnd(width)} | `;
 				const tail = boundedTail();
+				const env = envOf(batch, runtime);
+				let inherit: AbortController | undefined;
+				if (enclosed && holder === undefined) holder = queued;
+				else if (enclosed) {
+					inherit = new AbortController();
+					heir = { batch: queued, inherit };
+					delete env.QUEST_GATE_ADMITTED;
+				}
+				/** Whether it was admitted or gave up, no batch hands it anything any more. */
+				const disinherit = () => {
+					if (heir?.batch === queued) heir = undefined;
+				};
 				const flushes: (() => void)[] = [];
 				let started: number | undefined;
 				const code = await (io.gate ?? gate)(command(batch, runtime), {
 					memory: queued.quick ? LIGHT_MEMORY : undefined,
 					run: {
 						cwd: top,
-						env: envOf(batch, runtime),
+						env,
+						inherit: inherit?.signal,
 						...(process.platform === "win32" && !("develop" in runtime) ? { childEnv: task.environment } : {}),
 						cancel,
 						tree: () => worktree(top),
@@ -1444,6 +1465,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							),
 						admitted: () => {
 							started = io.now();
+							disinherit();
 							io.stderr(`quest: ${label} started\n`);
 							admitted.add(queued);
 							const share = workerShare(workers, queued, [...admitted, ...ready]);
@@ -1460,6 +1482,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				for (const flush of flushes) flush();
 				for (const unit of batch) running.delete(unit);
 				admitted.delete(queued);
+				disinherit();
+				if (holder === queued) {
+					holder = heir?.batch;
+					heir?.inherit.abort();
+					heir = undefined;
+				}
 				if (started === undefined) asked();
 				const seconds = started === undefined ? 0 : (io.now() - started) / 1000;
 				for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);

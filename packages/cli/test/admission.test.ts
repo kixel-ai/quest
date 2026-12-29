@@ -92,6 +92,15 @@ test("where the host has no idle floor, as on macOS, the first agent starts what
 	expect([await atOnce(), await atOnce()]).toEqual([true, false]);
 });
 
+test("a memory stall holds agents, and the probe names memory", async () => {
+	const { deps, atOnce } = host();
+	deps.host = { ...deps.host, memoryPressure: () => ({ avg10: 25, avg60: 0 }) };
+	expect(probe(deps)).toMatchObject({ ready: false, reason: "memory" });
+	expect(await atOnce()).toBe(false);
+	deps.host.memoryPressure = () => null;
+	expect(await atOnce()).toBe(true);
+});
+
 test("a full set of gate slots pauses admission until one frees", async () => {
 	const { state, deps, gated, notices, atOnce } = host();
 	gated(6, 6);

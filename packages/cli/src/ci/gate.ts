@@ -247,6 +247,8 @@ export interface Host {
 	idleFloor: boolean;
 	/** The memory gated commands may use, and how much of it is free now, in bytes. */
 	memory(): { total: number; available: number };
+	/** How long tasks stall for memory, or null or absent where nothing measures it, as off Linux. */
+	memoryPressure?(): Pressure | null;
 	/** How contended its CPUs are, whatever uses them, or null where nothing measures it, as on Windows. */
 	pressure(): Pressure | null;
 }
@@ -306,29 +308,52 @@ export const thisHost: Host = {
 		const total = totalmem();
 		if (process.platform === "darwin") return { total, available: readDarwinMemory() };
 		if (process.platform !== "linux") return { total, available: freemem() };
-		const free = /^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync("/proc/meminfo", "utf8"))?.[1];
-		if (free === undefined) throw new Error("gate cannot read Linux's MemAvailable");
 		const cap = cgroupMemory();
-		return { total: Math.min(total, cap.total), available: Math.min(Number(free) * 1024, cap.available) };
+		const available = linuxMemory(readFileSync("/proc/meminfo", "utf8"));
+		return { total: Math.min(total, cap.total), available: Math.min(available, cap.available) };
 	},
 	pressure() {
 		if (process.platform === "linux") return linuxPressure();
 		return process.platform === "darwin" ? darwinPressure(loadavg(), hostCpus()) : null;
 	},
+	memoryPressure() {
+		return process.platform === "linux" ? cgroupMemoryPressure() : null;
+	},
 };
 
-/** Linux's CPU stalls, or null where the kernel keeps none. */
+/**
+ * Linux's available memory from `/proc/meminfo`, or none once the host nears systemd-oomd's swap kill, which takes both
+ * memory and swap over 90% used by default: a 10-point margin on each. Swap alone may stay full long after a burst, as
+ * idle pages are not read back, so it counts only while memory is short too.
+ */
+export function linuxMemory(meminfo: string): number {
+	const read = (name: string) => {
+		const kibibytes = new RegExp(`^${name}:\\s+(\\d+) kB$`, "m").exec(meminfo)?.[1];
+		if (kibibytes === undefined) throw new Error(`gate cannot read Linux's ${name}`);
+		return Number(kibibytes) * 1024;
+	};
+	const [total, available, swap, swapFree] = [
+		read("MemTotal"),
+		read("MemAvailable"),
+		read("SwapTotal"),
+		read("SwapFree"),
+	];
+	return swap > 0 && swapFree <= 0.2 * swap && available <= 0.2 * total ? 0 : available;
+}
+
+/** Linux's stalls for the resource `file` names, its CPUs' by default, or null where the kernel keeps none. */
 export function linuxPressure(file = "/proc/pressure/cpu"): Pressure | null {
 	let text: string;
 	try {
 		text = readFileSync(file, "utf8");
 	} catch (error) {
-		// Built without PSI, or with it off at boot (`psi=0`).
-		if (["ENOENT", "EOPNOTSUPP", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
+		// Built without PSI, or with it off at boot (`psi=0`), or a cgroup that does not exist or was just removed.
+		if (["ENOENT", "ENODEV", "EOPNOTSUPP", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? ""))
+			return null;
 		throw error;
 	}
 	const some = /^some avg10=(\d+(?:\.\d+)?) avg60=(\d+(?:\.\d+)?) /m.exec(text);
-	if (some === null) throw new Error(`gate cannot read CPU pressure from ${file}`);
+	if (some === null) throw new Error(`gate cannot read pressure from ${file}`);
 	return { avg10: Number(some[1]), avg60: Number(some[2]) };
 }
 
@@ -338,17 +363,38 @@ export function darwinPressure([one, five]: number[], count: number): Pressure {
 	return { load1: each(one!), load5: each(five!) };
 }
 
+const CGROUPS = "/sys/fs/cgroup";
+const userManager = () => `user.slice/user-${process.getuid?.()}.slice/user@${process.getuid?.()}.service`;
+const ownCgroup = () => /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1] ?? "";
+
 /**
- * What the caps on the cgroup gated commands run in, and on those above it, leave them. That cgroup is the user
- * manager's `background.slice`, or without a manager, as in a container, the caller's own. Past `memory.high` the
- * kernel throttles them however much the host has free. File cache counts as free, since the kernel reclaims it first.
+ * The path below `root` of the cgroup gated commands run in: the user manager's `background.slice`, or without a
+ * manager, as in a container, the caller's own.
+ */
+const gatedCgroup = (root: string, manager: string, own: () => string) =>
+	(existsSync(join(root, manager)) ? `${manager}/background.slice` : own()).split("/").filter(Boolean);
+
+/** The memory stalls of the cgroup gated commands run in, which systemd-oomd judges, or without it the host's. */
+export function cgroupMemoryPressure(
+	root = CGROUPS,
+	manager = userManager(),
+	own = ownCgroup,
+	host = "/proc/pressure/memory",
+): Pressure | null {
+	return linuxPressure(join(root, ...gatedCgroup(root, manager, own), "memory.pressure")) ?? linuxPressure(host);
+}
+
+/**
+ * What the caps on the cgroup gated commands run in, and on those above it, leave them. Past `memory.high` the kernel
+ * throttles them however much the host has free. File cache counts as free, since the kernel reclaims it first, and
+ * swapped pages as used, since they return to memory once touched.
  */
 export function cgroupMemory(
-	root = "/sys/fs/cgroup",
-	manager = `user.slice/user-${process.getuid?.()}.slice/user@${process.getuid?.()}.service`,
-	own = () => /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1] ?? "",
+	root = CGROUPS,
+	manager = userManager(),
+	own = ownCgroup,
 ): { total: number; available: number } {
-	const names = (existsSync(join(root, manager)) ? `${manager}/background.slice` : own()).split("/").filter(Boolean);
+	const names = gatedCgroup(root, manager, own);
 	let [total, available] = [Infinity, Infinity];
 	for (let depth = names.length; depth >= 0; depth--) {
 		const read = (name: string) => readFileSync(join(root, ...names.slice(0, depth), name), "utf8");
@@ -357,7 +403,8 @@ export function cgroupMemory(
 			const cap = Math.min(...caps.map((bytes) => (bytes === "max" ? Infinity : Number(bytes))));
 			if (cap === Infinity) continue;
 			const cache = [...read("memory.stat").matchAll(/^(?:in)?active_file (\d+)$/gm)];
-			const used = Number(read("memory.current")) - cache.reduce((sum, [, bytes]) => sum + Number(bytes), 0);
+			const held = Number(read("memory.current")) - cache.reduce((sum, [, bytes]) => sum + Number(bytes), 0);
+			const used = Math.max(0, held) + swapped(join(root, ...names.slice(0, depth)));
 			total = Math.min(total, cap);
 			available = Math.min(available, Math.max(0, cap - used));
 		} catch (error) {
@@ -366,6 +413,16 @@ export function cgroupMemory(
 		}
 	}
 	return { total, available };
+}
+
+/** The bytes the cgroup at `directory` has in swap: none where the kernel does not count them. */
+function swapped(directory: string): number {
+	try {
+		return Number(readFileSync(join(directory, "memory.swap.current"), "utf8"));
+	} catch (error) {
+		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return 0;
+		throw error;
+	}
 }
 
 /**
@@ -429,6 +486,7 @@ export function blocked(host: Host, tickets: Ticket[], own: number, now: number,
 	const running = others.filter(({ admitted }) => admitted !== undefined);
 	const wait = (reason: WaitReason): Wait => ({ reason, ahead: waiting, running: running.length });
 	if (!priority && waiting + running.length >= host.slots) return wait("queue");
+	if (memorySaturated(host.memoryPressure?.() ?? null)) return wait("memory");
 	const alone = running.length + waiting === 0;
 	if (!host.idleFloor && alone) return undefined;
 	const { total, available } = host.memory();
@@ -448,6 +506,16 @@ export function blocked(host: Host, tickets: Ticket[], own: number, now: number,
 	const { long, sustained } = levels(pressure);
 	const settling = waiting > 0 || running.some(({ admitted }) => Math.abs(now - admitted!) < SETTLE_MS);
 	return long >= sustained && settling ? wait("load") : undefined;
+}
+
+/**
+ * Whether work stalls for memory enough to hold more: a spike of half the 50% at which systemd-oomd kills by default,
+ * or a lower level both averages hold.
+ */
+export function memorySaturated(pressure: Pressure | null): boolean {
+	return (
+		pressure !== null && "avg10" in pressure && (pressure.avg10 >= 25 || (pressure.avg10 >= 15 && pressure.avg60 >= 15))
+	);
 }
 
 const NOTICES: Record<WaitReason, string> = {
@@ -526,6 +594,11 @@ export interface GateRun extends Required<Placement> {
 	tree(): string | null;
 	/** Variables only the command gets, not what launches it; Windows only (see `SuperviseOptions`). */
 	childEnv?: Record<string, string>;
+	/**
+	 * For a command beside another in an already admitted run, which waits for room of its own: aborts once the run hands
+	 * it the enclosing gate's admission instead, which starts it at once.
+	 */
+	inherit?: AbortSignal;
 }
 
 /** What one gate observed of its run, for its logs. */
@@ -542,7 +615,7 @@ interface Observed {
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
 	// A nested gate runs inside the already admitted command, which its outermost gate logs.
 	const { env = process.env, say = (text: string) => void process.stderr.write(`${text}\n`) } = options.run ?? {};
-	const nested = env[ADMITTED] === "1";
+	const nested = env[ADMITTED] === "1" || options.run?.inherit !== undefined;
 	const started = Date.now();
 	const consent = nested ? undefined : hostMetricsConsent(env);
 	const waits = !nested && envSessions(env).length > 0;
@@ -613,16 +686,18 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 
 /** What `gate` settled before running its command. */
 interface Gated extends Pick<GateRun, "env" | "cancel" | "say"> {
+	/** Whether an enclosing gate already logs, prioritizes, and bounds the command. */
 	nested: boolean;
 	observed: Observed;
 }
 
-/** Admit the command unless nested, then run it under its deadline, noting what the logs need in `observed`. */
+/** Admit the command unless it already is, then run it under its deadline, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
 	{ host = thisHost, timeout, tail, memory, run }: GateOptions,
 	{ env, nested, cancel, observed, say }: Gated,
 ): Promise<number> {
+	const waits = env[ADMITTED] !== "1";
 	const priority = env[PRIORITY] === "1";
 	const parent = process.ppid;
 	let grace: ReturnType<typeof setTimeout> | undefined;
@@ -640,21 +715,27 @@ async function gated(
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let release: (() => void) | undefined;
 	try {
-		if (!nested) {
+		if (waits) {
 			const line = new Line("commands", { env });
-			const ticket = await admit(line, host, cancel.signal, {
-				unit,
-				priority,
-				memory,
-				waited: observed.waited,
-				notice: notices(observed, say),
-			});
-			release = () => line.release(ticket);
+			const { inherit } = run ?? {};
+			try {
+				const ticket = await admit(line, host, inherit ? AbortSignal.any([cancel.signal, inherit]) : cancel.signal, {
+					unit,
+					priority,
+					memory,
+					waited: observed.waited,
+					notice: notices(observed, say),
+				});
+				release = () => line.release(ticket);
+			} catch (error) {
+				// Handed the enclosing gate's admission, it needs no ticket, and `admit` gave its own up.
+				if (!inherit?.aborted || cancel.signal.aborted) throw error;
+			}
 			observed.admitted = Date.now();
-			timeout ??= DEFAULT_TIMEOUT;
-			// CI runs each command once, with nobody to advise.
-			if (gateContext(env) === undefined) observed.tree = run ? run.tree() : worktree(process.cwd());
 		}
+		if (!nested) timeout ??= DEFAULT_TIMEOUT;
+		// CI runs each command once, with nobody to advise, and an enclosing gate tracks a `quest gate` nested in it.
+		if (gateContext(env) === undefined && (run || !nested)) observed.tree = run ? run.tree() : worktree(process.cwd());
 		if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
 		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(), [ADMITTED]: "1" };
 		// mbx otherwise takes its configured priority, which agents' hosts may lower.
@@ -673,7 +754,7 @@ async function gated(
 		if (!cancel.signal.aborted) return status;
 	} catch (error) {
 		// Only a wait for admission ends in an error by being cancelled.
-		if (!cancel.signal.aborted || nested || observed.admitted !== undefined) throw error;
+		if (!cancel.signal.aborted || !waits || observed.admitted !== undefined) throw error;
 	} finally {
 		release?.();
 		clearInterval(watcher);

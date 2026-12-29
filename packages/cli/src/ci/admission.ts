@@ -5,7 +5,16 @@ import type { GateWaited, WaitReason } from "@kixel-ai/quest-core/host-metrics";
 import { hostCaller, isoTime, logHostRun } from "../telemetry/host-runs";
 import { type ProviderQuotaMap, readProviderQuota } from "../telemetry/provider-quota";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
-import { COMMAND_CPUS, commandMemory, type Host, Line, reserved, sustainedSaturated, thisHost } from "./gate";
+import {
+	COMMAND_CPUS,
+	commandMemory,
+	type Host,
+	Line,
+	memorySaturated,
+	reserved,
+	sustainedSaturated,
+	thisHost,
+} from "./gate";
 
 /**
  * How long an admitted agent counts against the host's memory and CPU slots, less as it ages: it adds no gated work
@@ -76,7 +85,8 @@ function capacity({ host, commands, agents }: AdmissionDependencies, own = Infin
 		backlog: runningCpu + queuedCpu + pendingCpu >= budget,
 		pressure: host.pressure(),
 	};
-	const memory = (!host.idleFloor && pending === 0) || headroom >= need;
+	const memory =
+		!memorySaturated(host.memoryPressure?.() ?? null) && ((!host.idleFloor && pending === 0) || headroom >= need);
 	const reason = !memory ? "memory" : sustainedSaturated(cpu.pressure) ? "load" : cpu.backlog ? "queue" : null;
 	return { memory: { total, available, need, headroom }, pending, cpu, ready: reason === null, reason } as const;
 }

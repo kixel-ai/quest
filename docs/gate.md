@@ -22,7 +22,11 @@ Bun otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given. [`quest test`](ci.md) gates each of its tasks
 itself, so `just check` and `just test` need no gate around them.
 
-A nested gate, inside an already admitted command, runs at once.
+A nested gate, inside an already admitted command, runs at once. A `quest test`
+there, such as in the pre-push hook of a gated `git push`, runs one task at a
+time on that command's admission. Any task beside it waits for room of its own,
+or until the one before it ends and hands the admission over, so a full host
+still makes progress.
 
 `--tail <lines>` holds the command's output and prints its last lines once it
 exits, keeping its status, which `| tail` would lose.
@@ -54,7 +58,11 @@ come, first served, once all hold:
   at most 16 test files in [`quest test`](ci.md) counts for 1 GiB instead. Cargo
   workspace tasks and tasks using the `mbx` cache keep the full reservation. On macOS, a command
   starts beside nothing else whatever memory reads, since macOS keeps little
-  free and compresses or swaps instead.
+  free and compresses or swaps instead. On Linux no command starts while some
+  task stalls for memory for 25% of the last 10 seconds, or 15% of both the last
+  10 and 60, half or less of what makes systemd-oomd kill by default. That is PSI
+  `some` in the `memory.pressure` of the cgroup gated commands run in, or
+  without one, in `/proc/pressure/memory`.
 - **The CPUs are not saturated**, whatever saturates them, such as builds inside
   the Nix daemon or a CI guest. On Linux that is some task waiting for a CPU for
   40% of the last 10 seconds, or 15% of both the last 10 and 60 (PSI `some` in
@@ -69,7 +77,10 @@ Available memory is Linux's `MemAvailable`, macOS's `vm_stat` with file cache
 and purgeable memory counted as free, as Activity Monitor does, or what Windows
 reports. On Linux it is also bounded by the memory caps on the user manager's
 `background.slice`, where gated commands run, or in a container without a user
-manager, on the caller's own cgroup, and on every cgroup above either.
+manager, on the caller's own cgroup, and on every cgroup above either. What those
+hold in swap counts as used. While at least 80% of the host's swap is used and at
+most 20% of its memory is available, near where systemd-oomd kills, none counts
+as available.
 
 A waiting gate prints why and its place, then backs off from 250 milliseconds at
 the head of the line to at most 2 seconds deeper in the queue, with jitter. It
@@ -102,10 +113,12 @@ seconds later. Windows ends the job at once.
 
 ## Repeated failures
 
-When the same command fails again in the same directory, an outermost gate may
-print a notice on stderr advising to rethink the approach: on every repeat
+When the same command fails again in the same directory, an outermost gate, or
+the gate of any `quest test` task, may print a notice on stderr advising to rethink the approach: on every repeat
 with no change to the Git checkout, untracked files included, and otherwise on
-every third failure in a row with the same exit status. A success or CI prints
+every third failure in a row with the same exit status. Exit status 137, a
+SIGKILL most likely sent for lack of memory, has a notice of its own from the
+second in a row: wait for memory, or reduce concurrency. A success or CI prints
 none, and the notice never changes the exit status or blocks a run. The
 counts live in `$XDG_STATE_HOME/quest/gate/failures.json`, keyed by a hash of
 the directory, command, and `quest test` unit, so they outlast a session's
@@ -181,7 +194,8 @@ held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
 decaying slot reservations reach `budget`), and `pressure`: Linux's stall percentages
 `avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
 where neither exists. A busy probe still exits zero with `ready: false` and
-`reason` of `memory`, `load` (the CPUs are saturated over a minute: on Linux,
+`reason` of `memory` (too little headroom, or the memory stalls that hold a
+gate), `load` (the CPUs are saturated over a minute: on Linux,
 both `avg10` and `avg60` at least 15%, ignoring brief 10-second spikes since an
 admitted agent does not build immediately; on macOS, `load1` at least 2 or both
 `load1` and `load5` at least 1.5), or `queue` (null when

@@ -5,6 +5,7 @@ import { main } from "../src/main";
 
 thisHost.memory = () => ({ total: Infinity, available: Infinity });
 thisHost.pressure = () => null;
+thisHost.memoryPressure = () => null;
 process.exitCode = await main(process.argv.slice(2), {
 	stdout: (text) => void process.stdout.write(text),
 	stderr: (text) => void process.stderr.write(text),

@@ -28,6 +28,7 @@ import { which } from "../src/sys/program";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
 import { CACHED_FLAKE, described, INTERRUPTS, onTerminal, tempDir } from "./fixture";
+import { testHost } from "./gate-shared";
 import { jsFiles } from "./js-fixture";
 import {
 	cachedKeys,
@@ -265,7 +266,7 @@ test.if(posix)(
 	},
 );
 
-// The real gate, admitted at once. broken fails only once slow runs, which then ignores the first
+// The real gate, on a host with room for both. broken fails only once slow runs, which then ignores the first
 // signal, so only fail-fast's second one, after its grace, ends the run.
 test.if(posix)("fail-fast stops a task that ignores SIGTERM under an enclosing gate", async () => {
 	const fifo = join(tempDir(), "started");
@@ -276,9 +277,10 @@ test.if(posix)("fail-fast stops a task that ignores SIGTERM under an enclosing g
 			task("broken", `read -r pid < ${quote(fifo)}; echo "$pid" > .git/slow; exit 1`),
 		].join(""),
 	});
-	const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+	const env = { ...process.env, QUEST_GATE_ADMITTED: "1", XDG_STATE_HOME: tempDir() };
 	const options = { all: true, failFast: true, grace: 100 };
-	const out = await runIn(dir, options, env, undefined, undefined, undefined, gate);
+	const roomy: typeof gate = (command, options) => gate(command, { ...options, host: testHost() });
+	const out = await runIn(dir, options, env, undefined, undefined, undefined, roomy);
 	expect(out.code, out.stderr).toBe(1);
 	await terminated(readFileSync(join(dir, ".git", "slow"), "utf8").trim());
 });
