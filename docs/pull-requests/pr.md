@@ -61,6 +61,13 @@ concurrent full replacement. Use `--section Summary|Validation|Review|Models`
 to replace one section while preserving the rest of the live body. `## Decisions`,
 `## Waiting`, and `## Caused by` have dedicated commands and cannot be selected.
 
+Before `quest pr create`, `quest pr edit`, and `quest pr decide` writes a body,
+Quest checks closing keywords against the quests that survive the merge. This
+check also applies with `QUEST_USER_ASKED=1`. For a literal example, write
+`` `close #N` `` or rephrase it. A post-write race can leave a keyword in an
+existing `## Decisions` line. A maintainer can repair that body with
+`QUEST_USER_ASKED=1 quest pr edit` (or `quest pr edit` outside an agent session).
+
 `quest pr decide 12 --settle-afk --index 2` relabels the second
 `## Decisions` item from `AFK (unsure):` to `Maintainer:`, and `--text` replaces
 what it says. `--by` then defaults to `maintainer`, the only value it takes. Items count from 1, nested ones included, and settling one shifts

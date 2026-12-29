@@ -16,7 +16,7 @@ import { baseMergeReaches, tokenFetch } from "../pr/base-merge";
 import { type ClaimDependencies, resolvePulls } from "../pr/claims";
 import { gitHubDependencies, gitHubReadDependencies } from "../pr/github";
 import { holdEnds, recordHold, type TakenHold } from "../pr/hold-owners";
-import { landingCheck } from "../pr/landed";
+import { closingCheck, landingCheck } from "../pr/landed";
 import { type ReadCredential, readTokenResolver } from "../pr/read-token";
 import { GitHubWrites } from "../pr/writes";
 
@@ -207,6 +207,7 @@ export function createForge({ postingDeps, root, warn }: Host) {
 				personal(),
 				landingCheck(root()),
 				async (repository) => new GitHubReader(await readDeps(repository)),
+				closingCheck(root()),
 			),
 		};
 	};

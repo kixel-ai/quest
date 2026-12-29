@@ -9,6 +9,7 @@ import {
 	type PullRequest,
 	Refusal,
 } from "@kixel-ai/quest-core/forge";
+import { issueReferences } from "@kixel-ai/quest-core/issues";
 import {
 	type EditableSection,
 	handedBack,
@@ -27,10 +28,10 @@ import {
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
-import { checkBodyWrite, patchBody } from "./body";
+import { checkBodyWrite, type PatchMeta, patchBody } from "./body";
 import { type EnqueueOptions, enqueue } from "./enqueue";
 import { finish, type LandRequest, land, release, type TakeOptions, take } from "./hold";
-import type { LandingCheck } from "./landed";
+import type { ClosingCheck, LandingCheck } from "./landed";
 
 /** The review thread a node ID names, with the PR it belongs to. */
 const THREAD = `query($id: ID!) {
@@ -47,9 +48,29 @@ export class GitHubWrites {
 		private readonly deps: GitHubDependencies,
 		private readonly check: LandingCheck,
 		reader?: (repository: { owner: string; repo: string }) => Promise<GitHubReader>,
+		private readonly closing: ClosingCheck = async () => [],
 	) {
 		this.#github = new GitHub(deps);
 		this.#reader = reader;
+	}
+
+	async #closingGuard(pull: PullRequest, closing: ReadonlySet<string>, meta: PatchMeta): Promise<void> {
+		if (!closing.size || (meta.state !== undefined && meta.state !== "open")) return;
+		const base = meta.base?.ref;
+		const branch = meta.head?.ref;
+		const sha = meta.head?.sha;
+		if (!base || !branch || !sha)
+			throw new Error("GitHub returned a pull request without base.ref, head.ref, or head.sha");
+		const findings = await this.closing({
+			remote: `https://github.com/${pull.owner}/${pull.repo}.git`,
+			base,
+			branch,
+			sha,
+			token: await (typeof this.deps.token === "function" ? this.deps.token() : this.deps.token),
+			repository: `${pull.owner}/${pull.repo}`,
+			closing,
+		});
+		if (findings.length) throw new Refusal(findings.map((finding) => finding.message).join("\n"));
 	}
 
 	/** Open a PR, returned as `openPullRequests` lists it. */
@@ -115,6 +136,10 @@ export class GitHubWrites {
 					return next;
 				},
 				reader,
+				async (edited, _before, meta) => {
+					const text = section === undefined ? edited : body;
+					await this.#closingGuard(pull, issueReferences(text, `${pull.owner}/${pull.repo}`, true), meta);
+				},
 			);
 		}
 		if (title === null && options !== undefined) return;
@@ -136,7 +161,32 @@ export class GitHubWrites {
 	/** Apply `ops` to the PR's body as it is now, so an edit made since the caller read it stays, and return the result. */
 	async patch(pull: PullRequest, ops: readonly PrBodyOp[]): Promise<string> {
 		const reader = await this.#readerFor(pull);
-		return patchBody(this.#github, pull, (body) => patchPrBody(body, ops), reader);
+		return patchBody(
+			this.#github,
+			pull,
+			(body) => patchPrBody(body, ops),
+			reader,
+			async (_edited, _before, meta) => {
+				const text = ops
+					.flatMap((op) => {
+						switch (op.op) {
+							case "append":
+								return [op.item, ...(op.choices ?? [])];
+							case "settle":
+								return op.text === null ? [] : [op.text];
+							case "prepend":
+							case "replaceSection":
+								return [op.text];
+							case "cause":
+								return [op.caused.why];
+							default:
+								return [];
+						}
+					})
+					.join("\n");
+				await this.#closingGuard(pull, issueReferences(text, `${pull.owner}/${pull.repo}`, true), meta);
+			},
+		);
 	}
 
 	/** Comment on a PR, or reply in the review thread `thread` names; returns the comment's URL. */

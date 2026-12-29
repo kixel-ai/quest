@@ -262,7 +262,96 @@ export interface LandingHead {
 /** Checks a head before `quest pr land` queues it; resolves to its findings, empty when it may land. */
 export type LandingCheck = (head: LandingHead) => Promise<Finding[]>;
 
+/** The inputs needed to validate closing keywords before a PR body write. */
+export interface ClosingHead {
+	remote: string;
+	headRemote?: string;
+	base: string;
+	branch: string;
+	sha?: string;
+	token: string;
+	repository: string;
+	closing: ReadonlySet<string>;
+}
+
+/** Checks only whether closing keywords would leave a quest alive after this branch merges. */
+export type ClosingCheck = (head: ClosingHead) => Promise<Finding[]>;
+
 type TreeChecker = typeof treeCheck;
+
+interface FetchedObjects {
+	dir: string;
+	base: string;
+	tip: string;
+	run: (args: string[]) => string;
+	tidy: (text: string) => string;
+	cleanup(): void;
+}
+
+function fetchedObjects(root: string, head: ClosingHead): FetchedObjects {
+	const local = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--is-shallow-repository"], {
+		allowFailure: true,
+	});
+	const [common, shallow] = local.stdout.trim().split("\n");
+	const borrowed = local.status === 0 && shallow === "false" && writable(common);
+	const dir = borrowed ? common : mkdtempSync(join(tmpdir(), "quest-merge-"));
+	const run = (args: string[], env?: Record<string, string>) => git(dir, args, { hooks: false, env });
+	try {
+		if (!borrowed) run(["init", "--quiet", "--bare"]);
+		const count = Number(process.env.GIT_CONFIG_COUNT ?? 0) || 0;
+		const basic = Buffer.from(`x-access-token:${head.token}`).toString("base64");
+		const auth = {
+			GIT_CONFIG_COUNT: String(count + 2),
+			// An empty value drops any header the checkout already sends, such as actions/checkout's, which GitHub would reject as a duplicate.
+			[`GIT_CONFIG_KEY_${count}`]: "http.https://github.com/.extraheader",
+			[`GIT_CONFIG_VALUE_${count}`]: "",
+			[`GIT_CONFIG_KEY_${count + 1}`]: "http.https://github.com/.extraheader",
+			[`GIT_CONFIG_VALUE_${count + 1}`]: `Authorization: basic ${basic}`,
+		};
+		const ref = `refs/heads/${head.base}`;
+		const base = run(["ls-remote", head.remote, ref], auth)
+			.split("\n")
+			.find((line) => line.endsWith(`\t${ref}`))
+			?.split("\t")[0];
+		if (base === undefined) throw new Error(`base branch ${head.base} no longer exists`);
+		const tip =
+			head.sha ??
+			(() => {
+				const branchRef = `refs/heads/${head.branch}`;
+				const found = run(["ls-remote", head.headRemote ?? head.remote, branchRef], auth)
+					.split("\n")
+					.find((line) => line.endsWith(`\t${branchRef}`))
+					?.split("\t")[0];
+				if (found === undefined) throw new Error(`head branch ${head.branch} no longer exists`);
+				return found;
+			})();
+		run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", head.remote, base], auth);
+		run(
+			[
+				"fetch",
+				"--quiet",
+				"--no-tags",
+				"--no-write-fetch-head",
+				head.sha === undefined ? (head.headRemote ?? head.remote) : head.remote,
+				tip,
+			],
+			auth,
+		);
+		return {
+			dir,
+			base,
+			tip,
+			run: (args) => run(args),
+			tidy: (text) => text.replaceAll(`${dir}/`, "").replaceAll(base, `origin/${head.base}`),
+			cleanup: () => {
+				if (!borrowed) rmSync(dir, { recursive: true, force: true });
+			},
+		};
+	} catch (error) {
+		if (!borrowed) rmSync(dir, { recursive: true, force: true });
+		throw error;
+	}
+}
 
 /**
  * What `quest check --no-stubs --base <base> --branch <branch>` reports on `head.sha`, against a
@@ -287,38 +376,10 @@ export function landingCheck(root: string, check: TreeChecker = treeCheck): Land
 		return found;
 	};
 	return async (head) => {
-		const local = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--is-shallow-repository"], {
-			allowFailure: true,
-		});
-		const [common, shallow] = local.stdout.trim().split("\n");
-		const borrowed = local.status === 0 && shallow === "false" && writable(common);
-		const dir = borrowed ? common : mkdtempSync(join(tmpdir(), "quest-merge-"));
-		const { sha: tip } = head;
-		const run = (args: string[], env?: Record<string, string>) => git(dir, args, { hooks: false, env });
+		const fetched = fetchedObjects(root, head);
+		const { dir, base, tip, run, tidy } = fetched;
+		const tidied = (finding: Finding): Finding => ({ ...finding, message: tidy(finding.message) });
 		try {
-			if (!borrowed) run(["init", "--quiet", "--bare"]);
-			// The token rides in the environment, after any configuration the user's environment already passes.
-			const count = Number(process.env.GIT_CONFIG_COUNT ?? 0) || 0;
-			const basic = Buffer.from(`x-access-token:${head.token}`).toString("base64");
-			const auth = {
-				GIT_CONFIG_COUNT: String(count + 2),
-				// An empty value drops any header the checkout already sends, such as actions/checkout's, which GitHub would reject as a duplicate.
-				[`GIT_CONFIG_KEY_${count}`]: "http.https://github.com/.extraheader",
-				[`GIT_CONFIG_VALUE_${count}`]: "",
-				[`GIT_CONFIG_KEY_${count + 1}`]: "http.https://github.com/.extraheader",
-				[`GIT_CONFIG_VALUE_${count + 1}`]: `Authorization: basic ${basic}`,
-			};
-			// `ls-remote` also matches a longer ref ending in this one.
-			const ref = `refs/heads/${head.base}`;
-			const base = run(["ls-remote", head.remote, ref], auth)
-				.split("\n")
-				.find((line) => line.endsWith(`\t${ref}`))
-				?.split("\t")[0];
-			if (base === undefined) throw new Error(`base branch ${head.base} no longer exists`);
-			run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", head.remote, base, tip], auth);
-			// Findings and errors name the scratch directory and the base's SHA, which the refusal need not show.
-			const tidy = (text: string) => text.replaceAll(`${dir}/`, "").replaceAll(base, `origin/${head.base}`);
-			const tidied = (finding: Finding): Finding => ({ ...finding, message: tidy(finding.message) });
 			if (head.retire !== undefined) {
 				const path = branchQuest(head.branch);
 				const prefix = head.retire.slice(0, -path.length);
@@ -374,7 +435,47 @@ export function landingCheck(root: string, check: TreeChecker = treeCheck): Land
 					: [];
 			return [...introduced.map(({ finding }) => finding), ...importWaits, ...accurate].map(tidied);
 		} finally {
-			if (!borrowed) rmSync(dir, { recursive: true, force: true });
+			fetched.cleanup();
+		}
+	};
+}
+
+/**
+ * Validate a body before writing it. This deliberately omits the full landing checks because drafts and
+ * intermediate body edits may be incomplete. It fetches objects read-only and never checks out untrusted code.
+ */
+export function closingCheck(root: string): ClosingCheck {
+	return async (head) => {
+		if (head.closing.size === 0) return [];
+		const fetched = fetchedObjects(root, head);
+		const { dir, base, tip, tidy } = fetched;
+		try {
+			const [based, headed] = [hasQuests(dir, base), hasQuests(dir, tip)];
+			if (!based && !headed) return [];
+			try {
+				const fork = forkPoint(dir, base, tip);
+				const candidate = landingTree(dir, base, tip, fork);
+				return closingFindings(
+					dir,
+					base,
+					candidate,
+					fork,
+					{
+						remote: head.remote,
+						base: head.base,
+						branch: head.branch,
+						sha: tip,
+						token: head.token,
+						repository: head.repository,
+						closing: head.closing,
+					},
+					true,
+				).map((finding) => ({ ...finding, message: tidy(finding.message) }));
+			} catch (error) {
+				throw new Error(tidy(error instanceof Error ? error.message : String(error)), { cause: error });
+			}
+		} finally {
+			fetched.cleanup();
 		}
 	};
 }
@@ -401,7 +502,14 @@ type QuestSource = { doc: Doc; source: CommittedSource };
  * Findings when the PR body closes an issue whose quest survives the merge, or when a quest's own branch finishes that
  * quest without closing an issue it owned, which would leave the issue open with no quest.
  */
-function closingFindings(dir: string, base: string, candidate: string, fork: string, head: LandingHead): Finding[] {
+function closingFindings(
+	dir: string,
+	base: string,
+	candidate: string,
+	fork: string,
+	head: LandingHead,
+	survivingOnly = false,
+): Finding[] {
 	const load = (ref: string) =>
 		new Map<string, QuestSource>(
 			hasQuests(dir, ref)
@@ -419,7 +527,10 @@ function closingFindings(dir: string, base: string, candidate: string, fork: str
 		findings.set(issue, {
 			path,
 			line,
-			message: `the PR body closes ${issue}, but this quest survives the merge. Remove the closing keyword until the quest is deleted`,
+			message:
+				`the PR body closes ${issue}, but this quest survives the merge. Remove the closing keyword until the quest is deleted; ` +
+				`rephrase it or wrap a literal reference like \`close #N\` in inline backticks. If this is a post-write race in ` +
+				`## Decisions, a maintainer can repair it with QUEST_USER_ASKED=1 quest pr edit`,
 		});
 	};
 	for (const [path, { doc }] of after) {
@@ -427,8 +538,7 @@ function closingFindings(dir: string, base: string, candidate: string, fork: str
 			if (head.closing.has(issue)) blocks(issue, path, line);
 		}
 	}
-
-	const owed = owedIssues(dir, before, after, fork, head);
+	const owed = survivingOnly ? new Set<string>() : owedIssues(dir, before, after, fork, head);
 	const removed = new Map<QuestSource, string[]>();
 	for (const [path, quest] of before) {
 		const issues = issueOwners(quest.doc)

@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { landed, landingCheck, treeCheck } from "../src/pr/landed";
+import { closingCheck, landed, landingCheck, treeCheck } from "../src/pr/landed";
 import { checkout, REFERENCE_LINE, stubFindings } from "../src/quest/setup";
 import { committedCheckout } from "../src/quest/tree";
 import { initRepository, Tree, TWO, tempDir } from "./fixture";
@@ -549,6 +549,30 @@ describe("quest pr land's landing check", () => {
 			repository: "example/project",
 		});
 	}
+	function inspectClosing(tree: Tree, branch: string, closing: ReadonlySet<string>, root = tempDir()) {
+		return closingCheck(root)({
+			remote: tree.path,
+			headRemote: tree.path,
+			base: "main",
+			branch,
+			token: "token",
+			repository: "example/project",
+			closing,
+		});
+	}
+
+	test("closingCheck does no git work when there are no closing keywords", async () => {
+		await expect(
+			closingCheck("/path/that/does/not/exist")({
+				remote: "/path/that/does/not/exist",
+				base: "main",
+				branch: "missing",
+				token: "token",
+				repository: "example/project",
+				closing: new Set(),
+			}),
+		).resolves.toEqual([]);
+	});
 
 	test.each(["", "nested/"])("a deletion-only retirement would break a Required link under %s", async (prefix) => {
 		const tree = Tree.committed();
@@ -605,6 +629,9 @@ describe("quest pr land's landing check", () => {
 					line: change === "unchanged" ? expect.any(Number) : null,
 					message: expect.stringContaining(issue),
 				},
+			]);
+			expect(await inspectClosing(tree, branch, new Set([issue]))).toEqual([
+				expect.objectContaining({ path: owner, message: expect.stringContaining("survives the merge") }),
 			]);
 			expect(await closing(tree, ["another/project#7"])).toEqual([]);
 		});

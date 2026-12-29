@@ -85,7 +85,13 @@ describe("GitHub's writes", () => {
 				const method = init?.method ?? "GET";
 				if (url.pathname === "/user") return Response.json({ login: "maintainer" });
 				if (url.pathname === "/repos/example/project/pulls/3" && method === "GET")
-					return Response.json({ number: 3, full_name: "example/project", ...pullState });
+					return Response.json({
+						number: 3,
+						full_name: "example/project",
+						base: { ref: "main" },
+						head: { ref: "branch", sha: "a".repeat(40) },
+						...pullState,
+					});
 				if (url.pathname === "/repos/example/project/pulls/3" && method === "PATCH") {
 					Object.assign(pullState, body);
 					if (lost && !droppedPatch) {
@@ -146,7 +152,7 @@ describe("GitHub's writes", () => {
 			quota: "fail",
 			warn: () => undefined,
 		};
-		return { writes: new GitHubWrites(deps, async () => []), requests };
+		return { writes: new GitHubWrites(deps, async () => []), requests, deps };
 	}
 	const onPull = {
 		__typename: "PullRequestReviewThread",
@@ -273,6 +279,22 @@ describe("GitHub's writes", () => {
 			["example:b", "example/fork"],
 			["b", undefined],
 		]);
+	});
+	test("refuses closing keywords before edit and decision writes", async () => {
+		const { requests, deps } = github(onPull);
+		const guarded = new GitHubWrites(
+			deps,
+			async () => [],
+			undefined,
+			async () => [{ path: "quest/m0/one.md", line: null, message: "survives the merge" }],
+		);
+		await expect(
+			guarded.edit(pull(), { title: null, body: "Fixes #7" }, { allowGovernanceBypass: true }),
+		).rejects.toThrow("survives the merge");
+		await expect(
+			guarded.patch(pull(), [{ op: "append", section: "Decisions", item: "Agent: closes #7" }]),
+		).rejects.toThrow("survives the merge");
+		expect(requests.filter(({ path }) => path.includes("PATCH"))).toHaveLength(0);
 	});
 
 	function pull() {

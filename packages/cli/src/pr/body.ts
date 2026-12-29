@@ -23,6 +23,12 @@ const BODY_EDITS = `query BodyEdits($owner: String!, $repo: String!, $number: In
 const UNREADABLE = Symbol("unreadable revision");
 type Revision = string | typeof UNREADABLE;
 
+export interface PatchMeta {
+	state?: string;
+	base?: { ref?: string };
+	head?: { ref?: string; sha?: string };
+}
+
 /**
  * The body as each edit left it, newest first. GitHub lists a deleted revision with the text `deleted` and a
  * `deletedAt`, and the revision a PR opened with, when its body was empty, as null. That is only ever the oldest, so
@@ -89,14 +95,31 @@ export async function patchBody(
 	pull: PullRequest,
 	edit: (body: string, initial: string) => string,
 	reader: GitHubReader = github,
+	beforeWrite?: (edited: string, before: string, meta: PatchMeta) => void | Promise<void>,
 ): Promise<string> {
 	const read = reader === github ? new GitHubReader(github.deps) : reader;
 	const path = `/repos/${encodeURIComponent(pull.owner)}/${encodeURIComponent(pull.repo)}/pulls/${pull.number}`;
-	const value = object(await (await read.request(path)).json()).body;
+	const target = object(await (await read.request(path)).json());
+	const value = target.body;
+	const meta: PatchMeta = {
+		state: typeof target.state === "string" ? target.state : undefined,
+		base:
+			target.base === undefined
+				? undefined
+				: { ref: typeof object(target.base).ref === "string" ? String(object(target.base).ref) : undefined },
+		head:
+			target.head === undefined
+				? undefined
+				: {
+						ref: typeof object(target.head).ref === "string" ? String(object(target.head).ref) : undefined,
+						sha: typeof object(target.head).sha === "string" ? String(object(target.head).sha) : undefined,
+					},
+	};
 	const body = value === null ? "" : value;
 	if (typeof body !== "string") throw new Error("GitHub returned a pull request without a body");
 	const edited = edit(body, body);
 	if (edited === body) return body;
+	await beforeWrite?.(edited, body, meta);
 	const write = (before: string, next: string) => restBodyUpdate(github, read, pull, before, next);
 	const written = await write(body, edited);
 	if (written.replaced === body) return edited;
