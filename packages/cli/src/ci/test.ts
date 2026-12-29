@@ -1613,6 +1613,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	}
 
 	await Promise.all(writes);
+	// Direct callers of `test` do not pass through `main`, so release the SQLite task cache here as well.
+	// Keeping its connection open would prevent Windows from removing a fixture cache directory at teardown.
+	cache?.close?.();
 	if (writeFailure !== undefined)
 		throw new Error(
 			`cannot record a pass in the task cache: ${writeFailure instanceof Error ? writeFailure.message : String(writeFailure)}`,

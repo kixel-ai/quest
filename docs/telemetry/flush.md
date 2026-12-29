@@ -31,7 +31,11 @@ repository at most once per day. The three-month expiry preserves recently
 moved or temporarily unavailable worktrees. Live worktree directories are
 never removed. Maintenance runs beside later passes and holds no flush lock, but
 the flush exits only once it ends. Its failures are logged and do not fail the
-flush.
+flush. The same daily maintenance prunes routing, role, and started session
+state older than its retention window and removes the deprecated
+`$XDG_STATE_HOME/quest/cache-savings/` directory. Started-state cleanup also
+runs in a detached process after a hook on a host without ingest configuration.
+Those cleanup failures are logged and do not fail the flush.
 
 No service runs: a host with no agent running sends nothing until the next
 session stops. Hosts that should report while idle, such as always-on servers,

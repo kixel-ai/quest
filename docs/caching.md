@@ -87,7 +87,7 @@ When the cache has no environment for a shell's derivation, `quest test`
 captures it with `nix develop --command env -0` after the shell hook runs,
 starting from the stable non-secret inputs below and stripping temporary
 directories `nix develop` deletes on exit. It persists only the non-secret delta
-under `$XDG_CACHE_HOME/quest/dev-shell-env` (never secrets or session IDs),
+under `$XDG_CACHE_HOME/quest/dev-shell-env.sqlite` (never secrets or session IDs),
 keyed by derivation path and stable non-secret inputs (except `PATH`), and
 merges live credentials and session variables at runtime. `QUEST_DEV_SHELL` and
 output variables such as `out` are rewritten for the active checkout, so
@@ -99,7 +99,7 @@ Repositories whose custom `shellHook` reads mutable untracked files, mutates the
 checkout (such as installing dependencies), derives values from the checkout
 name (such as `basename "$PWD"`), or reads other caller variables should opt out
 with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`.
-`--no-local-cache` neither reads nor writes `dev-shell-env`, capturing fresh
+`--no-local-cache` neither reads nor writes `dev-shell-env.sqlite`, capturing fresh
 with the original carried inputs. Quest also recaptures if the cached Nix shell
 was garbage-collected or the stock mbx Cargo shim changes. A capture that
 exports live-only variables stays in memory and marks the shell so later runs
@@ -326,10 +326,11 @@ one relative literal. A package whose tests read another's `*.test.*` file, even
 through a literal, must name it, and what it reads outside its package, in
 `inputs` or `unit_inputs`.
 
-Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
+Passes live in `$XDG_CACHE_HOME/quest/tasks.sqlite`, or `~/.cache/quest/tasks.sqlite`, at
 most 256 MiB, least recently used first out. Shell derivation paths and
-sanitized environment deltas live beside them in `dev-shell-drv` and
-`dev-shell-env`, at most 16 MiB each. A cached pass is trusted as if the task ran, so these directories
+sanitized environment deltas live beside them in `dev-shell-drv.sqlite` and
+`dev-shell-env.sqlite`, at most 16 MiB each. Legacy file-per-entry directories are removed when their SQLite cache
+opens. A cached pass is trusted as if the task ran, so these databases
 are trusted only as far as the user account that holds them, and `quest test`
 refuses a directory another user owns or can write. When `quest.toml` sets
 `[repo] task_cache = "public"` or `"private"`, a disk miss looks for the same

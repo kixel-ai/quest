@@ -1,7 +1,8 @@
 // `quest test`'s remote cache: who uploads and reads passes, and what a refusal or outage does.
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseTaskLookup, parseTaskUpload, type TaskResult, type TaskUnit } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
@@ -216,8 +217,10 @@ test.if(posix)("--no-local-cache ignores pre-populated local disk entries and st
 	// Populate the same-user disk caches, task passes and the dev shell's environment, without the remote cache.
 	expect((await runIn(dir, { all: true, cache: true, remoteCache: false }, sharedDisk, fetch)).code).toBe(0);
 	expect(cachedPasses(sharedDisk)).toHaveLength(1);
-	const envCache = join(sharedDisk.XDG_CACHE_HOME, "quest", "dev-shell-env");
-	const planted = readdirSync(envCache);
+	const envCache = join(sharedDisk.XDG_CACHE_HOME, "quest", "dev-shell-env.sqlite");
+	const plantedDatabase = new Database(envCache);
+	const planted = plantedDatabase.query<{ key: string; value: string }, []>("SELECT key, value FROM entries").all();
+	plantedDatabase.close();
 	expect(planted).toHaveLength(1);
 	expect(captures()).toBe(1);
 
@@ -233,14 +236,18 @@ test.if(posix)("--no-local-cache ignores pre-populated local disk entries and st
 	expect(calls.map((c) => c.op)).toEqual(["lookup"]);
 	// The dev shell is captured afresh rather than read from the planted environment entry, which stays as it was.
 	expect(captures()).toBe(1);
-	expect(readdirSync(envCache)).toEqual(planted);
+	const unchangedDatabase = new Database(envCache);
+	expect(unchangedDatabase.query<{ key: string; value: string }, []>("SELECT key, value FROM entries").all()).toEqual(
+		planted,
+	);
+	unchangedDatabase.close();
 
 	// Nor does a remote-only run leave an environment entry behind for a later run to trust.
 	const freshDisk = { ...sharedDisk, XDG_CACHE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir() };
 	const fresh = await runIn(dir, { all: true, cache: true, localCache: false }, { ...freshDisk, ...reader }, fetch);
 	expect(fresh.code, fresh.stderr).toBe(0);
 	expect(captures()).toBe(1);
-	expect(existsSync(join(freshDisk.XDG_CACHE_HOME, "quest", "dev-shell-env"))).toBe(false);
+	expect(existsSync(join(freshDisk.XDG_CACHE_HOME, "quest", "dev-shell-env.sqlite"))).toBe(false);
 });
 
 test.if(posix)(

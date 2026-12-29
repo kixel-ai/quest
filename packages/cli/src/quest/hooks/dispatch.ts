@@ -84,7 +84,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 						: value.session_id;
 			if (typeof id === "string" && typeof value.transcript_path === "string")
 				try {
-					keepStart(root, harness, id, value.transcript_path, deps.env);
+					keepStart(root, harness, id, value.transcript_path, deps.env, deps.entry);
 				} catch (error) {
 					told.push(
 						`quest: cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`,
@@ -137,7 +137,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 						return respond(
 							pinned
 								? { permissionDecision: "allow", updatedInput: input }
-								: codexRoute(input, command, value.session_id, deps.env),
+								: codexRoute(input, command, value.session_id, deps.env, deps.entry),
 						);
 					}
 					if (pinned) return respond(claudeRoute({ ...value, tool_input: input }) ?? { updatedInput: input });
@@ -198,7 +198,7 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	const quiet = value.hook_event_name === "SessionEnd";
 	let notices: string[];
 	try {
-		const queued = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env, { quiet });
+		const queued = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env, { quiet, entry: deps.entry });
 		notices = queued.notices;
 		if (queued.queued) deps.flush?.();
 	} catch (error) {

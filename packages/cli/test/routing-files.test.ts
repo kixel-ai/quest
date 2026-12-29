@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import type { Routing } from "@kixel-ai/quest-core/record";
-import { readRole, readRouting, saveRole, saveRouting } from "../src/review/routing";
+import { readRole, readRouting, saveRole, saveRouting, sweepRoutingState } from "../src/review/routing";
 import { tempDir } from "./fixture";
 
 const HOUR = 3_600_000;
@@ -43,6 +43,7 @@ test.each([
 	const within = add("within", now + 23 * HOUR);
 	expect(kept().sort()).toEqual([old, recent, within].sort());
 	const after = add("after", now + 25 * HOUR);
+	sweepRoutingState(env, now + 25 * HOUR);
 	expect(kept().sort()).toEqual([recent, within, after].sort());
 	for (const id of ["recent", "within", "after"]) expect(read(env, "claude", id)).not.toBeNull();
 });

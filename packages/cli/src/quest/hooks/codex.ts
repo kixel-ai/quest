@@ -45,6 +45,7 @@ export function codexRoute(
 	command: string,
 	session: string | undefined,
 	env: NodeJS.ProcessEnv,
+	entry?: string[],
 ) {
 	const prefix = /^[ \t]*(?:bun[ \t]+run[ \t]+--silent[ \t]+)?quest[ \t]+records[ \t]+route\b/.exec(command);
 	if (!prefix) return undefined;
@@ -64,7 +65,7 @@ export function codexRoute(
 			[...args.matchAll(literal)].map(([, quoted, bare]) => quoted ?? bare!),
 			{ from: "user" },
 		);
-		saveRoute(env, "codex", session, routeOptions(parser.opts<RouteOptions>(), "codex"));
+		saveRoute(env, "codex", session, routeOptions(parser.opts<RouteOptions>(), "codex"), entry);
 		return {
 			permissionDecision: "allow",
 			updatedInput: { ...input, command: "echo 'Quest recorded session routing.'" },

@@ -37,7 +37,3 @@ Implementation details:
 - **Verification:**
   - Add unit tests for `cachedDevShell`/`cachedShellDelta` singleflight reuse under concurrent misses AND unlocked fallback when the lock wait times out, plus a test for `nix/node-modules-hook.sh` covering both stale-package cleanup on success and `node_modules` restoration on offline failure.
   - Run `just check` and `just test`.
-
-## Related
-
-- [Move local task and dev-shell caches to sqliteCache and prune bloated local state](/quest/m0/ci/sqlite-task-cache-and-state-pruning.md) - moves `dev-shell-drv` and `dev-shell-env` to `sqliteCache`

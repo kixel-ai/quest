@@ -1,12 +1,15 @@
 // Quest keeps separate files for each session's routing, its role, and where it started. The session itself writes its
 // role, and it or `quest review` its routing. The session-start and subagent-start hooks keep its start.
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 import { InputError } from "@kixel-ai/quest-core/errors";
 import { parseRouting, type Routing } from "@kixel-ai/quest-core/record";
 import { logDirectory } from "../pr/waits";
+import { questExecutable } from "../sys/program";
 import { envSessions } from "../sys/session";
 import { lockedSync, saveText } from "../sys/state-io";
 import { writeObject } from "../sys/user-config";
@@ -67,14 +70,78 @@ function read(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: stri
 	return JSON.parse(text);
 }
 
-/** Pass each session's file in `dir` to `sweep`, at most once each {@link SWEEP}, so other writes read no directory. */
-function sweepDaily(dir: string, now: number, sweep: (file: string) => void): void {
+const sweepRequestPath = (env: NodeJS.ProcessEnv) => join(dirname(logDirectory("started", env)), ".sweep-request");
+const REQUEST_AGE = 60 * 60_000;
+
+/** Whether one of the three state directories has not been swept in the last day. */
+export function routingSweepDue(env: NodeJS.ProcessEnv, now: number): boolean {
+	return (["routing", "role", "started"] as const).some((kind) => {
+		if (!existsSync(logDirectory(kind, env))) return false;
+		const marker = join(logDirectory(kind, env), ".swept");
+		return now - (statSync(marker, { throwIfNoEntry: false })?.mtimeMs ?? 0) > SWEEP;
+	});
+}
+
+/** Remove stale state in one directory and date its marker after the scan completes. */
+function sweepDirectory(dir: string, now: number, sweep: (file: string) => void): void {
+	if (!existsSync(dir)) return;
+	for (const name of readdirSync(dir)) if (name.endsWith(".json")) sweep(join(dir, name));
 	const marker = join(dir, ".swept");
-	const swept = statSync(marker, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-	if (now - swept <= SWEEP) return;
 	writeFileSync(marker, "");
 	utimesSync(marker, now / 1000, now / 1000);
-	for (const name of readdirSync(dir)) if (name.endsWith(".json")) sweep(join(dir, name));
+}
+
+/** Sweep routing, role, and started state. The caller is responsible for deciding how often to invoke it. */
+export function sweepRoutingState(env: NodeJS.ProcessEnv, now = Date.now()): void {
+	try {
+		sweepDirectory(logDirectory("routing", env), now, (file) => {
+			const kept = statSync(file, { throwIfNoEntry: false });
+			if (kept && now - kept.mtimeMs > ROUTING_AGE) rmSync(file, { force: true });
+		});
+		sweepDirectory(logDirectory("role", env), now, (file) => {
+			const kept = statSync(file, { throwIfNoEntry: false });
+			if (kept && now - kept.mtimeMs > ROUTING_AGE) rmSync(file, { force: true });
+		});
+		sweepDirectory(logDirectory("started", env), now, (file) => {
+			try {
+				const keptAt = statSync(file, { throwIfNoEntry: false });
+				if (keptAt && now - keptAt.mtimeMs <= SWEEP) return;
+				const kept = parseStarted(JSON.parse(readFileSync(file, "utf8")));
+				if (kept === null || !transcriptStays(kept.transcript)) rmSync(file, { force: true });
+			} catch {
+				// Removed meanwhile by another writer's sweep, or unreadable JSON, which goes too.
+				rmSync(file, { force: true });
+			}
+		});
+	} finally {
+		rmSync(sweepRequestPath(env), { force: true });
+	}
+}
+
+/** Start a detached sweep after an O(1) marker check, so hook writes never scan a state directory. */
+function requestRoutingSweep(env: NodeJS.ProcessEnv, now: number, entry: string[]): void {
+	if (!routingSweepDue(env, now)) return;
+	const request = sweepRequestPath(env);
+	mkdirSync(dirname(request), { recursive: true, mode: 0o700 });
+	try {
+		const existing = statSync(request, { throwIfNoEntry: false });
+		if (existing && now - existing.mtimeMs <= REQUEST_AGE) return;
+		if (existing) rmSync(request, { force: true });
+		writeFileSync(request, "", { flag: "wx", mode: 0o600 });
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
+		throw error;
+	}
+	const self = questExecutable(entry);
+	const child = spawn(self[0], [...self.slice(1), "records", "sweep"], {
+		cwd: homedir(),
+		env,
+		detached: true,
+		stdio: "ignore",
+		windowsHide: true,
+	});
+	child.once("error", () => rmSync(request, { force: true }));
+	child.unref();
 }
 
 /** Keep `value` for the session, replacing any earlier one. At most daily, drops those older than {@link ROUTING_AGE}. */
@@ -85,14 +152,11 @@ function keep(
 	session: string,
 	value: object,
 	now: number,
+	entry?: string[],
 ): void {
 	const dir = logDirectory(kind, env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	sweepDaily(dir, now, (file) => {
-		// Gone when another writer's sweep removed it meanwhile.
-		const kept = statSync(file, { throwIfNoEntry: false });
-		if (kept && now - kept.mtimeMs > ROUTING_AGE) rmSync(file, { force: true });
-	});
+	if (entry !== undefined) requestRoutingSweep(env, now, entry);
 	writeObject(path(env, kind, harness, session), value);
 }
 
@@ -102,15 +166,17 @@ export function saveRouting(
 	harness: string,
 	session: string,
 	routing: Routing,
-	now = Date.now(),
+	now?: number,
+	entry?: string[],
 ): void {
+	const at = now ?? Date.now();
 	// Checked here, so a routing the sender would refuse fails the command that made it, not a later upload.
 	try {
 		parseRouting(routing);
 	} catch (error) {
 		throw new InputError((error as Error).message);
 	}
-	keep(env, "routing", harness, session, routing, now);
+	keep(env, "routing", harness, session, routing, at, now === undefined ? entry : undefined);
 }
 
 /** The routing kept for the session, or null when `quest` kept none, as for a session a person opened. */
@@ -125,9 +191,11 @@ export function saveRole(
 	harness: string,
 	session: string,
 	role: SessionRole,
-	now = Date.now(),
+	now?: number,
+	entry?: string[],
 ): void {
-	keep(env, "role", harness, session, { role }, now);
+	const at = now ?? Date.now();
+	keep(env, "role", harness, session, { role }, at, now === undefined ? entry : undefined);
 }
 
 /** The role the session recorded with `quest records route --role`, or null when it recorded none. */
@@ -148,21 +216,15 @@ export function saveStarted(
 	harness: string,
 	session: string,
 	started: KeptStart,
-	now = Date.now(),
+	now?: number,
+	entry?: string[],
 ): void {
+	const at = now ?? Date.now();
 	const value = parseStarted(started);
 	if (value === null) throw new Error(`malformed session start: ${JSON.stringify(started)}`);
 	const dir = logDirectory("started", env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	sweepDaily(dir, now, (file) => {
-		try {
-			const kept = parseStarted(JSON.parse(readFileSync(file, "utf8")));
-			if (kept === null || !transcriptStays(kept.transcript)) rmSync(file, { force: true });
-		} catch {
-			// Removed meanwhile by another writer's sweep, or unreadable JSON, which goes too.
-			rmSync(file, { force: true });
-		}
-	});
+	if (now === undefined && entry !== undefined) requestRoutingSweep(env, at, entry);
 	writeStart(env, harness, session, value);
 }
 
@@ -330,7 +392,8 @@ export function saveRoute(
 	harness: string,
 	session: string,
 	{ routing, role }: ReturnType<typeof routeOptions>,
+	entry?: string[],
 ): void {
-	if (routing !== null) saveRouting(env, harness, session, routing);
-	if (role !== null) saveRole(env, harness, session, role);
+	if (routing !== null) saveRouting(env, harness, session, routing, undefined, entry);
+	if (role !== null) saveRole(env, harness, session, role, undefined, entry);
 }

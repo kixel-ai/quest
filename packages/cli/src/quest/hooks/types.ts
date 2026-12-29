@@ -47,6 +47,8 @@ export interface HookInput {
 /** What `hook` reads beyond its input. */
 export interface HookDependencies {
 	env: NodeJS.ProcessEnv;
+	/** The installed Quest entry, so detached maintenance starts the same executable. */
+	entry?: string[];
 	/** Whether Codex runs the hook (`quest hook --harness codex`). */
 	codex?: boolean;
 	/** The platform the harness runs on; this one when absent. */

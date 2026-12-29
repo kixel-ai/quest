@@ -113,7 +113,11 @@ interface Queued {
  * host without an ingest token queues nothing. A flush's last failure, if the person has not seen it,
  * is said too. Quiet hooks leave these notices for the next hook whose output is visible.
  */
-export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { quiet = false } = {}): Queued {
+export function queue(
+	stopped: Stopped,
+	env: NodeJS.ProcessEnv = process.env,
+	{ quiet = false, entry }: { quiet?: boolean; entry?: string[] } = {},
+): Queued {
 	const notices: string[] = [];
 	const failure = quiet ? null : unseenFailure(env);
 	if (failure) notices.push(failure);
@@ -162,7 +166,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 	// The record is still sent without its routing.
 	if ("routing" in stopped && stopped.routing)
 		try {
-			saveRouting(env, stopped.harness, stopped.session, stopped.routing);
+			saveRouting(env, stopped.harness, stopped.session, stopped.routing, undefined, entry);
 		} catch (error) {
 			if (!quiet) notices.push(`quest: cannot keep this session's routing: ${(error as Error).message}`);
 		}

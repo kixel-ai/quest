@@ -4,11 +4,12 @@ import { expect, mock, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { recordHold } from "../src/pr/hold-owners";
+import { saveRole, saveRouting } from "../src/review/routing";
 import { Interrupted } from "../src/sys/interrupt";
 import { flush, Maintenance, schedule } from "../src/telemetry/flush";
 import { flushRequest, queue } from "../src/telemetry/queue";
@@ -46,6 +47,35 @@ test("repository maintenance runs once daily and keeps the shared checkout", asy
 	execFileSync("git", ["-C", root, "config", "maintenance.auto", "false"]);
 	expect((await maintain(env, [linked], at + 24 * 60 * 60_000))[0]).toContain("automatic maintenance is disabled");
 	expect(existsSync(linked)).toBe(true);
+});
+
+test("daily maintenance prunes routing state and deprecated cache-savings", async () => {
+	const env = home();
+	const now = Date.parse("2026-11-06T12:00:00Z");
+	const old = join(env.XDG_STATE_HOME!, "quest", "routing");
+	saveRole(env, "claude", "old", "planning", now);
+	saveRouting(
+		env,
+		"claude",
+		"old",
+		{
+			size: "M",
+			picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+			arm: null,
+			cohort: null,
+			passed: [],
+		},
+		now,
+	);
+	const file = join(old, readdirSync(old).find((name) => name.endsWith(".json"))!);
+	const aged = new Date(now - 91 * 24 * 60 * 60_000);
+	// `saveRouting` and `saveRole` keep the write path scan-free. Age the routing file after both writes.
+	mkdirSync(join(env.XDG_STATE_HOME!, "quest", "cache-savings"), { recursive: true });
+	writeFileSync(join(env.XDG_STATE_HOME!, "quest", "cache-savings", "old.json"), "old");
+	utimesSync(file, aged, aged);
+	await maintain(env, [], now);
+	expect(existsSync(file)).toBe(false);
+	expect(existsSync(join(env.XDG_STATE_HOME!, "quest", "cache-savings"))).toBe(false);
 });
 
 test("repository maintenance inherits PATH when omitted and respects an explicit PATH", async () => {

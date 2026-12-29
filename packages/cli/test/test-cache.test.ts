@@ -1,7 +1,8 @@
 // `quest test`'s cached passes on one host: what keys them, what replays, and what is never recorded.
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { chmodSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./fixture";
 import { cachedPasses, posix, ran, repository, runIn, task, write } from "./test-shared";
@@ -294,14 +295,14 @@ test.if(posix)("a cached pass with a terminal JUnit failure is a miss", async ()
 	const go = (report?: string) => runIn(dir, { all: true, cache: true, report }, env);
 	expect((await go()).stdout).toBe("test | ran\n");
 	expect((await go()).stderr).toContain("quest: cached (hit) test\n");
-	const cache = join(env.XDG_CACHE_HOME, "quest", "tasks");
-	const entries = readdirSync(cache);
-	expect(entries).toHaveLength(1);
-	const path = join(cache, entries[0]!);
-	const pass = JSON.parse(readFileSync(path, "utf8"));
+	const path = join(env.XDG_CACHE_HOME, "quest", "tasks.sqlite");
+	const database = new Database(path);
+	const row = database.query<{ key: string; value: string }, []>("SELECT key, value FROM entries").get()!;
+	const pass = JSON.parse(row.value);
 	const failed = '<testsuite><testcase name="broken"><failure/></testcase></testsuite>';
 	pass.reports[0].base64 = Buffer.from(failed).toString("base64");
-	writeFileSync(path, JSON.stringify(pass));
+	database.query("UPDATE entries SET value = ? WHERE key = ?").run(JSON.stringify(pass), row.key);
+	database.close();
 
 	const report = join(tempDir(), "report");
 	const rerun = await go(report);

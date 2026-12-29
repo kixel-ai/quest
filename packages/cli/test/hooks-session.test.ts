@@ -13,7 +13,7 @@ import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
 import { CHECKED_CONTEXT } from "../src/quest/rules";
 import { init } from "../src/quest/setup";
 import { CONTEXT } from "../src/quest/skills";
-import { noteBranch, readStarted, saveRole, saveStarted } from "../src/review/routing";
+import { noteBranch, readStarted, saveRole, saveStarted, sweepRoutingState } from "../src/review/routing";
 import * as upgrades from "../src/sys/upgrade";
 import * as release from "../src/telemetry/release";
 import { cachedStale, staleRelease } from "../src/telemetry/release";
@@ -145,6 +145,7 @@ test("a new session or subagent keeps its origin's GitHub repositories and branc
 	const dir = join(env.XDG_STATE_HOME, "quest", "started");
 	const day = Date.now() + 25 * 3_600_000;
 	saveStarted(env, "claude", "s4", { ...kept, transcript: later }, day);
+	sweepRoutingState(env, day);
 	expect(readStarted(env, "claude", "s1")).toBeNull();
 	expect(readStarted(env, "codex", "t2")).toEqual(kept);
 	expect(readStarted(env, "claude", "s4")).toEqual(kept);

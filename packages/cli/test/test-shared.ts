@@ -1,10 +1,11 @@
 // What the `quest test` test files share; test.test.ts and test-*.test.ts are one suite split so `bun test --parallel` runs
 // its files in separate workers.
 
+import { Database } from "bun:sqlite";
 import { expect } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -273,12 +274,27 @@ export const shellFiles = {
 };
 
 export function cachedKeys(env: NodeJS.ProcessEnv): string[] {
-	return readdirSync(join(env.XDG_CACHE_HOME!, "quest", "tasks")).filter((name) => /^[0-9a-f]{64}$/.test(name));
+	const database = new Database(join(env.XDG_CACHE_HOME!, "quest", "tasks.sqlite"));
+	try {
+		return database
+			.query<{ key: string }, []>("SELECT key FROM entries ORDER BY key")
+			.all()
+			.map(({ key }) => key);
+	} finally {
+		database.close();
+	}
 }
 
 export function cachedPasses(env: NodeJS.ProcessEnv): Record<string, unknown>[] {
-	const dir = join(env.XDG_CACHE_HOME!, "quest", "tasks");
-	return cachedKeys(env).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
+	const database = new Database(join(env.XDG_CACHE_HOME!, "quest", "tasks.sqlite"));
+	try {
+		return database
+			.query<{ value: string }, []>("SELECT value FROM entries ORDER BY key")
+			.all()
+			.map(({ value }) => JSON.parse(value));
+	} finally {
+		database.close();
+	}
 }
 
 export const TASK_STORAGE = "https://s3.us-east-005.backblazeb2.com";

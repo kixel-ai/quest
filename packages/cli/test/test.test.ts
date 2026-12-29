@@ -1,5 +1,6 @@
 // `quest test` picking and running tasks: phases, fail-fast, reports, the manifest, and JS workspaces.
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
@@ -1221,7 +1222,7 @@ test.if(posix)(
 			return explained(out);
 		};
 		const first = await explain();
-		expect(existsSync(join(base.XDG_CACHE_HOME!, "quest", "tasks"))).toBe(false);
+		expect(existsSync(join(base.XDG_CACHE_HOME!, "quest", "tasks.sqlite"))).toBe(false);
 		expect(Object.keys(first)).toEqual(
 			[
 				...["digest", "version", "system", "cpu", "shell", "run", "environment", "environment:MODE"],
@@ -2006,7 +2007,7 @@ test.if(posix)(
 
 test.if(posix)("a package whose locked packages change while it runs records no pass", async () => {
 	const env = { XDG_CACHE_HOME: tempDir() };
-	const passes = join(env.XDG_CACHE_HOME, "quest", "tasks");
+	const passes = join(env.XDG_CACHE_HOME, "quest", "tasks.sqlite");
 	const dir = repository({
 		"flake.nix": "{}",
 		...jsWorkspaceFiles(),
@@ -2017,7 +2018,7 @@ test.if(posix)("a package whose locked packages change while it runs records no 
 		// waits for the passes of @s/a and c, whose own checks would otherwise read bun.lock as sed replaces it.
 		"run.sh": [
 			'[ "$QUEST_UNITS" = b ] || exit 0',
-			`while [ "$(ls ${quote(passes)} 2>/dev/null | grep -cE '^[0-9a-f]{64}$')" -lt 2 ]; do sleep 0.01; done`,
+			`while [ "$(bun -e 'import { Database } from "bun:sqlite"; const d = new Database(process.argv.at(-1)); console.log(d.query("SELECT COUNT(*) AS count FROM entries").get()?.count ?? 0); d.close()' ${quote(passes)} 2>/dev/null)" -lt 2 ]; do sleep 0.01; done`,
 			"sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak",
 			"",
 		].join("\n"),
@@ -2212,13 +2213,13 @@ test.if(posix)(
 		);
 
 		// Persisted cache directory is 0700, file is 0600, and holds zero secret/session values or names.
-		const envCacheDir = join(cacheHome, "quest", "dev-shell-env");
-		expect(statSync(envCacheDir).mode & 0o777).toBe(0o700);
-		const entries = readdirSync(envCacheDir).filter((name) => /^[0-9a-f]{64}$/.test(name));
-		expect(entries).toHaveLength(1);
-		const entryPath = join(envCacheDir, entries[0]!);
+		const entryPath = join(cacheHome, "quest", "dev-shell-env.sqlite");
+		expect(statSync(join(cacheHome, "quest")).mode & 0o777).toBe(0o700);
 		expect(statSync(entryPath).mode & 0o777).toBe(0o600);
-		const persisted = readFileSync(entryPath, "utf8");
+		const entryDatabase = new Database(entryPath);
+		const entryRow = entryDatabase.query<{ key: string; value: string }, []>("SELECT key, value FROM entries").get()!;
+		const persisted = entryRow.value;
+		entryDatabase.close();
 		for (const secret of [
 			"gh_secret_session_1",
 			"github_secret_1",
@@ -2275,11 +2276,17 @@ test.if(posix)(
 		expect(changedDrv.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
 
 		// Corrupting the cached entry triggers clean recapture on the original drvPath.
-		writeFileSync(entryPath, "{corrupt");
+		const corruptDatabase = new Database(entryPath);
+		corruptDatabase.query("UPDATE entries SET value = ? WHERE key = ?").run("{corrupt", entryRow.key);
+		corruptDatabase.close();
 		const recovered = await invoke({}, { GH_TOKEN: "gh_recovered" });
 		expect(recovered.code, recovered.stderr).toBe(0);
 		expect(recovered.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
-		expect(JSON.parse(readFileSync(entryPath, "utf8"))).toHaveProperty("version");
+		const recoveredDatabase = new Database(entryPath);
+		expect(
+			JSON.parse(recoveredDatabase.query<{ value: string }, []>("SELECT value FROM entries").get()!.value),
+		).toHaveProperty("version");
+		recoveredDatabase.close();
 
 		// QUEST_NO_SHELL_ENV_CACHE=1 bypasses the dev-shell env cache so a hook reading an untracked file refreshes.
 		write(dir, { ".git/stub-rustflags": "-W unused", ".git/stub-hook": 'export GH_TOKEN="from-hook:$GH_TOKEN"\n' });
@@ -2293,7 +2300,7 @@ test.if(posix)(
 		const freshCache = tempDir();
 		const noCache = await invoke({ cache: false }, { XDG_CACHE_HOME: freshCache });
 		expect(noCache.code, noCache.stderr).toBe(0);
-		expect(existsSync(join(freshCache, "quest", "dev-shell-env"))).toBe(false);
+		expect(existsSync(join(freshCache, "quest", "dev-shell-env.sqlite"))).toBe(false);
 
 		// [repo] shell_env_cache = false also opts out cleanly without an env var.
 		write(dir, {

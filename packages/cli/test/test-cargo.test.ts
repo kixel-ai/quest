@@ -1,8 +1,9 @@
 // `quest test` on Cargo workspaces: crate selection, batches, and what their passes key.
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readJunit } from "@kixel-ai/quest-core/ci-reports";
 import type { TaskResult } from "@kixel-ai/quest-protocol/task-cache";
@@ -379,12 +380,14 @@ test.if(posix)(
 		expect(reportOf(later, "b")).toEqual(["b::it t"]);
 
 		// Losing one cache entry must not shrink Cargo's package selection.
-		const cache = join(env.XDG_CACHE_HOME, "quest", "tasks");
-		const missing = readdirSync(cache).find((name) => {
-			if (!/^[0-9a-f]{64}$/.test(name)) return false;
-			return JSON.parse(readFileSync(join(cache, name), "utf8")).crate === "b";
-		});
-		rmSync(join(cache, missing!));
+		const cache = join(env.XDG_CACHE_HOME, "quest", "tasks.sqlite");
+		const missing = new Database(cache);
+		const row = missing
+			.query<{ key: string; value: string }, []>("SELECT key, value FROM entries")
+			.all()
+			.find(({ value }) => JSON.parse(value).crate === "b");
+		missing.query("DELETE FROM entries WHERE key = ?").run(row!.key);
+		missing.close();
 		const partial = await go();
 		expect(ran(partial)).toEqual(["test | testing a b c"]);
 		expect(partial.stderr).not.toContain("cached (hit)");
@@ -547,7 +550,7 @@ test.if(posix)(
 		expect(readFileSync(join(dir, "out", "junit.xml"), "utf8")).toBe("<testsuites/>\n");
 
 		// A cache another user can write is refused, since every pass in it is trusted.
-		chmodSync(join(env.XDG_CACHE_HOME, "quest", "tasks"), 0o777);
+		chmodSync(join(env.XDG_CACHE_HOME, "quest"), 0o777);
 		await expect(go()).rejects.toThrow("must belong to this user and be writable by no one else");
 	},
 );

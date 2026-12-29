@@ -7,7 +7,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { flushHolds } from "../pr/hold-owners";
+import { logDirectory } from "../pr/waits";
 import { flushReviews } from "../review/queue";
+import { routingSweepDue, sweepRoutingState } from "../review/routing";
 import { discoveryEnv, gitAsync } from "../sys/git";
 import { Interrupted } from "../sys/interrupt";
 import { commandEnvironment } from "../sys/program";
@@ -272,6 +274,7 @@ async function maintain(main: string, env: NodeJS.ProcessEnv): Promise<string> {
  */
 export class Maintenance {
 	#last: Promise<void> = Promise.resolve();
+	#stateStarted = false;
 
 	constructor(private readonly log: (line: string) => void) {}
 
@@ -280,6 +283,21 @@ export class Maintenance {
 	 * returning, so the caller's lock covers the record.
 	 */
 	start(env: NodeJS.ProcessEnv, roots: readonly string[], now: number): void {
+		if (!this.#stateStarted && (routingSweepDue(env, now) || existsSync(logDirectory("cache-savings", env)))) {
+			this.#stateStarted = true;
+			this.#last = this.#last.then(() => {
+				try {
+					sweepRoutingState(env, now);
+				} catch (error) {
+					this.log(`routing state sweep failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				try {
+					rmSync(logDirectory("cache-savings", env), { recursive: true, force: true });
+				} catch (error) {
+					this.log(`cache-savings cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+			});
+		}
 		let recorded: Record<string, number> = {};
 		try {
 			const parsed: unknown = JSON.parse(readFileSync(maintenancePath(env), "utf8"));

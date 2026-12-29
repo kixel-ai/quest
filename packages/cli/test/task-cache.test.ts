@@ -1,12 +1,12 @@
 // The task cache's inputs: the files Git would store, and each Cargo crate's closure.
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
-	readdirSync,
 	readFileSync,
 	realpathSync,
 	rmSync,
@@ -1165,7 +1165,8 @@ test("dev-shell env cache key invalidates on drvPath or stable inputs and parser
 test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers from corrupt entries", async () => {
 	const cacheHome = tempDir();
 	const cache = devShellEnvCache({ XDG_CACHE_HOME: cacheHome });
-	const dir = join(cacheHome, "quest", "dev-shell-env");
+	const dir = join(cacheHome, "quest");
+	const databasePath = join(dir, "dev-shell-env.sqlite");
 	expect(statSync(dir).mode & 0o777).toBe(0o700);
 	const key = "a".repeat(64);
 	const delta = {
@@ -1178,17 +1179,20 @@ test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers fro
 		rooted: [],
 	};
 	await cache.set(key, delta);
-	const file = join(dir, key);
-	expect(statSync(file).mode & 0o777).toBe(0o600);
+	expect(statSync(databasePath).mode & 0o777).toBe(0o600);
 	expect(await cache.get(key)).toEqual(delta);
-	// Corrupt file is deleted and returned as a miss.
-	writeFileSync(file, "{not-json");
+	const corrupt = new Database(databasePath);
+	// Corrupt entry is deleted and returned as a miss.
+	corrupt.query("UPDATE entries SET value = ? WHERE key = ?").run("{not-json", key);
+	corrupt.close();
 	expect(await cache.get(key)).toBeUndefined();
-	expect(readdirSync(dir)).toEqual([]);
 	// Tampered file holding a secret variable name is also rejected and unlinked.
-	writeFileSync(file, JSON.stringify({ ...delta, set: { GH_TOKEN: "leaked" } }));
+	const tampered = new Database(databasePath);
+	tampered
+		.query("INSERT INTO entries (key, value, accessed_at, size_bytes) VALUES (?, ?, ?, ?)")
+		.run(key, JSON.stringify({ ...delta, set: { GH_TOKEN: "leaked" } }), Date.now(), 1);
+	tampered.close();
 	expect(await cache.get(key)).toBeUndefined();
-	expect(readdirSync(dir)).toEqual([]);
 	// Group/world-writable directory is refused.
 	chmodSync(dir, 0o777);
 	expect(() => devShellEnvCache({ XDG_CACHE_HOME: cacheHome })).toThrow(
@@ -1196,7 +1200,7 @@ test.if(posix)("devShellEnvCache enforces 0700/0600 permissions and recovers fro
 	);
 	// Sanity-check no file leaked.
 	chmodSync(dir, 0o700);
-	expect(readdirSync(dir).map((name) => readFileSync(join(dir, name), "utf8"))).toEqual([]);
+	expect(existsSync(databasePath)).toBe(true);
 });
 
 /** `reads` without memoizing the task's patterns, which the memoized one must agree with everywhere. */

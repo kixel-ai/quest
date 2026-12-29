@@ -110,6 +110,7 @@ export function agyHook(
 	env: NodeJS.ProcessEnv = process.env,
 	flush?: HookDependencies["flush"],
 	platform: NodeJS.Platform = process.platform,
+	entry?: string[],
 ): string {
 	let value: AgyHookInput | null;
 	try {
@@ -136,7 +137,7 @@ export function agyHook(
 		reached = reachedRoot({ tool: call.name, input: call.args, syntax }, value.cwd);
 		if (reached === null) return "";
 	} else if (value.hookEventName === "SessionStart" || value.hookEventName === "Stop") {
-		agyLifecycle(root, value as AgyHookInput & { cwd: string }, env, flush);
+		agyLifecycle(root, value as AgyHookInput & { cwd: string }, env, flush, entry);
 		return "";
 	}
 	try {
@@ -174,6 +175,7 @@ function agyLifecycle(
 	value: AgyHookInput & { cwd: string },
 	env: NodeJS.ProcessEnv,
 	flush: HookDependencies["flush"],
+	entry?: string[],
 ): void {
 	const session = value.conversationId;
 	const transcript = value.transcriptPath;
@@ -182,7 +184,7 @@ function agyLifecycle(
 			`expected an Antigravity ${value.hookEventName} hook's JSON input with conversationId and transcriptPath`,
 		);
 	if (value.hookEventName === "SessionStart") {
-		keepStart(root, "agy", session, transcript, env);
+		keepStart(root, "agy", session, transcript, env, entry);
 		return;
 	}
 	// A branch that cannot be noted, as in a directory deleted during the turn, still leaves the record to queue.
@@ -193,6 +195,6 @@ function agyLifecycle(
 	} catch (error) {
 		noted = error;
 	}
-	if (queue({ harness: "agy", session, transcript, cwd: value.cwd }, env, { quiet: true }).queued) flush?.();
+	if (queue({ harness: "agy", session, transcript, cwd: value.cwd }, env, { quiet: true, entry }).queued) flush?.();
 	if (noted !== null) throw noted;
 }

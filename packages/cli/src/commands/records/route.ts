@@ -4,7 +4,7 @@ import { InputError } from "@kixel-ai/quest-core/errors";
 import { type Command, Option } from "commander";
 import { namedHarness, type RouteOptions, routeCommand, routeOptions } from "../../telemetry/route-command";
 import { nonEmpty } from "../arguments";
-import { UsageError } from "../cli";
+import { type Cli, UsageError } from "../cli";
 
 /**
  * The harness of the session a routing call runs in: Claude Code's when its hook named the session, else the only one
@@ -30,7 +30,8 @@ async function runningHarness(
 }
 
 /** Register `quest records route` on `parent`. */
-export function registerRoute(parent: Command): void {
+export function registerRoute(cli: Cli, parent: Command): void {
+	const { out } = cli;
 	routeCommand(parent.command("route"))
 		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action(async (options: RouteOptions & { claudeSession?: string }) => {
@@ -47,7 +48,7 @@ export function registerRoute(parent: Command): void {
 			if (harness === "agy") {
 				const { envSession } = await import("../../sys/session");
 				const { saveRoute } = await import("../../review/routing");
-				saveRoute(process.env, "agy", envSession(process.env, "agy")!, route);
+				saveRoute(process.env, "agy", envSession(process.env, "agy")!, route, out.entry);
 				return;
 			}
 			if (!options.claudeSession)
@@ -55,6 +56,6 @@ export function registerRoute(parent: Command): void {
 					"run the routing command in a Bash call, outside any `sh -c` script, with the Quest hook installed",
 				);
 			const { saveRoute } = await import("../../review/routing");
-			saveRoute(process.env, "claude", options.claudeSession, route);
+			saveRoute(process.env, "claude", options.claudeSession, route, out.entry);
 		});
 }

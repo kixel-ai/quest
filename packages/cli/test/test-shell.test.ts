@@ -1,8 +1,9 @@
 // `quest test`'s dev shells: which one a task enters, and its cached lookup and environment.
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../src/ci/task-cache";
 import { tempDir } from "./fixture";
@@ -327,8 +328,10 @@ test.if(posix)("a keyed shell preserves live-only hook exports and rechecks the 
 		captures: 2,
 	});
 	// The shell is marked live, with nothing of the hook's, so a later run enters it live at once.
-	const [marker] = readdirSync(join(freshCache, "quest/dev-shell-env"));
-	expect(JSON.parse(readFileSync(join(freshCache, "quest/dev-shell-env", marker!), "utf8"))).toEqual({
+	const database = new Database(join(freshCache, "quest/dev-shell-env.sqlite"));
+	const value = database.query<{ value: string }, []>("SELECT value FROM entries").get()!.value;
+	database.close();
+	expect(JSON.parse(value)).toEqual({
 		version: DEV_SHELL_ENV_SCHEMA_VERSION,
 		kind: "live",
 	});

@@ -31,13 +31,14 @@ export function registerHook(cli: Cli): void {
 			const { callingSession } = await import("../sys/session");
 
 			if (harness === "agy") {
-				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords));
+				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords, process.platform, out.entry));
 				return;
 			}
 			const input = JSON.parse(readFileSync(0, "utf8"));
 			out.stdout(
 				handleHook(input, {
 					env: process.env,
+					entry: out.entry,
 					codex: harness === "codex",
 					flush: flushRecords,
 				}),

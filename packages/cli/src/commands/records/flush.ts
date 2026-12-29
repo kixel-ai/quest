@@ -17,7 +17,8 @@ export function registerFlush(cli: Cli, parent: Command): void {
 				"to the ingest server. Quest's hooks and quest review start one in " +
 				"the background, so run it by hand only to look into a failure, or from an hourly timer on a host " +
 				"that should report while no agent runs. A pass also prunes stale Git worktree metadata and runs " +
-				"git maintenance at most daily for repositories named by queued sessions.\n\n" +
+				"git maintenance at most daily for repositories named by queued sessions. It also prunes stale routing, role, " +
+				"and started session state and removes deprecated cache-savings state.\n\n" +
 				`Passes start at least ${RECORDS_INTERVAL / 60_000} minutes apart. This makes at most one: when one is ` +
 				"running or started more recently, it says so, leaves the queue for a later flush, and exits 0. " +
 				"The hourly timer can still send a due heartbeat while another pass holds the records lock. " +

@@ -74,6 +74,7 @@ export function keepStart(
 	session: string,
 	transcript: string,
 	env: NodeJS.ProcessEnv,
+	entry?: string[],
 ): void {
 	// A resumed Claude Code subagent starts again under its agent ID, and its first start is the one its record names.
 	if (readStarted(env, harness, session) !== null) return;
@@ -85,10 +86,17 @@ export function keepStart(
 	const repositories = [...new Set([origin, push].filter((r) => r !== null))];
 	if (repositories.length === 0) return;
 	const branch = git(root, ["branch", "--show-current"]);
-	saveStarted(env, harness, session, {
-		origin,
-		repositories,
-		branch: branch === "" ? null : branch,
-		transcript,
-	});
+	saveStarted(
+		env,
+		harness,
+		session,
+		{
+			origin,
+			repositories,
+			branch: branch === "" ? null : branch,
+			transcript,
+		},
+		undefined,
+		entry,
+	);
 }

@@ -30,7 +30,7 @@ import {
 import { matches } from "@kixel-ai/quest-core/paths";
 import { parseToml } from "@kixel-ai/quest-core/toml";
 import { parseTaskResult, type TaskResult } from "@kixel-ai/quest-protocol/task-cache";
-import { type DiskCache, diskCache } from "../sys/disk-cache";
+import { type DiskCache, sqliteCache } from "../sys/disk-cache";
 import { GitError, git } from "../sys/git";
 import { nativeRealpath } from "../sys/path";
 import { pathExecutable } from "../sys/program";
@@ -719,10 +719,12 @@ export async function cachedDevShell(
 			createHash("sha256").update(bytes).digest("hex"),
 		]),
 	});
-	const cache = diskCache(
-		privateCacheDirectory(env, "dev-shell-drv", "quest test trusts the dev shell it identifies"),
+	const root = privateCacheRoot(env, "quest test trusts the dev shell it identifies");
+	const cache = sqliteCache(
+		join(root, "dev-shell-drv.sqlite"),
 		(value) => (typeof value === "string" && /^\/\S+\.drv$/.test(value) ? value : undefined),
 		DEV_SHELL_ENV_LIMIT,
+		join(root, "dev-shell-drv"),
 	);
 	const hit = await cache.get(key);
 	if (hit && existsSync(hit)) return hit;
@@ -1664,9 +1666,9 @@ const LIMIT = 256 * 1024 * 1024;
 /** The dev-shell environment delta cache's size bound. */
 const DEV_SHELL_ENV_LIMIT = 16 * 1024 * 1024;
 
-/** Create and verify a single-UID `0o700` cache directory under `$XDG_CACHE_HOME/quest/<subpath>`. */
-function privateCacheDirectory(env: NodeJS.ProcessEnv, subpath: string, reason: string): string {
-	const directory = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", subpath);
+/** Create and verify the private directory holding SQLite caches. */
+function privateCacheRoot(env: NodeJS.ProcessEnv, reason: string): string {
+	const directory = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest");
 	mkdirSync(directory, { recursive: true, mode: 0o700 });
 	const info = statSync(directory);
 	if (process.getuid !== undefined && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))
@@ -1675,25 +1677,26 @@ function privateCacheDirectory(env: NodeJS.ProcessEnv, subpath: string, reason: 
 }
 
 /**
- * This user's task cache, at `$XDG_CACHE_HOME/quest/tasks`, else `~/.cache/quest/tasks`. A pass it holds is
+ * This user's task cache, at `$XDG_CACHE_HOME/quest/tasks.sqlite`, else `~/.cache/quest/tasks.sqlite`. A pass it holds is
  * trusted as if the task ran, so it refuses a directory another user owns or can write.
  */
 export function taskCache(env: NodeJS.ProcessEnv): DiskCache<TaskResult> {
-	const directory = privateCacheDirectory(env, "tasks", "quest test trusts every pass it holds");
+	const root = privateCacheRoot(env, "quest test trusts every pass it holds");
 	// An entry no current `quest` wrote fails to parse, which reads as a miss.
-	return diskCache(directory, parseTaskResult, LIMIT);
+	return sqliteCache(join(root, "tasks.sqlite"), parseTaskResult, LIMIT, join(root, "tasks"));
 }
 
 /**
- * This user's dev-shell environment delta cache, at `$XDG_CACHE_HOME/quest/dev-shell-env`, else
- * `~/.cache/quest/dev-shell-env`. Entries hold only non-secret deltas and are trusted for keyed task execution, so
+ * This user's dev-shell environment delta cache, at `$XDG_CACHE_HOME/quest/dev-shell-env.sqlite`, else
+ * `~/.cache/quest/dev-shell-env.sqlite`. Entries hold only non-secret deltas and are trusted for keyed task execution, so
  * it refuses a directory another user owns or can write.
  */
 export function devShellEnvCache(env: NodeJS.ProcessEnv): DiskCache<DevShellEnvEntry> {
-	const directory = privateCacheDirectory(
-		env,
-		"dev-shell-env",
-		"quest test executes keyed tasks with the dev-shell environment it holds",
+	const root = privateCacheRoot(env, "quest test executes keyed tasks with the dev-shell environment it holds");
+	return sqliteCache(
+		join(root, "dev-shell-env.sqlite"),
+		parseDevShellEnvEntry,
+		DEV_SHELL_ENV_LIMIT,
+		join(root, "dev-shell-env"),
 	);
-	return diskCache(directory, parseDevShellEnvEntry, DEV_SHELL_ENV_LIMIT);
 }
