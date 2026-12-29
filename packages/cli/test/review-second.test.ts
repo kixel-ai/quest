@@ -155,7 +155,8 @@ const PASSING = JSON.stringify({ score: 10, rationale: "Ready.", findings: [] })
 fakes("a later round passes a writer PR's head without the second seat until a new session needs it", async () => {
 	const s = setup();
 	const { repo } = s;
-	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
+	const pull = { number: 11, body: "" };
+	const { posts, statuses } = onGitHub(repo, [pull]);
 	const run = async (...args: string[]) => {
 		const result = await quest("--root", repo, "review", "--json", ...args);
 		expect(result.code, result.stderr).toBe(0);
@@ -175,7 +176,8 @@ fakes("a later round passes a writer PR's head without the second seat until a n
 		for (const size of ["M", "XS", "S"]) {
 			change();
 			const before = codexCalls();
-			const later = await run("--size", size);
+			pull.body = `## Models\n\n- Size: ${size}`;
+			const later = await run();
 			expect(ran(later)).toEqual([["claude", false]]);
 			expect(later.unneeded).toEqual({ ...astra, seat: "second" });
 			expect(codexCalls()).toBe(before);
@@ -185,7 +187,7 @@ fakes("a later round passes a writer PR's head without the second seat until a n
 			expect(() => parseReviews(post)).not.toThrow();
 			expect(post.runs[0]).toMatchObject({ head, outcome: "passed", unneeded: astra, rounds: [{ harness: "claude" }] });
 		}
-		const plain = await quest("--root", repo, "review", "--size", "S");
+		const plain = await quest("--root", repo, "review");
 		expect(plain.stdout).toContain(
 			"\nnot needed codex gpt-6.3-astra medium second (it reviewed these files in an earlier round, the change has touched no new file since, and the first reviewer settles any finding it left open)\n",
 		);
@@ -234,10 +236,12 @@ fakes("Claude repeats its clean round beside a new Codex session without holding
 fakes("a head Codex was not needed on keeps passing across retries, merges, and rebases", async () => {
 	const s = setup();
 	const { repo } = s;
-	const { posts, statuses } = onGitHub(repo, [{ number: 11, body: "" }]);
+	const pull = { number: 11, body: "" };
+	const { posts, statuses } = onGitHub(repo, [pull]);
 	stubEnv("FAKE_REPLY", PASSING);
 	const run = async (size: string) => {
-		const result = await quest("--root", repo, "review", "--json", "--size", size);
+		pull.body = `## Models\n\n- Size: ${size}`;
+		const result = await quest("--root", repo, "review", "--json");
 		expect(result.code, result.stderr).toBe(0);
 		return JSON.parse(result.stdout) as { rounds: Round[]; next: string; unneeded: unknown };
 	};

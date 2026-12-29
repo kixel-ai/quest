@@ -23,7 +23,7 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 		queue: () => {},
 		posting: async () => ({ repository: "acme/widget", repositoryId: 1, number }),
 	});
-	const at = async (size: Size, number: number) =>
+	const at = async (size: Size | undefined, number: number) =>
 		(await review({ root: s.repo, size, fresh: true }, deps(number))).level;
 	// A remainder PR reuses the branch's name, starting over from the base.
 	const restart = (x: number) => {
@@ -33,11 +33,11 @@ fakes("a branch's level holds for its work, and a later PR from a branch of the 
 	};
 	expect(await at("L", 7)).toBe("L");
 	// The same PR never reviews lower, nor does one that replaced it with the same commits.
-	expect(await at("S", 7)).toBe("L");
-	expect(await at("S", 8)).toBe("L");
+	expect(await at(undefined, 7)).toBe("L");
+	expect(await at(undefined, 8)).toBe("L");
 	restart(3);
 	expect(await at("S", 12)).toBe("S");
-	expect(await at("XS", 12)).toBe("S");
+	await expect(at("XS", 12)).rejects.toThrow("floor S from prior review level");
 	// A remainder PR drops the reviewers of the one before it, open findings included, rather than asking it to settle
 	// them.
 	stubEnv("FAKE_REPLY", undefined);
@@ -61,7 +61,7 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 		asked.push(pull.number);
 		return merged.has(pull.number);
 	};
-	const at = async (size: Size, number: number) =>
+	const at = async (size: Size | undefined, number: number) =>
 		(
 			await review(
 				{ root: s.repo, size },
@@ -78,7 +78,7 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 	expect(await at("L", 7)).toBe("L");
 	// The same PR never asks the forge, and one that replaced an unmerged PR continues its state.
 	expect(asked).toEqual([]);
-	expect(await at("S", 8)).toBe("L");
+	expect(await at(undefined, 8)).toBe("L");
 	expect(asked).toEqual([7]);
 	// PR 8 merged, so a PR on the same head, which a squash merge leaves the base without, starts over.
 	merged.add(8);
@@ -108,7 +108,7 @@ fakes(
 		const s = setup();
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		// A checkout's own build names its PR through `identify`; with none, no PR is open yet.
-		const at = async (size: Size, number?: number) =>
+		const at = async (size: Size | undefined, number?: number) =>
 			(
 				await review(
 					{ root: s.repo, size, fresh: true },
@@ -129,11 +129,11 @@ fakes(
 		expect(await at("L")).toBe("L");
 		// Until a run names its PR, the branch is the work, rebased or not.
 		rebase(3);
-		expect(await at("S")).toBe("L");
+		expect(await at(undefined)).toBe("L");
 		// The PR then opened claims it, and keeps it across a rebase.
-		expect(await at("S", 7)).toBe("L");
+		expect(await at(undefined, 7)).toBe("L");
 		rebase(4);
-		expect(await at("S", 7)).toBe("L");
+		expect(await at(undefined, 7)).toBe("L");
 		// Once that PR landed, as a merge keeping its head, a later PR from the branch's name starts over though its head
 		// descends from the one reviewed.
 		git(s.repo, "push", "-q", "origin", "HEAD:main");
@@ -252,13 +252,14 @@ fakes("a PR claims the branch's state from before it opened only when its head c
 		"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
 	);
 	// --responses continues it, holding its level.
-	expect((await review({ root: s.repo, size: "S", responses: "Nothing was open.\n" }, deps)).level).toBe("L");
+	expect((await review({ root: s.repo, responses: "Nothing was open.\n" }, deps)).level).toBe("L");
 });
 
 fakes("--new starts over from a branch's review the PR's head does not continue", async () => {
-	const s = setup();
+	const s = setup("CODEX_THREAD_ID");
+	const first = await review({ root: s.repo, size: "L" }, { env: process.env, queue: () => {} });
+	expect(first.rounds[0]!.findings).not.toBeEmpty();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	expect((await review({ root: s.repo, size: "L" }, { env: process.env, queue: () => {} })).level).toBe("L");
 	git(s.repo, "reset", "-q", "--hard", "origin/main");
 	write(s.repo, "src/lib.ts", "export const x = 9;\n");
 	git(s.repo, "commit", "-qam", "unrelated");
@@ -311,15 +312,7 @@ fakes(
 			git(s.repo, "commit", "-qam", "fix");
 			write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-			const settled = await quest(
-				"--root",
-				s.repo,
-				"review",
-				"--size",
-				"M",
-				"--responses",
-				join(s.repo, ".tmp", "responses.md"),
-			);
+			const settled = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 			expect(settled.code, settled.stderr).toBe(0);
 			expect(settled.stdout).toContain("\nlevel XL held\n");
 			// Astra raised a finding, yet Opus settles it, so Astra does not read the fix.
@@ -384,7 +377,10 @@ fakes("every PR reviews at its size, the same every round, under the level's flo
 		const large = await quest("--root", s.repo, "review", "--size", "XL", "--new");
 		expect(large.code, large.stderr).toBe(0);
 		expect(large.stdout).toContain("\nlevel XL\n\n");
-		const held = await quest("--root", s.repo, "review", "--size", "XS", "--new");
+		const refused = await quest("--root", s.repo, "review", "--size", "XS", "--new");
+		expect(refused.code).toBe(3);
+		expect(refused.stderr).toContain("floor XL from prior review level");
+		const held = await quest("--root", s.repo, "review", "--new");
 		expect(held.code, held.stderr).toBe(0);
 		expect(held.stdout).toContain("\nlevel XL held\n\n");
 	} finally {
@@ -535,13 +531,6 @@ fakes(
 			],
 			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: "B" }, { [REVIEW_OPUS_MEDIUM.id]: "B" }],
 		});
-		expect(await run("L", 4)).toEqual({
-			efforts: [
-				["claude", "medium"],
-				["codex", "medium"],
-			],
-			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: "B" }, { [REVIEW_OPUS_MEDIUM.id]: "B" }],
-		});
 		expect(await run("M", 11)).toEqual({
 			efforts: [
 				["claude", "high"],
@@ -549,8 +538,15 @@ fakes(
 			],
 			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: "A" }, { [REVIEW_OPUS_MEDIUM.id]: "A" }],
 		});
+		expect(await run("L", 4)).toEqual({
+			efforts: [
+				["claude", "medium"],
+				["codex", "medium"],
+			],
+			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: "B" }, { [REVIEW_OPUS_MEDIUM.id]: "B" }],
+		});
 		// Contributor PRs and hosts with experiments disabled are explicitly excluded and keep Opus high.
-		expect(await run("M", 4, false)).toEqual({
+		expect(await run("L", 4, false)).toEqual({
 			efforts: [
 				["claude", "high"],
 				["codex", "medium"],
@@ -560,7 +556,7 @@ fakes(
 		const config = join(s.repo, "..", "models.json");
 		writeFileSync(config, JSON.stringify({ experiments: false }));
 		stubEnv("QUEST_MODELS_FILE", config);
-		expect(await run("M", 4)).toEqual({
+		expect(await run("L", 4)).toEqual({
 			efforts: [
 				["claude", "high"],
 				["codex", "medium"],
@@ -572,7 +568,7 @@ fakes(
 		write(s.repo, ".github/workflows/ci.yml", "name: ci\n");
 		git(s.repo, "add", "-A");
 		git(s.repo, "commit", "-qm", "workflow");
-		expect(await run("M", 4)).toEqual({
+		expect(await run("L", 4)).toEqual({
 			efforts: [
 				["claude", "high"],
 				["codex", "medium"],

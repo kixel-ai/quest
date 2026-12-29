@@ -219,11 +219,9 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 	// Its change is documents alone, which one reviewer reads at the level's effort.
 	expect(reviewersOf(result.stdout)).toEqual(["reviewer claude claude-opus-5-6 high"]);
 
-	// --size overrides the quest's, though never below the level the branch already reviewed at, even with --new.
-	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");
-	expect(sized.stdout).toMatch(/^size S --size\n/);
-	expect(sized.stdout).toContain("\nlevel L held\n");
-	expect(reviewersOf(sized.stdout)).toEqual(["reviewer claude claude-opus-5-6 high"]);
+	const sized = await quest("--root", s.repo, "review", "--size", "XS", "--new");
+	expect(sized.code).toBe(3);
+	expect(sized.stderr).toContain("--size XS is below the review floor L from quest/m0/big.md");
 	const invalid = await quest("--root", s.repo, "review", "--size", "XXL", "--new");
 	expect(invalid.code).not.toBe(0);
 	expect(invalid.stderr).toContain("Allowed choices are XS, S, M, L, XL");

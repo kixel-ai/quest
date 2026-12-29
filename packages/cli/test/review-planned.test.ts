@@ -45,7 +45,7 @@ function planned(
 	const change = { mergeBase, head: head_, empty: emptyTree(repo) };
 	return {
 		size: plannedSize(repo, change),
-		floor: (size: "XS" | "M", from: string) => floorPlanned(repo, { size, from }, change),
+		floor: (size: "XS" | "M", given?: "XS" | "XL") => floorPlanned(repo, { size, from: "default" }, change, given),
 	};
 }
 
@@ -113,12 +113,13 @@ test("only a sized epic plans final work, even with children", () => {
 	).toEqual({ size: "L", from: "planned (quest/m0/epic/README.md)" });
 });
 
-test("the floor only lifts a size, and never one --size named", () => {
+test("a planned floor lifts an inferred size and refuses smaller explicit sizes", () => {
 	const change = planned({}, { "quest/m0/a.md": questText("L") });
-	expect(change.floor("XS", "default")).toEqual({ size: "L", from: "planned (quest/m0/a.md)" });
-	expect(change.floor("XS", "--size")).toEqual({ size: "XS", from: "--size" });
+	expect(change.floor("XS")).toEqual({ size: "L", from: "planned (quest/m0/a.md)" });
+	expect(() => change.floor("M", "XS")).toThrow("--size XS is below the review floor L from planned (quest/m0/a.md)");
+	expect(change.floor("M", "XL")).toEqual({ size: "XL", from: "--size" });
 	const small = planned({}, { "quest/m0/a.md": questText("S") });
-	expect(small.floor("M", "default")).toEqual({ size: "M", from: "default" });
+	expect(small.floor("M")).toEqual({ size: "M", from: "default" });
 });
 
 /** The fakes' feature branch, at the default size M, with an L follow-up quest added. */
@@ -130,7 +131,7 @@ function followUp() {
 	return s;
 }
 
-fakes("a review floors its size at the largest quest the change plans, unless --size names one", async () => {
+fakes("a review floors its size at the largest quest the change plans, including on --new", async () => {
 	const s = followUp();
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
 	const result = await quest("--root", s.repo, "review");
@@ -142,5 +143,6 @@ fakes("a review floors its size at the largest quest the change plans, unless --
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(accepted.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n[\s\S]*\nlevel L\n/);
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");
-	expect(sized.stdout).toMatch(/^size S --size\n/);
+	expect(sized.code).toBe(3);
+	expect(sized.stderr).toContain("floor L from planned (quest/m0/follow.md)");
 });

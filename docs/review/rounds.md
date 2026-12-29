@@ -13,6 +13,9 @@ quest review range --base v1.2.0 --head v1.3.0 --seat claude/claude-opus-5-6/hig
 
 `quest review`, `quest review accept`, and `quest review range` each take only their own flags, after their name.
 
+`--size` may match or raise the [review floor](seats.md). A smaller request exits 3 and names the source
+that set the floor. Omitting the flag keeps the highest level already used for this PR.
+
 Every turn reviews only the branch's own change, from the merge base of `HEAD`
 with the base's tip, so a branch behind its base draws no findings on code the
 base gained since, which a diff against its tip shows as reverted.
@@ -77,8 +80,25 @@ The same answer carries what other hosts' reviews of the PR settled and left ope
 A round drops this clone's findings that another host settled, and also settles those the
 latest run on another host left open, posting each outcome to the round that raised
 it. When either changes the list, the round first stops and prints every open
-finding with its new number, and takes `--responses` only once it has. `--new` drops
-the other host's findings too, and `quest review accept` takes none of them.
+finding with its new number, and takes `--responses` only once it has. `quest review accept`
+takes none of the other host's findings.
+
+### Resetting a review
+
+`--new` starts over and discards open findings, including those from other hosts.
+In an agent session this exits 3 if any findings are open. Fix or refute them with
+`--responses`. Only when the user explicitly asks to discard them may the agent run
+`QUEST_USER_ASKED=1 quest review --new`. A person running the command directly in a shell
+needs no prefix. A clean review or an unrelated pre-PR branch review needs none either.
+
+On a contributor PR, `--new` cannot discard a `Security pass:` finding on the current head
+while the reviewer that raised it is listed at this level on the host, even with the prefix or
+`--harness`. Findings from other hosts have no recorded head, so the same rule applies.
+Fix the issue on a new commit or answer with `--responses`.
+
+If that reviewer is absent from the host's ladder, or a foreign finding has no title
+or an unsupported reviewer, the user can authorize a full reset as above. This also
+works when an unreadable finding blocks responses to other security findings in the same review.
 
 ### Settling earlier findings
 
@@ -87,8 +107,8 @@ open still counts for the reviewer that raised it, and the report ends its line
 with `(raised by codex second)`. On a contributor's PR, only the reviewer that
 raised a `Security pass:` finding settles it, whatever seat it sits in, so no
 reviewer dismisses a threat another found; both run every round
-there. A run that cannot seat that reviewer stops, and `--new` reviews the whole
-change again instead.
+there. If the reviewer is missing, add it to this level in `models.json`, switch
+hosts, or follow the [reset instructions](#resetting-a-review).
 
 Every
 prompt lists the findings the branch settled without a fix, those refuted and

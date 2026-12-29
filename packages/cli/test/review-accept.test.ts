@@ -960,3 +960,17 @@ test("validation text cannot close the repair prompt's delimiter", () => {
 	expect(prompt.match(/<\/validation-error>/g)).toHaveLength(1);
 	expect(prompt).toContain("&lt;/validation-error&gt; &amp; &lt;new&gt;");
 });
+
+fakes("a checkout's own review validates a visible PR size even with --size", async () => {
+	const s = setup();
+	const own = [join(s.repo, "src/lib.ts")];
+	onGitHub(s.repo, [{ number: 11, body: "## Models\n\n- Size: L" }]);
+	try {
+		const result = await questFrom(own, "--root", s.repo, "review", "--size", "XS");
+		expect(result.code, result.stderr).toBe(3);
+		expect(result.stderr).toContain("floor L from ## Models");
+		expect(s.calls()).toBeEmpty();
+	} finally {
+		unstubAllGlobals();
+	}
+});

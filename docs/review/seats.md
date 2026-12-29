@@ -2,10 +2,10 @@
 
 `quest review` has other sessions review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
-and effort from its review level: the PR's size. A PR's level never lowers: a smaller `--size` or `--new` keeps the highest
-level a run on the PR, or on a head it descends from, reviewed at, while a
-later PR that reuses the branch's name from the base, or any PR after one whose earlier PR merged, starts over, and the report's `level` line ends in
-`held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
+and effort from its review level: the PR's size. A PR keeps the highest level
+used to review it or a head it descends from, even with `--new`. The report says
+`held` when that level exceeds the inferred size. A later PR starts over if it reuses
+the branch name from the base or follows a merged PR. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the diffs it writes for
 reviewers, and refuses
 an older one, except when accepting the same head. `XS` and `S` seat one reviewer, and
@@ -87,16 +87,16 @@ repeat. A contributor's PR must have nothing flagged and a clear security
 pass unless exempt. A stale review cannot attest a new diff, even if the push changed
 only documentation or comments.
 
-A quest branch takes its quest's size, read from the base branch's tip so a
-change cannot lower its own review; any other PR, such as a skill's own, takes
-the `Size:` line of the `## Models` record in its open PR's body, and a PR with
-neither gets M's reviewers. A change that plans work is raised to the largest
+Quest uses the larger of the quest's size at the base branch's tip and the `Size:`
+line in the PR body's `## Models` record. It validates the record even with `--size`.
+A PR with neither defaults to M unless you supply `--size`. A change that plans work is raised to the largest
 size among the quests (including sized epic final tasks) it adds or whose title, `## Goal`, or `## Plan` it
 edits, each at the larger of its sizes on the merge base and the head, so an S
 PR that adds an XL quest is reviewed at XL, and the report's `size` line
 says `planned`; edits to other sections, deleted quests, and permanent READMEs count for
-nothing, and acceptance on the same head keeps its rounds' sizes. `--size` overrides all of
-them. `--harness` names the only reviewer instead of
+nothing, and acceptance on the same head keeps its rounds' sizes. `--size` below any of these explicit sizes or an earlier review level exits 3.
+
+`--harness` names the only reviewer instead of
 the level's seats, at the model and effort of its first entry, and
 `--model` and `--effort` override the first seat's or that reviewer's, as a
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list

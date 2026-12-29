@@ -99,7 +99,7 @@ export function seatsFor({ seated, auto, contributor, sessions, opens, responses
 		const at = seated.findIndex((each) => each.harness === reviewer);
 		if (at < 0)
 			throw new ReviewInputError(
-				`${reviewer} raised a Security pass: finding only it settles, and this run does not seat it; list it in this level of the host's models.json reviews, run on a host that does, or pass --new to review the whole change again`,
+				`${reviewer} raised a Security pass: finding only it settles, and this run does not seat it; list it in this level of the host's models.json reviews, run on a host that does, or pass --new to review the whole change again (in an agent session, prefix QUEST_USER_ASKED=1 only when the user asked)`,
 			);
 		return at;
 	};

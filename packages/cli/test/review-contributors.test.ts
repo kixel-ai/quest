@@ -417,9 +417,48 @@ fakes("the highest level any host posted holds in a fresh checkout, --new includ
 		return Response.json({ holds: [], writers, progress: [{ attempts, skipped: false }] });
 	});
 	try {
-		const result = await quest("--root", s.repo, "review", "--size", "S", "--new");
+		const refused = await quest("--root", s.repo, "review", "--size", "S", "--new");
+		expect(refused.code).toBe(3);
+		expect(refused.stderr).toContain("floor XL from prior review level");
+		const result = await quest("--root", s.repo, "review", "--new");
 		expect(result.code, result.stderr).toBe(0);
 		expect(result.stdout).toContain("level XL held");
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("--new cannot discard a seated contributor security finding on this head, even with --harness", async () => {
+	const s = setup(null);
+	const writes = onGitHub(s.repo, [{ number: 12, body: "", author: { login: "stranger", association: "NONE" } }]);
+	const run = (...args: string[]) => quest("--root", s.repo, "review", "--size", "S", ...args);
+	const threat = { ...FINDING, title: "Security pass: runs a script" };
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+		stubEnv(
+			"FAKE_CODEX_REPLY",
+			JSON.stringify({ reviewed: true, score: 2, rationale: "Hostile.", findings: [threat] }),
+		);
+		const first = await run();
+		expect(first.code, first.stderr).toBe(0);
+		stubEnv("FAKE_CODEX_REPLY", undefined);
+		expect((await run("--new")).stderr).toContain("Security pass:");
+		stubEnv("CODEX_THREAD_ID", "agent");
+		stubEnv("QUEST_USER_ASKED", "1");
+		const blocked = await run("--new", "--harness", "claude");
+		expect(blocked.code).toBe(3);
+		expect(blocked.stderr).toContain("Security pass:");
+		expect(blocked.stderr).toContain("--responses");
+		expect(writes.statuses.map(({ state }) => state)).toEqual(["failure"]);
+
+		write(s.repo, "src/lib.ts", "export const x = 3;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		stubEnv("QUEST_USER_ASKED", undefined);
+		expect((await run("--new")).stderr).toContain("QUEST_USER_ASKED=1");
+		stubEnv("QUEST_USER_ASKED", "1");
+		const restarted = await run("--new");
+		expect(restarted.code, restarted.stderr).toBe(0);
+		expect(writes.statuses.at(-1)!.state).toBe("success");
 	} finally {
 		unstubAllGlobals();
 	}

@@ -255,3 +255,72 @@ test("an open finding nothing can settle stops the review", () => {
 	expect(() => read([attempt("claude:b:1", { title: "", body: "", file: "" })])).toThrow("holds no text for it");
 	expect(() => read([attempt("gemini:b:1")])).toThrow("a reviewer this quest cannot run");
 });
+
+const contributor = { author: { login: "stranger", association: "NONE" } };
+const security = { title: "Security pass: runs a script", severity: "high" } as const;
+
+fakes("a foreign security finding has no known head and its reviewer can be a backup", async () => {
+	const s = host([attempt("agy:backup:1", security)], contributor);
+	const run = () => quest("--root", s.repo, "review", "--new");
+	stubEnv("CODEX_THREAD_ID", "agent");
+	stubEnv("QUEST_USER_ASKED", "1");
+	const blocked = await run();
+	expect(blocked.code).toBe(3);
+	expect(blocked.stderr).toContain("Security pass:");
+	expect(s.calls()).toBeEmpty();
+
+	// This host drops the backup from its ladder, so --responses can no longer seat it.
+	const models = [
+		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
+		{ harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
+	];
+	write(s.repo, ".tmp/models.json", JSON.stringify({ reviews: { M: { seats: 2, models } } }));
+	stubEnv("QUEST_MODELS_FILE", join(s.repo, ".tmp/models.json"));
+	stubEnv("QUEST_USER_ASKED", undefined);
+	expect((await run()).stderr).toContain("QUEST_USER_ASKED=1");
+	stubEnv("QUEST_USER_ASKED", "1");
+	stubEnv("FAKE_REPLY", PASSING);
+	const reset = await run();
+	expect(reset.code, reset.stderr).toBe(0);
+	expect(s.writes.posts[0]!.outcomes).toEqual([]);
+});
+
+for (const [why, foreign] of [
+	["missing title", attempt("claude:blank:1", { title: "" })],
+	["unsupported harness", attempt("gemini:unknown:1")],
+] as const)
+	fakes(`an authorized reset recovers a foreign ${why} alongside a security finding`, async () => {
+		const s = host([foreign, { ...attempt("codex:other:1", security), ordered: false }], contributor);
+		stubEnv("CODEX_THREAD_ID", "agent");
+		stubEnv("QUEST_USER_ASKED", undefined);
+		const continuing = await quest(...s.answer);
+		expect(continuing.code, continuing.stderr).toBe(2);
+		expect(continuing.stderr).toContain("QUEST_USER_ASKED=1");
+		const run = () => quest("--root", s.repo, "review", "--new");
+		const blocked = await run();
+		expect(blocked.code).toBe(3);
+		expect(blocked.stderr).toContain("QUEST_USER_ASKED=1");
+		expect(s.calls()).toBeEmpty();
+		stubEnv("QUEST_USER_ASKED", "1");
+		stubEnv("FAKE_REPLY", PASSING);
+		const reset = await run();
+		expect(reset.code, reset.stderr).toBe(0);
+		stubEnv("QUEST_USER_ASKED", undefined);
+		expect((await run()).code).toBe(0);
+	});
+
+fakes("unrelated pre-PR state cannot hide the PR's own foreign security finding", async () => {
+	const s = setup("CODEX_THREAD_ID");
+	await quest("--root", s.repo, "review");
+	git(s.repo, "reset", "-q", "--hard", "origin/main");
+	write(s.repo, "src/lib.ts", "export const x = 9;\n");
+	git(s.repo, "commit", "-qam", "unrelated");
+	const writes = onGitHub(s.repo, [{ number: 11, body: "", ...contributor }]);
+	writes.attempts = [attempt("codex:foreign:1", security)];
+	const args = ["--root", s.repo, "review"];
+	expect((await quest(...args)).stderr).toContain("before its PR opened");
+	const blocked = await quest(...args, "--new");
+	expect(blocked.code, blocked.stderr).toBe(3);
+	expect(blocked.stderr).toContain("Security pass:");
+	expect(writes.statuses).toBeEmpty();
+});

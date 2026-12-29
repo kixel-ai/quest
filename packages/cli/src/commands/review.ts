@@ -70,11 +70,7 @@ export function registerReview(cli: Cli): void {
 			"Reasoning effort the pick, or --harness's reviewer, runs at instead, never max",
 			effortLevel,
 		)
-		.addOption(
-			new Option("--size <size>", "The PR's size, instead of its quest's, its PR record's, or the default").choices(
-				SIZES,
-			),
-		)
+		.addOption(new Option("--size <size>", "Set the PR's size at or above its review floor").choices(SIZES))
 		.option("--responses <file>", "The author's responses to the last round's findings; - reads stdin")
 		.option("--new", "Start a new review session instead of resuming the branch's")
 		.addOption(

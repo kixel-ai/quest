@@ -18,17 +18,16 @@ function turnParts(id: string) {
 	return { reviewer, session: id.slice(first + 1, last), round: Number(id.slice(last + 1)) };
 }
 
-function seatOf({ id, seat }: ReviewedSeat): SeatId {
+/** Keep a diagnostic as data so --new can recover when a host cannot read a turn. */
+function seatOf({ id, seat }: ReviewedSeat): SeatId | string {
 	const { reviewer } = turnParts(id);
 	if (reviewer === undefined)
-		throw new ReviewInputError(
-			`another host's review left findings open from ${id}, a reviewer this quest cannot run; pass --new to review the whole change again`,
-		);
+		return `another host's review left findings open from ${id}, a reviewer this quest cannot run`;
 	return { reviewer, ...(seat !== "pick" && { seat }) };
 }
 
 /** The seat that first raised `found`, following the carries of `attempts`, oldest first, back from it. */
-function raiser(found: ReviewedFinding, holder: SeatId, attempts: readonly ReviewAttempt[]): SeatId {
+function raiser(found: ReviewedFinding, holder: SeatId, attempts: readonly ReviewAttempt[]): SeatId | string {
 	let at = `${found.turn}#${found.finding}`;
 	let raised = holder;
 	for (const { seats } of [...attempts].reverse())
@@ -36,7 +35,9 @@ function raiser(found: ReviewedFinding, holder: SeatId, attempts: readonly Revie
 			const carried = seat.findings.find(({ carriedTo }) => carriedTo === at);
 			if (carried === undefined) continue;
 			at = `${carried.turn}#${carried.finding}`;
-			raised = seatOf(seat);
+			const source = seatOf(seat);
+			if (typeof source === "string") return source;
+			raised = source;
 			break;
 		}
 	return raised;
@@ -66,13 +67,14 @@ export interface Merged {
  * settled, whose upload may still be queued. On a contributor's PR no recorded outcome closes a `Security pass:` finding,
  * since any poster can write one.
  */
-export function merged(
+export function openHydrated(
 	progress: PullProgress | null,
 	pull: PostedOn,
 	local: readonly Open[],
 	known: ReadonlySet<string>,
 	contributor: boolean,
-): Merged {
+): Merged & { unreadable: string | undefined } {
+	let unreadable: string | undefined;
 	const attempts = progress?.attempts ?? [];
 	const outcomes = new Map(
 		attempts.flatMap(({ seats }) =>
@@ -98,25 +100,45 @@ export function merged(
 		const unsettled = seat.findings.filter(({ open, title, outcome }) => open && !closed(title, outcome));
 		if (unsettled.length === 0) return [];
 		const holder = seatOf(seat);
+		if (typeof holder === "string") {
+			unreadable ??= holder;
+			return [];
+		}
 		const { session, round } = turnParts(seat.id);
-		return unsettled.map((found): Open => {
+		return unsettled.flatMap((found): Open[] => {
 			const { finding, severity, file, line, title, body } = found;
 			// Only the run is recorded, so nothing says what to settle, and skipping it could pass the head over it.
-			if (title === "")
-				throw new ReviewInputError(
-					`another host's review left finding ${finding} of ${seat.id} open, but Kixel Quest holds no text for it; pass --new to review the whole change again`,
-				);
+			if (title === "") {
+				unreadable ??= `another host's review left finding ${finding} of ${seat.id} open, but Kixel Quest holds no text for it`;
+				return [];
+			}
 			const raised = raiser(found, holder, attempts);
-			return {
-				number: 0,
-				finding: { file, line, severity, title, body, ...(!sameSeat(raised, holder) && { raised }) },
-				holder,
-				copy: { ...pull, harness: holder.reviewer, session, round, finding },
-			};
+			if (typeof raised === "string") {
+				unreadable ??= raised;
+				return [];
+			}
+			return [
+				{
+					number: 0,
+					finding: { file, line, severity, title, body, ...(!sameSeat(raised, holder) && { raised }) },
+					holder,
+					copy: { ...pull, harness: holder.reviewer, session, round, finding },
+				},
+			];
 		});
 	});
 	const opens = [...local.filter((each) => !settled.includes(each)), ...added];
-	return { opens: opens.map((each, i) => ({ ...each, number: i + 1 })), settled, added };
+	return { opens: opens.map((each, i) => ({ ...each, number: i + 1 })), settled, added, unreadable };
+}
+
+/** A continuing review needs the full list to number and settle findings. */
+export function merged(...args: Parameters<typeof openHydrated>): Merged {
+	const { unreadable, ...result } = openHydrated(...args);
+	if (unreadable)
+		throw new ReviewInputError(
+			`${unreadable}. Pass --new to review the whole change again (in an agent session, prefix QUEST_USER_ASKED=1 only when the user asked).`,
+		);
+	return result;
 }
 
 /**
@@ -135,7 +157,7 @@ export function requireAnswers(opens: readonly Open[], responses: string | undef
 	);
 	throw new ReviewInputError(
 		[
-			`another host's review changed this PR's open findings; pass --responses with a fix or refutation for each of these ${opens.length} by its number here, or --new to drop them:`,
+			`another host's review changed this PR's open findings; pass --responses with a fix or refutation for each of these ${opens.length} by its number here:`,
 			...list,
 		].join("\n\n"),
 	);

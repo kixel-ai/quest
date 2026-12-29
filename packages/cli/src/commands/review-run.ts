@@ -5,7 +5,7 @@ import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { SIZES } from "@kixel-ai/quest-protocol/constants";
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { OWN_REVIEW, runsFromCheckout, runsFromHead } from "../ci/own-build";
-import { resolveGitContext } from "../pr/github";
+import { CredentialError, resolveGitContext } from "../pr/github";
 import { covered } from "../review/covered";
 import { skip } from "../review/errors";
 import type { ReviewHarness } from "../review/harness";
@@ -170,7 +170,15 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 				env: process.env,
 				transport: out.transport,
 				warn,
-				models: (context, base, branch) => pullModels(context, base, branch, github),
+				models: async (context, base, branch) => {
+					try {
+						return await pullModels(context, base, branch, github);
+					} catch (error) {
+						// A checkout's own local run can work offline and cannot attest a status.
+						if (own && !selected && error instanceof CredentialError) return null;
+						throw error;
+					}
+				},
 				progress: (pull) => reviewedPull(pull, { env: process.env, fetch, warn }),
 				// Check where the review can be recorded before a reviewer spends a round.
 				posting: own

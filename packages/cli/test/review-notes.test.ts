@@ -479,10 +479,10 @@ fakes("the PR's Models record sizes the review", async () => {
 	const pull: FakePull = { number: 11, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
-		// Flags override the record: level XS runs Opus medium. Each run below reviews at a higher level, since a branch's level never lowers.
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS");
-		expect(flagged.stderr).toBe("");
-		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer claude claude-opus-5-6 medium\n/);
+		expect(flagged.code).toBe(3);
+		expect(flagged.stderr).toContain("--size XS is below the review floor L from ## Models");
+		expect(s.calls()).toBeEmpty();
 
 		// The writer's own model may review it: Opus reviews Opus's work (level S: Opus medium).
 		pull.body = body("- Size: S", "- Implementer: Claude Code, claude-opus-5-6, high effort");
@@ -501,17 +501,18 @@ fakes("the PR's Models record sizes the review", async () => {
 		expect(wrote.stdout).toMatch(/^size L ## Models\n[\s\S]*\nreviewer claude claude-opus-5-6 high\n/);
 		expect(wrote.stdout).toContain("\nreviewer codex gpt-6.3-astra medium second\n");
 
-		// A malformed field fails the round, unless the flag that replaces it is given.
+		// A malformed size also stops a round with an explicit size.
 		pull.body = body("- Size: XXL", "- Implementer: Codex");
 		const invalid = await quest("--root", s.repo, "review", "--new");
 		expect(invalid.code).toBe(3);
 		expect(invalid.stderr).toContain("the PR's ## Models record names size XXL, not one of XS, S, M, L, XL");
-		// An Implementer line no longer names a writer, so one this version cannot read stops nothing.
-		expect((await quest("--root", s.repo, "review", "--new", "--size", "S")).code).toBe(0);
-		const both = await quest(...["--root", s.repo, "review", "--new", "--size", "S", "--harness", "claude"]);
-		expect(both.stdout).toMatch(
-			/^size S --size\n[\s\S]*\nlevel L held\n[\s\S]*\nreviewer claude claude-opus-5-6 high\n/,
-		);
+		const explicit = await quest("--root", s.repo, "review", "--new", "--size", "XL");
+		expect(explicit.code).toBe(3);
+		expect(explicit.stderr).toContain("names size XXL");
+		// An Implementer line no longer names a writer, so an unreadable one stops nothing.
+		pull.body = body("- Size: S", "- Implementer: Codex");
+		const both = await quest("--root", s.repo, "review", "--new", "--size", "L", "--harness", "claude");
+		expect(both.stdout).toMatch(/^size L --size\n[\s\S]*\nlevel L\n[\s\S]*\nreviewer claude claude-opus-5-6 high\n/);
 		pull.body = body("- Size: S", "- Size: M");
 		expect((await quest("--root", s.repo, "review", "--new")).stderr).toContain("names 2 sizes");
 

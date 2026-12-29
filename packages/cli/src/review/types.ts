@@ -184,7 +184,7 @@ export type ReviewOptions = BaseOptions & {
 	harness?: ReviewHarness;
 	model?: string;
 	effort?: string;
-	/** The PR's size, instead of its quest's or the default. */
+	/** The PR's explicit size, subject to the review floor. */
 	size?: Size;
 	/** The author's fixes and refutations of the last round's findings. */
 	responses?: string;

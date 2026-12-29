@@ -415,11 +415,20 @@ fakes(
 			expect(accepted.code, accepted.stderr).toBe(0);
 			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings accepted`);
 
-			// A new review of the same head is not told to skip the accepted security failure, so it can report it again.
+			// Accepting does not authorize discarding the security failure on this head.
 			const asked_ = s.calls().length;
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Unsafe.", findings: [security] }));
 			const again = await quest("--root", s.repo, "review", "--new");
-			expect(again.code, again.stderr).toBe(0);
+			expect(again.code, again.stderr).toBe(3);
+			expect(s.calls()).toHaveLength(asked_);
+			expect(again.stderr).toContain("Security pass:");
+			expect(writes.statuses.at(-1)!.description).toContain(`, body ${body}, security failed: findings accepted`);
+
+			// A new head can still report the same threat. Acceptance never tells a reviewer to skip it.
+			write(s.repo, "src/lib.ts", "export const x = 4;\n");
+			git(s.repo, "commit", "-qam", "edit");
+			const moved = await quest("--root", s.repo, "review", "--new");
+			expect(moved.code, moved.stderr).toBe(0);
 			const prompts = s.calls().slice(asked_);
 			expect(prompts.length).toBeGreaterThan(0);
 			for (const { stdin } of prompts) expect(stdin).not.toContain(security.title);

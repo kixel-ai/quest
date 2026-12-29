@@ -13,6 +13,11 @@ Before you start, you need:
 - [Rounds and findings](review/rounds.md): what a round reads, its score and severities, and `--responses`
 - [The report, status, and record](review/report.md): what it prints, sets on GitHub, and sends to Kixel Quest, and its exit codes
 
+Use `--size` to size an ad hoc PR or raise the review level. A request below the largest size
+from the base quest, the PR's `## Models` record, planned quests, or earlier reviews exits 3.
+Use `--responses` to address open findings. In an agent session, [resetting a review](review/rounds.md#resetting-a-review)
+with open findings requires the user's explicit request. Some contributor security findings block resets even then.
+
 Before each local branch review, including a repeat of a saved round, `quest review` checks the committed
 head against the fetched base with `git merge-tree`. It leaves the checkout unchanged. Conflicts that
 `quest resolve` can settle or the base's

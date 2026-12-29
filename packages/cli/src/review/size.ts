@@ -16,24 +16,14 @@ import { exists, modelDiff, show } from "./history";
 import { DEFAULT_SIZE } from "./models";
 import type { Change, ModelsRecord } from "./types";
 
-/**
- * The size that picks a round's reviewer: `given`, or else the size of the
- * quest a `quest/` branch names, read from the base's tip so the change cannot
- * lower its own review, or else the size the PR's `## Models` record names
- * (`recorded`), or else the default.
- */
-export function reviewSize(
-	root: string,
-	baseSha: string,
-	branch: string,
-	given: Size | undefined,
-	recorded: Size | null = null,
-): { size: Size; from: string } {
-	if (given !== undefined) return { size: given, from: "--size" };
+/** Resolve the branch and PR record independently. Neither can lower the other. */
+export function reviewSize(root: string, baseSha: string, branch: string, record: ModelsRecord): Sized {
+	const recorded = recordedSize(record);
 	if (branch.startsWith("quest/")) {
 		const path = branchQuest(branch);
 		const sized = exists(root, baseSha, path) ? questSize(parse(path, show(root, baseSha, path))) : null;
-		if (sized !== null) return { size: sized, from: path };
+		if (sized !== null && (recorded === null || SIZES.indexOf(sized) >= SIZES.indexOf(recorded)))
+			return { size: sized, from: path };
 	}
 	if (recorded !== null) return { size: recorded, from: "## Models" };
 	return { size: DEFAULT_SIZE, from: "default" };
@@ -112,19 +102,30 @@ export function plannedSize(root: string, change: Pick<Change, "mergeBase" | "he
 /** A resolved size and where it came from. */
 export type Sized = { size: Size; from: string };
 
-/**
- * `sized` lifted to the largest quest the change plans, unless `--size` named it, since agents start a plan without a
- * person reading it, so it needs the review its own work would get.
- */
-export function floorPlanned(root: string, sized: Sized, change: Pick<Change, "mergeBase" | "head" | "empty">): Sized {
-	if (sized.from === "--size") return sized;
+/** Planned work can raise the size. An explicit request must also meet every earlier review's level. */
+export function floorPlanned(
+	root: string,
+	sized: Sized,
+	change: Pick<Change, "mergeBase" | "head" | "empty">,
+	given?: Size,
+	priorLevel: Size = SIZES[0],
+): Sized {
+	// A PR without a recorded or base size can be smaller than the default.
+	let floor = given !== undefined && sized.from === "default" ? { size: given, from: "--size" } : sized;
 	const planned = plannedSize(root, change);
-	return planned !== null && SIZES.indexOf(planned.size) > SIZES.indexOf(sized.size) ? planned : sized;
+	if (planned && SIZES.indexOf(planned.size) > SIZES.indexOf(floor.size)) floor = planned;
+	if (given === undefined) return floor;
+	if (SIZES.indexOf(priorLevel) > SIZES.indexOf(floor.size)) floor = { size: priorLevel, from: "prior review level" };
+	if (SIZES.indexOf(given) < SIZES.indexOf(floor.size))
+		throw new ReviewRefusal(
+			`--size ${given} is below the review floor ${floor.size} from ${floor.from}. Raise --size or omit it.`,
+		);
+	return { size: given, from: "--size" };
 }
 
-/** The size the PR's record names, checked only when no `--size` replaces it. */
-export function recordedSize(record: ModelsRecord, given: Size | undefined): Size | null {
-	if (record == null || given !== undefined) return null;
+/** Validate the PR's record even when the caller supplies a size. */
+function recordedSize(record: ModelsRecord): Size | null {
+	if (record == null) return null;
 	const [size, ...more] = record.sizes;
 	if (more.length > 0) throw new ReviewRefusal(`the PR's ## Models record names ${record.sizes.length} sizes`);
 	if (size === undefined) return null;

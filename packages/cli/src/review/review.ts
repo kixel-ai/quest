@@ -26,6 +26,7 @@ import { mergeConflicts } from "../pr/base-merge";
 import { type GitContext, resolveGitContext } from "../pr/github";
 import { REVIEW } from "../quest/context";
 import { GitError, git } from "../sys/git";
+import { envSessions } from "../sys/session";
 import { canonicalModel, sameModel } from "../telemetry/models-record";
 import { fetchBase, fetchPull, parseBase, sessionBranch, trackedBase } from "./base";
 import { edges } from "./diagnostic";
@@ -41,7 +42,7 @@ import {
 } from "./errors";
 import type { ReviewHarness } from "./harness";
 import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./history";
-import { merged, recordedTurns, recounted, requireAnswers, turnOf } from "./hydrate";
+import { merged, openHydrated, recordedTurns, recounted, requireAnswers, turnOf } from "./hydrate";
 import { baseRules, changedPaths, questOf } from "./instructions";
 import { seating } from "./lineup";
 import { fill, higher, ladders, type ReviewModel, reviewLadder } from "./models";
@@ -61,7 +62,7 @@ import {
 	soleSettler,
 	sparable,
 } from "./seats";
-import { floorPlanned, postedLevel, recordedSize, reviewSize, type Sized } from "./size";
+import { floorPlanned, postedLevel, reviewSize, type Sized } from "./size";
 import { sessionStall } from "./stall";
 import {
 	type Checkpoints,
@@ -243,8 +244,8 @@ export async function runReviewEngine(
 			`${contributor.login}'s PR body is ${contributor.body.length} characters, over the security pass's limit of ${BODY_LIMIT}, so no reviewer ran; shorten it to at most ${BODY_LIMIT} (the author, or a maintainer taking the PR over) and review again`,
 		);
 	// The PR's own record names its size, so the author passes no flag for it.
-	const record = options.size === undefined ? await deps.models?.(context, baseRef, branch) : undefined;
-	const resolved = reviewSize(root, baseSha, branch, options.size, recordedSize(record, options.size));
+	const record = await deps.models?.(context, baseRef, branch);
+	const resolved = reviewSize(root, baseSha, branch, record);
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
 	// Drawn from the PR, so every host reviews it the same way; a branch with no PR yet draws none.
@@ -275,9 +276,10 @@ export async function runReviewEngine(
 	const progress = checked && !options.own ? ((await deps.progress?.(checked)) ?? null) : null;
 	const floor = higher(prior?.floor.level ?? SIZES[0], postedLevel(progress) ?? SIZES[0]);
 	const floorPull = pull ?? prior?.floor.pull;
-	const saves = options.fresh || prior === undefined ? [] : prior.sessions;
+	const previous = prior?.sessions ?? [];
+	const saves = options.fresh ? [] : previous;
 	// The last run numbered each session's findings after those of the sessions before it.
-	const own = saves
+	const own = previous
 		.flatMap((session): Omit<Open, "number">[] => {
 			const { findings, head, at } = session.rounds.at(-1)!;
 			const holder = { reviewer: session.reviewer, ...(session.seat && { seat: session.seat }) };
@@ -287,12 +289,11 @@ export async function runReviewEngine(
 	// The turns this clone ran or settled, which no later run takes findings from again. `--new` drops every recorded one.
 	const turns = new Set([
 		...(prior?.turns ?? []),
-		...(prior?.sessions ?? []).map(({ last }) => turnOf({ ...last, harness: last.reviewer })),
-		...(options.fresh ? recordedTurns(progress) : []),
+		...previous.map(({ last }) => turnOf({ ...last, harness: last.reviewer })),
 	]);
 	const elsewhere =
 		pull === undefined || options.fresh || options.accept !== undefined
-			? { opens: own, settled: [], added: [] }
+			? { opens: options.fresh ? [] : own, settled: [], added: [] }
 			: merged(progress, pull, own, turns, contributor !== null);
 	const { opens } = elsewhere;
 	if (opens.length > 0 && (elsewhere.settled.length > 0 || elsewhere.added.length > 0))
@@ -327,7 +328,7 @@ export async function runReviewEngine(
 	const moved = reviewedHead !== head;
 	const resize = options.accept === undefined || moved;
 	if (moved) requireAttrSource();
-	const sized = resize ? floorPlanned(root, resolved, change) : resolved;
+	const sized = resize ? floorPlanned(root, resolved, change, options.size, floor) : resolved;
 
 	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
 	const orchestrator = orchestratorDecisions(commitReader((args) => git(root, args), baseSha));
@@ -354,6 +355,32 @@ export async function runReviewEngine(
 	};
 	const arm = drawn(level);
 	const opusMedium = arm === "B";
+	if (options.fresh) {
+		// Only the unrelated pre-PR state can be discarded freely. Foreign turns belong to this PR.
+		const local = unclaimed ? [] : own;
+		const { opens: discarding, unreadable } =
+			pull === undefined
+				? { opens: local, unreadable: undefined }
+				: openHydrated(progress, pull, local, turns, contributor !== null);
+		// Foreign rounds have no head. Check the whole host ladder, even for --harness.
+		// An unreadable finding blocks --responses, leaving an authorized reset as the only recovery.
+		if (contributor && !unreadable) {
+			const { models } = reviewLadder(level, both, docsOnly, opusMedium);
+			for (const open of discarding) {
+				if (open.head !== undefined && open.head !== head) continue;
+				const reviewer = soleSettler(open);
+				if (reviewer && models.some(({ harness }) => harness === reviewer))
+					throw new ReviewRefusal(
+						`--new cannot discard a contributor's Security pass: finding while ${reviewer} is listed on this host at level ${level}. Fix it on a new commit or respond with --responses.`,
+					);
+			}
+		}
+		if ((discarding.length || unreadable) && envSessions(deps.env).length && deps.env.QUEST_USER_ASKED !== "1")
+			throw new ReviewRefusal(
+				"--new would discard open findings. Fix or refute them with --responses, or prefix QUEST_USER_ASKED=1 only if the user explicitly asked to discard them or recover an unseated reviewer.",
+			);
+		for (const turn of recordedTurns(progress)) turns.add(turn);
+	}
 
 	// The reviewers holding a contributor's security findings, which no other settles.
 	const owed = new Set(contributor === null ? [] : opens.flatMap((open) => soleSettler(open) ?? []));

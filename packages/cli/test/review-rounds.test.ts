@@ -533,3 +533,57 @@ fakes(
 		}
 	},
 );
+
+fakes("--size can size an ad hoc PR or raise a quest, but cannot lower an earlier review", async () => {
+	const s = setup();
+	const pull = { number: 11, body: "", branch: "feature" };
+	const writes = onGitHub(s.repo, [pull]);
+	const run = (size: string) => quest("--root", s.repo, "review", "--size", size, "--new");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+	try {
+		expect((await run("XS")).stdout).toStartWith("size XS --size\n");
+		expect((await run("L")).stdout).toStartWith("size L --size\n");
+		const lower = await run("XS");
+		expect(lower.code).toBe(3);
+		expect(lower.stderr).toContain("--size XS is below the review floor L from prior review level");
+		expect(writes.statuses).toHaveLength(2);
+
+		git(s.repo, "checkout", "-q", "main");
+		write(s.repo, "quest/m0/small.md", "# [S] Small\n\n## Goal\n\nDo it.\n");
+		git(s.repo, "add", ".");
+		git(s.repo, "commit", "-qm", "plan");
+		git(s.repo, "push", "-q", "origin", "main");
+		pull.number = 12;
+		pull.branch = "quest/m0/small";
+		git(s.repo, "checkout", "-qb", pull.branch);
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "implement");
+		pull.body = "## Models\n\n- Size: L";
+		expect((await run("S")).stderr).toContain("floor L from ## Models");
+		pull.body = "";
+		const raised = await run("XL");
+		expect(raised.code, raised.stderr).toBe(0);
+		expect(raised.stdout).toStartWith("size XL --size\n");
+		expect(raised.stdout).toContain("\nlevel XL\n");
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("an agent needs explicit user direction to discard local findings, even before a PR opens", async () => {
+	const s = setup("CODEX_THREAD_ID");
+	const run = () => quest("--root", s.repo, "review", "--new");
+	stubEnv("QUEST_USER_ASKED", undefined);
+	expect((await run()).code).toBe(UNRECORDED);
+	const calls = s.calls().length;
+	const blocked = await run();
+	expect(blocked.code).toBe(3);
+	expect(blocked.stderr).toContain("--responses");
+	expect(blocked.stderr).toContain("QUEST_USER_ASKED=1");
+	expect(s.calls()).toHaveLength(calls);
+	stubEnv("QUEST_USER_ASKED", "1");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+	expect((await run()).code).toBe(UNRECORDED);
+	stubEnv("QUEST_USER_ASKED", undefined);
+	expect((await run()).code).toBe(UNRECORDED);
+});

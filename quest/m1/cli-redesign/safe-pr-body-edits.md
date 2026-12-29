@@ -47,4 +47,3 @@ Implementation details:
 ## Related
 
 - [Default quest pr land to auto-land and require QUEST_USER_ASKED=1 for human-only CLI overrides](/quest/m1/cli-redesign/fail-closed-human-attestation.md) - protects `quest pr decide --by maintainer` and `quest pr land --pick`
-- [Prevent quest review --size downgrades and unasked --new resets over open findings](/quest/m1/cli-redesign/review-level-and-reset-guards.md) - complements `## Models` `Size:` preservation
