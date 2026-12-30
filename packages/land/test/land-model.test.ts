@@ -11,19 +11,20 @@ const picks = (mask: number): QueueKernelPick[] =>
 	Array.from(
 		{ length: 3 },
 		(_, index): QueueKernelPick => ({ number: index + 1, gate: mask & (1 << index) ? "pass" : "fail" }),
-	).slice(0, (mask % 3) + 1);
+	);
 
 function reachable(initial: QueueKernelState): QueueKernelState[] {
-	const queue = [initial];
+	const queue: { state: QueueKernelState; depth: number }[] = [{ state: initial, depth: 0 }];
 	const seen = new Set<string>();
 	const states: QueueKernelState[] = [];
 	while (queue.length > 0) {
-		const state = queue.shift()!;
+		const { state, depth } = queue.shift()!;
 		const key = JSON.stringify(state);
 		if (seen.has(key)) continue;
 		seen.add(key);
 		states.push(state);
-		for (const transition of queueKernelTransitions(state)) queue.push(transition.state);
+		if (depth < 8)
+			for (const transition of queueKernelTransitions(state)) queue.push({ state: transition.state, depth: depth + 1 });
 	}
 	return states;
 }
@@ -32,6 +33,9 @@ test("exhaustive bounded BFS never fast-forwards a failed head", () => {
 	for (let mask = 0; mask < 8; mask++) {
 		const all = picks(mask);
 		for (const state of reachable(queueKernelInitial(all))) {
+			expect(
+				new Set([...state.landed, ...state.dropped, ...state.active, ...state.restoreRefused]).size,
+			).toBeLessThanOrEqual(all.length);
 			if (state.phase === "landing") {
 				for (const number of state.active) expect(all.find((pick) => pick.number === number)?.gate).toBe("pass");
 			}
@@ -81,6 +85,22 @@ test("two distinct failures on one runner pause recovery for thirty minutes", ()
 		({ action }) => action.type === "advance" && action.at === 62,
 	)!.state;
 	expect(queueKernelTransitions(advanced).some(({ action }) => action.type === "pick")).toBe(true);
+	const requeued = queueKernelTransitions(two).find(
+		({ action }) => action.type === "requeue" && action.number === 1,
+	)!.state;
+	expect(queueKernelTransitions(requeued).some(({ action }) => action.type === "pick")).toBe(false);
+});
+
+test("restore refusal stays quarantined until its head moves and then requeues", () => {
+	const initial = queueKernelInitial([{ number: 1, gate: "pass" }]);
+	const picked = queueKernelTransitions(initial).find(({ action }) => action.type === "pick")!.state;
+	const building = queueKernelTransitions(picked).find(({ action }) => action.type === "build")!.state;
+	const landing = queueKernelTransitions(building).find(({ action }) => action.type === "fast_forward")!.state;
+	const refused = queueKernelTransitions(landing).find(({ action }) => action.type === "restore_refused")!.state;
+	expect(queueKernelTransitions(refused).some(({ action }) => action.type === "pick")).toBe(false);
+	const moved = queueKernelTransitions(refused).find(({ action }) => action.type === "move_head")!.state;
+	const restored = queueKernelTransitions(moved).find(({ action }) => action.type === "restore")!.state;
+	expect(restored.requeued).toEqual([1]);
 });
 
 test("dequeueing a waiting pick does not strand an active candidate", () => {

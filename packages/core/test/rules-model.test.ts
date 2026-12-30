@@ -69,10 +69,7 @@ test("quest check reports dependency cycles exactly like an independent DFS orac
 test("the cycle oracle includes epic containment edges", () => {
 	fc.assert(
 		fc.property(fc.boolean(), (containmentCycle) => {
-			const epic = parse(
-				"quest/m0/epic/README.md",
-				`# [S] Epic\n\n## Goal\n\nEpic.\n${containmentCycle ? "\n## Required\n\n- [child](/quest/m0/epic/child.md)\n" : ""}`,
-			);
+			const epic = parse("quest/m0/epic/README.md", "# [M] Epic\n\n## Goal\n\nEpic.\n");
 			const child = parse(
 				"quest/m0/epic/child.md",
 				`# [S] Child\n\n## Goal\n\nChild.\n${containmentCycle ? "\n## Required\n\n- [epic](/quest/m0/epic/README.md)\n" : ""}`,

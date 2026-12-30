@@ -122,6 +122,8 @@ export interface QueueKernelState {
 	landed: readonly number[];
 	dropped: readonly number[];
 	restoreRefused: readonly number[];
+	requeued: readonly number[];
+	movedHeads: readonly number[];
 	faults: readonly { runner: string; number: number; at: number }[];
 	pausedUntil: number | null;
 	now: number;
@@ -134,9 +136,24 @@ export type QueueKernelAction =
 	| { type: "complete_landing" }
 	| { type: "fail_candidate" }
 	| { type: "restore_refused"; number: number }
+	| { type: "move_head"; number: number }
+	| { type: "restore"; number: number }
 	| { type: "dequeue"; number: number }
+	| { type: "requeue"; number: number }
 	| { type: "runner_fault"; runner: string; number: number; at: number }
 	| { type: "advance"; at: number };
+
+export type QueueKernelFailure = "drop" | "retry" | "bisect";
+
+/** The pure failure policy shared by Queue.fail and its bounded model check. */
+export const queueKernelFailure = (members: number, infrastructure: boolean, retried: boolean): QueueKernelFailure =>
+	members <= 1 ? "drop" : infrastructure && !retried ? "retry" : "bisect";
+
+/** Restore refusal ejects only the refused member and lets the remaining batch rebuild. */
+export const queueKernelRestoreRefusal = (members: readonly number[], refused: number) => ({
+	ejected: refused,
+	remaining: members.filter((number) => number !== refused),
+});
 
 const kernelUnique = (numbers: readonly number[]) => [...new Set(numbers)];
 const kernelNext = (state: QueueKernelState, changes: Partial<QueueKernelState>): QueueKernelState => ({
@@ -159,6 +176,8 @@ export const queueKernelInitial = (picks: readonly QueueKernelPick[]): QueueKern
 	landed: [],
 	dropped: [],
 	restoreRefused: [],
+	requeued: [],
+	movedHeads: [],
 	faults: [],
 	pausedUntil: null,
 	now: 0,
@@ -177,7 +196,11 @@ export function queueKernelStep(state: QueueKernelState, action: QueueKernelActi
 				action.numbers.some((number) => !kernelAvailable(state).some((pick) => pick.number === number))
 			)
 				return null;
-			return kernelNext(state, { phase: "picking", active: [...action.numbers] });
+			return kernelNext(state, {
+				phase: "picking",
+				active: [...action.numbers],
+				requeued: state.requeued.filter((number) => !action.numbers.includes(number)),
+			});
 		case "build":
 			return state.phase === "picking" && state.active.length > 0 ? kernelNext(state, { phase: "building" }) : null;
 		case "fast_forward":
@@ -206,6 +229,20 @@ export function queueKernelStep(state: QueueKernelState, action: QueueKernelActi
 				dropped: kernelUnique([...state.dropped, action.number]),
 				restoreRefused: kernelUnique([...state.restoreRefused, action.number]),
 			});
+		case "move_head":
+			if (!state.restoreRefused.includes(action.number)) return null;
+			return kernelNext(state, { movedHeads: kernelUnique([...state.movedHeads, action.number]) });
+		case "restore":
+			if (!state.restoreRefused.includes(action.number) || !state.movedHeads.includes(action.number)) return null;
+			return kernelNext(state, {
+				restoreRefused: state.restoreRefused.filter((number) => number !== action.number),
+				dropped: state.dropped.filter((number) => number !== action.number),
+				movedHeads: state.movedHeads.filter((number) => number !== action.number),
+				requeued: kernelUnique([...state.requeued, action.number]),
+			});
+		case "requeue":
+			if (state.landed.includes(action.number) || state.restoreRefused.includes(action.number)) return null;
+			return kernelNext(state, { requeued: kernelUnique([...state.requeued, action.number]) });
 		case "dequeue": {
 			if (state.phase === "landing") return null;
 			if (
@@ -228,6 +265,7 @@ export function queueKernelStep(state: QueueKernelState, action: QueueKernelActi
 				now: action.at,
 				phase: "idle",
 				active: [],
+				requeued: kernelUnique([...state.requeued, action.number]),
 				faults: [
 					...recent.filter((fault) => fault.runner !== action.runner),
 					{ runner: action.runner, number: action.number, at: action.at },
@@ -252,7 +290,10 @@ export function queueKernelTransitions(
 		{ type: "complete_landing" },
 		{ type: "fail_candidate" },
 		...numbers.map((number) => ({ type: "restore_refused" as const, number })),
+		...numbers.map((number) => ({ type: "move_head" as const, number })),
+		...numbers.map((number) => ({ type: "restore" as const, number })),
 		...numbers.map((number) => ({ type: "dequeue" as const, number })),
+		...numbers.map((number) => ({ type: "requeue" as const, number })),
 		...numbers.flatMap((number) =>
 			[0, 10, 31].flatMap((at) =>
 				["runner-a", "runner-b"].map((runner) => ({ type: "runner_fault" as const, runner, number, at })),
@@ -1146,17 +1187,19 @@ class Queue {
 		queueFailures: QueueFailure[] = [],
 	): Promise<void> {
 		const active = this.data.active!;
-		if (active.members.length === 1) {
+		const decision = queueKernelFailure(
+			active.members.length,
+			reason === "failed_checks" &&
+				(runnerFailure(jobs) || runnerShutdown(jobs) || transientInfraFailure(jobs)) !== undefined,
+			!!active.infraRetried,
+		);
+		if (decision === "drop") {
 			await this.clear(candidateBranch(this.base));
 			this.data.active = undefined;
 			const [{ entry, pick }] = active.members;
 			return this.drop(entry, pick, active.base, reason, jobs, detail, queueFailures);
 		}
-		if (
-			reason === "failed_checks" &&
-			!active.infraRetried &&
-			(runnerFailure(jobs) || runnerShutdown(jobs) || transientInfraFailure(jobs))
-		) {
+		if (decision === "retry") {
 			await this.clear(candidateBranch(this.base));
 			this.lines.push(`retrying ${numbers(active.members)}`);
 			return this.publish({ ...this.recommit(active), infraRetried: true, lost: undefined });
@@ -1173,6 +1216,8 @@ class Queue {
 	 */
 	async land(resolvesThreads: boolean): Promise<void> {
 		const active = this.data.active!;
+		const gateResults: QueueKernelPick[] = [];
+		let refusedMember: Member | undefined;
 		// Actions may wait for quota. Revalidate the picks after that wait, before moving any head, their reviews included:
 		// the commit a head moves to has none, so the verdict on the tested head carries to it.
 		for (const member of active.members) {
@@ -1180,7 +1225,8 @@ class Queue {
 				this.standsAt(member, member.entry.approved, resolvesThreads, true),
 				this.unreviewed(member.entry, active.base, true),
 			]);
-			if (!stands || unreviewed !== null) return this.giveUp(member.entry);
+			gateResults.push({ number: member.entry.number, gate: stands && unreviewed === null ? "pass" : "fail" });
+			if (!stands || unreviewed !== null) refusedMember ??= member;
 		}
 		// Keep the pure transition kernel on the production fast-forward path. The
 		// asynchronous checks above establish the pass gates, and the kernel makes
@@ -1188,18 +1234,20 @@ class Queue {
 		const kernel = queueKernelStep(
 			{
 				phase: "building",
-				picks: active.members.map(({ entry }) => ({ number: entry.number, gate: "pass" as const })),
+				picks: gateResults,
 				active: active.members.map(({ entry }) => entry.number),
 				landed: [],
 				dropped: [],
 				restoreRefused: [],
+				requeued: [],
+				movedHeads: [],
 				faults: [],
 				pausedUntil: null,
 				now: 0,
 			},
 			{ type: "fast_forward" },
 		);
-		if (kernel === null) return;
+		if (kernel === null) return refusedMember === undefined ? undefined : this.giveUp(refusedMember.entry);
 		active.landing = { settled: [], heads: [] };
 		this.save();
 		// At once, so a writer has the least time to push under the landing. One that throws leaves the landing recorded,
@@ -1440,6 +1488,10 @@ class Queue {
 	private async quarantine(head: Head, refusal: string): Promise<void> {
 		const { number, ref, from, to } = head;
 		const { entry } = this.data.active!.members.find((member) => member.entry.number === number)!;
+		const remaining = queueKernelRestoreRefusal(
+			this.data.active!.members.map(({ entry }) => entry.number),
+			number,
+		).remaining;
 		const detail = `the queue moved \`${ref}\` to its unlanded commit ${to} ahead of a landing that did not happen, and GitHub refused ${RESTORE_ATTEMPTS} times to let it put the branch back at the tested head ${from}`;
 		const text = `quest land watch: removed this pull request from the queue: ${detail}. Restore the branch with \`git push --force-with-lease=${ref}:${to} origin ${from}:refs/heads/${ref}\`, let the App push to it, then land it again.\n\n${quoted(refusal)}`;
 		// An ejection ends a paused pick, which any arm would otherwise continue.
@@ -1494,7 +1546,7 @@ class Queue {
 		const landing = this.data.active!.landing!;
 		landing.heads = landing.heads.filter((other) => other !== head);
 		this.save();
-		this.lines.push(`ejected ${number} restore_refused`);
+		this.lines.push(`ejected ${number} restore_refused; rebuilding ${remaining.join(",")}`);
 	}
 
 	/** Whether the base holds the active candidate's tip, as after a fast-forward whose answer was lost. */

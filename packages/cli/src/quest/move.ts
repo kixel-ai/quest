@@ -278,14 +278,13 @@ export function fixEdits(root: string, docs: Source[], present: (path: string) =
 		}
 		return checked.get(path)!;
 	};
-	const edited = remove(docs, gone);
-	const current = () => docs.map(({ path, text }) => ({ path, text: edited.get(path) ?? text }));
-	const headings = promote(current());
-	if (headings.size) {
-		for (const [path, text] of headings) edited.set(path, text);
-		// A promoted Required section can hold links that the first removal didn't see.
-		for (const [path, text] of remove(current(), gone)) edited.set(path, text);
-	}
+	// Promote before removing links. Otherwise unlink() turns a deleted link in
+	// an off-level list into plain text, and the promoted second pass can no
+	// longer see the target to drop the item.
+	const headings = promote(docs);
+	const staged = docs.map(({ path, text }) => ({ path, text: headings.get(path) ?? text }));
+	const edited = new Map(headings);
+	for (const [path, text] of remove(staged, gone)) edited.set(path, text);
 	return edited;
 }
 

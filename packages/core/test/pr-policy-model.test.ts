@@ -237,26 +237,62 @@ test("unsafe contributor heads fail closed before automatic landing", () => {
 });
 
 test("contributors require a security pass and a human pick in triage", () => {
+	let securityFailures = 0;
+	let pickedContributors = 0;
 	fc.assert(
-		fc.property(factsArbitrary, (given) => {
-			const facts = makeFacts({ ...compatibleFacts(given), trusted: false });
-			const verdict = evaluatePr(
-				{
-					...triageBase,
-					...facts,
-					author: { login: "contributor", access: "read" },
-					securityPass: facts.uncleared === null ? "clear" : null,
-					checks: { state: "success", passed: 2, failing: [], pending: [], expected: [] },
-					reviewRecord: null,
-				} as unknown as TriageFacts,
-				"triage",
-			);
-			expect(verdict.action).not.toBe("merge_candidate");
-			if (facts.uncleared !== null) expect(codes(verdict)).toContain("security_pass");
-			else expect(["contributor_pick", "missing_review"].some((code) => codes(verdict).includes(code))).toBe(true);
-		}),
+		fc.property(
+			factsArbitrary,
+			fc.record({
+				security: fc.constantFrom<"clear" | "failed" | null>("clear", "failed", null),
+				reviewed: fc.boolean(),
+			}),
+			(given, contributor) => {
+				const facts = makeFacts({ ...compatibleFacts(given), trusted: false });
+				const verdict = evaluatePr(
+					{
+						...triageBase,
+						...facts,
+						author: { login: "contributor", access: "read" },
+						securityPass: contributor.security,
+						checks: { state: "success", passed: 2, failing: [], pending: [], expected: [] },
+						reviewRecord: contributor.reviewed
+							? { state: "current", head: HEAD, localReview: true, askFirst: [] }
+							: null,
+					} as unknown as TriageFacts,
+					"triage",
+				);
+				expect(verdict.action).not.toBe("merge_candidate");
+				if (contributor.security !== "clear") {
+					securityFailures++;
+					expect(codes(verdict)).toContain(
+						contributor.security === "failed" ? "security_pass_failed" : "security_pass",
+					);
+				} else if (contributor.reviewed) {
+					pickedContributors++;
+					expect(codes(verdict)).toContain("contributor_pick");
+				} else expect(codes(verdict)).toContain("missing_review");
+				const enqueue = evaluatePr(
+					{
+						...triageBase,
+						...facts,
+						author: { login: "contributor", access: "read" },
+						securityPass: contributor.security,
+						reviewRecord: contributor.reviewed
+							? { state: "current", head: HEAD, localReview: true, askFirst: [] }
+							: null,
+						inBase: true,
+						files: [{ path: "src/a.ts", previous: null, change: "modified", added: "" }],
+						checks: { state: "success", passed: 2, failing: [], pending: [], expected: [] },
+					} as unknown as EnqueueFacts,
+					"cli_auto_enqueue",
+				);
+				expect(enqueue.action).toBe("refuse");
+			},
+		),
 		{ seed: 6, numRuns: 500 },
 	);
+	expect(securityFailures).toBeGreaterThan(0);
+	expect(pickedContributors).toBeGreaterThan(0);
 });
 
 test("every policy verdict reports the same idle reason as the standalone reducer", () => {
