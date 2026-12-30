@@ -9,6 +9,7 @@ import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { holds, isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { BACK_SYNC, PROMOTION } from "@kixel-ai/quest-core/manifest";
+import { ACTIONS_APP, appOf, formatCheckSpec } from "@kixel-ai/quest-github/checks";
 import { landedComment } from "@kixel-ai/quest-github/claims";
 import {
 	array,
@@ -1578,8 +1579,39 @@ class Queue {
 		const runs = (
 			await listed(this.github, `/repos/${this.name}/actions/runs?head_sha=${commit}&per_page=100`, "workflow_runs")
 		).filter((run) => run.head_branch === candidateBranch(this.base));
+		// Build waits for Windows even when Linux has already decided its result.
+		const waiting = required.some(
+			(need) =>
+				need.name === "Queue build / Build" &&
+				(need.app === null || need.app === ACTIONS_APP) &&
+				checks.pending.includes(formatCheckSpec(need)),
+		);
+		if (waiting && !checks.failing.length && runs.some((run) => linuxFailedEarly(run, checks.current)))
+			checks.failing.push("Queue build / Linux");
 		return { ...checks, runs };
 	}
+}
+
+/** Both gates must belong to the same live queue run on the candidate, using only the latest check attempts. */
+function linuxFailedEarly(run: ObjectValue, current: ObjectValue[]): boolean {
+	if (run.status === "completed" || run.path !== ".github/workflows/queue.yml" || run.check_suite_id == null)
+		return false;
+	const siblings = current.filter(
+		(check) => appOf(check) === ACTIONS_APP && object(check.checkSuite).databaseId === run.check_suite_id,
+	);
+	return (
+		siblings.some(
+			(check) =>
+				check.name === "Queue build / Linux" &&
+				["FAILURE", "TIMED_OUT", "CANCELLED"].includes(String(check.conclusion)),
+		) &&
+		siblings.some(
+			(check) =>
+				(check.name === "Queue build / Windows" || String(check.name).startsWith("Queue build / Windows / ")) &&
+				(check.status === "QUEUED" || check.status === "IN_PROGRESS") &&
+				(check.conclusion == null || check.conclusion === "PENDING"),
+		)
+	);
 }
 
 /**

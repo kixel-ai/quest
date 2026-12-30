@@ -35,42 +35,49 @@ jobs:
     outputs:
       windows: ${{ steps.windows.outputs.windows }}
     steps:
-      - name: Check out the candidate
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
       - name: Select the Windows gate
         id: windows
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Only ask GitHub for the base. Its compare response lists at most 300 files.
-          BASE=$(gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA?per_page=1" --jq .merge_base_commit.sha)
-          [[ "$BASE" =~ ^[0-9a-f]{40}$ ]] || { echo "Missing candidate merge base" >&2; exit 1; }
-          # Keep the selector in main's workflow. Drain the diff even after a match so git never gets SIGPIPE.
-          git diff -z --no-renames --name-only "$BASE" "$GITHUB_SHA" -- | {
-            windows=false
-            while IFS= read -r -d '' path; do
-              case "${path//\\//}" in
-                packages/cli/src/ci/mise* | \
-                packages/cli/src/review/claude-sandbox.ts | \
-                packages/cli/src/review/harnesses/codex.ts | \
-                packages/cli/src/pr/worktree-root.ts | \
-                packages/cli/src/quest/hooks/* | \
-                packages/cli/src/quest/rules.ts | \
-                packages/cli/src/quest/codex-hooks.ts | \
-                packages/core/src/wrappers.ts | \
-                packages/cli/src/sys/disk-cache.ts | \
-                packages/cli/src/ci/job* | \
-                packages/cli/src/sys/job* | \
-                packages/test-support/src/temp.ts) windows=true ;;
-              esac
-            done
-            echo "windows=$windows" >> "$GITHUB_OUTPUT"
-          }
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          # GitHub caps an unpaginated comparison at 250 commits and 300 files.
+          # gh adds a newline per result. Emit a header and one NUL-delimited string
+          # so newlines in either side of a rename stay part of the path.
+          gh api "repos/$GITHUB_REPOSITORY/compare/main...$GITHUB_SHA" --jq '
+            if .status == "ahead" and .total_commits < 250 and (.files | length) < 300
+            then "paths", ([.files[] | .filename, (.previous_filename // empty) | . + "\u0000"] | join(""))
+            else .merge_base_commit.sha // "missing" end' >"$tmp/compare"
+          exec 3<"$tmp/compare"
+          IFS= read -r base <&3
+          if [[ "$base" != paths ]]; then
+            [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "Missing candidate merge base" >&2; exit 1; }
+            # A bare repository keeps the candidate out of the persistent runner workspace.
+            git init --quiet --bare "$tmp/repo"
+            git -C "$tmp/repo" fetch --depth=1 --no-tags --filter=blob:none "https://github.com/$GITHUB_REPOSITORY.git" "$base" "$GITHUB_SHA"
+            git -C "$tmp/repo" diff -z --no-renames --name-only "$base" "$GITHUB_SHA" -- >"$tmp/paths"
+            exec 3<"$tmp/paths"
+          fi
+          windows=false
+          while IFS= read -r -d '' path; do
+            case "${path//\\//}" in
+              packages/cli/src/ci/mise* | \
+              packages/cli/src/review/claude-sandbox.ts | \
+              packages/cli/src/review/harnesses/codex.ts | \
+              packages/cli/src/pr/worktree-root.ts | \
+              packages/cli/src/quest/hooks/* | \
+              packages/cli/src/quest/rules.ts | \
+              packages/cli/src/quest/codex-hooks.ts | \
+              packages/core/src/wrappers.ts | \
+              packages/cli/src/sys/disk-cache.ts | \
+              packages/cli/src/ci/job* | \
+              packages/cli/src/sys/job* | \
+              packages/test-support/src/temp.ts) windows=true ;;
+            esac
+          done <&3
+          echo "windows=$windows" >> "$GITHUB_OUTPUT"
 
   linux:
     name: Linux

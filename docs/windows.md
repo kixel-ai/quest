@@ -10,8 +10,10 @@ The Windows builds target x64 and ARM64, using the repository's pinned Bun.
 Bun requires [Windows 10 version 1809 or later](https://bun.sh/docs/installation)
 and an x64 processor with SSE4.2; ARM64 uses its native build. The release and
 lifecycle CI verify [Windows Server 2022 x64 and Windows 11 ARM64 runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners);
-the nightly unit-test suite runs on Windows Server 2022 x64 (`workflow_dispatch`
-can target `arm64` for a single-task bisect when `only` is set). See the
+the merge queue runs the Windows gate in parallel with Linux when a candidate
+changes a Windows-sensitive path. The nightly unit-test suite also runs on Windows
+Server 2022 x64 (`workflow_dispatch` can target `arm64` for a single-task
+bisect when `only` is set). See the
 [release list](https://github.com/kixel-ai/quest/releases) for Windows ZIPs.
 
 ## Install
@@ -150,8 +152,10 @@ build`, and `bun scripts/release/lifecycle-check.ts dist/quest.js dev`). In
 `quest.toml`, these Windows tasks (`windows-install`, `windows-check`,
 `windows-test`) run under `nix = false` (`toolchain = "host"`) in the `nightly`
 tier, standing in for the Nix gate on Windows, and run uncached on the host's
-Bun (`setup-mise` pins mise on CI). Each runs only when the
-branch changed something; `just gate --all` runs the whole suite on a fresh checkout. `shfmt` and `nixfmt`
+Bun (`setup-mise` pins mise on CI). The queue runs this tier on `windows-2022`
+for [selected paths](../.github/workflows/queue-build.yml). If Linux fails
+while Windows is queued or running, the queue cancels the workflow and starts
+recovery. Locally, `just gate --all` runs the whole suite on a fresh checkout. `shfmt` and `nixfmt`
 do not run on Windows; only the merge queue checks shell and Nix formatting. The shared lifecycle checks
 paths containing spaces, actual Git worktrees, CRLF plans/instructions, existing
 custom skills, conflicts, and repeated setup/removal without remote writes.

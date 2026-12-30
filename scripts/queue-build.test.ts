@@ -24,29 +24,45 @@ const sha = (digit: string) => digit.repeat(40);
 const BASE = sha("0");
 const HEAD = sha("e");
 
-/** Give the workflow Git's NUL-delimited output and only the merge base from GitHub. */
-function selectWindows(paths: string[], base = BASE, diffStatus = 0) {
+/** Git is forbidden on the compare path. Only a fallback gets a NUL-delimited diff. */
+function selectWindows(paths: string[], compare: Record<string, unknown> = {}, diff?: string[], diffStatus = 0) {
 	const work = scratchDir("queue-select-");
 	const output = join(work, "output");
+	writeFileSync(
+		join(work, "compare"),
+		JSON.stringify({
+			status: "ahead",
+			total_commits: 1,
+			merge_base_commit: { sha: BASE },
+			files: paths.map((filename) => ({ filename })),
+			...compare,
+		}),
+	);
 	mock(
 		work,
 		"gh",
 		`#!/usr/bin/env bash
-[[ "$*" == "api repos/${REPO}/compare/main...${HEAD}?per_page=1 --jq .merge_base_commit.sha" ]] || exit 2
-echo "${base}"
+[[ "$1" == api && "$2" == "repos/${REPO}/compare/main...${HEAD}" && "$3" == --jq ]] || exit 2
+exec jq -r "$4" compare
 `,
 	);
 	mock(
 		work,
 		"git",
-		`#!/usr/bin/env bash
-[[ "$*" == "diff -z --no-renames --name-only ${BASE} ${HEAD} --" ]] || exit 2
-cat
-exit ${diffStatus}
+		diff === undefined
+			? "#!/usr/bin/env bash\nexit 3\n"
+			: `#!/usr/bin/env bash
+if [[ "$1" == -C ]]; then shift 2; fi
+case "$*" in
+  "init --quiet --bare "*) ;;
+  "fetch --depth=1 --no-tags --filter=blob:none https://github.com/${REPO}.git ${BASE} ${HEAD}") ;;
+  "diff -z --no-renames --name-only ${BASE} ${HEAD} --") cat; exit ${diffStatus} ;;
+  *) exit 2 ;;
+esac
 `,
 	);
 	const env = { PATH: `${work}:${process.env.PATH}`, GITHUB_REPOSITORY: REPO, GITHUB_SHA: HEAD, GITHUB_OUTPUT: output };
-	const ran = step("Select the Windows gate", env, work, paths.map((path) => `${path}\0`).join(""));
+	const ran = step("Select the Windows gate", env, work, diff?.map((path) => `${path}\0`).join(""));
 	if (ran.status !== 0) throw new Error(ran.stderr || `selection exited ${ran.status}`);
 	return readFileSync(output, "utf8");
 }
@@ -77,15 +93,34 @@ test("the Bash selector agrees with the reference on every pattern and its bound
 	}
 });
 
-test("selection handles filenames with newlines and matches beyond the compare API's 300 files", () => {
-	const paths = Array.from({ length: 301 }, (_, i) => `docs/${i}\npackages/cli/src/quest/rules.ts`);
-	expect(selectWindows(paths)).toBe("windows=false\n");
-	expect(selectWindows([...paths, "packages/cli/src/quest/rules.ts"])).toBe("windows=true\n");
+test("a complete compare preserves newlines and both sides of renames without checkout", () => {
+	expect(jobs.select.steps.map((step) => step.name)).toEqual(["Select the Windows gate"]);
+	const previous_filename = "packages/cli/src/quest/rules.ts";
+	expect(selectWindows([])).toBe("windows=false\n");
+	expect(selectWindows(["README.md", previous_filename])).toBe("windows=true\n");
+	expect(selectWindows([`docs/name\n${previous_filename}`], { total_commits: 249 })).toBe("windows=false\n");
+	expect(selectWindows([], { files: [{ filename: "docs/new", previous_filename }] })).toBe("windows=true\n");
+});
+
+test("selection reads beyond the compare API's 300 files, including paths with newlines", () => {
+	const paths = Array.from({ length: 300 }, (_, i) => `docs/${i}\npackages/cli/src/quest/rules.ts`);
+	expect(selectWindows(paths.slice(1))).toBe("windows=false\n");
+	expect(selectWindows(paths, {}, paths)).toBe("windows=false\n");
+	expect(selectWindows(paths, {}, [...paths, "packages/cli/src/quest/rules.ts"])).toBe("windows=true\n");
+});
+
+test("a long history or a moved base requires the full diff", () => {
+	for (const compare of [{ total_commits: 250 }, { status: "diverged" }])
+		expect(selectWindows([], compare, ["packages/core/src/wrappers.ts"])).toBe("windows=true\n");
 });
 
 test("a missing merge base or a failed diff fails selection", () => {
-	expect(() => selectWindows([], "null")).toThrow("Missing candidate merge base");
-	expect(() => selectWindows(["packages/cli/src/quest/rules.ts"], BASE, 7)).toThrow("selection exited 7");
+	expect(() => selectWindows([], { status: "behind", merge_base_commit: null })).toThrow(
+		"Missing candidate merge base",
+	);
+	expect(() => selectWindows([], { status: "behind" }, ["packages/cli/src/quest/rules.ts"], 7)).toThrow(
+		"selection exited 7",
+	);
 });
 
 test.each([

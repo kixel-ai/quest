@@ -627,7 +627,7 @@ export async function requiredChecks(
 	repository: Repository,
 	sha: string,
 	required: RequiredCheck[],
-): Promise<{ failing: string[]; pending: string[]; reported: boolean }> {
+): Promise<{ failing: string[]; pending: string[]; reported: boolean; current: ObjectValue[] }> {
 	const { checks: current } = await currentChecks(
 		github,
 		repository,
@@ -637,6 +637,7 @@ export async function requiredChecks(
 	const needs = { checks: required, workflows: [] };
 	return {
 		...checks(current, needs, [], current, true),
+		current,
 		reported: current.some((context) => requiredContext(reported(context), needs)),
 	};
 }

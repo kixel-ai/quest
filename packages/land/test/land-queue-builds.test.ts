@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pin } from "@kixel-ai/quest-github/land";
 import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
+import { parseCandidateCheck } from "../src/land";
 import { queueReporter } from "../src/land-events";
 import { LOST_PUSH_GRACE, LOST_PUSH_RETRIES } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
@@ -73,6 +74,80 @@ describe("the watcher's own queue's builds", () => {
 		expect(removal.failure!.plan.queue[0].head).toBe(one.head);
 		expect(shown(forge)).toEqual({ 1: "failure Removed from the queue", 2: "in_progress Building on main" });
 		expect(members(forge)).toEqual([2]);
+	});
+
+	const build = "Queue build / Build";
+	async function parallelBuild(conclusion: string, status = "IN_PROGRESS", batch = 1) {
+		const ctx = queueSetup({ candidateChecks: [parseCandidateCheck(build)], batch });
+		const { forge, pass } = ctx;
+		forge.repo.required = ["quest land", build];
+		forge.pull("One", { "one.txt": "1\n" });
+		if (batch > 1) forge.pull("Two", { "two.txt": "2\n" });
+		expect(await pass()).toEqual([batch === 1 ? "building 1" : "building 1,2"]);
+		report(forge, null);
+		const run = forge.repo.actionRuns![0]!;
+		run.path = ".github/workflows/queue.yml";
+		run.check_suite_id = 42;
+		run.run_started_at = "2026-11-07T12:00:00Z";
+		const linux = run.jobs[0]!;
+		linux.name = "Queue build / Linux";
+		linux.status = "completed";
+		linux.conclusion = conclusion.toLowerCase();
+		linux.steps = [{ name: "Check and test", conclusion: linux.conclusion }];
+		linux.log = "Linux test output";
+		const windows = {
+			id: 11,
+			name: "Queue build / Windows / windows",
+			status: status.toLowerCase(),
+			conclusion: null,
+			html_url: `${run.html_url}/job/11`,
+		};
+		run.jobs.push(windows);
+		const checks = [
+			{ name: linux.name, conclusion, status: "COMPLETED", suite: 42, url: linux.html_url },
+			{ name: windows.name, conclusion: "PENDING", status, suite: 42, url: windows.html_url },
+		];
+		forge.repo.commitRuns = { [queued(forge)!]: checks };
+		return { ...ctx, run, checks };
+	}
+
+	test.each(["FAILURE", "TIMED_OUT", "CANCELLED"])(
+		"Linux %s cancels Windows and hands back the Linux log before Build reports",
+		async (conclusion) => {
+			const { queue, pass, run } = await parallelBuild(conclusion);
+			expect(await pass()).toEqual(["removed 1", "handback 1"]);
+			expect(run.conclusion).toBe("cancelled");
+			const removal = readRemoval(queue.state, 1)!;
+			expect(removal.reason).toBe("failed_checks");
+			expect(removal.jobs.map((job) => job.name)).toEqual(["Queue build / Linux"]);
+			expect(readFileSync(removal.log, "utf8")).toContain("Linux test output");
+		},
+	);
+
+	test("Linux failure bisects a batch with Windows queued and Build pending", async () => {
+		const { forge, pass, run, checks } = await parallelBuild("FAILURE", "QUEUED", 2);
+		checks.push({ name: build, status: "QUEUED", conclusion: "PENDING", suite: 42, url: run.html_url });
+		expect(await pass()).toEqual(["bisecting 1,2", "building 1"]);
+		expect(run.conclusion).toBe("cancelled");
+		expect(members(forge)).toEqual([1]);
+	});
+
+	test("separate suites and replaced failures do not cancel a passing candidate", async () => {
+		const { forge, pass, run, checks } = await parallelBuild("FAILURE");
+		checks[0]!.suite = 41;
+		expect(await pass()).toEqual([]);
+		checks[0]!.suite = 42;
+		checks.push({ ...checks[0]!, conclusion: "SUCCESS" });
+		expect(await pass()).toEqual([]);
+		expect(run.conclusion).toBeNull();
+		Object.assign(checks[1]!, { status: "COMPLETED", conclusion: "SUCCESS" });
+		expect(await pass()).toEqual([]);
+		checks.push({ name: build, status: "COMPLETED", conclusion: "SUCCESS", suite: 42, url: run.html_url });
+		Object.assign(run, { status: "completed", conclusion: "success" });
+		const tip = queued(forge);
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(forge.main()).toBe(tip);
+		expect(run.conclusion).toBe("success");
 	});
 
 	test("a one-pick transient failure keeps recovery evidence beside skipped checks", async () => {
