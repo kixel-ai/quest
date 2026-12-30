@@ -75,7 +75,3 @@ Decided 2026-12-30 (maintainer, `/quest-import` [#2966](https://github.com/kixel
 ## Closes
 
 - [#2966](https://github.com/kixel-ai/quest/issues/2966) - handles GitHub `/activity` lag and rolling bot branches in `pushedOnlyBy` and `quest-land`
-
-## Related
-
-- [Model-check Quest's core state machines and add fast-check property suites](/quest/m1/verify-state-machines.md) - `packages/land` queue and recovery state-machine verification

@@ -14,7 +14,7 @@ Decided 2026-12-29 (maintainer, `/quest-plan` after `VISION.md`/`AGENTS.md` audi
 
 ### 1. Sandboxed stub-oracle harness (`packages/cli/test/rules-fuzz.test.ts`)
 
-- Ensure `fast-check` is present in root `package.json` `devDependencies` (shared with [Model-check Quest's core state machines and add fast-check property suites](/quest/m1/verify-state-machines.md)).
+- Ensure `fast-check` is present in root `package.json` `devDependencies` (shared with Model-check Quest's core state machines and add fast-check property suites).
 - Create a hermetic `.tmp/` stub bin directory containing tiny executable shims for `git`, `gh`, `quest`, `pkill`, `killall`, `stress`, `stress-ng`, `npm`, `apt`, `brew`, `nix`, `pip`, etc. Each shim only appends `{ argv, cwd, QUEST_USER_ASKED }` as JSONL to a per-case trace file and exits `0`—never mutating any repo or touching the network.
 - Execute generated command strings in a clean subshell (`bash --noprofile --norc -c`, plus `pwsh -NoProfile -NonInteractive -Command` on Windows or when `pwsh` is on `PATH`) with `PATH=<stubDir>:<minimalSystemBin>` and an isolated temp `cwd`.
 
@@ -38,7 +38,3 @@ Decided 2026-12-29 (maintainer, `/quest-plan` after `VISION.md`/`AGENTS.md` audi
 ### Verification
 
 - Run `just gate` on Linux and verify the PowerShell differential path on native Windows CI (`windows-test`).
-
-## Related
-
-- [Model-check Quest's core state machines and add fast-check property suites](/quest/m1/verify-state-machines.md) - shared `fast-check` setup and core state-machine verification

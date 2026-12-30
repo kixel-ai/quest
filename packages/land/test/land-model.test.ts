@@ -1,87 +1,100 @@
 import { expect, test } from "bun:test";
-import * as fc from "fast-check";
 
 import {
-	type LandModelAction,
-	type LandModelState,
-	landModelInitial,
-	landModelStep,
-	landModelTransitions,
-	type ModelPick,
-} from "../src/land-model";
+	type QueueKernelPick,
+	type QueueKernelState,
+	queueKernelInitial,
+	queueKernelTransitions,
+} from "../src/land-queue";
 
-const picksArbitrary: fc.Arbitrary<ModelPick[]> = fc
-	.integer({ min: 1, max: 3 })
-	.chain((size) =>
-		fc
-			.array(fc.boolean(), { minLength: size, maxLength: size })
-			.map((gates) => gates.map((pass, number) => ({ number: number + 1, gate: pass ? "pass" : "fail" }))),
-	);
+const picks = (mask: number): QueueKernelPick[] =>
+	Array.from(
+		{ length: 3 },
+		(_, index): QueueKernelPick => ({ number: index + 1, gate: mask & (1 << index) ? "pass" : "fail" }),
+	).slice(0, (mask % 3) + 1);
 
-function reachable(initial: LandModelState): LandModelState[] {
+function reachable(initial: QueueKernelState): QueueKernelState[] {
 	const queue = [initial];
 	const seen = new Set<string>();
-	const states: LandModelState[] = [];
+	const states: QueueKernelState[] = [];
 	while (queue.length > 0) {
 		const state = queue.shift()!;
 		const key = JSON.stringify(state);
 		if (seen.has(key)) continue;
 		seen.add(key);
 		states.push(state);
-		for (const transition of landModelTransitions(state)) queue.push(transition.state);
+		for (const transition of queueKernelTransitions(state)) queue.push(transition.state);
 	}
 	return states;
 }
 
-test("bounded BFS never fast-forwards an un-gated pick", () => {
-	fc.assert(
-		fc.property(picksArbitrary, (picks) => {
-			for (const state of reachable(landModelInitial(picks))) {
-				if (state.phase !== "landing") continue;
-				for (const number of state.landed) {
-					expect(picks.find((pick) => pick.number === number)?.gate).toBe("pass");
-				}
+test("exhaustive bounded BFS never fast-forwards a failed head", () => {
+	for (let mask = 0; mask < 8; mask++) {
+		const all = picks(mask);
+		for (const state of reachable(queueKernelInitial(all))) {
+			if (state.phase === "landing") {
+				for (const number of state.active) expect(all.find((pick) => pick.number === number)?.gate).toBe("pass");
 			}
-		}),
-		{ seed: 0, numRuns: 100 },
-	);
+			for (const number of state.landed) expect(all.find((pick) => pick.number === number)?.gate).toBe("pass");
+		}
+	}
 });
 
-test("a refused restore cannot be repaired until its branch leaves the unlanded commit", () => {
-	const initial = landModelInitial([{ number: 1, gate: "pass" }]);
-	const picked = landModelStep(initial, { type: "pick", number: 1 })!;
-	const building = landModelStep(picked, { type: "build" })!;
-	const landing = landModelStep(building, { type: "fast_forward" })!;
-	const stopped = landModelStep(landing, { type: "restore_refused" })!;
-	expect(landModelStep(stopped, { type: "restore" })).toBeNull();
-	const moved = landModelStep(stopped, { type: "move_head", number: 1 })!;
-	expect(landModelStep(moved, { type: "restore" })).toMatchObject({ phase: "idle", restoreRefused: [] });
-});
-
-test("two distinct setup faults in thirty minutes open the runner circuit", () => {
-	const initial = landModelInitial([
+test("restore refusal ejects one pick and leaves the other picks schedulable", () => {
+	const initial = queueKernelInitial([
 		{ number: 1, gate: "pass" },
 		{ number: 2, gate: "pass" },
 	]);
-	const fault = (state: LandModelState, number: number, at: number) => {
-		const active = landModelStep(state, { type: "pick", number })!;
-		const building = landModelStep(active, { type: "build" })!;
-		return landModelStep(building, { type: "runner_fault", number, at })!;
-	};
-	const one = fault(initial, 1, 0);
-	const two = fault(one, 2, 30);
-	expect(two.circuitOpen).toBe(true);
-	for (const transition of landModelTransitions(two)) expect(transition.action.type).not.toBe("pick");
+	const picked = queueKernelTransitions(initial).find(
+		({ action }) => action.type === "pick" && action.numbers[0] === 1,
+	)!.state;
+	const building = queueKernelTransitions(picked).find(({ action }) => action.type === "build")!.state;
+	const landing = queueKernelTransitions(building).find(({ action }) => action.type === "fast_forward")!.state;
+	const refused = queueKernelTransitions(landing).find(({ action }) => action.type === "restore_refused")!.state;
+	expect(refused.restoreRefused).toEqual([1]);
+	const next = queueKernelTransitions(refused).find(
+		({ action }) => action.type === "pick" && action.numbers[0] === 2,
+	)!.state;
+	expect(next.active).toEqual([2]);
 });
 
-test("invalid actions are rejected instead of mutating queue state", () => {
-	const state = landModelInitial([{ number: 1, gate: "fail" }]);
-	const actions: LandModelAction[] = [
-		{ type: "build" },
-		{ type: "fast_forward" },
-		{ type: "restore_refused" },
-		{ type: "move_head", number: 1 },
-		{ type: "restore" },
-	];
-	for (const action of actions) expect(landModelStep(state, action)).toBeNull();
+test("two distinct failures on one runner pause recovery for thirty minutes", () => {
+	const initial = queueKernelInitial([
+		{ number: 1, gate: "pass" },
+		{ number: 2, gate: "pass" },
+	]);
+	const fault = (state: QueueKernelState, number: number, at: number) => {
+		const picked = queueKernelTransitions(state).find(
+			({ action }) => action.type === "pick" && action.numbers[0] === number,
+		)!.state;
+		const building = queueKernelTransitions(picked).find(({ action }) => action.type === "build")!.state;
+		return queueKernelTransitions(building).find(
+			({ action }) =>
+				action.type === "runner_fault" && action.number === number && action.at === at && action.runner === "runner-a",
+		)!.state;
+	};
+	const one = fault(initial, 1, 0);
+	const two = fault(one, 2, 10);
+	expect(two.pausedUntil).toBe(40);
+	expect(queueKernelTransitions(two).some(({ action }) => action.type === "pick")).toBe(false);
+	const advanced = queueKernelTransitions(two).find(
+		({ action }) => action.type === "advance" && action.at === 62,
+	)!.state;
+	expect(queueKernelTransitions(advanced).some(({ action }) => action.type === "pick")).toBe(true);
+});
+
+test("dequeueing a waiting pick does not strand an active candidate", () => {
+	const initial = queueKernelInitial([
+		{ number: 1, gate: "pass" },
+		{ number: 2, gate: "pass" },
+	]);
+	const batch = queueKernelTransitions(initial).find(
+		({ action }) => action.type === "pick" && action.numbers.length === 2,
+	)!.state;
+	const building = queueKernelTransitions(batch).find(({ action }) => action.type === "build")!.state;
+	const dequeued = queueKernelTransitions(building).find(
+		({ action }) => action.type === "dequeue" && action.number === 2,
+	)!.state;
+	expect(dequeued.phase).toBe("building");
+	expect(dequeued.active).toEqual([1]);
 });

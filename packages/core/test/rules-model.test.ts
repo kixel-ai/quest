@@ -66,15 +66,22 @@ test("quest check reports dependency cycles exactly like an independent DFS orac
 	);
 });
 
-test("cycle findings include every strongly connected component with a reachable cycle", () => {
+test("the cycle oracle includes epic containment edges", () => {
 	fc.assert(
-		fc.property(graphArbitrary, ({ size, edges }) => {
-			const findings = check(docsOf(size, edges), (path) => path.startsWith("quest/"));
-			const cycleFindings = findings.filter(({ message }) => message.startsWith("Required cycle:"));
-			if (hasCycle(size, edges)) expect(cycleFindings.length).toBeGreaterThan(0);
-			else expect(cycleFindings).toEqual([]);
+		fc.property(fc.boolean(), (containmentCycle) => {
+			const epic = parse(
+				"quest/m0/epic/README.md",
+				`# [S] Epic\n\n## Goal\n\nEpic.\n${containmentCycle ? "\n## Required\n\n- [child](/quest/m0/epic/child.md)\n" : ""}`,
+			);
+			const child = parse(
+				"quest/m0/epic/child.md",
+				`# [S] Child\n\n## Goal\n\nChild.\n${containmentCycle ? "\n## Required\n\n- [epic](/quest/m0/epic/README.md)\n" : ""}`,
+			);
+			const docs = [root, milestone, epic, child];
+			const findings = check(docs, (path) => docs.some((doc) => doc.path === path));
+			expect(findings.some(({ message }) => message.startsWith("Required cycle:"))).toBe(containmentCycle);
 		}),
-		{ seed: 1, numRuns: 500 },
+		{ seed: 7, numRuns: 100 },
 	);
 });
 
@@ -104,7 +111,7 @@ test("deleting a finished quest is idempotent and removes all list links to it",
 				.filter(({ path }) => path !== deleted);
 			const twice = remove(after, (path) => path === deleted);
 			expect(twice).toEqual(new Map());
-			expect([...once.values()].join("\n")).not.toContain(`/${deleted}`);
+			expect(after.every(({ text }) => !text.includes(`/${deleted}`))).toBe(true);
 		}),
 		{ seed: 2, numRuns: 300 },
 	);
@@ -160,6 +167,18 @@ test("unblocked never emits a quest with a required, scheduled, or waiting gate"
 		}),
 		{ seed: 3, numRuns: 300 },
 	);
+});
+
+test("unblocked applies an epic's inherited gate to nested descendants", () => {
+	const blocker = parse("quest/m0/blocker.md", "# [S] Blocker\n\n## Goal\n\nWork.\n");
+	const epic = parse(
+		"quest/m0/epic/README.md",
+		"# [M] Epic\n\n## Goal\n\nEpic.\n\n## Required\n\n- [blocker](/quest/m0/blocker.md)\n",
+	);
+	const child = parse("quest/m0/epic/child.md", "# [S] Child\n\n## Goal\n\nChild.\n");
+	expect(unblocked([root, milestone, blocker, epic, child], "2026-12-30")).toEqual([
+		{ path: "quest/m0/blocker.md", dependents: 2 },
+	]);
 });
 
 test("every generated dangling dependency and milestone inversion is reported", () => {

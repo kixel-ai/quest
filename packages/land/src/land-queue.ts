@@ -104,6 +104,168 @@ const queuePrefix = (base: string) => `quest-queue/${base}/`;
 /** The one branch every candidate on `base` is pushed to. */
 export const candidateBranch = (base: string) => `${queuePrefix(base)}candidate`;
 
+/**
+ * Pure queue transition state used by the bounded model check below and by
+ * the side-effectful queue before it advances a candidate. The model keeps
+ * one record per PR, so restore refusals eject only that PR and never stop the
+ * other picks from being rebuilt.
+ */
+export interface QueueKernelPick {
+	number: number;
+	gate: "pass" | "fail";
+}
+
+export interface QueueKernelState {
+	phase: "idle" | "picking" | "building" | "landing";
+	picks: readonly QueueKernelPick[];
+	active: readonly number[];
+	landed: readonly number[];
+	dropped: readonly number[];
+	restoreRefused: readonly number[];
+	faults: readonly { runner: string; number: number; at: number }[];
+	pausedUntil: number | null;
+	now: number;
+}
+
+export type QueueKernelAction =
+	| { type: "pick"; numbers: readonly number[] }
+	| { type: "build" }
+	| { type: "fast_forward" }
+	| { type: "complete_landing" }
+	| { type: "fail_candidate" }
+	| { type: "restore_refused"; number: number }
+	| { type: "dequeue"; number: number }
+	| { type: "runner_fault"; runner: string; number: number; at: number }
+	| { type: "advance"; at: number };
+
+const kernelUnique = (numbers: readonly number[]) => [...new Set(numbers)];
+const kernelNext = (state: QueueKernelState, changes: Partial<QueueKernelState>): QueueKernelState => ({
+	...state,
+	...changes,
+});
+const kernelAvailable = (state: QueueKernelState) =>
+	state.picks.filter(
+		({ number }) =>
+			!state.landed.includes(number) &&
+			!state.dropped.includes(number) &&
+			!state.active.includes(number) &&
+			!state.restoreRefused.includes(number),
+	);
+
+export const queueKernelInitial = (picks: readonly QueueKernelPick[]): QueueKernelState => ({
+	phase: "idle",
+	picks: [...picks],
+	active: [],
+	landed: [],
+	dropped: [],
+	restoreRefused: [],
+	faults: [],
+	pausedUntil: null,
+	now: 0,
+});
+
+/** One valid transition in the real queue's candidate lifecycle. */
+export function queueKernelStep(state: QueueKernelState, action: QueueKernelAction): QueueKernelState | null {
+	switch (action.type) {
+		case "advance":
+			return action.at < state.now ? null : kernelNext(state, { now: action.at });
+		case "pick":
+			if (state.phase !== "idle" || (state.pausedUntil !== null && state.now < state.pausedUntil)) return null;
+			if (
+				action.numbers.length === 0 ||
+				action.numbers.length > 2 ||
+				action.numbers.some((number) => !kernelAvailable(state).some((pick) => pick.number === number))
+			)
+				return null;
+			return kernelNext(state, { phase: "picking", active: [...action.numbers] });
+		case "build":
+			return state.phase === "picking" && state.active.length > 0 ? kernelNext(state, { phase: "building" }) : null;
+		case "fast_forward":
+			if (
+				state.phase !== "building" ||
+				state.active.length === 0 ||
+				state.active.some((number) => state.picks.find((pick) => pick.number === number)?.gate !== "pass")
+			)
+				return null;
+			return kernelNext(state, { phase: "landing" });
+		case "complete_landing":
+			if (state.phase !== "landing" || state.active.length === 0) return null;
+			return kernelNext(state, { phase: "idle", active: [], landed: kernelUnique([...state.landed, ...state.active]) });
+		case "fail_candidate":
+			if (state.phase !== "building" || state.active.length === 0) return null;
+			return kernelNext(state, {
+				phase: "idle",
+				active: [],
+				dropped: kernelUnique([...state.dropped, ...state.active]),
+			});
+		case "restore_refused":
+			if (state.phase !== "landing" || !state.active.includes(action.number)) return null;
+			return kernelNext(state, {
+				phase: "idle",
+				active: [],
+				dropped: kernelUnique([...state.dropped, action.number]),
+				restoreRefused: kernelUnique([...state.restoreRefused, action.number]),
+			});
+		case "dequeue": {
+			if (state.phase === "landing") return null;
+			if (
+				!state.active.includes(action.number) &&
+				!kernelAvailable(state).some((pick) => pick.number === action.number)
+			)
+				return null;
+			const active = state.active.filter((number) => number !== action.number);
+			return kernelNext(state, {
+				phase: active.length === 0 ? "idle" : state.phase,
+				active,
+				dropped: kernelUnique([...state.dropped, action.number]),
+			});
+		}
+		case "runner_fault": {
+			if (state.phase !== "building" || !state.active.includes(action.number) || action.at < state.now) return null;
+			const recent = state.faults.filter((fault) => action.at - fault.at <= 30 && action.at >= fault.at);
+			const previous = recent.find((fault) => fault.runner === action.runner && fault.number !== action.number);
+			return kernelNext(state, {
+				now: action.at,
+				phase: "idle",
+				active: [],
+				faults: [
+					...recent.filter((fault) => fault.runner !== action.runner),
+					{ runner: action.runner, number: action.number, at: action.at },
+				],
+				pausedUntil: previous === undefined ? state.pausedUntil : action.at + 30,
+			});
+		}
+	}
+}
+
+export function queueKernelTransitions(
+	state: QueueKernelState,
+): { action: QueueKernelAction; state: QueueKernelState }[] {
+	const numbers = state.picks.map(({ number }) => number);
+	const actions: QueueKernelAction[] = [
+		...numbers.map((number) => ({ type: "pick" as const, numbers: [number] })),
+		...numbers.flatMap((number) =>
+			numbers.filter((other) => other > number).map((other) => ({ type: "pick" as const, numbers: [number, other] })),
+		),
+		{ type: "build" },
+		{ type: "fast_forward" },
+		{ type: "complete_landing" },
+		{ type: "fail_candidate" },
+		...numbers.map((number) => ({ type: "restore_refused" as const, number })),
+		...numbers.map((number) => ({ type: "dequeue" as const, number })),
+		...numbers.flatMap((number) =>
+			[0, 10, 31].flatMap((at) =>
+				["runner-a", "runner-b"].map((runner) => ({ type: "runner_fault" as const, runner, number, at })),
+			),
+		),
+		...numbers.map((number) => ({ type: "advance" as const, at: number * 31 })),
+	];
+	return actions.flatMap((action) => {
+		const next = queueKernelStep(state, action);
+		return next === null ? [] : [{ action, state: next }];
+	});
+}
+
 /** Minutes a pushed candidate may show no workflow run before the queue counts its push as lost. */
 export const LOST_PUSH_GRACE = 5;
 /** Times the queue pushes a candidate again after GitHub Actions lost its push, before reporting a stall. */
@@ -1020,6 +1182,24 @@ class Queue {
 			]);
 			if (!stands || unreviewed !== null) return this.giveUp(member.entry);
 		}
+		// Keep the pure transition kernel on the production fast-forward path. The
+		// asynchronous checks above establish the pass gates, and the kernel makes
+		// the all-or-none transition explicit for the BFS model checker.
+		const kernel = queueKernelStep(
+			{
+				phase: "building",
+				picks: active.members.map(({ entry }) => ({ number: entry.number, gate: "pass" as const })),
+				active: active.members.map(({ entry }) => entry.number),
+				landed: [],
+				dropped: [],
+				restoreRefused: [],
+				faults: [],
+				pausedUntil: null,
+				now: 0,
+			},
+			{ type: "fast_forward" },
+		);
+		if (kernel === null) return;
 		active.landing = { settled: [], heads: [] };
 		this.save();
 		// At once, so a writer has the least time to push under the landing. One that throws leaves the landing recorded,

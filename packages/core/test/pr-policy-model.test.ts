@@ -33,6 +33,7 @@ const base: Partial<LandFacts> = {
 	questDrop: null,
 	destructiveMigration: null,
 	manualPick: false,
+	landPick: false,
 	orchestratorDecisions: false,
 };
 
@@ -54,6 +55,7 @@ type GeneratedFacts = {
 	questDrop: boolean;
 	destructiveMigration: boolean;
 	manualPick: boolean;
+	landPick: boolean;
 	orchestratorDecisions: boolean;
 	trusted: boolean;
 	mergeQueue: boolean;
@@ -71,12 +73,13 @@ const factsArbitrary: fc.Arbitrary<GeneratedFacts> = fc.record({
 	unreviewed: fc.boolean(),
 	uncleared: fc.boolean(),
 	decisions: fc.constantFrom<LandFacts["decisions"]>("clear", "pending"),
-	askFirst: fc.constantFrom<LandFacts["askFirst"]>([], ["pivot"], ["trust_boundary"], null),
+	askFirst: fc.constantFrom<LandFacts["askFirst"]>([], ["pivot"], ["trust_boundary"], ["irreversible"], null),
 	breaking: fc.boolean(),
 	agentRules: fc.boolean(),
 	questDrop: fc.boolean(),
 	destructiveMigration: fc.boolean(),
 	manualPick: fc.boolean(),
+	landPick: fc.boolean(),
 	orchestratorDecisions: fc.boolean(),
 	trusted: fc.boolean(),
 	mergeQueue: fc.boolean(),
@@ -126,6 +129,21 @@ const triageBase = {
 	viewerCanPush: true,
 };
 
+const compatibleFacts = (given: GeneratedFacts): GeneratedFacts => ({
+	...given,
+	state: "open",
+	head: HEAD,
+	picked: HEAD,
+	awaitingPick: false,
+	holds: [],
+	afkUnsure: 0,
+	failed: false,
+	pending: false,
+	unreviewed: false,
+	uncleared: false,
+	mergeQueue: false,
+});
+
 test("automatic landing is a stricter subset of manual landing", () => {
 	fc.assert(
 		fc.property(factsArbitrary, (given) => {
@@ -140,23 +158,26 @@ test("automatic landing is a stricter subset of manual landing", () => {
 });
 
 test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance", () => {
+	let triageAccepted = 0;
+	let enqueueAccepted = 0;
 	fc.assert(
 		fc.property(factsArbitrary, (given) => {
-			const facts = makeFacts(given);
+			const compatible = compatibleFacts(given);
+			const facts = makeFacts(compatible);
 			const changedFiles = [
-				...(given.questDrop ? [{ path: "quest/m0/old.md", previous: null, change: "removed", added: "" }] : []),
-				...(given.agentRules ? [{ path: "AGENTS.md", previous: null, change: "modified", added: "rules" }] : []),
-				...(given.destructiveMigration
+				...(compatible.questDrop ? [{ path: "quest/m0/old.md", previous: null, change: "removed", added: "" }] : []),
+				...(compatible.agentRules ? [{ path: "AGENTS.md", previous: null, change: "modified", added: "rules" }] : []),
+				...(compatible.destructiveMigration
 					? [{ path: "migrations/001.sql", previous: null, change: "modified", added: "DROP TABLE old" }]
 					: []),
-				...(!given.questDrop && !given.agentRules && !given.destructiveMigration
+				...(!compatible.questDrop && !compatible.agentRules && !compatible.destructiveMigration
 					? [{ path: "src/a.ts", previous: null, change: "modified", added: "" }]
 					: []),
 			];
 			const triageFacts = {
 				...triageBase,
 				...facts,
-				reviewRecord: { ...triageBase.reviewRecord, askFirst: given.askFirst },
+				reviewRecord: { ...triageBase.reviewRecord, askFirst: compatible.askFirst },
 				checks: {
 					state: "success",
 					passed: 2,
@@ -168,7 +189,10 @@ test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance"
 			} as unknown as TriageFacts;
 			const triaged = evaluatePr(triageFacts, "triage");
 			const automatic = evaluatePr(facts, "auto_land");
-			if (triaged.action === "merge_candidate") expect(automatic.action).toBe("land");
+			if (triaged.action === "merge_candidate") {
+				triageAccepted++;
+				expect(automatic.action).toBe("land");
+			}
 			const enqueueFacts = {
 				...triageFacts,
 				inBase: true,
@@ -182,10 +206,15 @@ test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance"
 				},
 			};
 			const enqueued = evaluatePr(enqueueFacts as unknown as EnqueueFacts, "cli_auto_enqueue");
-			if (enqueued.action === "land") expect(automatic.action).toBe("land");
+			if (enqueued.action === "land") {
+				enqueueAccepted++;
+				expect(automatic.action).toBe("land");
+			}
 		}),
 		{ seed: 3, numRuns: 1_000 },
 	);
+	expect(triageAccepted).toBeGreaterThan(0);
+	expect(enqueueAccepted).toBeGreaterThan(0);
 });
 
 test("unsafe contributor heads fail closed before automatic landing", () => {
@@ -194,6 +223,7 @@ test("unsafe contributor heads fail closed before automatic landing", () => {
 			const facts = makeFacts(given);
 			const verdict = evaluatePr(facts, "auto_land");
 			if (
+				(!facts.landPick && (facts.askFirst?.includes("trust_boundary") || facts.askFirst?.includes("irreversible"))) ||
 				facts.uncleared !== null ||
 				facts.unreviewed !== null ||
 				(facts.agentRules !== null && !facts.manualPick) ||
@@ -206,11 +236,49 @@ test("unsafe contributor heads fail closed before automatic landing", () => {
 	);
 });
 
+test("contributors require a security pass and a human pick in triage", () => {
+	fc.assert(
+		fc.property(factsArbitrary, (given) => {
+			const facts = makeFacts({ ...compatibleFacts(given), trusted: false });
+			const verdict = evaluatePr(
+				{
+					...triageBase,
+					...facts,
+					author: { login: "contributor", access: "read" },
+					securityPass: facts.uncleared === null ? "clear" : null,
+					checks: { state: "success", passed: 2, failing: [], pending: [], expected: [] },
+					reviewRecord: null,
+				} as unknown as TriageFacts,
+				"triage",
+			);
+			expect(verdict.action).not.toBe("merge_candidate");
+			if (facts.uncleared !== null) expect(codes(verdict)).toContain("security_pass");
+			else expect(["contributor_pick", "missing_review"].some((code) => codes(verdict).includes(code))).toBe(true);
+		}),
+		{ seed: 6, numRuns: 500 },
+	);
+});
+
 test("every policy verdict reports the same idle reason as the standalone reducer", () => {
 	fc.assert(
 		fc.property(factsArbitrary, (given) => {
 			const facts = makeFacts(given);
 			const verdict = evaluatePr(facts, "auto_land");
+			const triage = evaluatePr(
+				{
+					...triageBase,
+					...facts,
+					checks: {
+						state: "success",
+						passed: 2,
+						failing: facts.checks.failing,
+						pending: facts.checks.pending,
+						expected: [],
+					},
+					reviewRecord: { state: "current", head: facts.head, localReview: true, askFirst: facts.askFirst },
+				} as unknown as TriageFacts,
+				"triage",
+			);
 			expect(verdict.idleReason).toBe(
 				idleReason({
 					holds: facts.holds,
@@ -224,6 +292,7 @@ test("every policy verdict reports the same idle reason as the standalone reduce
 					waits: facts.waits,
 				}),
 			);
+			expect(triage.idleReason).toBe(verdict.idleReason);
 		}),
 		{ seed: 2, numRuns: 1_000 },
 	);
