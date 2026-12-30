@@ -21,6 +21,9 @@ import { alive, currentOwner, type Owner } from "./supervise";
 /** Another live process holds the directory lock. */
 class Busy extends Error {}
 
+/** A live holder outlasted the caller's patience. */
+export class LockTimeout extends Error {}
+
 /** How often a waiter tries the lock again. */
 const LOCK_POLL_MS = 100;
 
@@ -57,7 +60,9 @@ function patience({
 		if (!(error instanceof Busy)) throw error;
 		const waited = performance.now() - since;
 		if (waited >= timeoutMs)
-			throw new Error(`${error.message}; gave up after ${timeoutMs / 1000}s, so stop that process if it is stuck`);
+			throw new LockTimeout(
+				`${error.message}; gave up after ${timeoutMs / 1000}s, so stop that process if it is stuck`,
+			);
 		if (told || waited < LOCK_NOTICE_MS) return;
 		told = true;
 		notice(`waiting: ${error.message}`);

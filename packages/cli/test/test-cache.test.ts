@@ -2,10 +2,22 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { chmodSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "./fixture";
 import { cachedPasses, posix, ran, repository, runIn, task, write } from "./test-shared";
+
+test("a report setup error closes the task cache it already opened", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": task("check", "echo checked"),
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const report = join(tempDir(), "report");
+	mkdirSync(report);
+	await expect(runIn(dir, { all: true, cache: true, report }, env)).rejects.toThrow("already exists");
+	expect(() => rmSync(join(env.XDG_CACHE_HOME, "quest"), { recursive: true, force: true })).not.toThrow();
+});
 
 test.if(posix)("a task setting cpu_features replays a pass only on hosts with the same CPU features", async () => {
 	const dir = repository({

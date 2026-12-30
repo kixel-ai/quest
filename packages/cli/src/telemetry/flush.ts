@@ -13,6 +13,7 @@ import { routingSweepDue, sweepRoutingState } from "../review/routing";
 import { discoveryEnv, gitAsync } from "../sys/git";
 import { Interrupted } from "../sys/interrupt";
 import { commandEnvironment } from "../sys/program";
+import { removeSqliteLegacyAsides } from "../sys/sqlite-caches";
 import { saveText } from "../sys/state-io";
 import { runawaySessionSignal } from "./health";
 import { hostLogsPass } from "./host-logs";
@@ -289,13 +290,20 @@ export class Maintenance {
 	 * returning, so the caller's lock covers the record.
 	 */
 	start(env: NodeJS.ProcessEnv, roots: readonly string[], now: number): void {
-		if (!this.#stateStarted && (routingSweepDue(env, now) || existsSync(logDirectory("cache-savings", env)))) {
+		if (!this.#stateStarted) {
 			this.#stateStarted = true;
 			this.#last = this.#last.then(() => {
 				try {
-					sweepRoutingState(env, now);
+					removeSqliteLegacyAsides(env);
 				} catch (error) {
-					this.log(`routing state sweep failed: ${error instanceof Error ? error.message : String(error)}`);
+					this.log(`legacy cache cleanup failed: ${error instanceof Error ? error.message : String(error)}`);
+				}
+				if (routingSweepDue(env, now)) {
+					try {
+						sweepRoutingState(env, now);
+					} catch (error) {
+						this.log(`routing state sweep failed: ${error instanceof Error ? error.message : String(error)}`);
+					}
 				}
 				try {
 					rmSync(logDirectory("cache-savings", env), { recursive: true, force: true });

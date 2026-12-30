@@ -14,6 +14,7 @@ import { envSessions } from "../sys/session";
 import { lockedSync, saveText } from "../sys/state-io";
 import { writeObject } from "../sys/user-config";
 import type { routeOptions } from "../telemetry/route-command";
+import { ingestTarget } from "../telemetry/tokens";
 import { SESSION_ROLES, type SessionRole } from "./roles";
 
 /** How long a session's routing and role are kept, past which its record can no longer be rebuilt to reprice it. */
@@ -93,6 +94,7 @@ function sweepDirectory(dir: string, now: number, sweep: (file: string) => void)
 
 /** Sweep routing, role, and started state. The caller is responsible for deciding how often to invoke it. */
 export function sweepRoutingState(env: NodeJS.ProcessEnv, now = Date.now()): void {
+	let completed = false;
 	try {
 		sweepDirectory(logDirectory("routing", env), now, (file) => {
 			const kept = statSync(file, { throwIfNoEntry: false });
@@ -113,25 +115,42 @@ export function sweepRoutingState(env: NodeJS.ProcessEnv, now = Date.now()): voi
 				rmSync(file, { force: true });
 			}
 		});
+		completed = true;
 	} finally {
-		rmSync(sweepRequestPath(env), { force: true });
+		if (completed) rmSync(sweepRequestPath(env), { force: true });
 	}
 }
 
 /** Start a detached sweep after an O(1) marker check, so hook writes never scan a state directory. */
 function requestRoutingSweep(env: NodeJS.ProcessEnv, now: number, entry: string[]): void {
+	try {
+		if (ingestTarget(env) !== null) return;
+	} catch {
+		// Local state must still be kept when optional ingest configuration is malformed.
+		return;
+	}
 	if (!routingSweepDue(env, now)) return;
 	const request = sweepRequestPath(env);
 	mkdirSync(dirname(request), { recursive: true, mode: 0o700 });
-	try {
-		const existing = statSync(request, { throwIfNoEntry: false });
-		if (existing && now - existing.mtimeMs <= REQUEST_AGE) return;
-		if (existing) rmSync(request, { force: true });
-		writeFileSync(request, "", { flag: "wx", mode: 0o600 });
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "EEXIST") return;
-		throw error;
-	}
+	const claimed = lockedSync(`${request}.lock`, "the routing sweep request", () => {
+		try {
+			writeFileSync(request, "", { flag: "wx", mode: 0o600 });
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			const existing = statSync(request, { throwIfNoEntry: false });
+			if (existing && now - existing.mtimeMs <= REQUEST_AGE) return false;
+			// Refreshing an existing stale marker is done under the claim lock, so only one hook starts a sweep.
+			try {
+				if (existing) utimesSync(request, now / 1000, now / 1000);
+			} catch (retry) {
+				if ((retry as NodeJS.ErrnoException).code === "ENOENT") return false;
+				throw retry;
+			}
+			return existing !== undefined;
+		}
+	});
+	if (!claimed) return;
 	const self = questExecutable(entry);
 	const child = spawn(self[0], [...self.slice(1), "records", "sweep"], {
 		cwd: homedir(),
@@ -156,8 +175,8 @@ function keep(
 ): void {
 	const dir = logDirectory(kind, env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	if (entry !== undefined) requestRoutingSweep(env, now, entry);
 	writeObject(path(env, kind, harness, session), value);
+	if (entry !== undefined) requestRoutingSweep(env, now, entry);
 }
 
 /** Keep `routing` for the session, as {@link keep} does. */
@@ -224,8 +243,8 @@ export function saveStarted(
 	if (value === null) throw new Error(`malformed session start: ${JSON.stringify(started)}`);
 	const dir = logDirectory("started", env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	if (now === undefined && entry !== undefined) requestRoutingSweep(env, at, entry);
 	writeStart(env, harness, session, value);
+	if (now === undefined && entry !== undefined) requestRoutingSweep(env, at, entry);
 }
 
 function writeStart(env: NodeJS.ProcessEnv, harness: string, session: string, start: KeptStart): void {

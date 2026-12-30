@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { sqliteCache } from "../src/sys/disk-cache";
-import { closeSqliteCaches } from "../src/sys/sqlite-caches";
+import { closeSqliteCaches, removeSqliteLegacyAsides } from "../src/sys/sqlite-caches";
 import { onTestEnd, tempDir } from "./fixture";
 
 const key = (index: number) => createHash("sha256").update(String(index)).digest("hex");
@@ -25,6 +25,15 @@ test("SQLite caches remove their legacy file-per-entry directory on first open",
 	await cache.set(key(2), "new");
 	expect(await cache.get(key(2))).toBe("new");
 	expect(existsSync(legacy)).toBe(false);
+});
+
+test("daily maintenance removes an interrupted legacy migration aside", () => {
+	const cacheHome = tempDir();
+	const aside = join(cacheHome, "quest", "tasks.removing");
+	mkdirSync(aside, { recursive: true });
+	writeFileSync(join(aside, key(1)), "old");
+	removeSqliteLegacyAsides({ XDG_CACHE_HOME: cacheHome });
+	expect(existsSync(aside)).toBe(false);
 });
 
 test("a busy SQLite cache write is dropped without failing the caller", async () => {

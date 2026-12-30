@@ -264,7 +264,7 @@ test("Codex serializes and reloads validated gateway and provider routes", () =>
 	const providerToml = codexRouteToml(provider!);
 	expect(providerToml).toContain('model_provider = "azure"');
 	expect(providerToml).toContain("model_providers.azure = ");
-	const parsed = parseToml(`${providerToml}[projects."${CHECKOUT}"]\ntrust_level = "trusted"\n`);
+	const parsed = parseToml(`${providerToml}[projects.${JSON.stringify(CHECKOUT)}]\ntrust_level = "trusted"\n`);
 	expect(parsed.projects).toEqual({ [CHECKOUT]: { trust_level: "trusted" } });
 	const roundTrip = routeOf(providerToml)!;
 	expect(roundTrip.provider?.id).toBe(provider.provider.id);

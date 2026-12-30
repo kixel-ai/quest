@@ -4,7 +4,7 @@
 
 Fix the CI, Nix, and task-cache test/soundness gaps left across [#2909](https://github.com/kixel-ai/quest/pull/2909), [#2915](https://github.com/kixel-ai/quest/pull/2915), [#2920](https://github.com/kixel-ai/quest/pull/2920), [#2922](https://github.com/kixel-ai/quest/pull/2922), and [#2927](https://github.com/kixel-ai/quest/pull/2927): restore `.github/workflows/nix-cache-publish.yml` to `[tests.test-scripts].paths`, replace the vacuous Python/Clang closure assertion in `nix/checks/mk-flake.nix`, broaden the Bash 3.2 check on the publish script, fix redundant `nix/` triggers in `nix-cache.yml`, skip `mbxShellHook` when `cc = false`, and align `hasCargoRepo` with the whole-tree lockfile/root-manifest rule.
 
-Non-goals: adding new `mkFlake` features or per-shell `cc` flags, overriding `nixpkgs` `python3`/`git`, or changing SQLite cache handle lifetimes (owned by [fix-sqlite-cache-and-routing-sweep.md](/quest/m0/fix-sqlite-cache-and-routing-sweep.md)).
+Non-goals: adding new `mkFlake` features or per-shell `cc` flags, overriding `nixpkgs` `python3`/`git`, or changing SQLite cache handle lifetimes (owned by fix-sqlite-cache-and-routing-sweep.md).
 
 ## Plan
 
@@ -21,7 +21,3 @@ Implementation details:
    - Align `hasCargoRepo` with the whole-tree root-manifest/lockfile rule (`packages/cli/src/ci/task-cache.ts:223-226`) so standalone Rust fixture `Cargo.toml` files in non-Cargo repos do not regress `~/.cargo/config.toml` hashing.
 
 Tests: update `scripts/nix-cache.test.ts`, `nix/checks/mk-flake.nix`, and `packages/cli/test/test.test.ts`; verify `just check`, `just test`, and `nix flake check`.
-
-## Related
-
-- [Fix SQLite cache leaks and routing sweep bugs](/quest/m0/fix-sqlite-cache-and-routing-sweep.md) - companion local cache/state cleanup from `#2909`/`#2912`

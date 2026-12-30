@@ -52,4 +52,3 @@ Decided 2026-12-30 (maintainer, /quest-import #2969):
 ## Related
 
 - [Fix Nix workflow test selection, Bash 3.2 checks, and Cargo fixture cache key](/quest/m0/ci/fix-nix-checks-and-cargo-cache.md) - companion Cargo task-cache soundness fixes
-- [Fix SQLite cache leaks and routing sweep bugs](/quest/m0/fix-sqlite-cache-and-routing-sweep.md) - companion local cache lifecycle fixes

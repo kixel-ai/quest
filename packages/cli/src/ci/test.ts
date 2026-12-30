@@ -867,6 +867,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			);
 
 	const cache = caching && local && explained === undefined ? taskCache(io.env) : null;
+	using _cacheLifetime = cache === null ? null : { [Symbol.dispose]: () => cache.close?.() };
 	const hits = new Map<Unit, { result: TaskResult; remote: boolean }>();
 	// Cache groups the disk cache missed, with each unit's remote key.
 	const remoteMisses: { group: Unit[]; keys: TaskUnit[] }[] = [];
@@ -1610,12 +1611,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		clearTimeout(failFastKill);
 		unfollow();
 		cancel.close();
+		await Promise.all(writes);
 	}
 
-	await Promise.all(writes);
-	// Direct callers of `test` do not pass through `main`, so release the SQLite task cache here as well.
-	// Keeping its connection open would prevent Windows from removing a fixture cache directory at teardown.
-	cache?.close?.();
 	if (writeFailure !== undefined)
 		throw new Error(
 			`cannot record a pass in the task cache: ${writeFailure instanceof Error ? writeFailure.message : String(writeFailure)}`,

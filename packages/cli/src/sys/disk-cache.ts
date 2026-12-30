@@ -1,10 +1,10 @@
 // Entries kept on disk by an opaque key, private to their user and bounded by size, shared by concurrent processes.
 
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { openSqliteCaches } from "./sqlite-caches";
-import { lockedSync, shared } from "./state-io";
+import { openSqliteCaches, sqliteLegacyAside } from "./sqlite-caches";
+import { LockTimeout, lockedSync, shared } from "./state-io";
 
 /** A store of `T` by a hex SHA-256 key. */
 export interface DiskCache<T> {
@@ -55,11 +55,19 @@ export function sqliteCache<T>(
 	};
 	let operations: SqliteOperations<T> | undefined;
 	let abandoned = false;
+	let warnedContention = false;
+	const legacyAside = legacyPath === undefined ? undefined : sqliteLegacyAside(legacyPath);
 	const corrupt = (error: unknown) =>
 		/malformed|not a database|database disk image/i.test(error instanceof Error ? error.message : String(error));
 	const replaced = (error: unknown) =>
 		["SQLITE_IOERR_VNODE", "SQLITE_READONLY_DBMOVED"].includes(String((error as { code?: unknown }).code));
 	const busy = (error: unknown) => String((error as { code?: unknown }).code).startsWith("SQLITE_BUSY");
+	const contention = (error: unknown) => busy(error) || error instanceof LockTimeout;
+	const warnContention = () => {
+		if (warnedContention) return;
+		warnedContention = true;
+		process.stderr.write("quest: SQLite cache is busy, so this cache is skipped\n");
+	};
 	const initLocked = <R>(action: () => R): R => lockedSync(`${databasePath}.init`, "the SQLite cache", action);
 	const close = () => {
 		const current = operations;
@@ -110,7 +118,6 @@ export function sqliteCache<T>(
 	};
 	const create = (): SqliteOperations<T> => {
 		chmodSync(dirname(databasePath), 0o700);
-		if (legacyPath !== undefined) rmSync(legacyPath, { recursive: true, force: true });
 		const database = connect(true);
 		try {
 			chmodSync(databasePath, 0o600);
@@ -227,10 +234,19 @@ export function sqliteCache<T>(
 	};
 	const open = (): SqliteOperations<T> => {
 		if (operations !== undefined) return operations;
+		// A previous process may have been killed after renaming the legacy cache. Remove that aside outside the init lock.
+		if (legacyAside !== undefined) rmSync(legacyAside, { recursive: true, force: true });
 		operations = openReady();
 		if (operations === undefined) {
 			mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
 			operations = initLocked(() => {
+				if (legacyPath !== undefined) {
+					try {
+						renameSync(legacyPath, legacyAside!);
+					} catch (error) {
+						if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+					}
+				}
 				try {
 					return create();
 				} catch (error) {
@@ -239,6 +255,7 @@ export function sqliteCache<T>(
 					return create();
 				}
 			});
+			if (legacyAside !== undefined) rmSync(legacyAside, { recursive: true, force: true });
 		}
 		openSqliteCaches.add(close);
 		return operations;
@@ -281,7 +298,14 @@ export function sqliteCache<T>(
 	return {
 		async get(key) {
 			const validKey = keyPath(key);
-			return run((cache) => cache.get(validKey));
+			try {
+				return run((cache) => cache.get(validKey));
+			} catch (error) {
+				if (!contention(error)) throw error;
+				if (error instanceof LockTimeout) abandoned = true;
+				warnContention();
+				return undefined;
+			}
 		},
 		async set(key, entry) {
 			const validKey = keyPath(key);
@@ -290,7 +314,9 @@ export function sqliteCache<T>(
 			} catch (error) {
 				// A cache write is an optimization. Another quest process may hold the database lock longer than the
 				// busy timeout, in which case the task itself must still report its real result.
-				if (!busy(error)) throw error;
+				if (!contention(error)) throw error;
+				if (error instanceof LockTimeout) abandoned = true;
+				warnContention();
 			}
 		},
 		close,

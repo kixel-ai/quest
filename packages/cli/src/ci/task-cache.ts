@@ -788,65 +788,71 @@ export async function cachedDevShell(
 		DEV_SHELL_ENV_LIMIT,
 		join(root, "dev-shell-drv"),
 	);
-	const hit = await cache.get(key);
-	if (hit && existsSync(hit)) return hit;
-	const reusable = ![...files].some(([path, { bytes }]) => customProbe(path, bytes));
-	// Its turn reads the files again, since the checkout can change during the wait.
-	if (reusable && options.lockTimeoutMs !== 0) {
-		cache.close?.();
-		return shellTurn(options, key, () => cachedDevShell({ ...options, lockTimeoutMs: 0 }));
-	}
-
-	const drv = await devShellAsync(options);
-	// Nix can reject a path: flake with a symlinked ancestor, such as /tmp on macOS.
-	const dir = nativeRealpath(mkdtempSync(join(tmpdir(), "quest-flake-")));
 	try {
-		for (const [path, kind] of present) {
-			if (files.has(path) || paths.has(path)) continue;
-			if (kind === "directory") mkdirSync(join(dir, path));
-			// pathExists sees the placeholder, but readFile rejects NUL. An empty file can parse as
-			// valid TOML and mask a content dependency until a later edit changes a default.
-			else writeFileSync(join(dir, path), "\0");
+		const hit = await cache.get(key);
+		if (hit && existsSync(hit)) return hit;
+		const reusable = ![...files].some(([path, { bytes }]) => customProbe(path, bytes));
+		// Its turn reads the files again, since the checkout can change during the wait.
+		if (reusable && options.lockTimeoutMs !== 0) {
+			cache.close?.();
+			return shellTurn(options, key, () => cachedDevShell({ ...options, lockTimeoutMs: 0 }));
 		}
-		for (const [path, { bytes, executable }] of files) {
-			const dest = join(dir, path);
-			mkdirSync(dirname(dest), { recursive: true });
-			writeFileSync(dest, bytes, { mode: executable ? 0o755 : 0o644 });
-		}
-		for (const file of paths.values()) {
-			const { path, mode, input } = file;
-			if (files.has(path)) continue;
-			const bytes = readPathFile(top, file);
-			// An edit since the key was read leaves no snapshot to check or cache, so this lookup stays live.
-			if (!bytes) return drv;
-			// A probe the key doesn't cover can never be reused, so skip the filtered evaluation.
-			if (mode !== "120000" && customProbe(path, bytes, input)) return drv;
-			const dest = join(dir, path);
-			mkdirSync(dirname(dest), { recursive: true });
-			if (mode === "120000") symlinkSync(bytes.toString(), dest);
-			else writeFileSync(dest, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
-		}
-		let filtered: string;
+
+		// Do not hold the SQLite handle while Nix evaluates and builds the shell.
+		cache.close?.();
+		const drv = await devShellAsync(options);
+		// Nix can reject a path: flake with a symlinked ancestor, such as /tmp on macOS.
+		const dir = nativeRealpath(mkdtempSync(join(tmpdir(), "quest-flake-")));
 		try {
-			// TMPDIR may itself be inside a Git checkout. Read the snapshot as a plain tree.
-			filtered = await devShellAsync({ ...options, top: dir, flake: `path:${dir}` });
-		} catch (error) {
-			if (paths.size) return drv;
-			throw new Error(
-				`cannot reproduce the dev shell with [repo] shell inputs alone. Add missing files to [repo] shell in quest.toml.\n${error}`,
-			);
+			for (const [path, kind] of present) {
+				if (files.has(path) || paths.has(path)) continue;
+				if (kind === "directory") mkdirSync(join(dir, path));
+				// pathExists sees the placeholder, but readFile rejects NUL. An empty file can parse as
+				// valid TOML and mask a content dependency until a later edit changes a default.
+				else writeFileSync(join(dir, path), "\0");
+			}
+			for (const [path, { bytes, executable }] of files) {
+				const dest = join(dir, path);
+				mkdirSync(dirname(dest), { recursive: true });
+				writeFileSync(dest, bytes, { mode: executable ? 0o755 : 0o644 });
+			}
+			for (const file of paths.values()) {
+				const { path, mode, input } = file;
+				if (files.has(path)) continue;
+				const bytes = readPathFile(top, file);
+				// An edit since the key was read leaves no snapshot to check or cache, so this lookup stays live.
+				if (!bytes) return drv;
+				// A probe the key doesn't cover can never be reused, so skip the filtered evaluation.
+				if (mode !== "120000" && customProbe(path, bytes, input)) return drv;
+				const dest = join(dir, path);
+				mkdirSync(dirname(dest), { recursive: true });
+				if (mode === "120000") symlinkSync(bytes.toString(), dest);
+				else writeFileSync(dest, bytes, { mode: mode === "100755" ? 0o755 : 0o644 });
+			}
+			let filtered: string;
+			try {
+				// TMPDIR may itself be inside a Git checkout. Read the snapshot as a plain tree.
+				filtered = await devShellAsync({ ...options, top: dir, flake: `path:${dir}` });
+			} catch (error) {
+				if (paths.size) return drv;
+				throw new Error(
+					`cannot reproduce the dev shell with [repo] shell inputs alone. Add missing files to [repo] shell in quest.toml.\n${error}`,
+				);
+			}
+			// A relative input can embed its parent store path, which changes when the snapshot omits files.
+			if (filtered !== drv && paths.size) return drv;
+			if (filtered !== drv)
+				throw new Error(
+					`the dev shell depends on files outside [repo] shell or captures self directly (${drv} vs ${filtered}). Declare its inputs in quest.toml or avoid embedding self.`,
+				);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
 		}
-		// A relative input can embed its parent store path, which changes when the snapshot omits files.
-		if (filtered !== drv && paths.size) return drv;
-		if (filtered !== drv)
-			throw new Error(
-				`the dev shell depends on files outside [repo] shell or captures self directly (${drv} vs ${filtered}). Declare its inputs in quest.toml or avoid embedding self.`,
-			);
+		if (reusable) await cache.set(key, drv);
+		return drv;
 	} finally {
-		rmSync(dir, { recursive: true, force: true });
+		cache.close?.();
 	}
-	if (reusable) await cache.set(key, drv);
-	return drv;
 }
 
 /**
@@ -1265,34 +1271,40 @@ export async function cachedShellDelta(options: ShellCapture & ShellPatience): P
 		checkout: devShellEnvKey(options.drvPath, options.top, sanitizedBase),
 	};
 	const cache = devShellEnvCache(options.env);
-	const hit = (await cache.get(keys.shared)) ?? (await cache.get(keys.checkout));
-	if (hit?.kind === "live") return null;
-	// Nix keeps the shell closure reachable from this store path. Capture again if GC removed it.
-	if (hit?.set.NIX_GCROOT && existsSync(hit.set.NIX_GCROOT)) {
-		const shell = applyShellEnvironmentDelta(sanitizedBase, hit, options.top);
-		if (!usesMbxHook(shell) || installedMbxShim(options.top, shell) === hit.mbxShim) return hit;
-	}
-	if (options.lockTimeoutMs !== 0) {
+	try {
+		const hit = (await cache.get(keys.shared)) ?? (await cache.get(keys.checkout));
+		if (hit?.kind === "live") return null;
+		// Nix keeps the shell closure reachable from this store path. Capture again if GC removed it.
+		if (hit?.set.NIX_GCROOT && existsSync(hit.set.NIX_GCROOT)) {
+			const shell = applyShellEnvironmentDelta(sanitizedBase, hit, options.top);
+			if (!usesMbxHook(shell) || installedMbxShim(options.top, shell) === hit.mbxShim) return hit;
+		}
+		if (options.lockTimeoutMs !== 0) {
+			cache.close?.();
+			return shellTurn(options, keys.shared, () => cachedShellDelta({ ...options, lockTimeoutMs: 0 }));
+		}
+
+		// Capturing a shell can run for minutes. Reopen only when the resulting delta is ready to store.
 		cache.close?.();
-		return shellTurn(options, keys.shared, () => cachedShellDelta({ ...options, lockTimeoutMs: 0 }));
-	}
+		const before = installedMbxShim(options.top, sanitizedBase);
+		const captured = await shellEnvironment(options, sanitizedBase);
+		// A hook exporting live-only values needs the original inputs and cannot share a disk entry. Marking the shell so
+		// spares every later run, in any checkout, this capture.
+		if (Object.keys(captured).some(isSensitiveOrEphemeralEnv)) {
+			await cache.set(keys.shared, { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "live" });
+			return null;
+		}
 
-	const before = installedMbxShim(options.top, sanitizedBase);
-	const captured = await shellEnvironment(options, sanitizedBase);
-	// A hook exporting live-only values needs the original inputs and cannot share a disk entry. Marking the shell so
-	// spares every later run, in any checkout, this capture.
-	if (Object.keys(captured).some(isSensitiveOrEphemeralEnv)) {
-		await cache.set(keys.shared, { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "live" });
-		return null;
+		const delta = diffShellEnvironment(sanitizedBase, captured, options.top);
+		const hasMbxHook = usesMbxHook(captured);
+		if (hasMbxHook) delta.mbxShim = installedMbxShim(options.top, captured);
+		// Setup may have changed during capture. Only record a stable answer from the stock hook.
+		if (delta.set.NIX_GCROOT && (!hasMbxHook || before === delta.mbxShim))
+			await cache.set(sharedShellEnvironment(delta, options.top) ? keys.shared : keys.checkout, delta);
+		return delta;
+	} finally {
+		cache.close?.();
 	}
-
-	const delta = diffShellEnvironment(sanitizedBase, captured, options.top);
-	const hasMbxHook = usesMbxHook(captured);
-	if (hasMbxHook) delta.mbxShim = installedMbxShim(options.top, captured);
-	// Setup may have changed during capture. Only record a stable answer from the stock hook.
-	if (delta.set.NIX_GCROOT && (!hasMbxHook || before === delta.mbxShim))
-		await cache.set(sharedShellEnvironment(delta, options.top) ? keys.shared : keys.checkout, delta);
-	return delta;
 }
 
 /** One unit of a workspace task, a Cargo crate or a JS package, and what its tests read. */
