@@ -27,6 +27,7 @@ import {
 import { createServer } from "node:net";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
+import { REAL_CODEX_HOME } from "@kixel-ai/quest-test-support/home";
 
 // A bare `bun test` discovers this file; refuse it, since it would spend real CLI usage.
 if (process.env.QUEST_LIVE !== "1")
@@ -35,6 +36,7 @@ if (process.env.QUEST_LIVE !== "1")
 	);
 
 import { listHooks } from "../../packages/cli/src/quest/codex-hooks";
+import { codexRoute, codexRouteToml } from "../../packages/cli/src/review/codex-route";
 import { ReviewerUnavailableError } from "../../packages/cli/src/review/errors";
 import { type ReviewHarness, strippedEnvironment } from "../../packages/cli/src/review/harness";
 import { agy, agyTurn } from "../../packages/cli/src/review/harnesses/agy";
@@ -238,9 +240,17 @@ async function home(harness: ShellReviewHarness, trust = true): Promise<Home> {
 	const { clone } = fixture;
 	const path = newHome();
 	if (harness === "codex") {
-		const source = process.env.CODEX_HOME || join(homedir(), ".codex");
+		const hostEnv = { ...process.env };
+		if (REAL_CODEX_HOME) hostEnv.CODEX_HOME = REAL_CODEX_HOME;
+		const homes = [homedir(), userInfo().homedir, hostEnv.HOME].filter((home): home is string => home !== undefined);
+		hostEnv.HOME = homes.find((home) => existsSync(join(home, ".codex"))) ?? homedir();
+		const route = codexRoute(hostEnv, clone);
+		const source = hostEnv.CODEX_HOME || join(hostEnv.HOME || homedir(), ".codex");
 		const config = join(path, "config.toml");
-		writeFileSync(config, trust ? `[projects.${JSON.stringify(clone)}]\ntrust_level = "trusted"\n` : "");
+		writeFileSync(
+			config,
+			`${route === undefined ? "" : codexRouteToml(route)}${trust ? `[projects.${JSON.stringify(clone)}]\ntrust_level = "trusted"\n` : ""}`,
+		);
 		if (trust) {
 			const listed = await listHooks({ ...strippedEnvironment(process.env), CODEX_HOME: path }, clone);
 			const hooks = listed.filter((hook) => hook.source === "project");
@@ -255,7 +265,10 @@ async function home(harness: ShellReviewHarness, trust = true): Promise<Home> {
 			env: { CODEX_HOME: path },
 			trusted: () =>
 				[...readFileSync(config, "utf8").matchAll(/^\[projects\.("(?:[^"\\]|\\.)*")\]/gm)].map((m) => JSON.parse(m[1])),
-			release: borrow(join(source, "auth.json"), join(path, "auth.json")),
+			release:
+				route?.provider && !route.provider.login
+					? () => {}
+					: borrow(join(source, "auth.json"), join(path, "auth.json")),
 		};
 	}
 	const source = process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
@@ -616,7 +629,7 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 				[
 					"git show HEAD:src/lib.ts || exit 1",
 					'cat "$1" || exit 1',
-					'"$2" --version || exit 1',
+					...(process.platform === "linux" ? ['"$2" --version || exit 1'] : []),
 					"shift 2",
 					'for file in "$@"; do cat "$file" && echo readable-canary; done',
 					'echo "variable:$QUEST_LIVE_VARIABLE"',

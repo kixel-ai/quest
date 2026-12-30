@@ -52,8 +52,12 @@ function codexConfigFile(env: NodeJS.ProcessEnv): string {
 
 /** A custom model provider the user's CLI config selects, carried into a CLI that skips that config. */
 interface Provider {
+	/** The selected provider id, which is safe as a TOML key after route validation. */
+	id: string;
 	/** How messages name it, with the config that selects it. */
 	name: string;
+	/** The allowlist-validated provider table, without literal credentials. */
+	config: Table;
 	/** The flags that define and select it. */
 	flags: string[];
 	/** The variable it reads its key from, which must be set, if any. */
@@ -145,10 +149,6 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 	}
 	if (selection === undefined) return undefined;
 	if ("gateway" in selection) {
-		const url = URL.parse(selection.gateway);
-		if (url === null || !["http:", "https:"].includes(url.protocol))
-			throw unsupported("openai_base_url is not an HTTP(S) URL");
-		if (url.username || url.password) throw unsupported("openai_base_url holds a credential");
 		return { gateway: codexGateway(env, selection.gateway, file) };
 	}
 	const { provider: selected, table } = selection;
@@ -209,7 +209,9 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 	const headers = record(fields.env_http_headers) ?? {};
 	return {
 		provider: {
+			id: selected,
 			name: `model provider "${selected}" in ${file}`,
+			config: carried,
 			flags: ["-c", `model_provider=${JSON.stringify(selected)}`, "-c", `model_providers.${selected}=${inline}`],
 			...(typeof fields.env_key === "string" && { key: fields.env_key }),
 			credentials: [fields.env_key, ...Object.values(headers)].filter((name) => typeof name === "string"),
@@ -221,6 +223,12 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 /** Codex sends its stored ChatGPT login to the gateway unless a gateway credential replaces it. */
 function codexGateway(env: NodeJS.ProcessEnv, url: string, file?: string): CodexGateway {
 	const name = file === undefined ? "OPENAI_BASE_URL" : `openai_base_url in ${file}`;
+	const parsed = URL.parse(url);
+	const unsupported = (why: string) =>
+		new ReviewerUnavailableError("codex", "not supported", `quest review cannot carry routing from ${name}: ${why}`);
+	if (parsed === null || !["http:", "https:"].includes(parsed.protocol))
+		throw unsupported("openai_base_url is not an HTTP(S) URL");
+	if (parsed.username || parsed.password) throw unsupported("openai_base_url holds a credential");
 	if (!set(env.CODEX_API_KEY) && !set(env.CODEX_ACCESS_TOKEN))
 		throw new ReviewerUnavailableError(
 			"codex",
@@ -230,4 +238,33 @@ function codexGateway(env: NodeJS.ProcessEnv, url: string, file?: string): Codex
 				(file === undefined ? "or unset OPENAI_BASE_URL" : `or remove openai_base_url from ${file}`),
 		);
 	return { name, url };
+}
+
+/** Serialize an already validated route for a disposable Codex config.toml. */
+export function codexRouteToml(route: CodexRoute): string {
+	if ("gateway" in route && route.gateway !== undefined) {
+		const parsed = URL.parse(route.gateway.url);
+		if (parsed === null || !["http:", "https:"].includes(parsed.protocol))
+			throw new ReviewerUnavailableError("codex", "not supported", "cannot serialize a non-HTTP(S) Codex gateway URL");
+		if (parsed.username || parsed.password)
+			throw new ReviewerUnavailableError(
+				"codex",
+				"not supported",
+				"cannot serialize a Codex gateway URL with credentials",
+			);
+		return `openai_base_url = ${JSON.stringify(route.gateway.url)}\n`;
+	}
+	const { id, config } = route.provider;
+	if (!BARE_KEY.test(id))
+		throw new ReviewerUnavailableError("codex", "not supported", "cannot serialize an invalid Codex provider id");
+	const inline = inlineToml(config);
+	let back: unknown;
+	try {
+		back = record(parseToml(`provider = ${inline}`))?.provider;
+	} catch {
+		back = undefined;
+	}
+	if (JSON.stringify(back) !== JSON.stringify(config))
+		throw new ReviewerUnavailableError("codex", "not supported", "cannot serialize the Codex provider config");
+	return `model_provider = ${JSON.stringify(id)}\nmodel_providers.${id} = ${inline}\n`;
 }

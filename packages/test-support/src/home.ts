@@ -63,6 +63,9 @@ export function changed(before: Map<string, string | null>, after: Map<string, s
  */
 export const REAL_HOMES: readonly string[] = [homedir(), userInfo().homedir];
 
+/** The host Codex profile before the test preload isolates agent configuration variables. */
+export const REAL_CODEX_HOME = process.env.CODEX_HOME;
+
 /** Watches the real homes' settings from now, returning a check that throws if their contents changed. */
 export function guard(homes: readonly string[] = REAL_HOMES): () => void {
 	const before = snapshot(homes);

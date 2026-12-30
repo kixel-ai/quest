@@ -328,6 +328,34 @@ test.skipIf(process.platform !== "linux")("masks the default Codex home around a
 	expect(profile).not.toContain(`${JSON.stringify(current)}="deny"`);
 });
 
+test.skipIf(process.platform !== "darwin")("keeps CODEX_HOME denied around its canonical standalone executable", () => {
+	const { root, home } = layout();
+	const realCodexHome = join(home, "codex-home");
+	const codexHome = join(home, ".codex");
+	const install = join(realCodexHome, "packages", "standalone", "bin");
+	const bin = join(home, "bin");
+	mkdirSync(install, { recursive: true });
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(join(install, "codex"), "", { mode: 0o755 });
+	symlinkSync(realCodexHome, codexHome);
+	symlinkSync(join(install, "codex"), join(bin, "codex"));
+	const runtime = join(home, "runtime");
+	mkdirSync(runtime);
+	const env = {
+		HOME: home,
+		CODEX_HOME: codexHome,
+		XDG_RUNTIME_DIR: runtime,
+		PATH: [bin, process.env.PATH].join(delimiter),
+	};
+	const readable = diffDirectory(env, "nested");
+	const profile = codexPermissions(root, env, readable).find((arg) =>
+		arg.startsWith("permissions.quest_review.filesystem="),
+	);
+	for (const path of [codexHome, realCodexHome]) expect(profile).toContain(`${JSON.stringify(path)}="deny"`);
+	for (const path of [join(install, "codex"), readable, root])
+		expect(profile).toContain(`${JSON.stringify(path)}="read"`);
+});
+
 test("Git credential inspection leaves .git/config readable and catches URL userinfo and extraHeader", () => {
 	const { main, root } = layout();
 	git(main, "config", "core.extraHeader", "unrelated");

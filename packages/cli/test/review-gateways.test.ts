@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { dirname, join } from "node:path";
 import { parseToml } from "@kixel-ai/quest-core/toml";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { codexRoute } from "../src/review/codex-route";
+import { codexRoute, codexRouteToml } from "../src/review/codex-route";
 import { ReviewerUnavailableError } from "../src/review/errors";
 import { tempDir } from "./fixture";
 import { at, CLAUDE_LOGGED_OUT, effortOf, fakes, git, quest, review, setup, UNRECORDED, write } from "./review-fakes";
@@ -218,10 +218,10 @@ fakes("a carried Codex provider whose key variable is unset fails its seat befor
 const CHECKOUT = tempDir();
 
 /** The Codex route `config` selects, read from a fresh CODEX_HOME. */
-function routeOf(config: string) {
+function routeOf(config: string, env: NodeJS.ProcessEnv = {}) {
 	const home = tempDir();
 	write(home, "config.toml", config);
-	return codexRoute({ CODEX_HOME: home, PATH: process.env.PATH }, CHECKOUT);
+	return codexRoute({ CODEX_HOME: home, PATH: process.env.PATH, ...env }, CHECKOUT);
 }
 
 test("a Codex config selecting a built-in provider, or none, leaves the review on its default", () => {
@@ -246,6 +246,51 @@ test("a Codex config's gateway URL is its profile's, else the top level's", () =
 	expect(url(PROFILE_CONFIG)).toBe("https://profile.invalid/v1");
 	expect(url(`profile = "work"\n${BASE_URL_CONFIG}[profiles.work]\nmodel_provider = "openai"\n`)).toBe(CONFIG_GATEWAY);
 });
+
+test("Codex serializes and reloads validated gateway and provider routes", () => {
+	const gateway = codexRoute({ OPENAI_BASE_URL: "https://gateway.invalid/v1", CODEX_API_KEY: "key" }, CHECKOUT)!;
+	const gatewayToml = codexRouteToml(gateway);
+	expect(parseToml(gatewayToml)).toEqual({ openai_base_url: "https://gateway.invalid/v1" });
+	expect(codexRouteToml(routeOf(gatewayToml, { CODEX_API_KEY: "key" })!)).toBe(gatewayToml);
+
+	const provider = routeOf(
+		`profile = "work"\nmodel_provider = "openai"\n[profiles.work]\nmodel_provider = "azure"\n` +
+			`[model_providers.azure]\nname = "Azure"\nbase_url = "https://example.invalid/openai"\n` +
+			'env_key = "AZURE_OPENAI_API_KEY"\nenv_http_headers = { "X-Org" = "AZURE_ORG" }\n' +
+			'query_params = { api-version = "2025-04-01-preview" }\nrequires_openai_auth = true\n' +
+			'[model_providers.azure.auth]\ncwd = "/keys"\n',
+	)!;
+	if (provider?.provider === undefined) throw new Error("expected a custom provider route");
+	const providerToml = codexRouteToml(provider!);
+	expect(providerToml).toContain('model_provider = "azure"');
+	expect(providerToml).toContain("model_providers.azure = ");
+	const parsed = parseToml(`${providerToml}[projects."${CHECKOUT}"]\ntrust_level = "trusted"\n`);
+	expect(parsed.projects).toEqual({ [CHECKOUT]: { trust_level: "trusted" } });
+	const roundTrip = routeOf(providerToml)!;
+	expect(roundTrip.provider?.id).toBe(provider.provider.id);
+	expect(roundTrip.provider?.config).toEqual(provider.provider.config);
+});
+
+test.each([
+	["unsupported protocol", "ftp://gateway.invalid/v1", "not an HTTP(S) URL"],
+	["URL userinfo", "https://user:secret@gateway.invalid/v1", "holds a credential"],
+])("OPENAI_BASE_URL rejects %s before carrying a route", (_case, url, message) => {
+	let error: unknown;
+	try {
+		codexRoute({ OPENAI_BASE_URL: url, CODEX_API_KEY: "key" }, CHECKOUT);
+	} catch (thrown) {
+		error = thrown;
+	}
+	expect(error).toBeInstanceOf(ReviewerUnavailableError);
+	expect((error as Error).message).toContain(message);
+});
+
+test.each(["http://user:secret@gateway.invalid/v1", "ftp://gateway.invalid/v1"])(
+	"Codex route TOML rejects %s",
+	(url) => {
+		expect(() => codexRouteToml({ gateway: { url, name: "test" } })).toThrow(ReviewerUnavailableError);
+	},
+);
 
 test("a Codex profile's provider wins, and one that sends the stored login keeps its check", () => {
 	const provider = routeOf(

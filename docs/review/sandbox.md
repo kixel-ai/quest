@@ -40,7 +40,16 @@ key there can install a `claude-gateway` command, which the suite runs as `claud
 anything planted that runs can then see that key. A successful `--version` alone only confirms the CLI
 can start. A login with no file to copy, such as one in the macOS keychain, needs the CLI's
 credential exported instead: `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`, or `CODEX_API_KEY`. It spends real usage, so CI never
-runs it; run it after upgrading any of the CLIs, or from a timer on a signed-in host. It tests
+runs it; run it after upgrading any of the CLIs, or from a timer on a signed-in host.
+
+When the host selects a Codex gateway or custom provider, the suite carries its allowlisted route into the disposable
+`CODEX_HOME/config.toml` before the project trust table. The unsandboxed control run therefore uses the same endpoint as
+`quest review`. Codex's stored login is not copied for a custom provider that supplies its own credential, while a gateway
+still uses the host's exported `CODEX_API_KEY` or `CODEX_ACCESS_TOKEN`.
+The unsandboxed Codex control turn can expose that gateway key, a custom provider's `env_key` and header variables, and
+the output of its auth command to any planted hook or MCP server that runs during that turn.
+
+It tests
 all three, and that Antigravity obeys the [hook](../agents.md) `quest setup` installs, or only those `QUEST_SANDBOX_CLIS` names (comma-separated), fails
 if any of them is missing or fails, and ends with each one's exact `--version` and status. The base is fetched first, since
 the sandbox has no network. The reviewer follows the base's `AGENTS.md` and `CLAUDE.md`, at the
