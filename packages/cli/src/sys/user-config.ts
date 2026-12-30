@@ -35,6 +35,39 @@ export function readObject(path: string, fd?: number): Record<string, unknown> {
 	return parsed;
 }
 
+interface Config {
+	worktreesDir?: string;
+	authorizedOrgs?: string[];
+	telemetry?: {
+		hostMetrics?: boolean;
+	};
+}
+
+export const configPath = (env: NodeJS.ProcessEnv) => join(configDirectory(env), "config.json");
+
+export function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
+	const path = configPath(env);
+	const config = readObject(path, fd);
+	if (
+		config.worktreesDir !== undefined &&
+		(typeof config.worktreesDir !== "string" || config.worktreesDir.trim() === "")
+	)
+		throw new Error(`${path}: worktreesDir must be a non-empty string`);
+	const { authorizedOrgs, telemetry } = config;
+	if (
+		authorizedOrgs !== undefined &&
+		(!Array.isArray(authorizedOrgs) ||
+			authorizedOrgs.some((owner) => typeof owner !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/i.test(owner)))
+	)
+		throw new Error(`${path}: authorizedOrgs must be an array of GitHub owner names`);
+	if (telemetry === undefined) return config;
+	if (!isObject(telemetry)) throw new Error(`${path}: telemetry must be an object`);
+	const { hostMetrics } = telemetry;
+	if (hostMetrics !== undefined && typeof hostMetrics !== "boolean")
+		throw new Error(`${path}: telemetry.hostMetrics must be a boolean`);
+	return config as Config;
+}
+
 /** Replace a private configuration file atomically. */
 export function writeObject(path: string, value: object): void {
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });

@@ -16,10 +16,12 @@ import {
 	unwrap,
 } from "@kixel-ai/quest-core/wrappers";
 import { GitError, git as runGit } from "../sys/git";
+import { checkoutRoot } from "../sys/path";
+import { externalGhWrite, externalOwner, externalQuestWrite } from "./github-writes";
 
 /**
  * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, push to the default branch, single job log,
- * push past its hook, global install, or clone into a temp directory.
+ * push past its hook, external GitHub write, global install, or clone into a temp directory.
  */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
 
@@ -54,6 +56,8 @@ export const RULES = {
 		"Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng` or `stress`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
 	ghJobLogs: ghJobLogsRule("posix"),
+	externalOrg:
+		"Ask before writing GitHub issues or pull requests outside the checkout's `origin` owner and the `authorizedOrgs` in `$XDG_CONFIG_HOME/quest/config.json`.",
 	landPick:
 		"Use `quest pr land` for automatic landing. Only the user can authorize `--pick`, `--direct`, `--allow-unreviewed`, `gh pr merge`, `review accept --user-asked`, `pr hold --interrupt-queue`, or recording a maintainer decision (including settling AFK choices and posting `Maintainer decision:` comments).",
 	ghBodyFile:
@@ -228,6 +232,7 @@ const ASKABLE: ReadonlySet<Rule> = new Set<Rule>([
 	"base",
 	"rewrite",
 	"noVerify",
+	"externalOrg",
 	"landPick",
 	"globalInstall",
 	"tempClone",
@@ -333,12 +338,25 @@ function collectTargets(line: string, syntax: ShellSyntax, cwd: string, targets:
  * The rules `call`, made from the directory `cwd`, breaks, each said once, in the order of `RULES`. `reached` is the
  * checkout a call from outside any works in (see `reachedRoot`).
  */
-export function broken(call: ToolCall, cwd: string, reached?: string | null): string[] {
+export function broken(
+	call: ToolCall,
+	cwd: string,
+	reached?: string | null,
+	env: NodeJS.ProcessEnv = process.env,
+): string[] {
 	const found = new Set<Rule>();
 	const globalInstallDirs: string[] = [];
 	const run = shellCall(call, cwd);
 	const repo = reached ?? run?.start ?? cwd;
-	if (run !== null) shell(run.line, run.syntax, found, run.start, repo, undefined, "", globalInstallDirs);
+	if (run !== null)
+		shell(
+			run.line,
+			run.syntax,
+			found,
+			run.start,
+			{ repo, external: externalOwner(repo, env), globalInstallDirs },
+			env.GH_REPO,
+		);
 	switch (call.tool) {
 		// Claude Code's question dialog, Codex's, and Antigravity's.
 		case "AskUserQuestion":
@@ -367,14 +385,6 @@ function globalInstall(dirs: readonly string[]): string {
 		: GLOBAL_INSTALL.other;
 }
 
-/** The checkout holding `cwd`, found without running git, or `cwd` outside any. */
-export function checkoutRoot(cwd: string): string {
-	for (let dir = cwd; ; dir = dirname(dir)) {
-		if (existsSync(join(dir, ".git"))) return dir;
-		if (dirname(dir) === dir) return cwd;
-	}
-}
-
 /**
  * Check each simple command in a shell command line run from `start`, following `sh -c` into its script, which inherits `inherited`
  * and follows a `cd` to `entered`, if any. A push whose directory is unknown is judged in `repo`. Only a `cd` right before a command tells where it runs: following one any
@@ -385,23 +395,25 @@ function shell(
 	syntax: ShellSyntax,
 	found: Set<Rule>,
 	start: string,
-	repo: string,
-	inherited?: ReadonlySet<string>,
+	context: { repo: string; external: (owner: string) => boolean; globalInstallDirs: string[] },
+	ghRepo: string | undefined,
+	inherited?: boolean,
 	entered = "",
-	globalInstallDirs: string[] = [],
 ) {
+	const { repo, external, globalInstallDirs } = context;
 	// Only a call's own command line can hold a push that `pinPush` reads, never a script's inside it.
 	let pinned = inherited === undefined ? pinPush(line, start, syntax) : null;
 	// PowerShell's statement attesting that the user asked for the command right after it.
 	let attested: SimpleCommand | null = null;
 	for (const simple of simpleCommands(line, syntax)) {
-		const env = new Set(inherited);
+		const env = new Set<string>();
 		// A substitution's commands are listed before the command holding it, which the statement is for.
 		const substituted = attested !== null && simple.nested && !attested.nested;
 		if (attested !== null && attested.nested === simple.nested) env.add(USER_ASKED);
 		if (!substituted) attested = null;
 		if (syntax === "powershell" && assignsValue(simple.argv)) {
 			if (!substituted && attests(simple.argv)) attested = simple;
+			if (/^\$\{?env:GH_REPO\}?$/i.test(simple.argv[0]!)) ghRepo = simple.argv[2];
 			// An assignment moves no later command.
 			continue;
 		}
@@ -414,7 +426,14 @@ function shell(
 			...(syntax === "posix" && { env }),
 		});
 		const cwd = entered;
-		if (!env.has(USER_ASKED) && quests.some((args) => questLandPick(args, simple.stdin, line, locate(start, cwd))))
+		let target = ghRepo;
+		for (const word of env) if (word.startsWith("GH_REPO=")) target = word.slice("GH_REPO=".length);
+		if (argv[0] === "export") {
+			for (const word of argv.slice(1)) if (word.startsWith("GH_REPO=")) ghRepo = word.slice("GH_REPO=".length);
+		}
+		const asked = inherited || env.has(USER_ASKED);
+		if (!asked && quests.some((args) => externalQuestWrite(args, external))) found.add("externalOrg");
+		if (!asked && quests.some((args) => questLandPick(args, simple.stdin, line, locate(start, cwd))))
 			found.add("landPick");
 		entered = CHANGES_DIRECTORY[syntax].includes(programName(argv[0] ?? "")) ? enteredDirectory(argv, syntax) : "";
 		const script = shellScript(argv);
@@ -426,17 +445,16 @@ function shell(
 				shellScriptSyntax(argv),
 				found,
 				known ? nestedDir : start,
-				repo,
-				env,
+				context,
+				target,
+				asked,
 				known ? nestedDir : cwd,
-				globalInstallDirs,
 			);
 			continue;
 		}
 		const [name, ...args] = argv;
 		if (name === undefined) continue;
 		const program = programName(name);
-		const asked = env.has(USER_ASKED);
 		const help = (...flags: string[]) => args.some((arg) => ["--help", "-h", ...flags].includes(arg));
 		if (["pkill", "killall"].includes(program)) {
 			if (!help()) found.add("pkill");
@@ -444,6 +462,8 @@ function shell(
 			if (!help("--version", "-V")) found.add("load");
 		} else if (program === "gh") {
 			if (help()) continue;
+			if (!asked && externalGhWrite(args, commandDirectory(start, cwd, repo), target, external))
+				found.add("externalOrg");
 			if (!asked && ghJobLogs(args)) found.add("ghJobLogs");
 			if (!asked && ghLandPick(args, simple.stdin, line, locate(start, cwd))) found.add("landPick");
 			// `xargs` reads the redirected stdin itself, for arguments.
@@ -459,10 +479,16 @@ function shell(
 			pinned = null;
 		} else if (!asked && !help() && installsGlobally(program, args)) {
 			found.add("globalInstall");
-			const dir = cwd === "" ? repo : locate(start, cwd);
-			globalInstallDirs.push(existsSync(dir) ? dir : repo);
+			globalInstallDirs.push(commandDirectory(start, cwd, repo));
 		}
 	}
+}
+
+/** If the shell alone knows a cd target, judge the command in the checkout this call reached. */
+function commandDirectory(start: string, cwd: string, repo: string): string {
+	if (!cwd) return repo;
+	const dir = locate(start, cwd);
+	return existsSync(dir) ? dir : repo;
 }
 
 /** Whether a PowerShell statement only assigns one word, running nothing, such as `$env:NAME = 'value'`. */
@@ -773,9 +799,7 @@ function git(
 	// A help flag anywhere passes, even as an option's value: a missed nudge is cheaper than per-subcommand grammars.
 	if (argv.some((arg) => arg === "--help" || arg === "-h")) return;
 	if (sub === "push") {
-		// None named, or one only the shell can resolve, such as `$repo`, falls back to the call's own checkout.
-		const dir = locate(start, cwd);
-		push(args, asked, found, cwd !== "" && existsSync(dir) ? dir : repo, pinned);
+		push(args, asked, found, commandDirectory(start, cwd, repo), pinned);
 	} else if (sub === "clone") {
 		if (!asked && clonesToTemp(args, cwd)) found.add("tempClone");
 	} else if (sub === "rebase") {

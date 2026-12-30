@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { accessSync, constants, lstatSync, mkdirSync } from "node:fs";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { nativeRealpath } from "../sys/path";
-import { configDirectory, readObject } from "../sys/user-config";
+import { readConfig } from "../sys/user-config";
 
 export interface WorktreeLocation {
 	path: string;
@@ -46,13 +46,7 @@ export function worktreeLocation(main: string, branch: string, env: NodeJS.Proce
 function configuredRoot(env: NodeJS.ProcessEnv): string | undefined {
 	const fromEnv = env.QUEST_WORKTREES_DIR;
 	if (fromEnv !== undefined && fromEnv.trim() !== "") return fromEnv;
-	const path = join(configDirectory(env), "config.json");
-	const config = readObject(path);
-	if (!("worktreesDir" in config)) return undefined;
-	const value = config.worktreesDir;
-	if (typeof value !== "string" || value.trim() === "")
-		throw new Error(`${path}: worktreesDir must be a non-empty string`);
-	return value;
+	return readConfig(env).worktreesDir;
 }
 
 function validateRoot(root: string): string {

@@ -151,7 +151,7 @@ export function agyHook(
 		const missing = (AGY_ARGUMENTS[call.name] ?? []).filter((key) => !key.split("|").some((k) => k in args));
 		if (missing.length > 0)
 			throw new Error(`${call.name} has no ${missing.join(" or ")} argument; upgrade Quest for this Antigravity`);
-		const rules = broken({ tool: call.name, input: args, syntax }, value.cwd, reached);
+		const rules = broken({ tool: call.name, input: args, syntax }, value.cwd, reached, env);
 		return rules.length === 0 ? "" : JSON.stringify({ decision: "deny", reason: rules.join("\n") });
 	} catch (error) {
 		return agyDeny(error);

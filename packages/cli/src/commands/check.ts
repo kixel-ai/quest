@@ -53,7 +53,7 @@ export function registerCheck(cli: Cli): void {
 			if (options.remote !== undefined && !options.issues) throw new UsageError("--remote requires --issues");
 			const { manifestProblems } = await import("../ci/manifest");
 			const { checkTree, PREEXISTING } = await import("../pr/landed");
-			const { checkoutRoot } = await import("../quest/rules");
+			const { checkoutRoot } = await import("../sys/path");
 			const { referenced, referenceFindings, stubFindings } = await import("../quest/setup");
 			const { collect, under } = await import("../quest/tree");
 			if (options.fix) {

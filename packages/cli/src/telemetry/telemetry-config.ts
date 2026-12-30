@@ -2,35 +2,9 @@ import { closeSync, fstatSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { logDirectory } from "../pr/waits";
 import { acquire, unlock, waiting } from "../sys/state-io";
-import { configDirectory, isObject, readObject, writeObject } from "../sys/user-config";
+import { configDirectory, configPath, readConfig, writeObject } from "../sys/user-config";
 import { ingestTarget } from "./tokens";
 import { INGEST_URL } from "./variables";
-
-interface Config {
-	worktreesDir?: string;
-	telemetry?: {
-		hostMetrics?: boolean;
-	};
-}
-
-const configPath = (env: NodeJS.ProcessEnv) => join(configDirectory(env), "config.json");
-
-function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
-	const path = configPath(env);
-	const config = readObject(path, fd);
-	if (
-		config.worktreesDir !== undefined &&
-		(typeof config.worktreesDir !== "string" || config.worktreesDir.trim() === "")
-	)
-		throw new Error(`${path}: worktreesDir must be a non-empty string`);
-	const telemetry = config.telemetry;
-	if (telemetry === undefined) return config;
-	if (!isObject(telemetry)) throw new Error(`${path}: telemetry must be an object`);
-	const { hostMetrics } = telemetry;
-	if (hostMetrics !== undefined && typeof hostMetrics !== "boolean")
-		throw new Error(`${path}: telemetry.hostMetrics must be a boolean`);
-	return config as Config;
-}
 
 /** Whether this host opted in to host metrics: its gate runs and agent admission waits. */
 export function hostMetricsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

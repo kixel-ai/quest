@@ -1,6 +1,6 @@
 // The rules `quest hook` checks on a shell call or question dialog.
 
-import { expect, test } from "bun:test";
+import { beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,7 +17,7 @@ import {
 	USER_ASKED,
 } from "../src/quest/rules";
 import { CONTEXT } from "../src/quest/skills";
-import { initRepository, tempDir } from "./fixture";
+import { configure, initRepository, tempDir } from "./fixture";
 
 const askable = (rule: string) =>
 	`${rule} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
@@ -26,7 +26,17 @@ const agyDenial = (rule: string) =>
 const DENIED_REWRITE = askable(RULES.rewrite);
 /** Outside any repository, where the default branch falls back to `main`. */
 const outside = tempDir();
-const broken = (call: ToolCall) => brokenIn(call, outside);
+function githubEnv(authorizedOrgs?: unknown) {
+	const home = tempDir();
+	mkdirSync(join(home, "quest"));
+	writeFileSync(join(home, "quest", "config.json"), JSON.stringify({ authorizedOrgs }));
+	return { XDG_CONFIG_HOME: home };
+}
+let local: NodeJS.ProcessEnv;
+beforeEach(() => {
+	local = { ...githubEnv(["o", "foo"]), GH_REPO: "o/r" };
+});
+const broken = (call: ToolCall) => brokenIn(call, outside, null, local);
 const bash = (command: string) => broken({ tool: "Bash", input: { command } });
 
 test.each([
@@ -500,7 +510,7 @@ test("Antigravity's shell is checked as Claude Code's", () => {
 
 /** What `command` breaks in PowerShell, its override hints as a POSIX shell's, so one expectation serves both. */
 const powershell = (command: string, cwd = outside) =>
-	brokenIn({ tool: "PowerShell", input: { command } }, cwd).map((rule) =>
+	brokenIn({ tool: "PowerShell", input: { command } }, cwd, null, local).map((rule) =>
 		rule.replace(POWERSHELL_USER_ASKED, USER_ASKED),
 	);
 
@@ -786,7 +796,7 @@ test("a pick in a file is read before it is posted, from where the command runs"
 	);
 	writeFileSync(join(dir, "note.md"), `Fixed.\n\n${PICK}\n`);
 	writeFileSync(join(dir, "large.md"), `${PICK}\n${"x".repeat(300_000)}`);
-	const run = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir);
+	const run = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir, null, local);
 	for (const command of [
 		"gh pr comment 5 --body-file pick.md",
 		"gh pr comment 5 --body-file=pick.md",
@@ -815,4 +825,127 @@ test("PowerShell lands and approves only what the user asked for", () => {
 	expect(powershell(`${POWERSHELL_USER_ASKED} quest pr land 5 ${SHA} --pick`)).toEqual([]);
 	expect(powershell(`${POWERSHELL_USER_ASKED} gh pr comment 5 --body '${PICK}'`)).toEqual([]);
 	expect(powershell(`quest pr land 5 ${SHA}`)).toEqual([]);
+});
+
+const foreign = "https://github.com/Elsewhere/project/pull/7";
+const writes = [
+	"gh issue comment -R elsewhere/project 7 --body hi",
+	"gh issue create --repo=github.com/elsewhere/project",
+	"gh --repo elsewhere/project pr create",
+	"gh pr -Relsewhere/project comment 7",
+	`gh pr review --approve ${foreign}`,
+	`gh pr review -a ${foreign}`,
+	"gh issue comment https://github.com/elsewhere/project/issues/7",
+	"gh api -X POST repos/elsewhere/project/issues",
+	"gh api repos/elsewhere/project/issues/7/comments -f body=text",
+	"gh api /repos/elsewhere/project/pulls/7/reviews --input -",
+	"gh api --method=PATCH repos/elsewhere/project/pulls/7",
+	"gh api -XDELETE /repos/elsewhere/project/issues/comments/7",
+	`bun run --silent quest --root . pr comment ${foreign} --body hi`,
+	`quest gate quest pr edit ${foreign}`,
+	...["comment", "edit", "decide", "caused-by", "ready", "hold", "release", "land", "park", "handoff"].map(
+		(command) => `quest pr ${command} ${foreign}`,
+	),
+];
+
+test.each(["Bash", "PowerShell"])("%s checks GitHub writes and honors only a command's own approval", (tool) => {
+	const cwd = initRepository();
+	configure(cwd, { "remote.origin.url": "git@github.com:Mine/project.git" });
+	const env = githubEnv();
+	const run = (command: string) => brokenIn({ tool, input: { command } }, cwd, null, env);
+	const prefix = tool === "Bash" ? USER_ASKED : POWERSHELL_USER_ASKED;
+	const denied = [askable(RULES.externalOrg).replace(USER_ASKED, prefix)];
+	for (const command of writes) {
+		expect(run(command), command).toEqual(denied);
+		expect(run(`${prefix} ${command}`), command).toEqual([]);
+	}
+	expect(run(`${prefix} ${writes[0]}; ${writes[1]}`)).toEqual(denied);
+	for (const command of [
+		"gh pr comment 7",
+		"gh pr create -R MINE/another",
+		"gh api repos/mine/project/issues/7/comments --field body=text",
+		`gh pr comment 7 --body ${foreign}`,
+		`quest pr comment 7 --body ${foreign}`,
+		`gh issue view -R elsewhere/project 7`,
+		"gh api repos/elsewhere/project/issues/7/comments",
+		"gh api repos/elsewhere/project/pulls --method GET -F page=2",
+		`quest pr status ${foreign}`,
+		`quest pr view ${foreign}`,
+		`quest pr comment https://github.com/mine/project/pull/7`,
+		"quest pr hold 7",
+	])
+		expect(run(command), command).toEqual([]);
+});
+
+test("a fork's gh base and GH_REPO select targets without authorizing them", () => {
+	const cwd = initRepository();
+	configure(cwd, {
+		"remote.origin.url": "https://github.com/mine/fork.git",
+		"remote.upstream.url": "git@github.com:elsewhere/project.git",
+	});
+	const env = githubEnv();
+	const allowed = githubEnv(["ELSEwhere"]);
+	const run = (command: string, host: NodeJS.ProcessEnv = env, tool = "Bash") =>
+		brokenIn({ tool, input: { command } }, cwd, null, host);
+	const denied = [askable(RULES.externalOrg)];
+	const check = () => {
+		for (const command of [
+			"gh issue create",
+			"gh pr create",
+			"gh pr comment 7",
+			"gh api repos/{owner}/{repo}/issues -f title=x",
+		]) {
+			expect(run(command), command).toEqual(denied);
+			expect(run(command, allowed), command).toEqual([]);
+		}
+		expect(run("gh issue create -R mine/fork")).toEqual([]);
+		expect(run("quest pr comment 7")).toEqual([]);
+	};
+	check();
+	configure(cwd, { "remote.origin.gh-resolved": "base" });
+	expect(run("gh pr create")).toEqual([]);
+	const target = { ...env, GH_REPO: "elsewhere/project" };
+	expect(run("gh pr create", target)).toEqual(denied);
+	expect(run("gh pr create -Rmine/fork", target)).toEqual([]);
+	expect(run("GH_REPO=elsewhere/project sh -c 'gh issue create'")).toEqual(denied);
+	expect(run("GH_REPO=mine/fork sh -c 'export GH_REPO=elsewhere/project; gh issue create'")).toEqual(denied);
+	expect(run("export GH_REPO=elsewhere/project; gh pr create")).toEqual(denied);
+	expect(run("$env:GH_REPO='elsewhere/project'; gh pr comment 7", env, "PowerShell")).toEqual([
+		askable(RULES.externalOrg).replace(USER_ASKED, POWERSHELL_USER_ASKED),
+	]);
+	expect(run("GH_REPO=mine/fork gh issue create", target)).toEqual([]);
+	expect(run("gh issue create", { ...allowed, GH_REPO: target.GH_REPO })).toEqual([]);
+	execFileSync("git", ["-C", cwd, "config", "--unset", "remote.origin.gh-resolved"]);
+	configure(cwd, {
+		"remote.parent.url": "https://github.com/elsewhere/project.git",
+		"remote.parent.gh-resolved": "base",
+	});
+	execFileSync("git", ["-C", cwd, "remote", "remove", "upstream"]);
+	check();
+	expect(run(`quest pr comment ${foreign}`, allowed)).toEqual([]);
+});
+
+test("gh uses the reached checkout after intermediate commands and unresolved directory changes", () => {
+	const repo = initRepository();
+	configure(repo, { "remote.origin.url": "https://github.com/mine/project.git" });
+	const env = githubEnv();
+	const start = tempDir();
+	const run = (command: string) => brokenIn({ tool: "Bash", input: { command } }, start, repo, env);
+	const commands = [
+		`cd "${repo}" && git status && gh pr create`,
+		'cd "$WT" && gh pr create',
+		'cd "$(git rev-parse --show-toplevel)" && gh issue comment 7',
+	];
+	for (const command of commands) expect(run(command), command).toEqual([]);
+	configure(repo, { "remote.upstream.url": "https://github.com/elsewhere/project.git" });
+	for (const command of commands) expect(run(command), command).toEqual([askable(RULES.externalOrg)]);
+});
+
+test("invalid authorizedOrgs fails loudly on a write and leaves reads alone", () => {
+	for (const invalid of [null, "elsewhere", [5], [""], [" "], ["owner/repo"]]) {
+		const env = githubEnv(invalid);
+		const run = (command: string) => brokenIn({ tool: "Bash", input: { command } }, outside, null, env);
+		expect(() => run(`quest pr comment ${foreign}`)).toThrow("authorizedOrgs");
+		expect(run(`quest pr status ${foreign}`)).toEqual([]);
+	}
 });

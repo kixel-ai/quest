@@ -197,13 +197,13 @@ test("T3 delegation requires an explicit route remotely or from Antigravity in r
 	rmSync(join(root, "AGENTS.md"));
 	mkdirSync(join(root, "quest"));
 	writeFileSync(join(root, "quest", "README.md"), "# Quests");
-	call({}, {}, false);
-	call({}, agy, true);
+	call({ isolation: "worktree" }, {}, false);
+	call({ isolation: "worktree" }, agy, true);
 	call({ target: remote }, {}, true);
 	call({ target: { ...remote, model: route.model } }, {}, true);
 	call({ target: { ...remote, providerInstanceId: route.providerInstanceId } }, {}, true);
 	call({ target: { ...remote, ...route } }, agy, false);
-	call({ target: route }, agy, false);
+	call({ target: route, isolation: "worktree" }, agy, false);
 	expect(
 		agyHook(agyInput(cwd, "call_mcp_tool", { ServerName: "other", ToolName: "delegate_task", Arguments: {} }), agy),
 	).toBe("");
@@ -218,7 +218,8 @@ test.each(["delegate_task", "tool_call"])("no harness delegates at max effort th
 	const reason = "Never delegate at `max` effort; use a stronger model instead.";
 	const route = { providerInstanceId: "p", model: "m" };
 	const reasons = (target: Record<string, unknown>, at = cwd) => {
-		const args = tool === "tool_call" ? { name: "delegate_task", arguments: { target } } : { target };
+		const input = { target, isolation: "worktree" };
+		const args = tool === "tool_call" ? { name: "delegate_task", arguments: input } : input;
 		const results = [
 			hook({ hook_event_name: "PreToolUse", cwd: at, tool_name: `mcp__t3-code__${tool}`, tool_input: args }),
 			hook(
@@ -301,7 +302,10 @@ test("all PreToolUse hooks block per-job gh log downloads in Quest checkouts", (
 
 test("PreToolUse denies a gh body file that ignores redirected stdin, across hosts", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
-	const deps = sampled();
+	const env = { ...sampled().env, GH_REPO: "owner/repo" };
+	mkdirSync(join(env.XDG_CONFIG_HOME, "quest"));
+	writeFileSync(join(env.XDG_CONFIG_HOME, "quest/config.json"), JSON.stringify({ authorizedOrgs: ["owner"] }));
+	const deps = { env };
 	const heredoc = "<<'EOF'\nbody\nEOF";
 	const blocked = [
 		`gh pr edit 21 --body-file /tmp/prbody ${heredoc}`,
@@ -341,7 +345,7 @@ test("PreToolUse denies a gh body file that ignores redirected stdin, across hos
 			const result = hook(call, { ...deps, codex, platform: "linux" });
 			expect(result && JSON.parse(result).hookSpecificOutput.permissionDecisionReason, command).toBe(expected);
 		}
-		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }), process.env, undefined, "linux");
+		const agy = agyHook(agyInput(cwd, "run_command", { CommandLine: command }), env, undefined, "linux");
 		expect(agy && agyDenial(agy), command).toBe(expected);
 	}
 	const askedBodyFile = `${USER_ASKED} gh pr edit 21 --body-file /tmp/prbody ${heredoc}`;

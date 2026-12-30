@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { Option } from "commander";
-import { USER_ASKED } from "../quest/rules";
 import { type Cli, DOCS } from "./cli";
 
 /** Register `quest hook`. */
@@ -13,7 +12,7 @@ export function registerHook(cli: Cli): void {
 			"Handle a hook event quest setup installed, whose JSON arrives on stdin, in a repository whose root " +
 				"AGENTS.md or CLAUDE.md has a line starting with `Quests: ` or naming `quest context`. Agents run it; you do not need to.\n\n" +
 				"SessionStart and SubagentStart add quest context. PreToolUse denies calls that break a checked " +
-				`rule, naming it; a force-push, rebase, or single job log the user asked for passes with the ${USER_ASKED} prefix. ` +
+				"rule, naming it. For actions such as external GitHub writes, prefix the command with QUEST_USER_ASKED=1 only when the user asked. " +
 				"Stop and SubagentStop hold a Claude Code turn while its gated commands or quest wait run in the " +
 				"background, though Stop holds none in a session someone attends, and queue the session's record.\n\n" +
 				"Exits 1 on malformed input or an event it does not handle, where --harness agy denies the call instead.\n\n" +

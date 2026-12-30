@@ -42,4 +42,3 @@ Decided 2026-12-29 (maintainer, `/quest-plan` after `VISION.md`/`AGENTS.md` audi
 ## Related
 
 - [Model-check Quest's core state machines and add fast-check property suites](/quest/m1/verify-state-machines.md) - shared `fast-check` setup and core state-machine verification
-- [Enforce worktree isolation and external-org GitHub comment guards in quest hook](/quest/m1/hook-guard-shared-isolation-and-external-orgs.md) - adds `externalOrg` rule that the differential fuzzer covers

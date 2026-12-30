@@ -6,8 +6,9 @@ import type { Repository } from "@kixel-ai/quest-core/forge";
 import { readRemote, remoteRepository } from "../../pr/github";
 import { readStarted, saveStarted } from "../../review/routing";
 import { git } from "../../sys/git";
+import { checkoutRoot } from "../../sys/path";
 import { envSession } from "../../sys/session";
-import { checkoutRoot, questRoot } from "../rules";
+import { questRoot } from "../rules";
 import type { Json } from "./types";
 
 /** The command Claude Code's rule hooks run. */
@@ -54,8 +55,10 @@ export function delegationDenied(cwd: string, tool: unknown, input: unknown, env
 	const target = isObject(input) && isObject(input.target) ? input.target : {};
 	// Delegation follows the quest tree even when the checkout lacks the instruction stub used by other rules.
 	const tree = existsSync(join(checkoutRoot(cwd), "quest", "README.md"));
-	if (maxEffort(target.options) && (tree || questRoot(cwd) !== null))
-		return "Never delegate at `max` effort; use a stronger model instead.";
+	if (!tree && questRoot(cwd) === null) return null;
+	if (maxEffort(target.options)) return "Never delegate at `max` effort; use a stronger model instead.";
+	if (!target.environmentId && (!isObject(input) || input.isolation !== "worktree"))
+		return 'Set isolation: "worktree" when delegating locally in a Quest checkout.';
 	if (!tree || (!target.environmentId && !envSession(env, "agy"))) return null;
 	if ([target.providerInstanceId, target.model].every((field) => typeof field === "string" && field.trim() !== ""))
 		return null;

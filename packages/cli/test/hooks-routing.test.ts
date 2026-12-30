@@ -1,6 +1,8 @@
 // `quest hook` naming the calling session to `quest implementer`, `quest review`, and saved routes.
 
 import { afterEach, expect, mock, test } from "bun:test";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { hook } from "../src/quest/hooks/dispatch";
 import { USER_ASKED } from "../src/quest/rules";
@@ -10,6 +12,35 @@ import { checkout, sampled } from "./hooks-fixture";
 
 afterEach(() => {
 	mock.restore();
+});
+
+test.each(["delegate_task", "tool_call"])("local T3 %s requires a separate worktree", (tool) => {
+	const cwd = checkout(null);
+	const run = (args: object) => {
+		const tool_input = tool === "tool_call" ? { name: "delegate_task", arguments: args } : args;
+		return hook(
+			{ hook_event_name: "PreToolUse", cwd, tool_name: `mcp__t3_code__${tool}`, tool_input },
+			{ env: {}, codex: true },
+		);
+	};
+	expect(run({})).toBe("");
+	const root = join(cwd, "../..");
+	const check = () => {
+		for (const args of [{}, { isolation: "shared" }]) {
+			expect(JSON.parse(run(args)).hookSpecificOutput).toMatchObject({
+				permissionDecision: "deny",
+				permissionDecisionReason: expect.stringContaining('isolation: "worktree"'),
+			});
+		}
+		expect(run({ isolation: "worktree" })).toBe("");
+		expect(run({ target: { environmentId: "remote", providerInstanceId: "p", model: "m" } })).toBe("");
+	};
+	mkdirSync(join(root, "quest"));
+	writeFileSync(join(root, "quest", "README.md"), "# Quests");
+	check();
+	rmSync(join(root, "quest", "README.md"));
+	writeFileSync(join(root, "AGENTS.md"), REFERENCE_LINE);
+	check();
 });
 
 test.each(["quest", "bun run --silent quest", "quest --root 'path with ; # inside'", "~/.nix-profile/bin/quest"])(

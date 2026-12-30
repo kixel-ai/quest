@@ -26,7 +26,7 @@ import review from "../../assets/skills/review.md";
 import run from "../../assets/skills/run.md";
 import start from "../../assets/skills/start.md";
 import yolo from "../../assets/skills/yolo.md";
-import { checkoutRoot } from "./rules";
+import { checkoutRoot } from "../sys/path";
 
 /** The quest contract: the format, workflow, and rules every skill builds on. */
 export const GUIDE: string = guide;

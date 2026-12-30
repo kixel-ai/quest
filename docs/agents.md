@@ -118,6 +118,9 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   when `target.environmentId` or `ANTIGRAVITY_CONVERSATION_ID` is set. This
   check applies wherever the checkout has `quest/README.md`, independently of
   the `Quests: ` line.
+- a local T3 `delegate_task` call without `isolation: "worktree"` in a checkout
+  with either `quest/README.md` or the `Quests: ` line. Remote calls with
+  `target.environmentId` set can omit isolation.
 - a T3 `delegate_task` call whose `target.options` set `effort`,
   `reasoningEffort`, or `thought_level` to `max`, in a checkout with either
   `quest/README.md` or the `Quests: ` line. Nothing overrides it; use a stronger
@@ -137,6 +140,15 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   `npm -g`, `pip --user`, or `nix profile`), or a `git clone` or `gh repo clone`
   into a system temp directory such as `/tmp` or `$TMPDIR`, with the same
   `QUEST_USER_ASKED=1` way through;
+- a GitHub issue or PR write outside the checkout's `origin` owner, unless
+  the user asked for it (`QUEST_USER_ASKED=1`). To authorize other owners
+  on this host, set `"authorizedOrgs": ["example", "example-labs"]` in
+  `$XDG_CONFIG_HOME/quest/config.json` (defaults to `~/.config/quest/config.json`).
+  Owner names are case-insensitive. For `gh`, the hook checks repository flags,
+  positional URLs and REST issue and pull request paths, then `GH_REPO`, then
+  the remote marked `gh-resolved = base`, `upstream`, or `origin`. A fork's
+  parent gets no implicit permission. For `quest pr` writes the hook checks
+  explicit PR URLs, leaving bare PR numbers available to fork contributors.
 - [manual picks](pull-requests/own.md#what-only-a-person-may-land) with
   `quest pr land --pick` or `--allow-unreviewed`, direct merges with `--direct`, and `gh pr merge`;
 - `quest review accept --user-asked`, `quest pr hold --interrupt-queue`,

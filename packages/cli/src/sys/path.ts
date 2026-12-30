@@ -1,5 +1,13 @@
-import { realpathSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+/** The checkout holding `cwd`, found without running git, or `cwd` outside any. */
+export function checkoutRoot(cwd: string): string {
+	for (let dir = cwd; ; dir = dirname(dir)) {
+		if (existsSync(join(dir, ".git"))) return dir;
+		if (dirname(dir) === dir) return cwd;
+	}
+}
 
 const plain = (path: string) =>
 	process.platform === "win32" ? path.replace(/^\\\\\?\\(?:(UNC)\\)?/i, (_, unc) => (unc ? "\\\\" : "")) : path;

@@ -131,8 +131,12 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			if (question !== null) return deny(question);
 			const reached = inside ? null : reachedRoot(call, value.cwd);
 			if (inside || reached !== null) {
-				const rules = broken(call, value.cwd, reached);
-				if (rules.length) return deny(rules.join("\n"));
+				try {
+					const rules = broken(call, value.cwd, reached, deps.env);
+					if (rules.length) return deny(rules.join("\n"));
+				} catch (error) {
+					return deny(`Cannot check this command: ${error instanceof Error ? error.message : String(error)}`);
+				}
 			}
 			if (inside) {
 				// Both harnesses send the directory the call runs in as `cwd`, a Codex call's own `workdir` included.
