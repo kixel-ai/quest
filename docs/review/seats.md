@@ -15,8 +15,8 @@ at every size, at its level's effort, unless it touches agent or review instruct
 `.github/workflows/`, `.github/actions/`, or a `CODEOWNERS` file GitHub reads, is
 guarded: it seats two at every size. Claude Code, Codex, and Antigravity review.
 The seats go in order to the first reviewers that can run. One that cannot (missing, logged out, unconfined, or at
-its usage limit) or explicitly declines with `reviewed=false` passes its seat to the next, so Antigravity's Neon
-reviews only while Opus or Astra is out. Too few left to fill the seats is an outage until another can run. These are the built-in
+its usage limit) or explicitly declines with `reviewed=false` passes its seat to the next, so Antigravity's Neon starts
+while Opus or Astra is out and keeps Seat 2 while its continuing session remains selected. Too few left to fill the seats is an outage until another can run. These are the built-in
 reviewers; a host replaces a level's in [its `models.json`](../routing.md#configure-a-hosts-models):
 
 | Level | Seats | First | Second | Third |
@@ -51,7 +51,10 @@ status, prints `record skipped:` telling you to rerun with an installed
 
 Each reviewer reads the change alone and never sees the other's new findings, which
 all go to the writer. Two seats run side by side when no earlier finding is left to
-settle; otherwise the second starts once the first settled them.
+settle; otherwise the second starts once the first settled them. Once a backup takes Seat 2 on a PR, continuing rounds keep
+that backup seated while its session still covers the change. A fresh full audit, such as after a level, effort, rules, or
+`--new` change, can choose the ranked entry again. A reviewer that owes a contributor's `Security pass:` finding keeps its
+seat until it settles that finding.
 
 The first seat reads every changed diff. A later round skips the second seat while
 the PR's diff touches no file outside those its own last round's diff did, whatever

@@ -50,6 +50,7 @@ import { fill, higher, ladders, type ReviewModel, reviewLadder } from "./models"
 import { copyOf, dropped, findingRef, mergeOutcomes, remembered, same, settledOutcomes, tallied } from "./outcomes";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
 import {
+	continues,
 	matchesSeat,
 	type Open,
 	relieved,
@@ -64,7 +65,7 @@ import {
 	sparable,
 } from "./seats";
 import { floorPlanned, postedLevel, reviewSize, type Sized } from "./size";
-import { sessionStall } from "./stall";
+import { attemptStall, linkCarried, localAttempt, sessionStall, streakStall } from "./stall";
 import {
 	type Checkpoints,
 	continued,
@@ -464,10 +465,11 @@ export async function runReviewEngine(
 		history: Past[],
 		pending: FindingOutcome[],
 		acceptedAt = prior?.acceptedAt,
-		{ decisions, askFirst, runSeat }: Pick<State, "decisions" | "askFirst" | "runSeat"> = {
+		{ decisions, askFirst, runSeat, failedAt }: Pick<State, "decisions" | "askFirst" | "runSeat" | "failedAt"> = {
 			decisions: decided,
 			askFirst: tripped,
 			runSeat: prior?.runSeat,
+			failedAt: prior?.failedAt,
 		},
 	): State => ({
 		branch,
@@ -481,6 +483,7 @@ export async function runReviewEngine(
 		...(askFirst?.length && { askFirst }),
 		...(runSeat && { runSeat }),
 		...(acceptedAt !== undefined && { acceptedAt }),
+		...(failedAt !== undefined && failedAt.length > 0 && { failedAt }),
 		floor: {
 			level,
 			head: replay?.head ?? reviewedHead,
@@ -627,7 +630,12 @@ export async function runReviewEngine(
 			...(contributor && { body: contributor.body }),
 			outcomes: carried,
 			deferred: outstanding.map(({ round, index, copy }) => ({ finding: findingRef(round, index + 1), copy })),
-			state: state(sessions, tallies, kept, unsent, Date.now()),
+			state: state(sessions, tallies, kept, unsent, Date.now(), {
+				decisions: decided,
+				askFirst: tripped,
+				runSeat: prior?.runSeat,
+				failedAt: [],
+			}),
 			posts: accepting.map((session) => session.session),
 		};
 	}
@@ -680,6 +688,25 @@ export async function runReviewEngine(
 			: undefined;
 	// It stays seated, so no backup for the pick doubles its model.
 	if (spare) seats[1] = spare;
+	// When the changed files need both seats, keep a backup that already owns the second-seat session. A recovered
+	// higher-ranked reviewer must not displace an incremental backup with a fresh full audit of the PR.
+	if (
+		spare === undefined &&
+		second !== undefined &&
+		auto &&
+		(second.session === undefined || !continues(shared, second)) &&
+		!owed.has(second.reviewer.harness) &&
+		second.settles.length === 0
+	) {
+		const sticky = order
+			.filter(
+				(reviewer) => reviewer.harness !== pick.reviewer.harness && !sameModel(reviewer.model, pick.reviewer.model),
+			)
+			.filter((reviewer) => failed(reviewer) === undefined)
+			.map((reviewer): Seat => ({ ...second, reviewer, session: sessionIn(sessions, reviewer, second.seat) }))
+			.find((candidate) => candidate.session !== undefined && continues(shared, candidate));
+		if (sticky !== undefined) seats[1] = sticky;
+	}
 	// A round of this very change repeats for free, so it counts as run.
 	const running = spare && !repeats(shared, spare) ? [pick] : seats;
 	let done: Seated[];
@@ -782,7 +809,39 @@ export async function runReviewEngine(
 	const decisions = flaggedUnion(decided, rounds);
 	const askFirst = trippedGates(tripped, rounds);
 	const answered = Math.max(prior?.acceptedAt ?? -Infinity, ...shared.writers.map(({ at }) => Date.parse(at)));
-	const stallReason = sessionStall(done, opens, answered);
+	const currentFailed = rounds.some(({ findings }) => findings.length > 0);
+	const priorFailedAt = (prior?.failedAt ?? []).filter((at) => at > answered);
+	const partial = !unneeded && rounds.length < required;
+	const failedAt = currentFailed ? [...priorFailedAt, Date.now()] : partial ? priorFailedAt : [];
+	const currentAttempt = localAttempt(done);
+	const knownTurns = new Set(recordedTurns(progress));
+	const localAttempts = currentAttempt.seats.some(({ id }) => !knownTurns.has(id)) ? [currentAttempt] : [];
+	const allAttempts = linkCarried([...(progress?.attempts ?? []), ...localAttempts], done, opens);
+	// The forge boundary is only needed for a run that is already locally stalled. A transient forge outage must not
+	// discard a completed review, so keep the local streak when the optional status read fails.
+	let remoteFailures: number | null = null;
+	if (
+		checked !== undefined &&
+		deps.stallSince !== undefined &&
+		currentFailed &&
+		progress !== null &&
+		attemptStall(allAttempts) !== null
+	) {
+		try {
+			remoteFailures = await deps.stallSince(checked);
+		} catch {
+			remoteFailures = null;
+		}
+	}
+	const latest =
+		remoteFailures === null
+			? answered === -Infinity
+				? allAttempts.length
+				: Math.max(1, failedAt.length)
+			: remoteFailures + (currentFailed ? 1 : 0);
+	const recordedReason = progress === null ? null : attemptStall(allAttempts, latest);
+	const persistedReason = progress === null ? streakStall(failedAt.length) : null;
+	const stallReason = recordedReason ?? persistedReason ?? sessionStall(done, opens, answered);
 	const runSeat = fresh.length > 0 ? fresh[0]!.seat : prior?.runSeat;
 	return {
 		rounds,
@@ -808,6 +867,7 @@ export async function runReviewEngine(
 			decisions,
 			askFirst,
 			runSeat,
+			failedAt,
 		}),
 		posts: done.map(({ session }) => session.session),
 	};

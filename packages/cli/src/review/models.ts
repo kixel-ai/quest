@@ -58,7 +58,8 @@ export const higher = (a: Size, b: Size): Size => (SIZES.indexOf(a) >= SIZES.ind
 
 /**
  * One level of a ladder: how many seats run at once, and the models that fill them, left to right, from those that
- * can run: a plain priority order, so a model past the first `seats` runs only in place of one before it that cannot.
+ * can run: a plain priority order, so a model past the first `seats` runs only in place of one before it that cannot. Once a
+ * backup takes Seat 2, later continuing rounds keep it seated until a fresh full audit is needed.
  */
 export interface Ladder<T extends Model = Model> {
 	seats: number;

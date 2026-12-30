@@ -363,7 +363,7 @@ export function matchesSeat(shared: Omit<Settings, "change">, seat: Seat): boole
  * instructions, and REVIEW.md, a range the last round's covers, and its head still here to diff against. Anything else
  * starts a new review session that audits the whole change under the new rules, model, or base.
  */
-const continues = (shared: Settings, seat: Seat): boolean =>
+export const continues = (shared: Settings, seat: Seat): boolean =>
 	matchesSeat(shared, seat) && covers(shared.root, seat.session!.rounds.at(-1)!.mergeBase, shared.change.mergeBase);
 
 /**

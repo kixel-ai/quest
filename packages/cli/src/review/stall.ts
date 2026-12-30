@@ -1,7 +1,7 @@
 // When a review stops converging, so its next step is the maintainer's: what `quest review` reads from the sessions this
 // clone keeps, and `quest next` from the attempts Kixel Quest recorded. Nothing locks; another round can still run.
 
-import type { ReviewAttempt, ReviewedSeat } from "@kixel-ai/quest-protocol/pr-state";
+import type { ReviewAttempt, ReviewedFinding } from "@kixel-ai/quest-protocol/pr-state";
 import type { Open, Seated } from "./seats";
 
 /** Consecutive rounds with open findings that stall a review, by maintainer decision (2026-12-25). */
@@ -34,40 +34,102 @@ export function sessionStall(done: readonly Seated[], opens: readonly Open[], si
 	return reason(Math.max(0, ...streaks), carried);
 }
 
-/** A turn's harness and round, from its `harness:session:round` ID. */
-const turnOf = ({ id }: ReviewedSeat) => ({ harness: id.split(":")[0], round: Number(id.split(":").at(-1)) });
-
 /** Whether an attempt is an acceptance, which repeats findings as open that no seat holds, and sorts last whenever it ran. */
 const acceptance = ({ seats, handBack }: ReviewAttempt) =>
 	!handBack && !seats.some(({ open }) => open) && seats.some(({ findings }) => findings.some(({ open }) => open));
 
+/** Convert a finished local run to the wire-shaped attempt used for PR-level stall counting. */
+export function streakStall(rounds: number): string | null {
+	return reason(rounds, false);
+}
+
+export function linkCarried(
+	recorded: readonly ReviewAttempt[],
+	done: readonly Seated[],
+	opens: readonly Open[],
+): ReviewAttempt[] {
+	const edges = new Map<string, string>();
+	for (const { round } of done) {
+		const target = `${round.reviewer}:${round.session}:${round.round}`;
+		for (const [index, finding] of round.findings.entries()) {
+			if (finding.carries === undefined) continue;
+			const copy = opens[finding.carries - 1]?.copy;
+			if (copy !== null && copy !== undefined)
+				edges.set(`${copy.harness}:${copy.session}:${copy.round}#${copy.finding}`, `${target}#${index + 1}`);
+		}
+	}
+	return recorded.map((attempt) => ({
+		...attempt,
+		seats: attempt.seats.map((seat) => ({
+			...seat,
+			findings: seat.findings.map((finding) => ({
+				...finding,
+				...(edges.has(`${finding.turn}#${finding.finding}`) && {
+					carriedTo: edges.get(`${finding.turn}#${finding.finding}`)!,
+				}),
+			})),
+		})),
+	}));
+}
+
+export function localAttempt(done: readonly Seated[]): ReviewAttempt {
+	return {
+		level: done[0]?.round.size ?? null,
+		handBack: false,
+		ordered: true,
+		seats: done.map(({ round }) => {
+			const id = `${round.reviewer}:${round.session}:${round.round}`;
+			const findings: ReviewedFinding[] = round.findings.map((finding, index) => ({
+				turn: id,
+				finding: index + 1,
+				severity: finding.severity,
+				file: finding.file,
+				line: finding.line,
+				title: finding.title,
+				body: finding.body,
+				open: true,
+				outcome: null,
+				reason: null,
+				carriedTo: null,
+			}));
+			return { id, seat: round.seat ?? "pick", score: round.score, open: findings.length > 0, findings };
+		}),
+	};
+}
 /** Why a PR's `recorded` attempts, oldest first, stalled, or null, counting only the `latest` rounds. */
 export function attemptStall(recorded: readonly ReviewAttempt[], latest = recorded.length): string | null {
-	const attempts = recorded.filter((each) => !acceptance(each));
+	// Unordered rows are replayed or still waiting for their status. They cannot establish either a pass or a failure.
+	// A status retry can upload the same run twice, so collapse rows by the set of turns they contain first.
+	const unique = new Map<string, ReviewAttempt>();
+	for (const each of recorded) {
+		if (each.ordered === false) continue;
+		const key = [...each.seats.map(({ id }) => id)].sort().join("\0");
+		if (!unique.has(key)) unique.set(key, each);
+	}
+	const attempts = [...unique.values()].filter((each) => !acceptance(each) || each.ordered === true);
 	const counted = attempts.slice(Math.max(0, attempts.length - latest));
-	const streak = (seat: ReviewedSeat): number => {
-		let count = 0;
-		let after: ReviewedSeat | undefined;
-		for (const { seats } of [...counted].reverse()) {
-			const found = seats.find((each) => each.seat === seat.seat);
-			if (!found?.open) break;
-			// A new session, as `--new` starts, numbers its rounds from 1 again.
-			if (after && (turnOf(found).harness !== turnOf(after).harness || turnOf(found).round >= turnOf(after).round))
-				break;
-			count++;
-			after = found;
-		}
-		return count;
-	};
-	const seats = counted.at(-1)?.seats ?? [];
+	let rounds = 0;
+	for (const each of [...counted].reverse()) {
+		if (!each.seats.some(({ open }) => open)) break;
+		rounds++;
+	}
 	const findingsOf = (from: readonly ReviewAttempt[]) => from.flatMap((each) => each.seats.flatMap((s) => s.findings));
 	const carriedInto = (from: readonly ReviewAttempt[], { turn, finding }: { turn: string; finding: number }) =>
 		findingsOf(from).find(({ carriedTo }) => carriedTo === `${turn}#${finding}`);
+	const seats = counted.at(-1)?.seats ?? [];
 	const carried = seats
 		.flatMap(({ findings }) => findings)
 		.some((finding) => {
-			const previous = finding.open ? carriedInto(counted, finding) : undefined;
-			return previous !== undefined && carriedInto(attempts, previous) !== undefined;
+			if (!finding.open) return false;
+			const previous = carriedInto(attempts, finding);
+			const inWindow =
+				previous !== undefined &&
+				counted.some(({ seats }) =>
+					seats.some(({ findings }) =>
+						findings.some((each) => each.turn === previous.turn && each.finding === previous.finding),
+					),
+				);
+			return inWindow && carriedInto(attempts, previous) !== undefined;
 		});
-	return reason(Math.max(0, ...seats.map(streak)), carried);
+	return carried ? reason(0, true) : reason(rounds, false);
 }

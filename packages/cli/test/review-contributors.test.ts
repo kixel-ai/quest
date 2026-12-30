@@ -220,10 +220,10 @@ fakes("a backup that raised a contributor's Security pass finding keeps its seat
 		stubEnv("FAKE_LIMITED", undefined);
 		expect(seated(await run(...responses))).toEqual(["claude", "agy"]);
 		expect(writes.statuses.at(-1)!.description).toContain("security clear: passed");
-		// With nothing left to settle, Codex takes its own seat back.
+		// Once the security finding is settled, the continuing Neon backup remains sticky to Seat 2.
 		write(s.repo, "src/lib.ts", "export const x = 6;\n");
 		git(s.repo, "commit", "-qam", "edit");
-		expect(seated(await run())).toEqual(["claude", "codex"]);
+		expect(seated(await run())).toEqual(["claude", "agy"]);
 	} finally {
 		unstubAllGlobals();
 	}

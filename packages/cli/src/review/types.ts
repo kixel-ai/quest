@@ -224,6 +224,8 @@ export interface ReviewDependencies {
 	 * the findings another host's run left open.
 	 */
 	progress?: (pull: IdentifiedPull) => Promise<PullProgress | null>;
+	/** Number of failing review statuses since the latest writer comment or passing review status. */
+	stallSince?: (pull: IdentifiedPull) => Promise<number | null>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.

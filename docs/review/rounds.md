@@ -57,12 +57,7 @@ the author's fixes and refutations, required after a round with open findings.
 Each round with open findings prints `next respond`, and the writer fixes or
 refutes them. Once the review stalls it prints `next escalate` with the reason
 instead: the writer stops and asks the maintainer to change the approach, accept
-the findings, or drop the PR. Where GitHub does not attest the round, `next stop` gives the same reason and advice. A review stalls when a seat has had findings open for
-3 rounds in a row in its session, or when a finding is carried forward 2 rounds in a
-row. Only rounds finished since the newest PR comment, review, or inline comment by an account with
-write access, or the last acceptance, count, so a maintainer's answer restarts the
-count, as does `--new`. A token without write access reads no comments, so on your own
-fork PR only `--new` restarts it. Nothing locks: an attested round still exits 0 with the usual failing status, and
+the findings, or drop the PR. Where GitHub does not attest the round, `next stop` gives the same reason and advice. A review stalls after 3 consecutive failing review attempts on the PR, across hosts, seats, harness failovers, level changes, and fresh sessions, or when a finding is carried through 2 more rounds. Replayed unordered attempts and duplicate status uploads do not add rounds. Only a passing review, an attested acceptance, or a comment by an account with write access resets the count. `--new` and a fresh local session preserve it. A token without write access reads no comments, so on a fork PR only a passing review or a maintainer's comment or attested acceptance restarts it. Nothing locks: an attested round still exits 0 with the usual failing status, and
 another round or an acceptance runs without a flag to unlock it. [`quest next`](../pull-requests.md#plan-the-next-actions)
 asks for the same PR as `review_stall`.
 

@@ -111,6 +111,8 @@ export interface State {
 	askFirst?: AskFirst[];
 	/** When the maintainer last accepted its findings, in epoch ms, before which no round counts toward a stall. */
 	acceptedAt?: number;
+	/** Failing review-attempt timestamps retained across fresh sessions and host failovers. */
+	failedAt?: number[];
 }
 
 /** One reviewer's session on a branch. */
@@ -404,6 +406,7 @@ const savedState = s.refine(
 		pending: s.optional(findingOutcomes),
 		runSeat: seat,
 		acceptedAt: s.optional(s.number()),
+		failedAt: s.optional(s.array(s.number())),
 		askFirst: s.optional(s.array(s.enum(ASK_FIRST_GATES))),
 		decisions: s.optional(s.array(saved({ file: s.string(), title: s.string(), seats: s.array(s.string()) }))),
 	}),
