@@ -39,7 +39,7 @@ import {
 	quoted,
 	saveCarry,
 } from "./land-publish";
-import { queueKernelInitial, queueKernelStep } from "./land-queue-kernel";
+import { queueKernelRunnerFault } from "./land-queue-kernel";
 import { regeneratedFrom } from "./land-regenerate";
 import type { Removal } from "./land-watch";
 import { runnerShutdown } from "./land-watch-flaky";
@@ -135,35 +135,15 @@ function noteRunner(state: string, removal: Removal, now: number): RunnerHealth[
 		event: fault.event,
 		at: Date.parse(fault.at) / 60_000,
 	}));
-	const prior = faults.find(
-		(fault) =>
-			fault.runner === name &&
-			fault.number !== removal.number &&
-			fault.event !== removal.event &&
-			Math.abs(Date.parse(removal.at) / 60_000 - fault.at) <= RUNNER_PAUSE / 60_000 &&
-			(previousPause === null || Date.parse(removal.at) / 60_000 > previousPause - RUNNER_PAUSE / 60_000),
+	const eventAt = Date.parse(removal.at) / 60_000;
+	const breaker = queueKernelRunnerFault(
+		{ faults, pausedUntil: previousPause },
+		{ runner: name, number: removal.number, at: eventAt, event: removal.event },
+		eventAt,
+		at,
 	);
-	const numbers = [...new Set([...faults.map((fault) => fault.number), removal.number])];
-	const kernel = queueKernelStep(
-		{
-			...queueKernelInitial(numbers.map((number) => ({ number, gate: "pass" as const }))),
-			phase: "building",
-			active: [removal.number],
-			faults,
-			pausedUntil: previousPause,
-		},
-		{
-			type: "runner_fault",
-			runner: name,
-			number: removal.number,
-			at,
-			event: removal.event,
-			eventAt: Date.parse(removal.at) / 60_000,
-		},
-	);
-	if (kernel === null) throw new Error(`runner fault for #${removal.number} was not a valid building transition`);
 	const nextSeen = Object.fromEntries(
-		kernel.faults.map((fault) => [
+		breaker.faults.map((fault) => [
 			fault.runner,
 			{
 				number: fault.number,
@@ -180,15 +160,15 @@ function noteRunner(state: string, removal: Removal, now: number): RunnerHealth[
 		if (runner === name && Date.parse(seenFault.at) > Date.parse(removal.at)) nextSeen[runner] = seenFault;
 	}
 	health.seen = nextSeen;
-	const paused = kernel.pausedUntil !== previousPause && kernel.pausedUntil !== null;
+	const paused = breaker.pausedUntil !== previousPause && breaker.pausedUntil !== null;
 	if (paused) {
-		const until = kernel.pausedUntil;
+		const until = breaker.pausedUntil;
 		if (until === null) throw new Error("runner pause transition lost its deadline");
 		health.paused = {
 			runner: name,
 			since: new Date((until - RUNNER_PAUSE / 60_000) * 60_000).toISOString(),
 			until: new Date(until * 60_000).toISOString(),
-			numbers: prior === undefined ? [removal.number] : [prior.number, removal.number],
+			numbers: breaker.previous === undefined ? [removal.number] : [breaker.previous.number, removal.number],
 			failure: removal.runner!.failure,
 		};
 	}

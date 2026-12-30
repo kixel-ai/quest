@@ -90,7 +90,6 @@ export {
 	type QueueKernelState,
 	queueKernelFailure,
 	queueKernelInitial,
-	queueKernelRestoreRefusal,
 	queueKernelStep,
 	queueKernelTransitions,
 } from "./land-queue-kernel";

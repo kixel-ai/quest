@@ -231,8 +231,19 @@ test("generated milestone inversions and nested epic containment are reported", 
 				...(child ? [child] : []),
 			];
 			const messages = check(docs, (path) => docs.some((doc) => doc.path === path)).map(({ message }) => message);
-			if (inversion) expect(messages.some((message) => message.includes("milestone m0"))).toBe(true);
-			if (nested && inversion) expect(messages.some((message) => message.includes("milestone m0"))).toBe(true);
+			const expected = inversion
+				? new Set(["quest/m0/early.md", ...(nested ? ["quest/m0/epic/child.md"] : [])])
+				: new Set<string>();
+			const actual = new Set(
+				docs
+					.filter(
+						(doc) =>
+							expected.has(doc.path) &&
+							messages.some((message) => message.includes(`in milestone m0`) && message.includes(doc.path)),
+					)
+					.map((doc) => doc.path),
+			);
+			expect(actual).toEqual(expected);
 		}),
 		{ seed: 8, numRuns: 200 },
 	);

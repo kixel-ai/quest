@@ -49,6 +49,47 @@ test("exhaustive bounded BFS never fast-forwards a failed head", () => {
 				new Set([...state.landed, ...state.dropped, ...state.dequeued, ...state.active, ...state.restoreRefused]).size,
 			).toBeLessThanOrEqual(all.length);
 			expect(state.requeued.every((number) => all.some((pick) => pick.number === number))).toBe(true);
+			const next = queueKernelTransitions(state);
+			for (const pick of all) {
+				const terminal =
+					state.landed.includes(pick.number) ||
+					state.handedBack.includes(pick.number) ||
+					state.dequeued.includes(pick.number) ||
+					state.restoreRefused.includes(pick.number);
+				const active = state.active.includes(pick.number);
+				const canPick = next.some(({ action }) => action.type === "pick" && action.numbers.includes(pick.number));
+				const canRequeue = next.some(({ action }) => action.type === "requeue" && action.number === pick.number);
+				const canStartRequeue = next.some(
+					({ action }) => action.type === "start_requeue" && action.number === pick.number,
+				);
+				const waitingBehindSuspects =
+					state.suspects !== undefined &&
+					state.suspects.length > 0 &&
+					!state.suspects.slice(0, Math.ceil(state.suspects.length / 2)).includes(pick.number);
+				const waitingForCandidate = state.phase !== "idle";
+				expect(
+					terminal ||
+						active ||
+						canPick ||
+						canRequeue ||
+						canStartRequeue ||
+						waitingBehindSuspects ||
+						waitingForCandidate,
+				).toBe(true);
+			}
+			for (const number of state.restoreRefused) {
+				expect(next.some(({ action }) => action.type === "pick" && action.numbers.includes(number))).toBe(false);
+				if (state.movedHeads.includes(number))
+					expect(next.some(({ action }) => action.type === "restore" && action.number === number)).toBe(true);
+			}
+			if (state.pausedUntil !== null && state.now < state.pausedUntil) {
+				for (const number of state.recoverable) {
+					if (state.dropped.includes(number) && !state.requeuing.includes(number)) {
+						expect(next.some(({ action }) => action.type === "requeue" && action.number === number)).toBe(false);
+						expect(next.some(({ action }) => action.type === "start_requeue" && action.number === number)).toBe(true);
+					}
+				}
+			}
 			if (state.phase === "landing") {
 				for (const number of state.active) expect(all.find((pick) => pick.number === number)?.gate).toBe("pass");
 			}
@@ -120,10 +161,17 @@ test("two distinct failures on one runner pause recovery for thirty minutes", ()
 	const advanced = queueKernelTransitions(two).find(
 		({ action }) => action.type === "advance" && action.at === 62,
 	)!.state;
-	expect(queueKernelTransitions(two).some(({ action }) => action.type === "requeue")).toBe(true);
+	expect(queueKernelTransitions(two).some(({ action }) => action.type === "requeue")).toBe(false);
+	const started = queueKernelTransitions(two).find(
+		({ action }) => action.type === "start_requeue" && action.number === 1,
+	)!.state;
 	const requeued = queueKernelTransitions(advanced).find(
 		({ action }) => action.type === "requeue" && action.number === 1,
 	)!.state;
+	const inFlight = queueKernelTransitions(started).find(
+		({ action }) => action.type === "requeue" && action.number === 1,
+	)!.state;
+	expect(inFlight.requeued).toContain(1);
 	const recovered = queueKernelTransitions(requeued).find(
 		({ action }) => action.type === "requeue" && action.number === 2,
 	)!.state;

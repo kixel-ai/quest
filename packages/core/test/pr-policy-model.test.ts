@@ -155,8 +155,81 @@ const compatibleFacts = (given: GeneratedFacts): GeneratedFacts => ({
 	signals: false,
 	unreviewed: false,
 	uncleared: false,
+	decisions: "clear",
+	askFirst: [],
+	breaking: false,
+	agentRules: false,
+	questDrop: false,
+	destructiveMigration: false,
+	manualPick: false,
+	landPick: false,
+	orchestratorDecisions: false,
+	trusted: true,
 	mergeQueue: false,
 });
+
+const blockerArbitrary = fc.uniqueArray(
+	fc.constantFrom(
+		"hold",
+		"failed",
+		"pending",
+		"mergeQueue",
+		"wait",
+		"locked",
+		"landingStopped",
+		"signal",
+		"changesRequested",
+		"afkUnsure",
+	),
+	{ maxLength: 2 },
+);
+
+function addBlockers(given: GeneratedFacts, blockers: readonly string[]): GeneratedFacts {
+	const result = { ...given };
+	for (const blocker of blockers)
+		switch (blocker) {
+			case "hold":
+				result.holds = [{ label: "quest:active" }];
+				break;
+			case "failed":
+				result.failed = true;
+				break;
+			case "pending":
+				result.pending = true;
+				break;
+			case "mergeQueue":
+				result.mergeQueue = true;
+				break;
+			case "wait":
+				result.waits = [{ line: 1, party: "outside", text: "wait", kind: "prose" }];
+				break;
+			case "locked":
+				result.locked = true;
+				break;
+			case "landingStopped":
+				result.landingStopped = {
+					reason: "manual",
+					actor: "writer",
+					at: "2026-12-30T00:00:00Z",
+					head: HEAD,
+					rerun: false,
+				};
+				break;
+			case "signal":
+				result.signals = true;
+				break;
+			case "changesRequested":
+				result.reviewDecision = "changes_requested";
+				break;
+			case "afkUnsure":
+				result.afkUnsure = 1;
+				break;
+			case "awaitingPick":
+				result.awaitingPick = true;
+				break;
+		}
+	return result;
+}
 
 const triageBase = {
 	...base,
@@ -196,9 +269,11 @@ test("automatic landing is a stricter subset of manual landing", () => {
 });
 
 test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance", () => {
+	let triageAccepted = 0;
+	let enqueueAccepted = 0;
 	fc.assert(
-		fc.property(factsArbitrary, (given) => {
-			const facts = makeFacts(given);
+		fc.property(factsArbitrary, blockerArbitrary, (seed, blockers) => {
+			const facts = makeFacts(addBlockers(compatibleFacts(seed), blockers));
 			const changedFiles = [
 				...(facts.questDrop ? [{ path: "quest/m0/old.md", previous: null, change: "removed", added: "" }] : []),
 				...(facts.agentRules ? [{ path: "AGENTS.md", previous: null, change: "modified", added: "rules" }] : []),
@@ -225,6 +300,7 @@ test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance"
 			const triaged = evaluatePr(triageFacts, "triage");
 			const automatic = evaluatePr(facts, "auto_land");
 			if (triaged.action === "merge_candidate") {
+				triageAccepted++;
 				expect(automatic.action).toBe("land");
 			}
 			const enqueueFacts = {
@@ -241,11 +317,14 @@ test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance"
 			};
 			const enqueued = evaluatePr(enqueueFacts as unknown as EnqueueFacts, "cli_auto_enqueue");
 			if (enqueued.action === "land") {
+				enqueueAccepted++;
 				expect(automatic.action).toBe("land");
 			}
 		}),
 		{ seed: 3, numRuns: 1_000 },
 	);
+	expect(triageAccepted).toBeGreaterThan(0);
+	expect(enqueueAccepted).toBeGreaterThan(0);
 });
 
 test("unsafe contributor heads fail closed before automatic landing", () => {
