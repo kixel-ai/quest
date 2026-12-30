@@ -500,11 +500,18 @@ export interface GateRun extends Required<Placement> {
 	/** Prints one of the gate's own lines. */
 	say(text: string): void;
 	/** Called as the command starts, returning variables to add to its environment. */
-	admitted(): NodeJS.ProcessEnv;
+	admitted(grant?: GateGrant): NodeJS.ProcessEnv;
 	/** The checkout as `worktree` names it for repeated-failure notices. */
 	tree(): string | null;
 	/** Variables only the command gets, not what launches it; Windows only (see `SuperviseOptions`). */
 	childEnv?: Record<string, string>;
+}
+
+/** CPU reservation context for a command admitted as part of a longer run. */
+export interface GateGrant {
+	grantedCpus: number;
+	cpuBudget: number;
+	leases: Lease[];
 }
 
 /** What one gate observed of its run, for its logs. */
@@ -638,12 +645,13 @@ async function gated(
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let lease: string | undefined;
 	try {
+		const reservation = sized(host, { cpus, memory }, say);
 		lease = await admit(ledger, host, cancel.signal, {
 			unit: unit ?? null,
 			priority,
 			parentId: enclosing ?? null,
 			agent: env[ADMIT_LEASE],
-			...sized(host, { cpus, memory }, say),
+			...reservation,
 			waited: observed.waited,
 			notice: notices(observed, say),
 		});
@@ -653,7 +661,18 @@ async function gated(
 		// CI runs each command once, with nobody to advise, and an enclosing gate tracks a `quest gate` nested in it.
 		if (gateContext(env) === undefined && (run || !nested)) observed.tree = run ? run.tree() : worktree(process.cwd());
 		if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
-		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(), [LEASE]: id };
+		const inner: NodeJS.ProcessEnv = {
+			...env,
+			...run?.admitted({
+				grantedCpus: reservation.cpus,
+				cpuBudget: host.cpuBudget,
+				// A run dividing an explicit worker budget needs no lease read.
+				get leases() {
+					return ledger.snapshot();
+				},
+			}),
+			[LEASE]: id,
+		};
 		// mbx otherwise takes its configured priority, which agents' hosts may lower.
 		if (priority) inner.MBX_SCHEDULER_PRIORITY ??= "normal";
 		const status = await tailed(tail, (output) =>

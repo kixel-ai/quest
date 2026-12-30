@@ -105,6 +105,17 @@ test("a burst of processes never starts more commands than decided, and leaves n
 	expect(ids(testLedger(undefined, state))).toEqual([]);
 }, 60_000);
 
+test("snapshot omits dead leases without reaping their scopes", () => {
+	const stopped: string[] = [];
+	const { ledger, other } = clocked((unit) => stopped.push(unit));
+	const dead = other();
+	hold(dead, { unit: "/slice/dead.scope" });
+	expect(ledger.snapshot()).toEqual([]);
+	expect(stopped).toEqual([]);
+	expect(ledger.leases()).toEqual([]);
+	expect(stopped).toEqual(["/slice/dead.scope"]);
+});
+
 test("a dead owner's lease goes at once, unless its command's scope must stop first", () => {
 	const states: string[] = [];
 	const { ledger, other } = clocked((unit) => {
@@ -137,6 +148,7 @@ test("a scope that will not stop keeps its reservation, and is tried again later
 	clock.now += REAP_MS;
 	expect(ledger.leases()).toMatchObject(reaping);
 	clock.now++;
+	expect(ledger.snapshot()).toMatchObject(reaping);
 	expect(ledger.leases()).toEqual([]);
 });
 

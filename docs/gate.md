@@ -57,7 +57,10 @@ one uses:
   command that declares at most 1 GiB is light, and reserves 1 CPU unless
   `--cpus` says otherwise.
 
-In [`quest test`](ci.md), a task's `cpus` and `memory` do the same. A
+In [`quest test`](ci.md), a task's `cpus` and `memory` do the same.
+Declared `cpus` also sets its automatic `QUEST_WORKERS`, even above the JS
+cap of 24. This count respects host and caller CPU limits and scales down
+proportionally on overcommit. A
 `phase = "fast"` test, or a small JavaScript suite with at most 16 test files, is
 light without declaring anything, unless it is a Cargo workspace task or uses the
 `mbx` cache.

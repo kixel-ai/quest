@@ -4,9 +4,10 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { availableParallelism, hostname } from "node:os";
+import { hostname } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_CPUS, LIGHT_MEMORY, thisHost } from "../src/ci/gate";
+import { LeaseLedger } from "../src/ci/lease-ledger";
 import { nativeOs } from "../src/ci/manifest";
 import { inDevShell, test as questTest, type TestOptions, workerShare } from "../src/ci/test";
 import { canceller } from "../src/sys/interrupt";
@@ -85,6 +86,7 @@ async function run(dir: string, env: NodeJS.ProcessEnv = {}, options: Partial<Te
 			},
 			now: () => 0,
 			gate: gated,
+			cpus: thisHost.cpuBudget,
 		},
 	);
 	const started = [...stderr.matchAll(/^quest: (.*) started$/gm)].map(([, name]) => name);
@@ -328,13 +330,13 @@ test.if(posix)(
 		const env = { XDG_STATE_HOME: stateOf(ledger) };
 		const host = await run(dir, env);
 		expect(host.code, host.stderr).toBe(0);
-		expect(host.stdout).toBe(`one | ${Math.max(1, Math.floor(availableParallelism() / 3))}\n`);
+		expect(host.stdout).toBe(`one | ${thisHost.cpuBudget / 2}\n`);
 		// The gate around the run holds the CPUs its tasks share.
 		const enclosing = external();
 		const outer = hold(enclosing);
 		const nested = await run(dir, { XDG_STATE_HOME: stateOf(enclosing), QUEST_GATE_LEASE: outer });
 		expect(nested.code, nested.stderr).toBe(0);
-		expect(nested.stdout).toBe(`one | ${availableParallelism()}\n`);
+		expect(nested.stdout).toBe(`one | ${thisHost.cpuBudget}\n`);
 		const pinned = await run(dir, { ...env, QUEST_WORKERS: "40" });
 		expect(pinned.stdout).toBe("one | 40\n");
 	},
@@ -347,8 +349,65 @@ test.if(posix)("a run divides its own admitted batches only once", async () => {
 	});
 	const out = await run(dir);
 	expect(out.code, out.stderr).toBe(0);
-	const share = Math.max(1, Math.floor(availableParallelism() / names.length));
+	const share = Math.floor(thisHost.cpuBudget / names.length);
 	expect(out.stdout.trim().split("\n").sort()).toEqual(names.map((name) => `${name} | ${share}`));
+});
+
+test.if(posix)("only host overcommit scales a priority or inherited grant, with no surplus", async () => {
+	Object.defineProperty(thisHost, "cpuBudget", { value: 16, configurable: true });
+	const dir = repository({
+		"quest.toml": task("plain", "echo $QUEST_WORKERS") + task("wide", "echo $QUEST_WORKERS", "cpus = 12"),
+	});
+	const ledger = testLedger(undefined, undefined, {
+		owner: { host: hostname(), pid: process.ppid, start: startTime(process.ppid) },
+	});
+	const env = { XDG_STATE_HOME: stateOf(ledger) };
+	hold(ledger, { cpus: 8, priority: true });
+	const parent = hold(ledger, { cpus: 12 });
+	const nested = await run(dir, { ...env, QUEST_GATE_LEASE: parent }, { only: ["plain"] });
+	expect(nested.stdout, nested.stderr).toBe("plain | 3\n"); // 4 * 16 / (12 + 8)
+	ledger.release(parent);
+	const small = hold(ledger, { cpus: 4 });
+	const inherited = await run(dir, { ...env, QUEST_GATE_LEASE: small }, { only: ["wide"] });
+	expect(inherited.stdout, inherited.stderr).toBe("wide | 9\n"); // max(4, 12) + 8
+	const priority = await run(dir, { ...env, QUEST_GATE_PRIORITY: "1" }, { only: ["wide"] });
+	expect(priority.stdout, priority.stderr).toBe("wide | 8\n"); // 12 * 16 / (8 + 4 + 12)
+});
+
+test.if(posix)("a quick task and a build divide only the surplus after a declared reservation", async () => {
+	const dir = repository({
+		"quest.toml":
+			task("a", "echo $QUEST_WORKERS") +
+			task("b", "echo $QUEST_WORKERS", "cpus = 12") +
+			task("c", "echo $QUEST_WORKERS", 'phase = "fast"'),
+	});
+	const automatic = await run(dir);
+	expect(automatic.started).toEqual(["c", "b", "a"]);
+	expect(automatic.stdout.trim().split("\n").sort()).toEqual(["a | 16", "b | 12", "c | 4"]);
+	const snapshot = spyOn(LeaseLedger.prototype, "snapshot");
+	try {
+		const fixed = await run(dir, { QUEST_WORKERS: "34" });
+		expect(fixed.stdout.trim().split("\n").sort()).toEqual(["a | 8", "b | 24", "c | 2"]);
+		expect(snapshot).not.toHaveBeenCalled();
+	} finally {
+		snapshot.mockRestore();
+	}
+});
+
+test.if(posix)("a declared JS suite sorts by file count and divides a caller budget by CPUs", async () => {
+	const files = (name: string, count: number) =>
+		Object.fromEntries(Array.from({ length: count }, (_, i) => [`packages/${name}/${i}.test.ts`, ""]));
+	const dir = repository({
+		...jsFiles({ "packages/big": { name: "big" }, "packages/mid": { name: "mid" } }, {}),
+		...files("big", 147),
+		...files("mid", 20),
+		"quest.toml":
+			task("mid", "echo $QUEST_WORKERS", 'workspace = "js"\nexclude_units = ["big"]') +
+			task("big", "echo $QUEST_WORKERS", 'workspace = "js"\nexclude_units = ["mid"]\ncpus = 12'),
+	});
+	const out = await run(dir, { QUEST_WORKERS: "32" });
+	expect(out.started, out.stderr).toEqual(["big (big)", "mid (mid)"]);
+	expect(out.stdout.trim().split("\n").sort()).toEqual(["big | 12", "mid | 20"]);
 });
 
 test.if(posix)("the JS suite cap applies only to an automatic worker budget", async () => {
@@ -356,8 +415,14 @@ test.if(posix)("the JS suite cap applies only to an automatic worker budget", as
 		...jsFiles({ "packages/a": { name: "a" } }, {}),
 		"quest.toml": task("unit", "echo $QUEST_WORKERS", 'workspace = "js"'),
 	});
-	expect((await run(dir)).stdout).toBe(`unit | ${Math.min(24, availableParallelism())}\n`);
+	expect((await run(dir)).stdout).toBe("unit | 24\n");
 	expect((await run(dir, { QUEST_WORKERS: "40" })).stdout).toBe("unit | 40\n");
+	const declared = repository({
+		...jsFiles({ "packages/a": { name: "a" } }, {}),
+		"quest.toml": task("unit", "echo $QUEST_WORKERS", 'workspace = "js"\ncpus = 32'),
+	});
+	expect((await run(declared)).stdout).toBe("unit | 32\n");
+	expect((await run(declared, { QUEST_WORKERS: "40" })).stdout).toBe("unit | 40\n");
 });
 
 test.if(posix)(
@@ -368,7 +433,7 @@ test.if(posix)(
 		expect((await run(dir, admittedEnv())).stdout).toBe("one | 1\n");
 		expect((await run(dir, { QUEST_WORKERS: "40" })).stdout).toBe("one | 40\n");
 		const wide = repository({ "quest.toml": task("one", "echo $QUEST_WORKERS", "cpus = 100000") });
-		expect((await run(wide)).stdout).toBe(`one | ${availableParallelism()}\n`);
+		expect((await run(wide)).stdout).toBe(`one | ${thisHost.cpuBudget}\n`);
 	},
 );
 
@@ -387,7 +452,7 @@ test.if(posix)("each task gets its share of the workers, and all of them once it
 		["", "a      | 4", "alone  | 12", "b      | 4", "c      | 4", "pinned | 2"].sort(),
 	);
 	const host = await run(dir, admitted, { only: ["alone"] });
-	expect(host.stdout).toContain(`alone | ${availableParallelism()}\n`);
+	expect(host.stdout).toContain(`alone | ${thisHost.cpuBudget}\n`);
 	await expect(run(dir, { ...admitted, QUEST_WORKERS: "all" })).rejects.toThrow(
 		"QUEST_WORKERS must be a positive integer",
 	);

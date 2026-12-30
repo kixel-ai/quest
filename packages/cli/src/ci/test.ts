@@ -57,9 +57,9 @@ import { hostMetricsConsent } from "../telemetry/telemetry-config";
 import { changes, resolveBase } from "./changed";
 import { hostCpuFeatures } from "./cpu-features";
 import { worktree } from "./failures";
-import { COMMAND_CPUS, gate, LIGHT_CPUS, LIGHT_MEMORY } from "./gate";
+import { COMMAND_CPUS, type GateGrant, gate, LIGHT_CPUS, LIGHT_MEMORY } from "./gate";
 import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
-import { commands, LeaseLedger, occupies, reservations } from "./lease-ledger";
+import { commands, occupies, reservations } from "./lease-ledger";
 import { nativeOs, parseRoot, readManifest, toolchainProblem, workingTree } from "./manifest";
 import { miseEnvironment } from "./mise";
 import {
@@ -167,6 +167,8 @@ interface TestIO {
 	now(): number;
 	/** How each task is gated, defaulting to the host's gate. */
 	gate?: typeof gate;
+	/** CPUs visible to this caller, which may be lower than the host-wide lease budget. */
+	cpus?: number;
 	/** Fetch implementation for remote task cache requests, defaulting to global `fetch`. */
 	fetch?: typeof globalThis.fetch;
 	/** This host's CPU instruction-set features, defaulting to what the host reports. */
@@ -1410,9 +1412,19 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				for (const unit of units) running.set(unit, cancel);
 				const files = task.workspace === "js" ? testFiles(units, listed!) : null;
 				const quick = isLight(task) || (files !== null && files <= SMALL_SUITE && !task.caches.includes("mbx"));
-				ready.push({ units, cancel, weight: files ?? COMMAND_CPUS, quick });
+				const base = quick ? LIGHT_CPUS : COMMAND_CPUS;
+				ready.push({
+					units,
+					task,
+					cancel,
+					weight: task.cpus ?? files ?? base,
+					order: files ?? task.cpus ?? base,
+					// A small memory declaration also defaults to one CPU in sized().
+					cpus: task.cpus ?? (task.memory !== null && task.memory <= LIGHT_MEMORY ? LIGHT_CPUS : base),
+					quick,
+				});
 				// Then the largest suites, which the run ends up waiting for.
-				ready.sort((a, b) => Number(b.quick) - Number(a.quick) || (a.quick ? 0 : b.weight - a.weight));
+				ready.sort((a, b) => Number(b.quick) - Number(a.quick) || (a.quick ? 0 : b.order - a.order));
 			};
 			/** Have the next ready batch ask the host for room, unless one still does. */
 			const ask = () => {
@@ -1429,9 +1441,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			};
 			/** Gate `queued` in this process, then record how it ended. */
 			const run = async (queued: Batch): Promise<void> => {
-				const { units: batch, cancel } = queued;
+				const { units: batch, cancel, task } = queued;
 				const first = batch[0]!;
-				const { task } = first;
 				const outputs = declared(task);
 				const workspaceTask = task.workspace !== null;
 				const runtime = runtimeOf(batch);
@@ -1461,19 +1472,24 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 								prefixed(prefix, stdout, io.stdout, (line) => tail.push(line)),
 								prefixed(prefix, stderr, io.stderr, (line) => tail.push(line)),
 							),
-						admitted: () => {
-							const limit = workers ?? hostWorkers(io);
+						admitted: (grant) => {
+							if (grant) queued.cpus = grant.grantedCpus;
+							admitted.add(queued);
+							const share =
+								workers === undefined
+									? leasedWorkers(
+											queued,
+											admitted,
+											ready,
+											io.cpus ?? availableParallelism(),
+											grant,
+											io.env.QUEST_GATE_LEASE,
+										)
+									: workerShare(workers, queued, [...admitted, ...ready]);
 							started = io.now();
 							io.stderr(`quest: ${label} started\n`);
-							admitted.add(queued);
-							const share = workerShare(limit, queued, [...admitted, ...ready]);
 							asked();
-							// The caller's own count stands. Otherwise a task spawns no more than it reserves.
-							const caps =
-								workers === undefined
-									? [task.workspace === "js" ? JS_WORKER_CAP : Infinity, task.cpus ?? Infinity]
-									: [];
-							return { QUEST_WORKERS: String(Math.min(share, ...caps)) };
+							return { QUEST_WORKERS: String(share) };
 						},
 					},
 				}).catch((error: unknown) => {
@@ -1658,12 +1674,21 @@ const CHANGED = "changed";
 const OUTCOMES = ["passed", "failed", "cancelled", "skipped"] as const;
 type Outcome = (typeof OUTCOMES)[number];
 
-/** One task's units, run as one process, and what it takes of the run's workers. */
-interface Batch {
+interface WorkerBatch {
+	task: Pick<ManifestTask, "cpus" | "workspace">;
+	/** Requested while waiting, then the actual grant. */
+	cpus: number;
+	/** Declared CPUs, else test files or the default for this kind of command. */
+	weight: number;
+}
+
+/** One task's units, run as one process. */
+interface Batch extends WorkerBatch {
+	task: ManifestTask;
 	units: Unit[];
 	cancel: Canceller;
-	/** Its share of the workers beside the others': a JS package's test files, or one command's CPUs. */
-	weight: number;
+	/** Sort order, independent of worker weight for JS suites with explicit CPU reservations. */
+	order: number;
 	/** Whether it goes ahead, since it ends in seconds, while a longer one may hold the room others need. */
 	quick: boolean;
 }
@@ -1682,20 +1707,49 @@ function testFiles(units: Unit[], listed: string[]): number | null {
 	return count === 0 ? null : count;
 }
 
-/** Sample at admission, since the commands beside a batch may have changed while it waited. */
-function hostWorkers({ env, gate }: TestIO): number {
-	const cpus = availableParallelism();
-	if (gate !== undefined) return cpus; // A substitute gate holds no leases.
-	const ledger = new LeaseLedger({ env });
-	const leases = ledger.leases();
-	ledger.close();
-	// Our own commands already count in workerShare, including the one just admitted, and the gate around this run, if
-	// any, holds the CPUs they share.
-	const enclosing = env.QUEST_GATE_LEASE ? reservations(leases)(env.QUEST_GATE_LEASE)?.id : undefined;
-	const others = commands(leases).filter(
-		(lease) => occupies(lease) && lease.pid !== process.pid && lease.id !== enclosing,
-	);
-	return Math.max(1, Math.floor(cpus / (others.length + 1)));
+/** Workers at launch. Only a priority or inherited lease can push the host past its CPU budget. */
+export function leasedWorkers(
+	own: WorkerBatch,
+	admitted: Iterable<WorkerBatch>,
+	ready: WorkerBatch[],
+	callerCpus: number,
+	grant?: GateGrant,
+	parent?: string,
+): number {
+	const cpuBudget = grant?.cpuBudget ?? Math.max(COMMAND_CPUS, callerCpus);
+	const leases = grant?.leases ?? [];
+	const running = commands(leases).filter(occupies);
+	const reserved = ({ cpus }: { cpus: number }) => Math.min(cpus, cpuBudget);
+	const total = running.reduce((sum, lease) => sum + reserved(lease), 0);
+	if (total > cpuBudget) return Math.min(callerCpus, Math.max(1, Math.floor((own.cpus * cpuBudget) / total)));
+	if (own.task.cpus !== null) return Math.min(own.cpus, callerCpus);
+
+	// Our own commands share the allocation below, including the enclosing reservation they run on.
+	const enclosing = parent && reservations(leases)(parent)?.id;
+	const owners = new Set<string>();
+	let available = cpuBudget;
+	for (const lease of running) {
+		if (lease.pid === process.pid || lease.id === enclosing) continue;
+		available -= reserved(lease);
+		if (!lease.light) owners.add(`${lease.host}:${lease.pid}`);
+	}
+	let surplus = Math.min(available, Math.floor(cpuBudget / (owners.size + 1)));
+	let weight = 0;
+	const include = (batch: WorkerBatch) => {
+		surplus -= reserved(batch);
+		if (batch.task.cpus === null) weight += batch.weight;
+	};
+	for (const batch of admitted) include(batch);
+	// ask() queues one at a time. Nobody behind the first batch that cannot fit starts in this wave.
+	let free = cpuBudget - total;
+	for (const batch of ready) {
+		free -= reserved(batch);
+		if (free < 0) break;
+		include(batch);
+	}
+	// The just-admitted batch contributes its weight, even when it gets only its reservation.
+	const extra = Math.floor((Math.max(0, surplus) * own.weight) / weight);
+	return Math.min(own.cpus + extra, callerCpus, own.task.workspace === "js" ? JS_WORKER_CAP : Infinity);
 }
 
 /** The workers `own` starts with, from one to `limit`: its weighted share beside every batch in `active`. */

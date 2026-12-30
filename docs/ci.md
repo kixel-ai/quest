@@ -38,7 +38,7 @@ paths = ["rs/", "Cargo.*"]
 exclude = ["rs/**/*.md"]          # never selects the task
 inputs = ["test/vectors/"]        # read outside paths, so selects it too
 caches = ["mbx"]                  # shared build caches a runner provisions
-cpus = 12                         # reserved while it runs, and its most QUEST_WORKERS; see gate.md
+cpus = 12                         # CPU reservation and automatic QUEST_WORKERS count (see gate.md)
 memory = "20G"                    # the most it uses, reserved while it runs; see gate.md
 os = ["linux", "macos"]           # see Platforms; or arch = [...], or platforms = [...]
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
@@ -251,26 +251,32 @@ Each task's digest includes its own shell derivation and the digests of its
 unless that task also depends on a step using the Rust shell. `[repo] shell`
 still selects every Nix task when the flake's inputs change.
 
-Each task runs as if through [`quest gate`](gate.md), inside `quest test`'s own process,
-so independent tasks start together and wait only for the host's room. A run
-asks for room for one task at a time: first `fast` tests and JS packages of at
-most 16 test files, which take seconds, then larger JS packages from the most test files
-down, then the rest as declared. A `fast` test or a small JavaScript suite with at most
-16 test files reserves 1 GiB instead of a full command's memory. Cargo workspace tasks
-and tasks using the `mbx` cache keep the full reservation. "started" and a task's
-seconds count from its admission.
+Each task runs through [`quest gate`](gate.md) in `quest test`'s process. The run
+asks for room one task at a time. Quick tasks go first, in declaration order.
+These are `fast` checks outside Cargo workspaces and JS batches with at most
+16 test files, excluding tasks that use the `mbx` cache. They default to 1 CPU
+and 1 GiB. The rest go in descending order of JS test-file count, falling back
+to declared `cpus`, then four. A task's time starts at admission.
 
-When a task starts, `quest test` divides the available CPUs equally between
-this run and each command admitted by another process on the host. It divides
-the run's share among its running and ready tasks, counting each JS package
-by its number of test files and other tasks as four. Each task gets its share
-in `QUEST_WORKERS`, with a minimum of one and a maximum of 24 for JS batches,
-and no more than the `cpus` a task declares.
+At launch, a task that declares `cpus` gets its reserved count in
+`QUEST_WORKERS`, even above the usual 24-worker JS cap. Other tasks start
+with their reservations and share spare CPUs by weight, up to 24 workers
+per JS batch. All automatic counts respect the host budget and the CPUs the
+caller can use. If priority or nested commands overcommit the host, new
+tasks scale their reservations down proportionally, with at least one worker.
 
-Set `QUEST_WORKERS` to a positive integer to supply the run's budget directly,
-bypassing the host calculation and JS cap. A task's `environment` can pin its
-own value. Pass the assigned count to the test runner, for example with
-`bun test --parallel=$QUEST_WORKERS`. The assigned count never enters a digest.
+Each other process running non-light commands counts once when dividing
+spare capacity. All running reservations count, including light commands.
+The run sets aside CPUs for ready batches in order up to the first that
+cannot fit. Spare workers are assigned once and can overlap later arrivals.
+
+Set `QUEST_WORKERS` to a positive integer to divide that budget among all
+running and ready batches regardless of leases or worker caps. Admission
+still applies. A batch's weight is its declared `cpus`, then its number of
+JS test files if known, otherwise one for quick tasks and four for the rest.
+A task's `environment` can pin its own value. Pass the assigned count to the
+test runner, for example with `bun test --parallel=$QUEST_WORKERS`. The
+assigned count never enters a digest.
 
 The effective toolchain determines the task's tools:
 

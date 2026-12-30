@@ -2,8 +2,9 @@
 // has, keeps light commands quick, and never lets a stream of them hold back a heavy one.
 
 import { expect, test } from "bun:test";
-import { type Host, LIGHT_CPUS, LIGHT_MEMORY, schedule } from "../src/ci/gate";
+import { COMMAND_CPUS, type Host, LIGHT_CPUS, LIGHT_MEMORY, schedule } from "../src/ci/gate";
 import { commands, type Lease, occupies } from "../src/ci/lease-ledger";
+import { leasedWorkers } from "../src/ci/test";
 import { GiB, lease, testHost } from "./gate-shared";
 
 interface Job {
@@ -115,6 +116,89 @@ test.each([
 		);
 		expect(Math.max(...builds)).toBeLessThanOrEqual(Math.ceil(24 / fits) * (300 + 15));
 	}
+});
+
+/** Run one queue in admission order against a fixed set of other owners, stopping at the first wait.
+ * Nothing completes or arrives mid-wave, so even the unreserved workers must fit together. */
+function wave(
+	cpuBudget: number,
+	requests: (number | null)[],
+	others: Lease[] = [],
+	callerCpus = cpuBudget,
+	priority = false,
+) {
+	const host = { ...testHost(), cpuBudget };
+	const leases = [...others];
+	const ready = requests.map((cpus, i) => ({
+		task: { cpus, workspace: null },
+		cpus: Math.min(cpus ?? COMMAND_CPUS, cpuBudget),
+		weight: cpus ?? (i % 2 ? 20 : 4),
+	}));
+	const admitted: typeof ready = [];
+	const counts: number[] = [];
+	for (let next = ready.shift(); next; next = ready.shift()) {
+		const own = lease(leases.length + 1, { pid: process.pid, cpus: next.cpus, priority });
+		leases.push(own);
+		const verdict = schedule(host, leases, own, 0);
+		if (verdict.wait) break;
+		own.state = "running";
+		admitted.push(next);
+		const workers = leasedWorkers(next, admitted, ready, callerCpus, { grantedCpus: own.cpus, cpuBudget, leases });
+		const running = leases.reduce((n, each) => n + each.cpus, 0);
+		const floor = Math.min(callerCpus, Math.max(1, Math.floor((own.cpus * cpuBudget) / Math.max(cpuBudget, running))));
+		expect(workers).toBeGreaterThanOrEqual(floor);
+		if (next.task.cpus !== null || running > cpuBudget) expect(workers).toBe(floor);
+		counts.push(workers);
+	}
+	const external = others.reduce((n, each) => n + each.cpus, 0);
+	if (external + admitted.reduce((n, each) => n + each.cpus, 0) <= cpuBudget)
+		expect(counts.reduce((n, workers) => n + workers, external)).toBeLessThanOrEqual(cpuBudget);
+	return counts;
+}
+
+const siblings = (count: number) =>
+	Array.from({ length: count }, (_, i) => lease(i + 1, { admittedAt: 0, pid: process.pid + i + 1 }));
+
+test.each([4, 8, 16, 32, 128])("one launch wave respects grants and scales overcommit on %d CPUs", (budget) => {
+	const next = random(budget);
+	for (let i = 0; i < 100; i++) {
+		const owners = Math.floor(next() * (budget / COMMAND_CPUS));
+		const requests = Array.from({ length: 24 }, () => (next() < 0.6 ? null : 1 + Math.floor(next() * 16)));
+		wave(budget, requests, siblings(owners), budget === 4 ? 2 : budget, i % 2 === 1);
+	}
+});
+
+test("only batches that fit share workers, in queue order", () => {
+	const backlog = Array<null>(24).fill(null);
+	expect(wave(16, backlog)).toEqual([4, 4, 4, 4]);
+	expect(wave(128, [8, ...backlog], siblings(12))).toEqual([8, ...Array(18).fill(4)]);
+	expect(wave(16, [null, 8])).toEqual([8, 8]);
+	expect(wave(16, [8, null])).toEqual([8, 8]);
+	expect(wave(16, [null, 16, null])).toEqual([16]);
+	expect(wave(8, [20, null])).toEqual([8]);
+	expect(wave(4, [null], [], 2)).toEqual([2]);
+	expect(wave(128, [null], siblings(15), 4)).toEqual([4]);
+});
+
+test("non-light owners share surplus once per host and PID, but all their leases reserve CPUs", () => {
+	const distinct = siblings(3);
+	expect(wave(32, [null], distinct)).toEqual([8]);
+	const same = distinct.map((each) => ({ ...each, pid: process.pid + 1 }));
+	expect(wave(32, [null], same)).toEqual([16]);
+	expect(
+		wave(
+			32,
+			[null],
+			same.map((each, i) => ({ ...each, host: String(i) })),
+		),
+	).toEqual([8]);
+	expect(
+		wave(
+			32,
+			[null],
+			distinct.map((each) => ({ ...each, light: true, cpus: 1 })),
+		),
+	).toEqual([29]);
 });
 
 test("on 24 CPUs that heavy commands fill, light ones wait only for a turn, and heavy ones keep theirs", () => {

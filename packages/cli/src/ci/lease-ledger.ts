@@ -237,6 +237,12 @@ export class LeaseLedger {
 		return read();
 	}
 
+	/** Read live leases without reaping dead owners. Admission has already performed the destructive cleanup. */
+	snapshot(): Lease[] {
+		const now = this.now();
+		return this.#run((database) => this.#read(database).filter((lease) => !this.#dead(lease, now)));
+	}
+
 	/**
 	 * Queue a command, starting it in the same transaction when `decide` finds room, so nothing sees it wait in between.
 	 * Returns its lease, and what it waits for.
