@@ -5,6 +5,7 @@ import { hostsNamed, SIZES, type Size, unmetHosts } from "@kixel-ai/quest-core/d
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { ARMS, type Arm, type PassedReason, type Routing } from "@kixel-ai/quest-core/record";
 import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
+import { admission, processAdmission } from "../ci/admission";
 import { COMMAND_CPUS } from "../ci/gate";
 import { type HostProbe, hostProbe } from "../ci/probe";
 import { DEFAULT_SIZE, type Model, model, REVIEWS } from "../review/models";
@@ -33,7 +34,9 @@ const LOCAL = "local";
 const PROBE_TIMEOUT_MS = 30_000;
 
 /** One host's probe, or why there is none. */
-export type ProbedHost = { host: string; probe: HostProbe; error: null } | { host: string; probe: null; error: string };
+export type ProbedHost =
+	| { host: string; probe: HostProbe; error: null; login?: boolean }
+	| { host: string; probe: null; error: string };
 
 const rankedHost = s.object({
 	host: s.string(),
@@ -41,10 +44,10 @@ const rankedHost = s.object({
 	ready: s.nullable(s.boolean),
 	/** Committed CPUs over its budget, counting actions ranked earlier; null when its probe failed. */
 	load: s.nullable(s.number()),
-	/** The index in `models` of the first entry that runs there; null for a review. */
-	entry: s.nullable(s.number()),
-	/** That entry's routing command, with each entry above it passed over; null for a review. */
-	routeCommand: s.nullable(s.string()),
+	/** The index in `models` of the first entry that runs there. */
+	entry: s.whole,
+	/** That entry's routing command, with each entry above it passed over. */
+	routeCommand: s.string(),
 	/** Why its probe failed, which leaves everything about it unknown. */
 	error: s.nullable(s.string()),
 });
@@ -87,7 +90,8 @@ const PROBE = "quest admit --probe";
  * The remote commands to try: a login shell first, since the CLIs a worker runs are often only on its PATH, then the
  * plain command, for a server whose shell is cmd.exe or PowerShell.
  */
-const COMMANDS = [`exec "$SHELL" -lc '${PROBE}'`, PROBE];
+const loginShell = (command: string) => `exec "$SHELL" -lc '${command}'`;
+const COMMANDS = [loginShell(PROBE), PROBE];
 
 /** What the fleet reads hosts with, replaceable in tests. */
 interface FleetDependencies {
@@ -112,7 +116,8 @@ export function probeFleet(
 						.split(/\r?\n/)
 						.filter((each) => each.startsWith("{"))
 						.at(-1);
-					if (ran.code === 0 && line !== undefined) return { host, probe: readable(JSON.parse(line)), error: null };
+					if (ran.code === 0 && line !== undefined)
+						return { host, probe: readable(JSON.parse(line)), error: null, login: command !== PROBE };
 					failed = ran.stderr.trim().split(/\r?\n/).at(-1) || `\`${PROBE}\` exited ${ran.code} without a snapshot`;
 					// ssh itself failed, or the host never answered, so no other command would.
 					if (ran.code === 255 || ran.code === null) break;
@@ -125,13 +130,40 @@ export function probeFleet(
 	);
 }
 
+/** Claim one slot, or return false when busy. Use exactly the shell that answered the probe, once:
+ * a second invocation after losing stdout could claim another slot. Older hosts return no lease ID. */
+export async function admitHost(
+	at: ProbedHost,
+	env: NodeJS.ProcessEnv,
+	remote = overSsh,
+): Promise<string | null | false> {
+	if (at.probe === null) throw new Error(at.error);
+	const printLease = at.probe.printLease === true;
+	if (at.host === LOCAL) {
+		const id = await admission.admit(
+			processAdmission(env, () => {}),
+			new AbortController().signal,
+			{ tryOnly: true },
+		);
+		return id === false || printLease ? id : null;
+	}
+	const command = printLease ? "quest admit --try --print-lease" : "quest admit --try";
+	const ran = await remote(at.host, at.login ? loginShell(command) : command, env, PROBE_TIMEOUT_MS);
+	if (ran.code === 3) return false;
+	if (ran.code !== 0) throw new Error(`${command} exited ${ran.code}: ${ran.stderr.trim()}`);
+	if (!printLease) return null;
+	const id = ran.stdout.trim().split(/\r?\n/).at(-1)!;
+	if (!/^agent-[a-zA-Z0-9-]+$/.test(id)) throw new Error(`${command} returned no valid lease ID`);
+	return id;
+}
+
 /** What `quest admit --rank` reads: probes the caller took, and one dispatch as `quest next --json` prints it. */
 const rankInput = s.object({
 	hosts: s.array(
 		s.object({ host: s.string(), probe: s.nullable(s.unknown), error: s.optional(s.nullable(s.string())) }),
 	),
 	work: s.object({
-		action: s.enum(["dispatch_start", "dispatch_iterate"]),
+		action: s.enum(["dispatch_start", "dispatch_iterate", "dispatch_review"]),
 		size: s.enum(SIZES),
 		models: s.array(s.object({ ...model.shape, routeCommand: s.ignored() })),
 		hosts: s.optional(s.nullable(hostsNamed)),
@@ -296,31 +328,31 @@ type Candidate = { host: string; probe: HostProbe | null; error: string | null }
 
 /** `item`'s ranked host and picked model on this candidate, or why it cannot go there. */
 function place(
-	item: Placed,
+	item: Extract<Placed, { action: RoutedAction }>,
 	{ host, probe, error }: Candidate,
 	contributor: boolean,
 ): { ranked: RankedHost; picked: Model | null } | string {
 	const { os = [], arch = [], nix = false } = item.hosts ?? {};
-	const work = "models" in item ? item : null;
+	if (!item.models.length) return "no model entries to run";
 	if (probe === null) {
 		if (os.length || arch.length || nix) return `unknown whether it meets the quest's hosts: ${error}`;
-		const routeCommand = work?.models[0]?.routeCommand ?? null;
-		return { ranked: { host, ready: null, load: null, entry: work && 0, routeCommand, error }, picked: null };
+		const routeCommand = item.models[0]!.routeCommand;
+		return { ranked: { host, ready: null, load: null, entry: 0, routeCommand, error }, picked: null };
 	}
 	const unmet = unmetHosts({ os, arch, nix }, probe);
 	if (unmet !== null) return unmet;
 	// An iterate's size is the work left, while its review covers the whole PR.
-	const level = item.action === "dispatch_start" ? item.size : DEFAULT_SIZE;
+	const level = item.action === "dispatch_iterate" ? DEFAULT_SIZE : item.size;
 	const broken = unreviewable({ host, probe }, level, contributor);
 	if (broken !== null) return broken;
 	const passed: Routing["passed"] = [];
-	for (const { harness, model, effort } of work?.models ?? []) {
+	for (const { harness, model, effort } of item.models) {
 		const reason = passedOver({ host, probe }, { harness, model, effort });
 		if (reason === null) break;
 		passed.push({ harness, model, effort, reason });
 	}
-	const picked = work?.models[passed.length];
-	if (work && picked === undefined)
+	const picked = item.models[passed.length];
+	if (picked === undefined)
 		return `no entry can run: ${passed.map((each) => `${each.harness} ${each.reason}`).join(", ")}`;
 	return {
 		ranked: {
@@ -329,11 +361,11 @@ function place(
 			// This caps the simulated pending + 1 placements inside rankFleet() at the CPU budget.
 			ready: probe.ready && committed(probe) < probe.cpu.budget,
 			load: Math.round((committed(probe) / probe.cpu.budget) * 1000) / 1000,
-			entry: work && passed.length,
-			routeCommand: work && picked ? routeWork(picked, work, passed) : null,
+			entry: passed.length,
+			routeCommand: routeWork(picked, item, passed),
 			error: null,
 		},
-		picked: picked ?? null,
+		picked,
 	};
 }
 
@@ -351,12 +383,23 @@ export function rankFleet<T extends Placed>(
 	probes: readonly ProbedHost[],
 	contributors: ReadonlySet<string> = new Set(),
 ): (T & { fleet?: Fleet })[] {
-	const state = probes.map((each): Candidate => ({ ...each }));
+	const { rank, count } = placements(probes, contributors);
 	return actions.map((item) => {
-		if (!item.action.startsWith("dispatch_")) return item;
+		const ranked = rank(item);
+		const first = ranked.fleet?.ranked[0];
+		if (first) count(first.host);
+		return ranked;
+	});
+}
+
+/** Read-only plans count the first choice. An applied round counts only successful admissions, on the chosen host. */
+export function placements(probes: readonly ProbedHost[], contributors: ReadonlySet<string> = new Set()) {
+	const state = probes.map((each): Candidate => ({ ...each }));
+	function rank<T extends Placed>(item: T): T & { fleet?: Fleet } {
+		if (!("models" in item)) return item;
 		const contributor = item.pr != null && contributors.has(item.pr);
 		const excluded: Fleet["excluded"] = [];
-		const shared = "models" in item ? sharedAccountReadings(state, item.models) : new Map<string, QuotaReading>();
+		const shared = sharedAccountReadings(state, item.models);
 		const placed = state.flatMap((at) => {
 			const found = place(item, at, contributor);
 			if (typeof found !== "string") {
@@ -391,22 +434,24 @@ export function rankFleet<T extends Placed>(
 			(a, b) =>
 				Number(a.at.probe === null) - Number(b.at.probe === null) ||
 				Number(b.ranked.ready) - Number(a.ranked.ready) ||
-				(a.ranked.entry ?? 0) - (b.ranked.entry ?? 0) ||
+				a.ranked.entry - b.ranked.entry ||
 				a.tier - b.tier ||
 				b.primary - a.primary ||
 				b.secondary - a.secondary,
 		);
-		const first = fits[0]?.at;
-		if (first?.probe) {
-			const { memory, pending, ready } = first.probe;
-			const headroom = memory.headroom - memory.need;
-			first.probe = {
-				...first.probe,
-				pending: pending + 1,
-				memory: { ...memory, headroom },
-				ready: ready && headroom >= memory.need,
-			};
-		}
 		return { ...item, fleet: { ranked: fits.map(({ ranked }) => ranked), excluded } };
-	});
+	}
+	function count(host: string) {
+		const at = state.find((candidate) => candidate.host === host);
+		if (!at?.probe) return;
+		const { memory, pending, ready } = at.probe;
+		const headroom = memory.headroom - memory.need;
+		at.probe = {
+			...at.probe,
+			pending: pending + 1,
+			memory: { ...memory, headroom },
+			ready: ready && headroom >= memory.need,
+		};
+	}
+	return { rank, count };
 }

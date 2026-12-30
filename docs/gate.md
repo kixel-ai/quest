@@ -227,6 +227,9 @@ for at least 10 seconds), and `pressure`: Linux's stall percentages
 `avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
 where neither exists.
 
+`printLease: true` advertises support for `--print-lease`. Omit that flag
+when the field is missing, as on older hosts.
+
 A busy probe still exits zero with `ready: false`. Its `reason` is `memory` for
 too little headroom or memory stalls, `load` for CPU pressure, or `queue` for
 a backlog, in that order. A ready probe reports `reason: null`.
@@ -277,13 +280,15 @@ command did not list. It reads this JSON and prints that `fleet`:
 {
   "hosts": [{ "host": "builder", "probe": { "ready": true, "...": "..." } },
             { "host": "mac", "probe": null, "error": "timed out" }],
-  "work": { "action": "dispatch_start", "size": "M", "models": [], "hosts": null, "arm": null, "cohort": null }
+  "work": { "action": "dispatch_review", "size": "M", "models": [
+    { "harness": "claude", "model": "claude-opus-5-6", "effort": "medium" }
+  ] }
 }
 ```
 
 `models` is `quest models <size> --json`'s list, `hosts` a quest's as
-`quest unblocked --json` prints it, and `action` is `dispatch_start` or
-`dispatch_iterate`. `hosts`, `arm`, `cohort`, and each host's `error` are
+`quest unblocked --json` prints it, and `action` is `dispatch_start`,
+`dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, and each host's `error` are
 optional, and extra fields (such as `routeCommand`) are ignored.
 
 Before dispatch, run `quest admit --try` on the target host. On busy

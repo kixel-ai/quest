@@ -140,20 +140,19 @@ Coordinators dispatch entries from `quest`'s ranked lists through async
 worktree delegation (`delegate_task` with `isolation: "worktree"`, or
 `environmentId` for a remote host).
 
-Open each delegated start or iterate brief with the `routeCommand` emitted by
-`quest next --json` or `quest admit --rank`, and a review brief with a line
-`quest models <size> --route` prints plus `--role reviewing`:
+Open each start, iterate or review brief with the `routeCommand` emitted by
+`quest next --json` or `quest admit --rank`.
 
 ```sh
-quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=logged-out
+quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --role reviewing --passed claude/claude-opus-5-6/medium=logged-out
 ```
 
 The command records routing for the child session identified by the harness.
 Claude Code and Codex need `quest setup` and a Quest with `records route` on the
 harness's hook `PATH`.
 
-Copy it rather than writing it: `quest next --json` gives each `dispatch_start`
-and `dispatch_iterate` entry its `routeCommand` with its `--role`, and the PR's `--arm` and
+Copy the command as printed. `quest next --json` gives each dispatch
+entry its `routeCommand` with its `--role`, and, for writers, the PR's `--arm` and
 `--cohort` on every entry, or `--excluded` with the cohort a start was kept out
 of. When falling past an entry, add its `--passed` to the next one's command. `quest models <size> --route` prints the same without a
 role, so append `--role reviewing` for a review; add `--pr <pr>` for an iterate `quest next` did not list, which prints `--role iterating` itself. When entries are skipped, name

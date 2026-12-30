@@ -11,11 +11,12 @@ import {
 	standingHosts,
 	treeIndex,
 } from "@kixel-ai/quest-core/doc";
+import { recordedSize } from "@kixel-ai/quest-core/pr-body";
 import { staleWaits } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import { type CheckedWait, unblocked } from "@kixel-ai/quest-core/unblocked";
 import { isPhysicalWait, onMaintainer, standingWaits } from "@kixel-ai/quest-core/waiting";
-import { ladders, questWriters } from "../../review/models";
+import { DEFAULT_SIZE, ladders, questWriters } from "../../review/models";
 import { iterateWriters } from "../writers";
 import { ACTIONS, JUDGE, type JudgeGate, type NextAction, reason } from "./action";
 import { classify } from "./classify";
@@ -85,6 +86,12 @@ export function plan(facts: NextFacts): NextAction[] {
 				starterHold: label === null,
 			};
 			return [{ ...item, action, hold }];
+		}
+		if (action === "dispatch_review") {
+			// This session runs /quest-review. The host seats the actual reviewers on its own ladder.
+			const size = recordedSize(pull.body) ?? DEFAULT_SIZE;
+			const route = { arm: null, cohort: null, models: ladders().writers[size] };
+			return [{ ...item, action, size, ...route, models: withRoutes(action, size, route) }];
 		}
 		if (action === "dispatch_iterate") {
 			const doc = byPath.get(named);

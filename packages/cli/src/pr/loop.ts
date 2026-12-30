@@ -97,12 +97,23 @@ async function change<T>(root: string, action: (kept: Checkpoint | null, path: s
 }
 
 /** Refuse to replace a checkpoint that another session, unless proven ended, runs or is about to take. */
-function refuseOthers(kept: Checkpoint | null, by: EnvSession): void {
-	if (kept === null || owns(kept, by) || (kept.owner?.process && gone(kept.owner.process))) return;
+function refuseOthers(kept: Checkpoint | null, by: EnvSession | null): void {
+	if (kept === null || (by && owns(kept, by)) || (kept.owner?.process && gone(kept.owner.process))) return;
 	const who = kept.owner === null ? "was handed off" : `belongs to ${kept.owner.harness} session ${kept.owner.session}`;
 	throw new Refusal(
 		`this clone's loop (${kept.command}, saved ${kept.savedAt}) ${who}; only --take, once the user or that session hands it over, continues it here`,
 	);
+}
+
+/** Check the same ownership as a save, without taking or changing the checkpoint. */
+export function loopGuard(root: string): () => ReadonlySet<string> {
+	const path = loopPath(root);
+	const by = currentSession();
+	return () => {
+		const kept = readCheckpoint(path);
+		refuseOthers(kept, by);
+		return new Set(kept?.delegates.map(({ target }) => target));
+	};
 }
 
 /** Replace the checkpoint with `state`. With `handOff`, no session owns it until one takes it. */

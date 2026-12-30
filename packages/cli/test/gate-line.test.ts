@@ -655,6 +655,7 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 	const plain = await runProbe("admit", "--probe");
 	expect(plain.code).toBe(0);
 	expect(plain.json).toMatchObject({
+		printLease: true,
 		os: expect.any(String),
 		arch: expect.any(String),
 		nix: expect.any(Boolean),

@@ -11,6 +11,8 @@ import { nativeOs } from "./manifest";
 
 /** What `quest admit --probe` and `quest gate status` print. */
 export const hostProbeOutput = s.object({
+	/** This quest accepts `admit --try --print-lease`. Absent on older hosts. */
+	printLease: s.optional(s.boolean),
 	os: s.enum(HOST),
 	/** `x86_64`, `aarch64`, or Node's name for another. */
 	arch: s.string(),
@@ -53,6 +55,7 @@ export const localHost = (env: NodeJS.ProcessEnv): HostFacts => ({
 export async function hostProbe(env: NodeJS.ProcessEnv): Promise<HostProbe> {
 	const reviewers = await cachedReadiness(env);
 	return {
+		printLease: true,
 		...localHost(env),
 		...probe(processAdmission(env, () => {})),
 		reviewers,

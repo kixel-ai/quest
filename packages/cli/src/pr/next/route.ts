@@ -47,12 +47,16 @@ export function iterateSize(
 }
 
 /** The session role each routed action records. */
-const ROUTED_ROLES = { dispatch_start: "implementing", dispatch_iterate: "iterating" } as const;
+const ROUTED_ROLES = {
+	dispatch_start: "implementing",
+	dispatch_iterate: "iterating",
+	dispatch_review: "reviewing",
+} as const;
 
-/** The routed action that starts work, and the one that continues it. */
+/** Every action that dispatches a session. */
 export type RoutedAction = keyof typeof ROUTED_ROLES;
 
-/** What `quest next` routes: a start or an iterate, with the arm and cohort its PR drew. */
+/** What `quest next` routes, with any writer arm and cohort its PR drew. */
 type Work = Pick<Extract<NextAction, { action: RoutedAction }>, "action" | "size" | "arm" | "cohort">;
 
 /**

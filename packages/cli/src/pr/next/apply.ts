@@ -1,0 +1,237 @@
+// One coordinator round. The planner still decides what can run. Only the operations below may change state.
+import { Refusal } from "@kixel-ai/quest-core/errors";
+import type { LandingReceipt } from "@kixel-ai/quest-core/forge";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+import { git } from "../../sys/git";
+import type { Target } from "../claims";
+import { type ProbedHost, placements } from "../fleet";
+import { NotOpen } from "../hold";
+import { loopGuard } from "../loop";
+import { dispatchAction, type NextAction, nextAction, reason } from "./action";
+
+export const applyOutput = s.object({
+	applied: s.array(
+		s.union(
+			s.object({ stage: s.literal("ff_pull"), from: s.string(), to: s.string() }),
+			s.object({
+				stage: s.literal("land"),
+				pr: s.string(),
+				head: s.string(),
+				outcome: s.enum(["queued", "armed", "merged", "already_merged"]),
+			}),
+			s.object({ stage: s.literal("park"), pr: s.string(), lines: s.array(s.string()) }),
+			s.object({ stage: s.literal("admit"), target: s.string(), host: s.string() }),
+		),
+	),
+	dispatches: s.array(
+		s.object({
+			item: dispatchAction,
+			host: s.string(),
+			entry: s.whole,
+			routeCommand: s.string(),
+			env: s.optional(s.object({ QUEST_GATE_ADMIT_LEASE: s.string() })),
+		}),
+	),
+	deferred: s.array(
+		s.object({
+			target: s.string(),
+			reason: s.enum(["already_in_flight_in_loop", "busy", "no_eligible_host"]),
+		}),
+	),
+	remaining: s.array(nextAction),
+	errors: s.array(
+		s.object({
+			stage: s.enum(["loop", "ff_pull", "plan", "probe", "land", "park", "admit"]),
+			code: s.string(),
+			target: s.optional(s.string()),
+			host: s.optional(s.string()),
+			message: s.string(),
+		}),
+	),
+});
+
+type Report = Infer<typeof applyOutput>;
+
+interface Operations {
+	land(pr: string, head: string): Promise<LandingReceipt>;
+	park(pr: string): Promise<string[]>;
+	admit(at: ProbedHost): Promise<string | null | false>;
+}
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+function clean(root: string): boolean {
+	return git(root, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]) === "";
+}
+
+/** Use the exact upstream tip the planner reads. An ahead or diverged checkout cannot stand in for that tip. */
+function fastForward(root: string, at: Target, report: Report): void {
+	const branch = at.up.github?.defaultBranch;
+	if (!branch || git(root, ["branch", "--show-current"]) !== branch)
+		throw new Error("run on the default branch or use --no-ff");
+	const from = git(root, ["rev-parse", "HEAD"]);
+	if (from === at.base) return;
+	git(root, ["merge-base", "--is-ancestor", from, at.base]);
+	git(root, ["merge", "--ff-only", "--quiet", at.base]);
+	report.applied.push({ stage: "ff_pull", from, to: at.base });
+}
+
+/** Check ownership before even fetching, and again after the live reads before acting on the plan. */
+export async function applyNext(
+	root: string,
+	{ ff, afk }: { ff: boolean; afk?: boolean },
+	ops: Operations & {
+		target(): Promise<Target>;
+		read(at: Target): Promise<{ actions: NextAction[]; probes: ProbedHost[]; contributors: ReadonlySet<string> }>;
+	},
+): Promise<Report> {
+	const guard = loopGuard(root);
+	guard();
+	const report: Report = { applied: [], dispatches: [], deferred: [], remaining: [], errors: [] };
+	let stage: "ff_pull" | "plan" = ff ? "ff_pull" : "plan";
+	const dirty = () => {
+		report.errors.push({ stage: "ff_pull", code: "dirty", message: "fast-forward needs a clean checkout" });
+		return report;
+	};
+	try {
+		if (ff && !clean(root)) return dirty();
+		const at = await ops.target();
+		if (ff) {
+			guard();
+			if (!clean(root)) return dirty();
+			fastForward(root, at, report);
+		}
+		stage = "plan";
+		const { actions, probes, contributors } = await ops.read(at);
+		await applyActions(report, actions, probes, guard, ops, { contributors, afk });
+	} catch (error) {
+		if (error instanceof Refusal) throw error;
+		report.errors.push({ stage, code: "failed", message: message(error) });
+	}
+	return report;
+}
+
+/** A park that still needs a pick or was refused is a question. Keep its explanation with the draft. */
+function askAboutPark(
+	item: Extract<NextAction, { action: "dispatch_iterate" }>,
+	why: string,
+	afk: boolean,
+): NextAction {
+	const { size, arm, cohort, models, fleet, ...common } = item;
+	return {
+		...common,
+		action: "ask_human",
+		gates: null,
+		afk: afk ? "hold" : null,
+		reasons: [reason("stale_blocked_draft", why)],
+	};
+}
+
+/** Apply independent items in order. A failed operation never hides an earlier success or stops the next item. */
+export async function applyActions(
+	report: Report,
+	actions: readonly NextAction[],
+	probes: readonly ProbedHost[],
+	guard: () => ReadonlySet<string>,
+	ops: Operations,
+	{ contributors, afk = false }: { contributors?: ReadonlySet<string>; afk?: boolean } = {},
+): Promise<void> {
+	const { rank, count } = placements(probes, contributors);
+	const hosts = new Map(probes.map((at) => [at.host, at]));
+	for (const { host, error } of probes)
+		if (error !== null) report.errors.push({ stage: "probe", host, code: "failed", message: error });
+
+	next: for (const [index, action] of actions.entries()) {
+		const target = action.pr ?? action.quest!;
+		let item: NextAction;
+		try {
+			item = rank(action);
+		} catch (error) {
+			report.errors.push({ stage: "plan", target, code: "failed", message: message(error) });
+			report.remaining.push(action);
+			continue;
+		}
+		if (
+			item.judge.length ||
+			(item.action === "dispatch_iterate" &&
+				item.reasons.some(({ code }) => code === "caused_by" || code === "landing_stopped"))
+		) {
+			report.remaining.push(item);
+			continue;
+		}
+		let stage: "loop" | "land" | "park" | "admit" = "loop";
+		let host: string | undefined;
+		try {
+			const inFlight = guard();
+			if ((item.pr && inFlight.has(item.pr)) || (item.quest && inFlight.has(item.quest))) {
+				report.deferred.push({ target, reason: "already_in_flight_in_loop" });
+				continue;
+			}
+			if (item.action === "merge_candidate") {
+				stage = "land";
+				const landed = await ops.land(item.pr!, item.head!);
+				report.applied.push({ stage, pr: target, ...landed });
+			} else if (
+				item.action === "dispatch_iterate" &&
+				item.reasons.some(({ code }) => code === "stale_blocked_draft")
+			) {
+				stage = "park";
+				const lines = await ops.park(item.pr!);
+				if (lines.some((line) => line.startsWith("not landed:")))
+					report.remaining.push(askAboutPark(item, lines.join("\n"), afk));
+				else report.applied.push({ stage, pr: target, lines });
+			} else if ("models" in item) {
+				const { ranked } = item.fleet!;
+				for (const placement of ranked) {
+					if (host !== undefined) guard();
+					host = placement.host;
+					stage = "admit";
+					const at = hosts.get(host)!;
+					if (at.probe === null) throw new Error(at.error);
+					const lease = await ops.admit(at);
+					if (lease === false) {
+						stage = "loop";
+						continue;
+					}
+					const { entry, routeCommand } = placement;
+					count(host);
+					report.applied.push({ stage, target, host });
+					report.dispatches.push({
+						item,
+						host,
+						entry,
+						routeCommand,
+						...(lease !== null && { env: { QUEST_GATE_ADMIT_LEASE: lease } }),
+					});
+					continue next;
+				}
+				report.deferred.push({ target, reason: ranked.length ? "busy" : "no_eligible_host" });
+			} else report.remaining.push(item);
+		} catch (error) {
+			if (
+				stage === "land" &&
+				error instanceof NotOpen &&
+				error.state === "MERGED" &&
+				error.head === item.head &&
+				error.url === item.pr
+			) {
+				report.applied.push({ stage, pr: target, head: error.head, outcome: "already_merged" });
+			} else if (stage === "park" && item.action === "dispatch_iterate" && error instanceof Refusal) {
+				report.remaining.push(askAboutPark(item, error.message, afk));
+			} else {
+				report.errors.push({
+					stage,
+					target,
+					host,
+					code: error instanceof Refusal ? "refused" : "failed",
+					message: message(error),
+				});
+				if (stage === "loop") {
+					report.remaining.push(...actions.slice(index));
+					return;
+				}
+				report.remaining.push(item);
+			}
+		}
+	}
+}

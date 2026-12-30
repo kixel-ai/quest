@@ -5,10 +5,13 @@ import { type Doc, parse, type Size } from "@kixel-ai/quest-core/doc";
 import type { PullFiles, Status } from "@kixel-ai/quest-core/forge";
 import { handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { type CheckedWait, type WaitingQuest, waiting } from "@kixel-ai/quest-core/unblocked";
+import type { HostProbe } from "../src/ci/probe";
+import type { ProbedHost } from "../src/pr/fleet";
 import { nextAction } from "../src/pr/next/action";
 import type { NextFacts, PullState } from "../src/pr/next/gather";
 import { plan as planned } from "../src/pr/next/plan";
 import type { Routine } from "../src/pr/routine";
+import { REVIEWS } from "../src/review/models";
 import type { PullState as RecordedPull } from "../src/telemetry/pr-state";
 import { described, TODAY } from "./fixture";
 
@@ -222,3 +225,27 @@ export function recorded(severities: ("low" | "medium" | "high")[], arm: "A" | "
 export const reader = { author: { login: "stranger", access: "read" as const } };
 export const armed = (head: string | null) => ({ method: "squash", enabledBy: "writer", enabledAt: AT, head });
 export const all = { claude: { state: "ready" }, codex: { state: "ready" }, agy: { state: "ready" } } as const;
+
+const GiB = 2 ** 30;
+
+/** An idle Linux host whose every CLI runs, changed by `given`. */
+export function probed(
+	host: string,
+	given: Partial<HostProbe> & { load?: number; headroom?: number } = {},
+): ProbedHost {
+	const { load = 0, headroom = 32, ...rest } = given;
+	const probe: HostProbe = {
+		os: "linux",
+		arch: "x86_64",
+		nix: true,
+		memory: { total: 64 * GiB, available: 64 * GiB, need: 4 * GiB, headroom: headroom * GiB },
+		pending: 0,
+		cpu: { budget: 40, running: 0, runningCpu: load, queued: 0, queuedCpu: 0, backlog: false, pressure: null },
+		ready: true,
+		reason: null,
+		reviewers: all,
+		reviews: REVIEWS,
+		...rest,
+	};
+	return { host, probe, error: null };
+}

@@ -67,10 +67,10 @@ const common = {
 
 const routedModel = s.object({ ...model.shape, routeCommand: s.string() });
 
-/** One entry that can run a start or iterate, with the command its session records the routing with. */
+/** One entry that can run a dispatch, with the command its session records the routing with. */
 export type RoutedModel = Infer<typeof routedModel>;
 
-/** What runs a start or iterate; a start leads with its writer A/B `arm`'s entry when there is one, while an iterate runs the size's ladder and keeps the arm for attribution. */
+/** A start leads with its writer A/B entry, an iterate keeps the arm for attribution, and a review has none. */
 const routed = {
 	size: s.enum(SIZES),
 	arm: s.nullable(s.enum(ARMS)),
@@ -78,12 +78,30 @@ const routed = {
 	models: s.array(routedModel),
 };
 
+const dispatches = [
+	s.object({ action: s.literal("dispatch_review"), ...common, ...routed }),
+	// Its size is the work left on the PR, not its quest's.
+	s.object({ action: s.literal("dispatch_iterate"), ...common, ...routed }),
+	s.object({
+		action: s.literal("dispatch_start"),
+		...common,
+		/** Every wait on it is an outside one, so it starts with `quest start --cleared` once verified. */
+		cleared: s.boolean,
+		/** The open PRs that change the quest's file. */
+		overlaps: s.array(s.string()),
+		/** Why the host running `quest next` cannot start it, by its `## Hosts`; another host still may. */
+		localHostMismatch: s.nullable(s.string()),
+		dependents: s.number(),
+		role: s.enum(QUEST_ROLES),
+		...routed,
+	}),
+] as const;
+
+export const dispatchAction = s.union(...dispatches);
+
 /** What `quest next --json` prints of each action. */
 export const nextAction = s.union(
-	s.object({
-		action: s.enum(["merge_candidate", "dispatch_review"]),
-		...common,
-	}),
+	s.object({ action: s.literal("merge_candidate"), ...common }),
 	s.object({
 		action: s.literal("wait"),
 		...common,
@@ -98,8 +116,6 @@ export const nextAction = s.union(
 			}),
 		),
 	}),
-	// Its size is the work left on the PR, not its quest's.
-	s.object({ action: s.literal("dispatch_iterate"), ...common, ...routed }),
 	s.object({
 		action: s.literal("decide"),
 		...common,
@@ -117,19 +133,7 @@ export const nextAction = s.union(
 		/** The blocked quests a base quest's waits stall; null for a PR. */
 		gates: s.nullable(gate),
 	}),
-	s.object({
-		action: s.literal("dispatch_start"),
-		...common,
-		/** Every wait on it is an outside one, so it starts with `quest start --cleared` once verified. */
-		cleared: s.boolean,
-		/** The open PRs that change the quest's file. */
-		overlaps: s.array(s.string()),
-		/** Why the host running `quest next` cannot start it, by its `## Hosts`; another host still may. */
-		localHostMismatch: s.nullable(s.string()),
-		dependents: s.number(),
-		role: s.enum(QUEST_ROLES),
-		...routed,
-	}),
+	...dispatches,
 );
 
 /** One thing to do next. */

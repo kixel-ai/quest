@@ -2,8 +2,8 @@
 
 `quest next` sorts every open PR, ready quest, and `## Waiting` item of the
 remote's upstream into one action each, so a coordinator such as `/quest-run`
-follows a decision instead of deriving it. It reads GitHub live and changes
-nothing:
+follows a decision instead of deriving it. It reads GitHub live and leaves
+the checkout and PRs alone unless you [apply the round](#apply-a-round).
 
 ```console
 $ quest next
@@ -132,6 +132,10 @@ another host still may), `dependents`, `size`, `role`, `arm`,
 `cohort`, and `models`, each entry with the `routeCommand` its session runs before
 any work ([Headless agents](../routing.md#headless-agents)). `dispatch_iterate` adds
 `size`, `arm`, `cohort`, and `models` (no `role`), sized by [the work left on the PR](../routing.md#size-an-iterate).
+`dispatch_review` adds the same fields, with the PR's recorded `## Models` size
+(M when absent), null arm and cohort, and `--role reviewing`. Its `models`
+rank the delegate that runs `/quest-review`. The chosen host seats the actual
+reviewers from its own review ladder.
 When the `quest` running it is older than the latest release, stderr says so.
 
 ### Choose a host
@@ -159,29 +163,81 @@ each 30 seconds, and adds a `fleet` to every `dispatch_*` action:
 
 A host is excluded when it does not meet the quest's `## Hosts`, when none of the
 action's `models` can run there (its CLI is missing or logged out, or its quota is
-at 0%), or when the review that ends the work could not run: a primary reviewer
-cannot be confined, or too few reviewers are left to fill the seats of the quest's
-size (one at XS or S and two above unless [that host's `models.json`](../routing.md#configure-a-hosts-models) says otherwise, and two for a contributor's PR) or, for an action on a PR, of M, since the review covers the
-whole PR. The rest
-rank, in order, by:
+at 0%), or when a primary reviewer cannot be confined or too few reviewers are
+available. Starts check reviewer availability at the quest's size and reviews
+at the recorded PR size. Iterates check at M because their own size covers
+only the work left. XS and S need one reviewer and larger sizes need two unless
+[that host's `models.json`](../routing.md#configure-a-hosts-models) says otherwise.
+Contributor PRs always need two. Eligible hosts rank in the following order.
 
 1. `ready`, room for an agent now, in memory and CPUs, with no CPU pressure or sustained gate queue ([admission details](../gate.md#admit-agents));
 2. `entry`, the index of the first of the action's `models` that runs there;
-3. quota headroom for that picked model: hosts reporting positive quota rank ahead of hosts with unknown quota, highest `headroomPerDay` first (falling back to `remainingPercent` when any quota-reporting host in that tier omits `headroomPerDay`, then `remainingPercent` on ties). Hosts reporting the same `account` share their freshest reading across the fleet so refresh skew never breaks `--hosts` order (and drop behind unknown hosts if that fresher reading is `0%`). `dispatch_review` has no single picked model, and harnesses without per-host quota readings (such as shared gateways) keep `--hosts` order;
+3. quota headroom for that picked model: hosts reporting positive quota rank ahead of hosts with unknown quota, highest `headroomPerDay` first (falling back to `remainingPercent` when any quota-reporting host in that tier omits `headroomPerDay`, then `remainingPercent` on ties). Hosts reporting the same `account` share their freshest reading across the fleet so refresh skew never breaks `--hosts` order (and drop behind unknown hosts if that fresher reading is `0%`). Harnesses without per-host quota readings (such as shared gateways) keep `--hosts` order;
 4. the order given to `--hosts`.
 
-Each action is counted on its first host before the next is ranked, so a batch
-fills the first host until its CPUs or memory run out, then moves to the
-next. `load` ranks nothing: it is the CPUs running, queued, and expected of agents
-admitted in the last five minutes, over the host's budget. `routeCommand` already names the entries passed over there;
-`entry` and `routeCommand` are null for a `dispatch_review`. Plain output adds a column naming the ranked hosts.
+Read-only plans count each dispatch on its first host before ranking the next.
+With `--apply`, only successful admissions count, on the host that took the work.
+`load` ranks nothing: it is the CPUs running, queued, and expected of agents
+admitted in the last five minutes, over the host's budget. On every dispatch
+`routeCommand` already names the entries passed over there with `--passed`.
+Plain output adds a column naming the ranked hosts.
 
 A host that cannot be probed is named on stderr and ranks last with its `error`,
 or is excluded from a quest with `## Hosts`, since its platform is unknown. It
-changes no exit code. Over SSH, a login that macOS keeps in a locked keychain, and
+changes no exit code in read-only mode. Over SSH, a login that macOS keeps in a locked keychain, and
 Codex's Windows sandbox, look broken when they may work in the worker's own
 session, so neither excludes a remote host. `ready` is a snapshot: still run
-`quest admit --try` on the host before dispatching.
+`quest admit --try` on the host before dispatching unless `--apply` already did.
+
+### Apply a round
+
+```sh
+quest next --apply
+quest next --apply --hosts builder,local --json
+quest schema next --apply
+```
+
+`--apply` runs one whole round and reports its results as a JSON object. It takes
+neither PR arguments nor `--back`. It checks [loop ownership](loop.md) before
+fetching and before mutations. Another owner's checkpoint or a handoff
+awaiting `--take` stops the round with exit 3. The clean default branch
+fast-forwards to the upstream tip used for planning. A dirty checkout exits 1
+with `stage: "ff_pull"` and `code: "dirty"` before any PR or admission work.
+Use `--no-ff` to skip the checkout update, for example from a linked worktree.
+An invalid upstream quest tree stops application before PR changes or admissions.
+
+Read all five arrays, including on exit 1.
+
+- `applied` records each fast-forward (`from` and `to`), landing, park and
+  admission. Reload changed instructions after a fast-forward. Eligible
+  `merge_candidate`s use plain `quest pr land <pr> <head>` with the automatic
+  gates. Replaying a merge counts as `already_merged` only for that PR and
+  exact head. A `stale_blocked_draft` runs `quest pr park`.
+- `dispatches` contains admitted work. Launch each `item` on `host` with
+  `item.models[entry]`, the dispatch's exact `routeCommand`, and its `env`
+  when present. Save each launched thread in `quest loop --save` with its PR
+  URL or quest path as `target` before another round. Quest neither starts
+  threads nor updates the checkpoint.
+- `deferred` names targets already in the checkpoint's `delegates`
+  (`already_in_flight_in_loop`), those with every eligible host `busy`, and
+  those with `no_eligible_host`.
+- `remaining` keeps every item with a nonempty `judge` verbatim, plus
+  `caused_by` and `landing_stopped` iterates for Merge picks, other questions,
+  waits and failed actions. A park refusal or `not landed: <why>` becomes
+  `ask_human` here with the explanation and, under `--afk`, a `hold` for `/quest-back`.
+- `errors` names the stage and failure, with the target or host when known.
+  Independent actions continue after a failure. Any error makes the round
+  fail, even if some actions succeeded. If ownership changes mid-round,
+  application stops and the report preserves earlier successes.
+
+The default is `--hosts local`. Each admission tries `quest admit --try` in
+`fleet.ranked` order, even on a host whose snapshot said it was busy.
+Only exit 3 advances to the next host. Failed probes and SSH errors are
+reported as failures. A probe advertising `printLease: true` enables
+`--print-lease` and `env.QUEST_GATE_ADMIT_LEASE` for that host. Older hosts
+receive plain `--try`. A crash after admission can leave a
+[reservation](../gate.md#admit-agents) for up to five minutes, so a retry
+can find the host busy.
 
 ### Come back from afk
 

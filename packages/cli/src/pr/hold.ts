@@ -969,8 +969,18 @@ function open(snapshot: Snapshot): void {
 	if (snapshot.state !== "OPEN") throw closed(snapshot);
 }
 
-const closed = ({ url, state }: Snapshot) =>
-	new Refusal(`${url} is ${state.toLowerCase()}; a push now would bring its branch back`);
+/** A coordinator replay can recognize a merge only on the very head it tried to land. */
+export class NotOpen extends Refusal {
+	constructor(
+		readonly url: string,
+		readonly state: Snapshot["state"],
+		readonly head: string,
+	) {
+		super(`${url} is ${state.toLowerCase()}; a push now would bring its branch back`);
+	}
+}
+
+const closed = ({ url, state, head }: Snapshot) => new NotOpen(url, state, head);
 
 /** Refuse a PR whose `## Caused by` names a culprit in a form the records cannot read, giving the form to write. */
 function validCausedBy(snapshot: Snapshot): void {

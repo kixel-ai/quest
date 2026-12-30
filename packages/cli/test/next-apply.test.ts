@@ -1,0 +1,363 @@
+// A round must account for every action, including work completed before another operation failed.
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Refusal } from "@kixel-ai/quest-core/errors";
+import type { Infer } from "@kixel-ai/quest-protocol/schema";
+import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { admission } from "../src/ci/admission";
+import * as claims from "../src/pr/claims";
+import * as fleet from "../src/pr/fleet";
+import { NotOpen } from "../src/pr/hold";
+import { type LoopState, saveLoop, takeLoop } from "../src/pr/loop";
+import { JUDGE, type JudgeGate, type NextAction, reason } from "../src/pr/next/action";
+import { applyActions, applyOutput } from "../src/pr/next/apply";
+import * as gathering from "../src/pr/next/gather";
+import { GitHubWrites } from "../src/pr/writes";
+import { git } from "../src/sys/git";
+import { described, initRepository, run, Tree } from "./fixture";
+import { facts, HEAD, OLD, plan, probed, pull, starts, tree } from "./next-fixture";
+
+afterEach(() => {
+	mock.restore();
+	unstubAllEnvs();
+});
+
+const local = probed("local", { printLease: true });
+const pr = (number: number) => `https://github.com/o/r/pull/${number}`;
+const owner = { harness: "codex", session: "coordinator", pid: null };
+const state: LoopState = { command: "/quest-run", delegates: [], decisions: [], picks: [], retries: {}, afk: null };
+
+function round(base: string, given = facts()) {
+	const target = spyOn(claims, "target").mockResolvedValue({
+		base,
+		branches: new Map(),
+		tree: { docs: given.docs, exists: () => true },
+		up: { git: "origin", push: "origin", github: { defaultBranch: "main" } as claims.Upstream["github"] },
+		remote: "origin",
+		onto: null,
+	});
+	const gather = spyOn(gathering, "gather").mockResolvedValue(given);
+	const probe = spyOn(fleet, "probeFleet").mockResolvedValue([local]);
+	return { target, gather, probe };
+}
+
+test("apply has a JSON schema of its own and takes the whole round", async () => {
+	const schema = JSON.parse((await run("schema", "next", "--apply")).stdout);
+	expect(schema.required).toEqual(["applied", "dispatches", "deferred", "remaining", "errors"]);
+	for (const flags of [["--apply", "--back"], ["--apply", "3"], ["--no-ff"]])
+		expect(await run("next", ...flags)).toMatchObject({ code: 2, stdout: "" });
+});
+
+test("the loop owner is checked before the dirty checkout, fetching, probing or writing, even with --no-ff", async () => {
+	const root = initRepository();
+	const { target, gather, probe } = round(HEAD);
+	writeFileSync(join(root, "new"), "dirty");
+	await saveLoop(root, { ...owner, session: "someone-else" }, state);
+	for (const flags of [[], ["--no-ff"]])
+		expect(await run("--root", root, "next", "--apply", ...flags)).toMatchObject({
+			code: 3,
+			stdout: "",
+			stderr: expect.stringContaining("someone-else"),
+		});
+	expect(target).not.toHaveBeenCalled();
+	expect(gather).not.toHaveBeenCalled();
+	expect(probe).not.toHaveBeenCalled();
+});
+
+test("only a clean default branch fast-forwards, to exactly the planned SHA, unless --no-ff skips it", async () => {
+	const repo = Tree.committed();
+	const root = repo.path;
+	const from = git(root, ["rev-parse", "HEAD"]);
+	git(root, ["commit", "--allow-empty", "-m", "new base"]);
+	const to = git(root, ["rev-parse", "HEAD"]);
+	git(root, ["reset", "--hard", from]);
+	const { gather, probe } = round(to);
+	const apply = (...flags: string[]) => repo.run("next", "--apply", "--json", ...flags);
+	writeFileSync(join(root, "new"), "local");
+	const dirty = await apply();
+	expect(dirty.code).toBe(1);
+	expect(JSON.parse(dirty.stdout).errors).toMatchObject([{ stage: "ff_pull", code: "dirty" }]);
+	git(root, ["add", "new"]);
+	expect((await apply()).code).toBe(1);
+	git(root, ["restore", "--staged", "--worktree", "new"]);
+	git(root, ["switch", "-c", "work"]);
+	expect((await apply()).code).toBe(1);
+	expect(gather).not.toHaveBeenCalled();
+	expect(probe).not.toHaveBeenCalled();
+	expect((await apply("--no-ff")).code).toBe(0);
+	expect(git(root, ["rev-parse", "HEAD"])).toBe(from);
+	git(root, ["switch", "main"]);
+	const advanced = await apply();
+	expect(advanced.code).toBe(0);
+	expect(JSON.parse(advanced.stdout).applied).toEqual([{ stage: "ff_pull", from, to }]);
+	expect(git(root, ["rev-parse", "HEAD"])).toBe(to);
+	expect(probe.mock.lastCall![0]).toEqual(["local"]);
+});
+
+test("in-flight targets include PRs named by URL and quests named by path, even after a PR opens", async () => {
+	const root = initRepository();
+	stubEnv("CODEX_THREAD_ID", owner.session);
+	stubEnv("ANTIGRAVITY_CONVERSATION_ID", undefined);
+	stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+	const targets = [pr(1), "quest/m0/a.md", "quest/m0/b.md"];
+	await saveLoop(root, owner, {
+		...state,
+		delegates: targets.map((target) => ({ target, environment: null, thread: "t" })),
+	});
+	const docs = tree({ "a.md": "", "b.md": "" });
+	round(
+		HEAD,
+		facts({ docs, pulls: [pull({ branch: "typo", files: ["docs/help.md"] }, 1), pull({ reviewRecord: null }, 2)] }),
+	);
+	const admit = spyOn(fleet, "admitHost").mockResolvedValue(null);
+	const land = spyOn(GitHubWrites.prototype, "pick").mockResolvedValue({ head: HEAD, outcome: "queued" });
+	const out = await run("--root", root, "next", "--apply", "--no-ff");
+	expect(out.code).toBe(0);
+	expect(JSON.parse(out.stdout)).toMatchObject({
+		applied: [],
+		dispatches: [],
+		remaining: [],
+		deferred: [pr(1), pr(2), targets[2]].map((target) => ({ target, reason: "already_in_flight_in_loop" })),
+	});
+	expect(admit).not.toHaveBeenCalled();
+	expect(land).not.toHaveBeenCalled();
+});
+
+test("partial failures keep successful automatic lands and local lease handoffs, and fail the CLI", async () => {
+	stubEnv("GH_TOKEN", "token");
+	const root = initRepository();
+	const pulls = [pull({}, 1), pull({}, 2), pull({ reviewRecord: null }, 3), pull({ reviewRecord: null }, 4)];
+	round(HEAD, facts({ pulls }));
+	const pick = spyOn(GitHubWrites.prototype, "pick")
+		.mockRejectedValueOnce(new Refusal("moved"))
+		.mockResolvedValue({ head: HEAD, outcome: "armed" });
+	const admit = spyOn(admission, "admit").mockRejectedValueOnce(new Error("ledger")).mockResolvedValue("agent-42");
+	const out = await run("--root", root, "next", "--apply", "--json", "--no-ff");
+	expect(out.code).toBe(1);
+	const report = JSON.parse(out.stdout);
+	expect(report.applied).toEqual([
+		{ stage: "land", pr: pr(2), head: HEAD, outcome: "armed" },
+		{ stage: "admit", target: pr(4), host: "local" },
+	]);
+	expect(report.errors).toMatchObject([
+		{ stage: "land", target: pr(1), message: "moved" },
+		{ stage: "admit", target: pr(3), message: "ledger" },
+	]);
+	expect(report.remaining.map((item: NextAction) => item.pr)).toEqual([pr(1), pr(3)]);
+	expect(report.dispatches).toMatchObject([
+		{ host: "local", env: { QUEST_GATE_ADMIT_LEASE: "agent-42" }, item: { pr: pr(4) } },
+	]);
+	expect(pick.mock.calls.map(([, request, options]) => [request, options?.auto])).toEqual(
+		[1, 2].map(() => [{ head: HEAD, method: null, direct: false }, true]),
+	);
+	expect(admit.mock.calls.map(([, , options]) => options)).toEqual([{ tryOnly: true }, { tryOnly: true }]);
+});
+
+test("ownership transferred mid-round stops the next mutation and preserves the first receipt", async () => {
+	const root = initRepository();
+	round(HEAD, facts({ docs: tree({ "a.md": "", "b.md": "" }), claims: [] }));
+	await saveLoop(root, owner, state);
+	stubEnv("CODEX_THREAD_ID", owner.session);
+	stubEnv("ANTIGRAVITY_CONVERSATION_ID", undefined);
+	stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+	const admit = spyOn(fleet, "admitHost").mockImplementation(async () => {
+		await takeLoop(root, { ...owner, session: "next" });
+		return "agent-1";
+	});
+	const result = await run("--root", root, "next", "--apply", "--no-ff");
+	expect(result.code).toBe(3);
+	expect(JSON.parse(result.stdout)).toMatchObject({
+		applied: [{ target: "quest/m0/a.md" }],
+		remaining: [{ quest: "quest/m0/b.md" }],
+		errors: [{ stage: "loop" }],
+	});
+	expect(admit).toHaveBeenCalledTimes(1);
+});
+
+const candidate = plan(facts({ pulls: [pull()] }))[0]!;
+const iterate = plan(facts({ pulls: [pull({ mergeable: "conflicting" })] }))[0]!;
+const review = plan(facts({ pulls: [pull({ reviewRecord: null })] }))[0]!;
+const park = { ...iterate, reasons: [reason("stale_blocked_draft")] };
+const start = starts(tree({ "b.md": "" }))[0]!;
+const operations = () => ({
+	land: mock(async (_pr: string, head: string) => ({ head, outcome: "queued" as const })),
+	park: mock(async (_pr: string) => ["queued"]),
+	admit: mock(async (_at: fleet.ProbedHost): Promise<string | null | false> => "agent-42"),
+});
+
+async function apply(
+	actions: NextAction[],
+	ops = operations(),
+	probes = [local],
+	{ afk = false, targets = new Set<string>() } = {},
+) {
+	const report: Infer<typeof applyOutput> = { applied: [], dispatches: [], deferred: [], remaining: [], errors: [] };
+	await applyActions(report, actions, probes, () => targets, ops, { afk });
+	return described(applyOutput, report);
+}
+
+test("every nonempty subset of judge gates preserves every actionable item verbatim and does no work", async () => {
+	const gates = Object.keys(JUDGE) as JudgeGate[];
+	const ops = operations();
+	const actions = [candidate, iterate, park, start, review].map((item) => fleet.rankFleet([item], [local])[0]!);
+	for (let bits = 1; bits < 2 ** gates.length; bits++) {
+		const judge = gates.filter((_, i) => bits & (1 << i)).map((gate) => ({ gate, question: JUDGE[gate] }));
+		const items = actions.map((item) => ({ ...item, judge }));
+		expect(await apply(items, ops)).toEqual({
+			applied: [],
+			dispatches: [],
+			deferred: [],
+			errors: [],
+			remaining: items,
+		});
+	}
+	for (const method of Object.values(ops)) expect(method).not.toHaveBeenCalled();
+});
+
+test("Merge picks reasons anywhere in an iterate block both parking and ordinary dispatch", async () => {
+	const items = (["caused_by", "landing_stopped"] as const).flatMap((code) =>
+		[iterate, park].map((item) => ({ ...item, reasons: [...item.reasons, reason(code)] })),
+	);
+	const ops = operations();
+	expect((await apply(items, ops)).remaining).toEqual(items.map((item) => fleet.rankFleet([item], [local])[0]!));
+	for (const method of Object.values(ops)) expect(method).not.toHaveBeenCalled();
+});
+
+test("only a not_open refusal for this PR's merged head counts as a successful replay", async () => {
+	const ops = operations();
+	ops.land
+		.mockRejectedValueOnce(new NotOpen(pr(1), "MERGED", HEAD))
+		.mockRejectedValueOnce(new NotOpen(pr(2), "CLOSED", HEAD))
+		.mockRejectedValueOnce(new NotOpen(pr(3), "MERGED", OLD))
+		.mockRejectedValueOnce(new NotOpen(pr(5), "MERGED", HEAD));
+	const items = [1, 2, 3, 4].map((number) => ({ ...candidate, pr: pr(number) }));
+	const report = await apply(items, ops);
+	expect(report.applied).toEqual([{ stage: "land", pr: pr(1), head: HEAD, outcome: "already_merged" }]);
+	expect(report.remaining).toEqual(items.slice(1));
+	expect(report.errors.map((each) => each.target)).toEqual([pr(2), pr(3), pr(4)]);
+});
+
+test.each([false, true])(
+	"refused and skipped parks surface why, and only completed parks count (afk: %s)",
+	async (afk) => {
+		const ops = operations();
+		ops.park
+			.mockRejectedValueOnce(new Refusal("held"))
+			.mockResolvedValueOnce(["kept x", pr(8), "not landed: needs pick"])
+			.mockRejectedValueOnce(new Error("offline"));
+		const items = [1, 2, 3, 4].map((number) => ({ ...park, pr: pr(number) }));
+		const report = await apply(items, ops, [local], { afk });
+		expect(report.applied).toEqual([{ stage: "park", pr: pr(4), lines: ["queued"] }]);
+		expect(report.remaining).toMatchObject([
+			{ action: "ask_human", afk: afk ? "hold" : null, reasons: [{ detail: "held" }] },
+			{
+				action: "ask_human",
+				afk: afk ? "hold" : null,
+				reasons: [{ detail: expect.stringContaining("not landed: needs pick") }],
+			},
+			items[2],
+		]);
+		expect(report.errors).toMatchObject([{ stage: "park", target: pr(3), message: "offline" }]);
+		expect(ops.admit).not.toHaveBeenCalled();
+	},
+);
+
+test("only actual admissions consume capacity, on the accepting host", async () => {
+	const probes = [probed("first", { headroom: 4 }), probed("second", { headroom: 4 }), local];
+	const skipped = [
+		{ ...start, judge: [{ gate: "wait_cleared" as const, question: JUDGE.wait_cleared }] },
+		{ ...iterate, reasons: [reason("caused_by")] },
+		{ ...iterate, reasons: [reason("landing_stopped")] },
+		park,
+		{ ...review, pr: pr(9) },
+	];
+	const work = starts(tree({ "x.md": "", "y.md": "", "z.md": "" }));
+	const ops = operations();
+	// The first host is busy once. The second takes that worker and is full for the next two.
+	ops.admit.mockResolvedValueOnce(false);
+	const report = await apply([...skipped, ...work], ops, probes, { targets: new Set([pr(9)]) });
+	expect(ops.admit.mock.calls.map(([at]) => at.host)).toEqual(["first", "second", "first", "local"]);
+	expect(report.dispatches.map(({ host }) => host)).toEqual(["second", "first", "local"]);
+	expect(report.deferred).toEqual([{ target: pr(9), reason: "already_in_flight_in_loop" }]);
+	expect(report.errors).toEqual([]);
+});
+
+test("admission follows placement order and advances only past busy, even on a host whose probe said busy", async () => {
+	const probes = [probed("busy", { ready: false }), probed("room"), probed("next")];
+	const [item] = fleet.rankFleet([start], probes);
+	const order = ["room", "next", "busy"];
+	for (const a of [0, 3, 255])
+		for (const b of [0, 3, 1])
+			for (const c of [0, 3, 2]) {
+				const results = [a, b, c];
+				const first = results.findIndex((code) => code !== 3);
+				const ops = operations();
+				let count = 0;
+				ops.admit.mockImplementation((at) =>
+					fleet.admitHost(at, {}, async () => ({ code: results[count++]!, stdout: "", stderr: "failed" })),
+				);
+				const report = await apply([start], ops, probes);
+				expect(ops.admit.mock.calls.map(([at]) => at.host)).toEqual(order.slice(0, first < 0 ? 3 : first + 1));
+				if (first < 0) expect(report.deferred).toEqual([{ target: start.quest!, reason: "busy" }]);
+				else if (results[first] === 0) {
+					expect(report.dispatches).toEqual([
+						{ item, host: order[first], entry: 0, routeCommand: start.models[0]!.routeCommand },
+					]);
+					expect(report.errors).toEqual([]);
+				} else {
+					expect(report.remaining).toEqual([item!]);
+					expect(report.errors).toMatchObject([
+						{ stage: "admit", host: order[first], message: expect.stringContaining(`exited ${results[first]}`) },
+					]);
+					expect(report.dispatches).toEqual([]);
+				}
+			}
+});
+
+test("probe failures fail the CLI and never attempt admission on an unknown host", async () => {
+	const root = initRepository();
+	const { probe } = round(HEAD, facts({ claims: [] }));
+	probe.mockResolvedValue([{ host: "lost", probe: null, error: "unreachable" }]);
+	const admit = spyOn(fleet, "admitHost").mockResolvedValue(null);
+	const result = await run("--root", root, "next", "--apply", "--no-ff", "--hosts", "lost");
+	expect(result.code).toBe(1);
+	const report = JSON.parse(result.stdout);
+	expect(report.remaining).toMatchObject([{ quest: "quest/m0/a.md" }]);
+	expect(report.errors).toContainEqual({ stage: "probe", host: "lost", code: "failed", message: "unreachable" });
+	expect(admit).not.toHaveBeenCalled();
+});
+
+test("admission reuses the probe's shell, requesting and forwarding a lease only with explicit support", async () => {
+	const calls: string[] = [];
+	const probes = await fleet.probeFleet(
+		["old", "new"],
+		{},
+		{
+			local: async () => local.probe!,
+			remote: async (host, command) => {
+				if (host === "old" && command.startsWith("exec")) return { code: 1, stdout: "", stderr: "no login shell" };
+				return {
+					code: 0,
+					stdout: JSON.stringify(probed(host, host === "new" ? { printLease: true } : {}).probe),
+					stderr: "",
+				};
+			},
+		},
+	);
+	const ops = operations();
+	ops.admit.mockImplementation((at) =>
+		fleet.admitHost(at, {}, async (host, command) => {
+			calls.push(command);
+			return { code: 0, stdout: host === "new" ? "Welcome\r\nagent-123\r\n" : "", stderr: "" };
+		}),
+	);
+	for (const at of probes) {
+		const report = await apply([review], ops, [at]);
+		expect(report.dispatches[0]!.env).toEqual(at.host === "new" ? { QUEST_GATE_ADMIT_LEASE: "agent-123" } : undefined);
+	}
+	expect(calls).toEqual(["quest admit --try", `exec "$SHELL" -lc 'quest admit --try --print-lease'`]);
+	await expect(
+		fleet.admitHost(probes[1]!, {}, async () => ({ code: 0, stdout: "Welcome", stderr: "" })),
+	).rejects.toThrow("lease ID");
+});

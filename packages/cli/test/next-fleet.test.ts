@@ -2,39 +2,17 @@
 
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { Size } from "@kixel-ai/quest-core/doc";
-import type { HostProbe } from "../src/ci/probe";
 import { hostList } from "../src/commands/arguments";
 import { type ProbedHost, probeFleet, rankFleet, rankWork } from "../src/pr/fleet";
 import { nextAction } from "../src/pr/next/action";
 import { nextLine } from "../src/pr/next/render";
 import * as models from "../src/review/models";
 import { described } from "./fixture";
-import { AT, all, facts, plan, pull, starts, tree } from "./next-fixture";
+import { AT, all, facts, plan, probed, pull, starts, tree } from "./next-fixture";
 
 afterEach(() => {
 	mock.restore();
 });
-
-const GiB = 2 ** 30;
-
-/** An idle Linux host whose every CLI runs, changed by `given`. */
-function probed(host: string, given: Partial<HostProbe> & { load?: number; headroom?: number } = {}): ProbedHost {
-	const { load = 0, headroom = 32, ...rest } = given;
-	const probe: HostProbe = {
-		os: "linux",
-		arch: "x86_64",
-		nix: true,
-		memory: { total: 64 * GiB, available: 64 * GiB, need: 4 * GiB, headroom: headroom * GiB },
-		pending: 0,
-		cpu: { budget: 40, running: 0, runningCpu: load, queued: 0, queuedCpu: 0, backlog: false, pressure: null },
-		ready: true,
-		reason: null,
-		reviewers: all,
-		reviews: models.REVIEWS,
-		...rest,
-	};
-	return { host, probe, error: null };
-}
 
 /** The first quest's fleet, ranked hosts by name and excluded ones with why. */
 function fleetOf(probes: ProbedHost[], body = "", size: Size = "S") {
@@ -490,11 +468,12 @@ test("each action counts on its first host before the next is ranked, and only d
 		entry: 0,
 		routeCommand: expect.stringMatching(/ --size XS .* --role iterating$/),
 	});
-	// A review has no size to pick a model by.
+	// A review without a recorded size dispatches at the default level.
 	const [review] = rankFleet(plan(facts({ pulls: [pull({ reviewRecord: null })] })), probes);
 	expect(review).toMatchObject({
 		action: "dispatch_review",
-		fleet: { ranked: [{ entry: null, routeCommand: null }, {}] },
+		size: "M",
+		fleet: { ranked: [{ entry: 0, routeCommand: expect.stringMatching(/ --size M .* --role reviewing$/) }, {}] },
 	});
 	expect(nextLine(found[1]!)).toEndWith("\thosts one, two");
 	// The caller's probes are its own.
@@ -581,4 +560,22 @@ test("every host is probed at once, through a login shell first, and a failure i
 	);
 	expect(hostList("local, me@box")).toEqual(["local", "me@box"]);
 	for (const list of ["", "local,", "-oProxyCommand=x", "a,a", "a b"]) expect(() => hostList(list)).toThrow();
+});
+
+test("a review dispatch uses the recorded size for both host seats and the delegate's route, passing skipped entries in order", () => {
+	const pulls = [pull({ reviewRecord: null, body: "## Models\n\n- Size: XS" })];
+	const [review] = plan(facts({ pulls }));
+	const probes = [probed("one", { reviewers: { ...all, claude: bad("missing") }, quota: { codex: percent(0) } })];
+	const [ranked] = rankFleet([review!], probes);
+	expect(ranked).toMatchObject({ action: "dispatch_review", size: "XS", arm: null, cohort: null });
+	const [first, second] = models.WRITERS.XS;
+	const passed = (model: models.Model) => `${model.harness}/${model.model}/${model.effort}`;
+	const route = (entry: models.Model) =>
+		`quest records route --size XS --harness ${entry.harness} --model ${entry.model} --effort ${entry.effort} --role reviewing`;
+	expect(ranked!.fleet!.ranked[0]).toMatchObject({
+		entry: 2,
+		routeCommand: `${route(models.WRITERS.XS[2]!)} --passed ${passed(first!)}=missing --passed ${passed(second!)}=limited`,
+	});
+	expect(rankWork(JSON.stringify({ hosts: probes, work: review }))).toEqual(ranked!.fleet!);
+	expect(rankFleet([review!], probes, new Set([review!.pr!]))[0]!.fleet!.ranked).toEqual([]);
 });

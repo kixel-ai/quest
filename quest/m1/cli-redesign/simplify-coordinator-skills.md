@@ -11,17 +11,13 @@ Non-goals: auto-merging skill/rule changes (this PR touches `packages/cli/assets
 Implementation details:
 
 1. **Transcript audit (required by `AGENTS.md` before changing skills):**
-   - After [quest-next-apply.md](/quest/m1/cli-redesign/quest-next-apply.md) ships and runs on real `/quest-run` and `/quest-yolo` sessions, audit recent coordinator transcripts across hosts to verify `--apply` eliminates prose-drift failures cleanly without introducing new confusion.
+   - After [`quest next --apply`](/docs/pull-requests/next.md#apply-a-round) ships and runs on real `/quest-run` and `/quest-yolo` sessions, audit recent coordinator transcripts across hosts to verify `--apply` eliminates prose-drift failures cleanly without introducing new confusion.
 2. **Minimal skill update (`packages/cli/assets/skills/{run,yolo}.md`, `.agents/skills/quest-{run,yolo}/SKILL.md`, `.claude/skills/quest-{run,yolo}/SKILL.md`, `docs/agents.md`):**
    - Apply the minimal diff from [the coordinator step spike](/docs/spikes/zero-llm-coordinator-step.md#draft-minimal-skill-diff-for-a-separate-approved-pr-after-cli-ships): switch the round step to `quest next --apply --json`, dispatch pre-admitted `dispatches[]` verbatim with their `routeCommand` and save threads via `quest loop --save`, and handle `remaining[]` (`judge`, `caused_by`/`landing_stopped` Merge picks) and `errors[]` loudly.
    - Replace `yolo.md:9`'s `"trying the next only on exit 3 (busy)"` / `"Restart from the top"` wording for any remaining ad-hoc dispatch path so unreachable or errored hosts (SSH exit `255`, admit exit `1`) fail over cleanly (applying the 1-task-per-error-host rule only when no healthy host remains) and `quest next --hosts` batches follow `fleet.ranked` while ad-hoc dispatches start from `--hosts` placement order.
    - Keep `skills.test.ts` stub sync and inline hook size budgets passing; land via explicit maintainer pick (`agent_rules`).
 
 Tests: run `just check` and `just test` (including `packages/cli/test/skills.test.ts` and `scripts/docs.test.ts`).
-
-## Required
-
-- [Implement quest next --apply and dispatch_review routeCommand](/quest/m1/cli-redesign/quest-next-apply.md) - CLI command must ship and dogfood before updating coordinator skills
 
 ## Related
 

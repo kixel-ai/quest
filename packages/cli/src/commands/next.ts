@@ -1,11 +1,13 @@
 import { s } from "@kixel-ai/quest-protocol/schema";
 import { Option } from "commander";
+import type { Target } from "../pr/claims";
 import { hostList, instant } from "./arguments";
 import { type Cli, DOCS, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 
 /** Register `quest next`. */
 export function registerNext(cli: Cli): void {
-	const { fail, print, printJson, program, root, settle, warn } = cli;
+	const { fail, outputs, print, printJson, program, root, settle, warn } = cli;
+	outputs.set("next --apply", async () => (await import("../pr/next/apply")).applyOutput);
 
 	program
 		.command("next")
@@ -13,30 +15,37 @@ export function registerNext(cli: Cli): void {
 		.description(
 			"Sort the upstream's open PRs, ready quests, and waits into one action each: merge_candidate, " +
 				"dispatch_iterate, dispatch_review, decide, ask_human, dispatch_start, or wait, in that order, PRs longest idle " +
-				"first. It reads live state and changes nothing.\n\n" +
+				"first. Read-only unless given --apply.\n\n" +
 				"Given PRs of the upstream, it reads those alone, against the same quests, and lists only their actions, each " +
 				"with the PR's full quest pr status in --json. A PR no longer open gets none, as stderr says.\n\n" +
 				"Every action gives its reasons, and under judge each gate the command cannot decide, which you settle " +
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
 				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json adds to each " +
-				"dispatch_start and dispatch_iterate the size and models that run it, each with the routeCommand its session runs first; `quest schema " +
+				"dispatch_* action the size and models that run it, each with the routeCommand its session runs first; `quest schema " +
 				"next` prints its fields.\n\n" +
 				"--hosts probes each host at once, this one as local and the rest over SSH, and adds to every dispatch_* " +
 				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. Hosts " +
-				"with room rank first, then by the best model they run, then in the order given. It counts each action on its " +
-				"first host before ranking the next, so a batch fills one host before the next. A host whose probe fails ranks last with " +
-				"its error, which stderr also names, and changes no exit code.\n\n" +
+				"with room rank first, then by the best model they run, then in the order given. It counts each dispatch on its " +
+				"first host, or with --apply on the host that admits it. A host whose probe fails ranks last with " +
+				"its error, which stderr also names.\n\n" +
+				"--apply runs one round on the whole upstream, printing JSON. It fast-forwards the clean default branch, " +
+				"lands and parks eligible PRs and admits dispatches without starting them. It leaves judge gates to you. " +
+				"Exits 3 for another loop owner and 1 on partial failure. See quest schema next --apply.\n\n" +
 				"--back prints what /quest-back goes over instead: the PRs an AFK (unsure) decision holds, those that wait " +
 				"only for a merge pick, every other question for the user, and the merged PRs that record AFK: " +
 				"decisions, each line led by afk-unsure, held-ready, blocker, or merged-afk.\n\n" +
 				"Stderr also says when this quest is older than the latest release.\n\n" +
-				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 whatever it finds, 2 for invalid arguments, " +
+				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 on success, 2 for invalid arguments, " +
 				"and 1 for other failures. When the default branch's quests are invalid, it reports why on stderr, prints the " +
 				"PRs alone, and exits 1; with --json stderr gives them as an error of category domain_finding.\n\n" +
 				`${DOCS}/pull-requests.md#plan-the-next-actions`,
 		)
 		.argument("[pr...]", `Sort only these: ${PR_ARGUMENT}`)
 		.addOption(new JsonOption(loadNextOutput, "Print a deterministic JSON array, or with --back an object"))
+		.addOption(
+			new Option("--apply", "Apply mechanical actions and print JSON (--hosts defaults to local)").conflicts("back"),
+		)
+		.option("--no-ff", "With --apply, skip updating the checkout")
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
 		.addOption(
 			new Option(
@@ -57,6 +66,8 @@ export function registerNext(cli: Cli): void {
 				options: {
 					json?: boolean;
 					afk?: boolean;
+					apply?: boolean;
+					ff: boolean;
 					hosts?: string[];
 					back?: boolean;
 					since?: number;
@@ -68,7 +79,7 @@ export function registerNext(cli: Cli): void {
 				const { localHost } = await import("../ci/probe");
 				const { back, mergedAfk } = await import("../pr/back");
 				const { target } = await import("../pr/claims");
-				const { probeFleet, rankFleet } = await import("../pr/fleet");
+				const { admitHost, probeFleet, rankFleet } = await import("../pr/fleet");
 				const { gather } = await import("../pr/next/gather");
 				const { plan } = await import("../pr/next/plan");
 				const { nextLine } = await import("../pr/next/render");
@@ -79,36 +90,74 @@ export function registerNext(cli: Cli): void {
 
 				if (options.since !== undefined && !options.back) throw new UsageError("--since needs --back");
 				if (options.back && values.length > 0) throw new UsageError("--back goes over every PR, so it takes none");
+				if (options.apply && values.length > 0) throw new UsageError("--apply takes no PR arguments");
+				if (!options.ff && !options.apply) throw new UsageError("--no-ff needs --apply");
 				const deps = claimDependencies();
+				const upstream = () => target(root(), options.remote, deps);
+				const read = async (at: Target) => {
+					const release = staleRelease(process.env, fetch);
+					const hosts = options.hosts ?? (options.apply ? ["local"] : []);
+					const probing = probeFleet(hosts, process.env);
+					const only = await pulls(values);
+					// An invalid tree starts nothing, but the PR that repairs it still has to land, and a named PR keeps its quest.
+					let invalid: InstanceType<typeof InvalidTree> | null = null;
+					try {
+						validate(at.tree);
+					} catch (error) {
+						if (options.apply || !(error instanceof InvalidTree)) throw error;
+						invalid = error;
+					}
+					const facts = await gather(
+						root(),
+						at.up,
+						{ base: at.base, branches: at.branches, docs: invalid === null || values.length > 0 ? at.tree.docs : [] },
+						{
+							afk: options.afk ?? false,
+							today: today(),
+							now: Date.now(),
+							host: localHost(process.env),
+							only: values.length > 0 ? only : null,
+						},
+						{ ...deps, env: process.env, fetch },
+					);
+					const actions = plan(facts);
+					const stale = await release;
+					if (stale !== null) warn(stale);
+					const probes = await probing;
+					for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
+					const contributors = facts.pulls
+						.filter(({ status }) => status?.author?.access !== "write")
+						.map(({ sweep }) => sweep.url);
+					return { invalid, facts, probes, actions, contributors: new Set(contributors) };
+				};
+				if (options.apply) {
+					const { Refusal } = await import("@kixel-ai/quest-core/errors");
+					const { applyNext, applyOutput } = await import("../pr/next/apply");
+					const { landHead } = await import("./pr/land");
+					const { parkDraft } = await import("./pr/park");
+					return settle(
+						applyNext(root(), options, {
+							target: upstream,
+							read,
+							land: (pr, head) => landHead(cli, pr, head),
+							park: (pr) => parkDraft(cli, pr, options.remote),
+							admit: (at) => admitHost(at, process.env),
+						}),
+						(report) => {
+							printJson(applyOutput, report);
+							const conflict = report.errors.find(({ stage, code }) => stage === "loop" && code === "refused");
+							if (conflict) {
+								return fail(new Refusal(conflict.message), "see stdout for the full round");
+							}
+							if (report.errors.length)
+								return fail(new Error(report.errors[0]!.message), "see stdout for the full round");
+						},
+					);
+				}
 				settle(
 					(async () => {
-						const release = staleRelease(process.env, fetch);
-						const probing = options.hosts && probeFleet(options.hosts, process.env);
-						const [at, only] = await Promise.all([target(root(), options.remote, deps), pulls(values)]);
-						// An invalid tree starts nothing, but the PR that repairs it still has to land, and a named PR keeps its quest.
-						let invalid: InstanceType<typeof InvalidTree> | null = null;
-						try {
-							validate(at.tree);
-						} catch (error) {
-							if (!(error instanceof InvalidTree)) throw error;
-							invalid = error;
-						}
-						const facts = await gather(
-							root(),
-							at.up,
-							{ base: at.base, branches: at.branches, docs: invalid === null || values.length > 0 ? at.tree.docs : [] },
-							{
-								afk: options.afk ?? false,
-								today: today(),
-								now: Date.now(),
-								host: localHost(process.env),
-								only: values.length > 0 ? only : null,
-							},
-							{ ...deps, env: process.env, fetch },
-						);
-						const actions = plan(facts);
-						const stale = await release;
-						if (stale !== null) warn(stale);
+						const at = await upstream();
+						const { invalid, facts, actions, probes, contributors } = await read(at);
 						if (options.back) {
 							const { repository } = at.up.github!;
 							const merged = await mergedAfk(await deps.reader(repository), repository, options.since ?? null);
@@ -117,13 +166,7 @@ export function registerNext(cli: Cli): void {
 								.map(({ sweep }) => sweep.url);
 							return { invalid, actions: back(actions, new Set(undecided), merged) };
 						}
-						if (probing === undefined) return { invalid, actions };
-						const probes = await probing;
-						for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
-						const contributors = facts.pulls
-							.filter(({ status }) => status?.author?.access !== "write")
-							.map(({ sweep }) => sweep.url);
-						return { invalid, actions: rankFleet(actions, probes, new Set(contributors)) };
+						return { invalid, actions: probes.length ? rankFleet(actions, probes, contributors) : actions };
 					})(),
 					async ({ invalid, actions }) => {
 						if (options.json) printJson(await loadNextOutput(), actions);

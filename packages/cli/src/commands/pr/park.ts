@@ -7,7 +7,7 @@ import { type Cli, DOCS, PR_ARGUMENT } from "../cli";
 
 /** Register `quest pr park` on `parent`. */
 export function registerPark(cli: Cli, parent: Command): void {
-	const { forge, print, root, settle } = cli;
+	const { print, settle } = cli;
 	parent
 		.command("park")
 		.summary("Fold a blocked draft back into its quest")
@@ -25,31 +25,30 @@ export function registerPark(cli: Cli, parent: Command): void {
 		.argument("<pr>", PR_ARGUMENT)
 		.option("--quest <path>", "The quest to park it on, when its branch names none on the default branch")
 		.action(async (value: string, options: { quest?: string }) => {
-			const { lookup } = await import("@kixel-ai/quest-core/ready");
-			const { target } = await import("../../pr/claims");
-			const { parkPull } = await import("../../pr/park");
-			const { landUnpicked } = await import("./ownership");
-			const { claimDependencies, located } = await forge();
-			settle(
-				(async () => {
-					const { pull, writes } = await located(value);
-					const deps = claimDependencies();
-					const at = await target(root(), "origin", deps);
-					const quest = options.quest === undefined ? null : lookup(at.tree.docs, options.quest);
-					if (options.quest !== undefined && quest === null)
-						throw new InputError(`${options.quest} is not a quest on the default branch`);
-					return parkPull(root(), at, pull, quest?.path ?? null, {
-						...deps,
-						sleep,
-						land: async (parking) => {
-							await writes.ready(parking, null);
-							return landUnpicked(cli, parking, writes);
-						},
-					});
-				})(),
-				(lines) => {
-					for (const line of lines) print(line);
-				},
-			);
+			settle(parkDraft(cli, value, "origin", options.quest), (lines) => {
+				for (const line of lines) print(line);
+			});
 		});
+}
+
+/** Run the parking command against the same remote that supplied the draft. */
+export async function parkDraft(cli: Cli, value: string, remote: string, named?: string) {
+	const { lookup } = await import("@kixel-ai/quest-core/ready");
+	const { target } = await import("../../pr/claims");
+	const { parkPull } = await import("../../pr/park");
+	const { landUnpicked } = await import("./ownership");
+	const { claimDependencies, located } = await cli.forge();
+	const { pull, writes } = await located(value);
+	const deps = claimDependencies();
+	const at = await target(cli.root(), remote, deps);
+	const quest = named === undefined ? null : lookup(at.tree.docs, named);
+	if (named !== undefined && quest === null) throw new InputError(`${named} is not a quest on the default branch`);
+	return parkPull(cli.root(), at, pull, quest?.path ?? null, {
+		...deps,
+		sleep,
+		land: async (parking) => {
+			await writes.ready(parking, null);
+			return landUnpicked(cli, parking, writes);
+		},
+	});
 }
