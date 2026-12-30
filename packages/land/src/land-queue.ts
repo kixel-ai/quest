@@ -56,6 +56,7 @@ import { type HeadGates, headGates, unpicked } from "./land-gates";
 import { git, pinBase, tryGit } from "./land-git";
 import { deleteRef, push, pushForbidden, remoteHead } from "./land-head";
 import { carriedBy, post, quoted } from "./land-publish";
+import { type QueueKernelPick, queueKernelInitial, queueKernelStep } from "./land-queue-kernel";
 import {
 	advanceRemovals,
 	announceDrop,
@@ -81,6 +82,19 @@ import {
 	removalLog,
 } from "./land-watch";
 import { runnerFailure, runnerShutdown, transientInfraFailure } from "./land-watch-flaky";
+
+export {
+	type QueueKernelAction,
+	type QueueKernelFailure,
+	type QueueKernelPick,
+	type QueueKernelState,
+	queueKernelFailure,
+	queueKernelInitial,
+	queueKernelRestoreRefusal,
+	queueKernelStep,
+	queueKernelTransitions,
+} from "./land-queue-kernel";
+
 import { branchesAt } from "./land-watch-red";
 
 /** Whether a pick is a release-plz release PR, which lands alone so GitHub ties its release commit to it alone. */
@@ -103,209 +117,6 @@ const queuePrefix = (base: string) => `quest-queue/${base}/`;
 
 /** The one branch every candidate on `base` is pushed to. */
 export const candidateBranch = (base: string) => `${queuePrefix(base)}candidate`;
-
-/**
- * Pure queue transition state used by the bounded model check below and by
- * the side-effectful queue before it advances a candidate. The model keeps
- * one record per PR, so restore refusals eject only that PR and never stop the
- * other picks from being rebuilt.
- */
-export interface QueueKernelPick {
-	number: number;
-	gate: "pass" | "fail";
-}
-
-export interface QueueKernelState {
-	phase: "idle" | "picking" | "building" | "landing";
-	picks: readonly QueueKernelPick[];
-	active: readonly number[];
-	landed: readonly number[];
-	dropped: readonly number[];
-	restoreRefused: readonly number[];
-	requeued: readonly number[];
-	movedHeads: readonly number[];
-	faults: readonly { runner: string; number: number; at: number }[];
-	pausedUntil: number | null;
-	now: number;
-}
-
-export type QueueKernelAction =
-	| { type: "pick"; numbers: readonly number[] }
-	| { type: "build" }
-	| { type: "fast_forward" }
-	| { type: "complete_landing" }
-	| { type: "fail_candidate" }
-	| { type: "restore_refused"; number: number }
-	| { type: "move_head"; number: number }
-	| { type: "restore"; number: number }
-	| { type: "dequeue"; number: number }
-	| { type: "requeue"; number: number }
-	| { type: "runner_fault"; runner: string; number: number; at: number }
-	| { type: "advance"; at: number };
-
-export type QueueKernelFailure = "drop" | "retry" | "bisect";
-
-/** The pure failure policy shared by Queue.fail and its bounded model check. */
-export const queueKernelFailure = (members: number, infrastructure: boolean, retried: boolean): QueueKernelFailure =>
-	members <= 1 ? "drop" : infrastructure && !retried ? "retry" : "bisect";
-
-/** Restore refusal ejects only the refused member and lets the remaining batch rebuild. */
-export const queueKernelRestoreRefusal = (members: readonly number[], refused: number) => ({
-	ejected: refused,
-	remaining: members.filter((number) => number !== refused),
-});
-
-const kernelUnique = (numbers: readonly number[]) => [...new Set(numbers)];
-const kernelNext = (state: QueueKernelState, changes: Partial<QueueKernelState>): QueueKernelState => ({
-	...state,
-	...changes,
-});
-const kernelAvailable = (state: QueueKernelState) =>
-	state.picks.filter(
-		({ number }) =>
-			!state.landed.includes(number) &&
-			!state.dropped.includes(number) &&
-			!state.active.includes(number) &&
-			!state.restoreRefused.includes(number),
-	);
-
-export const queueKernelInitial = (picks: readonly QueueKernelPick[]): QueueKernelState => ({
-	phase: "idle",
-	picks: [...picks],
-	active: [],
-	landed: [],
-	dropped: [],
-	restoreRefused: [],
-	requeued: [],
-	movedHeads: [],
-	faults: [],
-	pausedUntil: null,
-	now: 0,
-});
-
-/** One valid transition in the real queue's candidate lifecycle. */
-export function queueKernelStep(state: QueueKernelState, action: QueueKernelAction): QueueKernelState | null {
-	switch (action.type) {
-		case "advance":
-			return action.at < state.now ? null : kernelNext(state, { now: action.at });
-		case "pick":
-			if (state.phase !== "idle" || (state.pausedUntil !== null && state.now < state.pausedUntil)) return null;
-			if (
-				action.numbers.length === 0 ||
-				action.numbers.length > 2 ||
-				action.numbers.some((number) => !kernelAvailable(state).some((pick) => pick.number === number))
-			)
-				return null;
-			return kernelNext(state, {
-				phase: "picking",
-				active: [...action.numbers],
-				requeued: state.requeued.filter((number) => !action.numbers.includes(number)),
-			});
-		case "build":
-			return state.phase === "picking" && state.active.length > 0 ? kernelNext(state, { phase: "building" }) : null;
-		case "fast_forward":
-			if (
-				state.phase !== "building" ||
-				state.active.length === 0 ||
-				state.active.some((number) => state.picks.find((pick) => pick.number === number)?.gate !== "pass")
-			)
-				return null;
-			return kernelNext(state, { phase: "landing" });
-		case "complete_landing":
-			if (state.phase !== "landing" || state.active.length === 0) return null;
-			return kernelNext(state, { phase: "idle", active: [], landed: kernelUnique([...state.landed, ...state.active]) });
-		case "fail_candidate":
-			if (state.phase !== "building" || state.active.length === 0) return null;
-			return kernelNext(state, {
-				phase: "idle",
-				active: [],
-				dropped: kernelUnique([...state.dropped, ...state.active]),
-			});
-		case "restore_refused":
-			if (state.phase !== "landing" || !state.active.includes(action.number)) return null;
-			return kernelNext(state, {
-				phase: "idle",
-				active: [],
-				dropped: kernelUnique([...state.dropped, action.number]),
-				restoreRefused: kernelUnique([...state.restoreRefused, action.number]),
-			});
-		case "move_head":
-			if (!state.restoreRefused.includes(action.number)) return null;
-			return kernelNext(state, { movedHeads: kernelUnique([...state.movedHeads, action.number]) });
-		case "restore":
-			if (!state.restoreRefused.includes(action.number) || !state.movedHeads.includes(action.number)) return null;
-			return kernelNext(state, {
-				restoreRefused: state.restoreRefused.filter((number) => number !== action.number),
-				dropped: state.dropped.filter((number) => number !== action.number),
-				movedHeads: state.movedHeads.filter((number) => number !== action.number),
-				requeued: kernelUnique([...state.requeued, action.number]),
-			});
-		case "requeue":
-			if (state.landed.includes(action.number) || state.restoreRefused.includes(action.number)) return null;
-			return kernelNext(state, { requeued: kernelUnique([...state.requeued, action.number]) });
-		case "dequeue": {
-			if (state.phase === "landing") return null;
-			if (
-				!state.active.includes(action.number) &&
-				!kernelAvailable(state).some((pick) => pick.number === action.number)
-			)
-				return null;
-			const active = state.active.filter((number) => number !== action.number);
-			return kernelNext(state, {
-				phase: active.length === 0 ? "idle" : state.phase,
-				active,
-				dropped: kernelUnique([...state.dropped, action.number]),
-			});
-		}
-		case "runner_fault": {
-			if (state.phase !== "building" || !state.active.includes(action.number) || action.at < state.now) return null;
-			const recent = state.faults.filter((fault) => action.at - fault.at <= 30 && action.at >= fault.at);
-			const previous = recent.find((fault) => fault.runner === action.runner && fault.number !== action.number);
-			return kernelNext(state, {
-				now: action.at,
-				phase: "idle",
-				active: [],
-				requeued: kernelUnique([...state.requeued, action.number]),
-				faults: [
-					...recent.filter((fault) => fault.runner !== action.runner),
-					{ runner: action.runner, number: action.number, at: action.at },
-				],
-				pausedUntil: previous === undefined ? state.pausedUntil : action.at + 30,
-			});
-		}
-	}
-}
-
-export function queueKernelTransitions(
-	state: QueueKernelState,
-): { action: QueueKernelAction; state: QueueKernelState }[] {
-	const numbers = state.picks.map(({ number }) => number);
-	const actions: QueueKernelAction[] = [
-		...numbers.map((number) => ({ type: "pick" as const, numbers: [number] })),
-		...numbers.flatMap((number) =>
-			numbers.filter((other) => other > number).map((other) => ({ type: "pick" as const, numbers: [number, other] })),
-		),
-		{ type: "build" },
-		{ type: "fast_forward" },
-		{ type: "complete_landing" },
-		{ type: "fail_candidate" },
-		...numbers.map((number) => ({ type: "restore_refused" as const, number })),
-		...numbers.map((number) => ({ type: "move_head" as const, number })),
-		...numbers.map((number) => ({ type: "restore" as const, number })),
-		...numbers.map((number) => ({ type: "dequeue" as const, number })),
-		...numbers.map((number) => ({ type: "requeue" as const, number })),
-		...numbers.flatMap((number) =>
-			[0, 10, 31].flatMap((at) =>
-				["runner-a", "runner-b"].map((runner) => ({ type: "runner_fault" as const, runner, number, at })),
-			),
-		),
-		...numbers.map((number) => ({ type: "advance" as const, at: number * 31 })),
-	];
-	return actions.flatMap((action) => {
-		const next = queueKernelStep(state, action);
-		return next === null ? [] : [{ action, state: next }];
-	});
-}
 
 /** Minutes a pushed candidate may show no workflow run before the queue counts its push as lost. */
 export const LOST_PUSH_GRACE = 5;
@@ -1187,12 +998,19 @@ class Queue {
 		queueFailures: QueueFailure[] = [],
 	): Promise<void> {
 		const active = this.data.active!;
-		const decision = queueKernelFailure(
-			active.members.length,
+		const infrastructure =
 			reason === "failed_checks" &&
-				(runnerFailure(jobs) || runnerShutdown(jobs) || transientInfraFailure(jobs)) !== undefined,
-			!!active.infraRetried,
+			(runnerFailure(jobs) || runnerShutdown(jobs) || transientInfraFailure(jobs)) !== undefined;
+		const kernel = queueKernelStep(
+			{
+				...queueKernelInitial(active.members.map(({ entry }) => ({ number: entry.number, gate: "pass" as const }))),
+				phase: "building",
+				active: active.members.map(({ entry }) => entry.number),
+			},
+			{ type: "fail_candidate", infrastructure, retried: !!active.infraRetried },
 		);
+		if (kernel === null) throw new Error("queue failure was not a valid building transition");
+		const decision = kernel.requeued.length > 0 ? "retry" : active.members.length <= 1 ? "drop" : "bisect";
 		if (decision === "drop") {
 			await this.clear(candidateBranch(this.base));
 			this.data.active = undefined;
@@ -1488,10 +1306,17 @@ class Queue {
 	private async quarantine(head: Head, refusal: string): Promise<void> {
 		const { number, ref, from, to } = head;
 		const { entry } = this.data.active!.members.find((member) => member.entry.number === number)!;
-		const remaining = queueKernelRestoreRefusal(
-			this.data.active!.members.map(({ entry }) => entry.number),
-			number,
-		).remaining;
+		const members = this.data.active!.members.map(({ entry }) => entry.number);
+		const kernel = queueKernelStep(
+			{
+				...queueKernelInitial(members.map((member) => ({ number: member, gate: "pass" as const }))),
+				phase: "landing",
+				active: members,
+			},
+			{ type: "restore_refused", number },
+		);
+		if (kernel === null) throw new Error(`restore refusal for #${number} was not a valid landing transition`);
+		const remaining = members.filter((member) => !kernel.dropped.includes(member));
 		const detail = `the queue moved \`${ref}\` to its unlanded commit ${to} ahead of a landing that did not happen, and GitHub refused ${RESTORE_ATTEMPTS} times to let it put the branch back at the tested head ${from}`;
 		const text = `quest land watch: removed this pull request from the queue: ${detail}. Restore the branch with \`git push --force-with-lease=${ref}:${to} origin ${from}:refs/heads/${ref}\`, let the App push to it, then land it again.\n\n${quoted(refusal)}`;
 		// An ejection ends a paused pick, which any arm would otherwise continue.

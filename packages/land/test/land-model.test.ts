@@ -36,6 +36,7 @@ test("exhaustive bounded BFS never fast-forwards a failed head", () => {
 			expect(
 				new Set([...state.landed, ...state.dropped, ...state.active, ...state.restoreRefused]).size,
 			).toBeLessThanOrEqual(all.length);
+			expect(state.requeued.every((number) => all.some((pick) => pick.number === number))).toBe(true);
 			if (state.phase === "landing") {
 				for (const number of state.active) expect(all.find((pick) => pick.number === number)?.gate).toBe("pass");
 			}
@@ -62,6 +63,27 @@ test("restore refusal ejects one pick and leaves the other picks schedulable", (
 	expect(next.active).toEqual([2]);
 });
 
+test("infrastructure failure retries a batch once before bisection", () => {
+	const initial = queueKernelInitial([
+		{ number: 1, gate: "pass" },
+		{ number: 2, gate: "pass" },
+	]);
+	const picked = queueKernelTransitions(initial).find(
+		({ action }) => action.type === "pick" && action.numbers.length === 2,
+	)!.state;
+	const building = queueKernelTransitions(picked).find(({ action }) => action.type === "build")!.state;
+	const retried = queueKernelTransitions(building).find(
+		({ action }) => action.type === "fail_candidate" && action.infrastructure && !action.retried,
+	)!.state;
+	expect(retried.requeued).toEqual([1, 2]);
+	expect(retried.dropped).toEqual([]);
+	const secondAttempt = { ...retried, phase: "building" as const, active: [1, 2] };
+	const bisected = queueKernelTransitions(secondAttempt).find(
+		({ action }) => action.type === "fail_candidate" && action.infrastructure && action.retried,
+	)!.state;
+	expect(bisected.dropped).toEqual([1, 2]);
+});
+
 test("two distinct failures on one runner pause recovery for thirty minutes", () => {
 	const initial = queueKernelInitial([
 		{ number: 1, gate: "pass" },
@@ -84,11 +106,14 @@ test("two distinct failures on one runner pause recovery for thirty minutes", ()
 	const advanced = queueKernelTransitions(two).find(
 		({ action }) => action.type === "advance" && action.at === 62,
 	)!.state;
-	expect(queueKernelTransitions(advanced).some(({ action }) => action.type === "pick")).toBe(true);
-	const requeued = queueKernelTransitions(two).find(
+	expect(queueKernelTransitions(two).some(({ action }) => action.type === "requeue")).toBe(false);
+	const requeued = queueKernelTransitions(advanced).find(
 		({ action }) => action.type === "requeue" && action.number === 1,
 	)!.state;
-	expect(queueKernelTransitions(requeued).some(({ action }) => action.type === "pick")).toBe(false);
+	const recovered = queueKernelTransitions(requeued).find(
+		({ action }) => action.type === "requeue" && action.number === 2,
+	)!.state;
+	expect(queueKernelTransitions(recovered).some(({ action }) => action.type === "pick")).toBe(true);
 });
 
 test("restore refusal stays quarantined until its head moves and then requeues", () => {

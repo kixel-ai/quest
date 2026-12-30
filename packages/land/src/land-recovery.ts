@@ -39,6 +39,7 @@ import {
 	quoted,
 	saveCarry,
 } from "./land-publish";
+import { queueKernelInitial, queueKernelStep } from "./land-queue-kernel";
 import { regeneratedFrom } from "./land-regenerate";
 import type { Removal } from "./land-watch";
 import { runnerShutdown } from "./land-watch-flaky";
@@ -122,27 +123,72 @@ function noteRunner(state: string, removal: Removal, now: number): RunnerHealth[
 	const name = removal.runner?.runner;
 	if (!name) return undefined;
 	const health = readHealth(state);
-	// Ephemeral runners' names are unique per job, so only recent ones are kept.
-	for (const [runner, seen] of Object.entries(health.seen))
-		if (now - Date.parse(seen.at) > RUNNER_PAUSE) delete health.seen[runner];
-	const seen = health.seen[name];
-	const repeated =
-		seen !== undefined &&
-		seen.number !== removal.number &&
-		seen.event !== removal.event &&
-		removal.at > (health.paused?.since ?? "") &&
-		Math.abs(Date.parse(removal.at) - Date.parse(seen.at)) <= RUNNER_PAUSE;
-	health.seen[name] = { number: removal.number, event: removal.event, at: removal.at };
-	if (repeated)
+	// Ephemeral runners' names are unique per job, so only recent ones are kept. The
+	// same pure transition also powers the queue model's runner-pause checks.
+	const at = now / 60_000;
+	const previousPause = health.paused === undefined ? null : Date.parse(health.paused.until) / 60_000;
+	const seenEntries = Object.entries(health.seen).filter(([, seen]) => now - Date.parse(seen.at) <= RUNNER_PAUSE);
+	const seen = Object.fromEntries(seenEntries);
+	const faults = seenEntries.map(([runner, fault]) => ({
+		runner,
+		number: fault.number,
+		event: fault.event,
+		at: Date.parse(fault.at) / 60_000,
+	}));
+	const prior = faults.find(
+		(fault) =>
+			fault.runner === name &&
+			fault.number !== removal.number &&
+			fault.event !== removal.event &&
+			Date.parse(removal.at) / 60_000 - fault.at <= RUNNER_PAUSE / 60_000 &&
+			(previousPause === null || Date.parse(removal.at) / 60_000 > previousPause - RUNNER_PAUSE / 60_000),
+	);
+	const numbers = [...new Set([...faults.map((fault) => fault.number), removal.number])];
+	const kernel = queueKernelStep(
+		{
+			...queueKernelInitial(numbers.map((number) => ({ number, gate: "pass" as const }))),
+			phase: "building",
+			active: [removal.number],
+			faults,
+			pausedUntil: previousPause,
+		},
+		{
+			type: "runner_fault",
+			runner: name,
+			number: removal.number,
+			at,
+			event: removal.event,
+			eventAt: Date.parse(removal.at) / 60_000,
+		},
+	);
+	if (kernel === null) throw new Error(`runner fault for #${removal.number} was not a valid building transition`);
+	health.seen = Object.fromEntries(
+		kernel.faults.map((fault) => [
+			fault.runner,
+			{
+				number: fault.number,
+				event: fault.event ?? seen[fault.runner]?.event ?? removal.event,
+				at:
+					fault.runner === name && fault.number === removal.number
+						? removal.at
+						: new Date(fault.at * 60_000).toISOString(),
+			},
+		]),
+	);
+	const paused = kernel.pausedUntil !== previousPause && kernel.pausedUntil !== null;
+	if (paused) {
+		const until = kernel.pausedUntil;
+		if (until === null) throw new Error("runner pause transition lost its deadline");
 		health.paused = {
 			runner: name,
-			since: new Date(now).toISOString(),
-			until: new Date(now + RUNNER_PAUSE).toISOString(),
-			numbers: [seen.number, removal.number],
+			since: new Date((until - RUNNER_PAUSE / 60_000) * 60_000).toISOString(),
+			until: new Date(until * 60_000).toISOString(),
+			numbers: prior === undefined ? [removal.number] : [prior.number, removal.number],
 			failure: removal.runner!.failure,
 		};
+	}
 	save(healthPath(state), health);
-	return repeated ? health.paused : undefined;
+	return paused ? health.paused : undefined;
 }
 export function requeuedHeads(state: string, number: number): History | undefined {
 	const path = historyPath(state, number);
