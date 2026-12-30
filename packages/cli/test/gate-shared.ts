@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
-import { type Host, Line, type Pressure } from "../src/ci/gate";
+import { COMMAND_CPUS, COMMAND_MEMORY, type Host, type Pressure } from "../src/ci/gate";
+import { type Lease, LeaseLedger, type LeaseRequest } from "../src/ci/lease-ledger";
 import type { Cancellation } from "../src/sys/interrupt";
+import { currentOwner } from "../src/sys/supervise";
 import { onTestEnd, tempDir } from "./fixture";
 
 export const GiB = 2 ** 30;
@@ -19,16 +21,91 @@ export const quote = (word: string) => JSON.stringify(word);
 /** CPU stalls that hold a command. */
 export const STALLED: Pressure = { avg10: 50, avg60: 50 };
 
-/** A host with room for `slots` commands, and memory and CPU pressure the test sets. */
-export function testHost({ slots = 2, available = Infinity, idleFloor = true, cpu = null as Pressure | null } = {}) {
+/** A host with room for `commands` ordinary commands, and memory and CPU pressure the test sets. */
+export function testHost({ commands = 2, available = Infinity, idleFloor = true, cpu = null as Pressure | null } = {}) {
 	const memory = () => ({ total: 64 * GiB, available: host.available });
-	const host = { slots, idleFloor, available, cpu, memory, pressure: () => host.cpu };
+	const host = { cpuBudget: commands * COMMAND_CPUS, idleFloor, available, cpu, memory, pressure: () => host.cpu };
 	return host satisfies Host;
 }
 
-/** A line in a state directory of its own, with the clock given. */
-export const testLine = (now?: () => number, state = tempDir()) =>
-	new Line("commands", { env: { XDG_STATE_HOME: state }, now });
+/** A ledger in a state directory of its own, with the clock given. */
+export function testLedger(
+	now?: () => number,
+	state = tempDir(),
+	options: Omit<NonNullable<ConstructorParameters<typeof LeaseLedger>[0]>, "env" | "now"> = {},
+): LeaseLedger {
+	// An owner with a start time, so a clock the test moves expires no lease for want of a refresh on any host.
+	const own = currentOwner();
+	const owner = { ...own, start: own.start ?? "1" };
+	const ledger = new LeaseLedger({ owner, ...options, env: { XDG_STATE_HOME: state }, now });
+	onTestEnd(async () => ledger.close());
+	return ledger;
+}
+
+/** The state directory `ledger` is in. */
+export const stateOf = (ledger: LeaseLedger) => resolve(dirname(ledger.path), "../..");
+
+/** An ordinary command's request, as `gate` makes it. */
+export const request = (fields: Partial<LeaseRequest> = {}): LeaseRequest => ({
+	unit: null,
+	priority: false,
+	light: false,
+	cpus: COMMAND_CPUS,
+	predictedBytes: COMMAND_MEMORY,
+	parentId: null,
+	...fields,
+});
+
+/** Take a lease that waits, whatever room there is. */
+export const queue = (ledger: LeaseLedger, fields?: Partial<LeaseRequest>): string =>
+	ledger.enqueue(request(fields), () => ({ wait: true })).id;
+
+/** Start a waiting lease, whatever room there is. */
+export const start = (ledger: LeaseLedger, id: string, inheritsParent = false): void =>
+	void ledger.poll(id, () => ({ backfilled: false, inheritsParent }));
+
+/** Take a lease that runs. */
+export function hold(ledger: LeaseLedger, fields?: Partial<LeaseRequest>): string {
+	const id = queue(ledger, fields);
+	start(ledger, id);
+	return id;
+}
+
+/**
+ * The environment of a command inside a gate, which a gate it runs starts on at once, however busy the host: this process
+ * holds the enclosing lease, in `state`'s ledger.
+ */
+export function admittedEnv(state = tempDir()): { XDG_STATE_HOME: string; QUEST_GATE_LEASE: string } {
+	const ledger = testLedger(undefined, state);
+	const id = hold(ledger);
+	return { XDG_STATE_HOME: state, QUEST_GATE_LEASE: id };
+}
+
+/** Put this process inside a gate (see `admittedEnv`). */
+export function admitted(): void {
+	for (const [name, value] of Object.entries(admittedEnv())) stubEnv(name, value);
+}
+
+/** A command's lease as `schedule` reads it: running once given `admittedAt`, else waiting. */
+export const lease = (seq: number, fields: Partial<Lease> = {}): Lease => ({
+	...request(),
+	id: String(seq),
+	seq,
+	kind: "command",
+	state: fields.admittedAt === undefined ? "queued" : "running",
+	host: "host",
+	bootId: null,
+	pid: 1,
+	pidStart: "1",
+	backfilled: false,
+	inheritsParent: false,
+	currentRssBytes: 0,
+	createdAt: 0,
+	admittedAt: null,
+	refreshedAt: 0,
+	reapStartedAt: null,
+	...fields,
+});
 
 /** Whether this host's file modes bind the user running the tests, which root ignores. */
 export const REFUSES = process.platform === "linux" && process.getuid?.() !== 0;
@@ -41,11 +118,12 @@ export function unwritable(): string {
 	return state;
 }
 
-export const numbers = (line: Line) => line.tickets().map(({ number }) => number);
+export const ids = (ledger: LeaseLedger) => ledger.leases().map(({ id }) => id);
 
-/** Leaves the gate under test outermost, admitted in a line of its own, whatever runs the tests. */
+/** Leaves the gate under test outermost, admitted in a ledger of its own, whatever runs the tests. */
 export function outermost() {
-	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_LEASE", undefined);
+	stubEnv("QUEST_GATE_ADMIT_LEASE", undefined);
 	stubEnv("QUEST_GATE_PRIORITY", undefined);
 	stubEnv("XDG_STATE_HOME", tempDir());
 }

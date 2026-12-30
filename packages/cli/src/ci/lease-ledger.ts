@@ -1,0 +1,550 @@
+// The host's lease ledger: a SQLite database, shared by one user's processes, with a row for each command that waits
+// or runs and each agent just admitted. It stores leases and clears dead ones; `gate.ts` and `admission.ts` decide who
+// starts, inside its transactions.
+import { Database } from "bun:sqlite";
+import { randomUUID } from "node:crypto";
+import { chmodSync, existsSync, readFileSync, readlinkSync, renameSync, statSync } from "node:fs";
+import { hostname } from "node:os";
+import { dirname, join } from "node:path";
+import { openSqliteCaches } from "../sys/sqlite-caches";
+import { lockedSync } from "../sys/state-io";
+import { alive, currentOwner, type Owner, stopScope } from "../sys/supervise";
+import { gateDirectory } from "./gate-directory";
+
+/** The table's layout, in the file's name too, so versions of Quest that differ in it never touch each other's leases. */
+const SCHEMA_VERSION = 1;
+
+/** A lease whose owner has no start time to tell it from a reused PID is refreshed this often, and dead after three. */
+export const REFRESH_MS = 20_000;
+
+/** How long a process may take to stop a dead command before another tries, over the ten seconds `stopScope` allows. */
+export const REAP_MS = 15_000;
+
+/**
+ * How long an admitted agent counts against the host's memory and CPUs, less as it ages: it adds no gated work
+ * until its first build, whose own memory and CPUs the gate then waits for. Of 263 sub-agents on one host over three
+ * weeks, the 126 that gated anything reached their first gated command in a median of 133 seconds, when 56% of the
+ * reservation is left, and three quarters within 265, when 12% is; the rest never gated, so no later event ends the
+ * count.
+ */
+export const PENDING_MS = 5 * 60_000;
+
+/** A place in the ledger, and what it reserves. */
+export interface Lease {
+	id: string;
+	/** Its place: one past the last lease's when taken. */
+	seq: number;
+	kind: "command" | "agent";
+	/** A command is `queued`, `running`, then `reaping` while what its dead owner left is stopped; an agent is `pending`. */
+	state: "queued" | "pending" | "running" | "reaping";
+	host: string;
+	/** The Linux boot its owner runs in, which no process outlives. */
+	bootId: string | null;
+	pid: number;
+	/** Null where nothing cheap tells a reused PID, as off Linux. */
+	pidStart: string | null;
+	/** The cgroup directory of the systemd scope that holds its command. */
+	unit: string | null;
+	/** Whether it passes the others, waiting only for memory. */
+	priority: boolean;
+	/** Whether it started ahead of a command that was waiting before it. */
+	backfilled: boolean;
+	/** Whether it may. */
+	light: boolean;
+	/** The lease of the command that started it. */
+	parentId: string | null;
+	/** Whether it runs on that lease's reservation rather than its own. */
+	inheritsParent: boolean;
+	cpus: number;
+	/** The most memory it is expected to use, in bytes. */
+	predictedBytes: number;
+	/** The memory its scope and those nested in it last held, or 0 where nothing measures it. */
+	currentRssBytes: number;
+	/** Epoch milliseconds, like the times below. */
+	createdAt: number;
+	admittedAt: number | null;
+	refreshedAt: number;
+	reapStartedAt: number | null;
+}
+
+/** The leases as a decision reads them, at one moment. */
+export type Decide<W> = (
+	leases: Lease[],
+	own: Lease,
+	now: number,
+) => { wait: W } | { wait?: undefined; backfilled: boolean; inheritsParent: boolean };
+
+/** What a command asks for. */
+export type LeaseRequest = Pick<Lease, "unit" | "priority" | "light" | "cpus" | "predictedBytes" | "parentId"> & {
+	/** An admitted agent's lease to turn into this command's, if it is still pending. */
+	agent?: string;
+};
+
+/** Each field's column and SQL type, in the table's order. */
+const COLUMNS: Record<keyof Lease, [column: string, type: string]> = {
+	id: ["id", "TEXT PRIMARY KEY"],
+	seq: ["seq", "INTEGER NOT NULL"],
+	kind: ["kind", "TEXT NOT NULL CHECK (kind IN ('command', 'agent'))"],
+	state: ["state", "TEXT NOT NULL CHECK (state IN ('queued', 'pending', 'running', 'reaping'))"],
+	host: ["host", "TEXT NOT NULL"],
+	bootId: ["boot_id", "TEXT"],
+	pid: ["pid", "INTEGER NOT NULL"],
+	pidStart: ["pid_start", "TEXT"],
+	unit: ["unit", "TEXT"],
+	priority: ["priority", "INTEGER NOT NULL"],
+	backfilled: ["backfilled", "INTEGER NOT NULL"],
+	light: ["light", "INTEGER NOT NULL"],
+	parentId: ["parent_id", "TEXT"],
+	inheritsParent: ["inherits_parent", "INTEGER NOT NULL"],
+	cpus: ["cpus", "INTEGER NOT NULL CHECK (cpus >= 1)"],
+	predictedBytes: ["predicted_bytes", "INTEGER NOT NULL CHECK (predicted_bytes >= 0)"],
+	currentRssBytes: ["current_rss_bytes", "INTEGER NOT NULL CHECK (current_rss_bytes >= 0)"],
+	createdAt: ["created_at", "INTEGER NOT NULL"],
+	admittedAt: ["admitted_at", "INTEGER"],
+	refreshedAt: ["refreshed_at", "INTEGER NOT NULL"],
+	reapStartedAt: ["reap_started_at", "INTEGER"],
+};
+const FIELDS = Object.keys(COLUMNS) as (keyof Lease)[];
+const NAMES = FIELDS.map((field) => COLUMNS[field][0]);
+const SELECT = `SELECT ${FIELDS.map((field) => `${COLUMNS[field][0]} AS ${field}`).join(", ")} FROM leases`;
+const WRITE = `INTO leases (${NAMES.join(", ")}) VALUES (${NAMES.map(() => "?").join(", ")})`;
+
+type Row = Omit<Lease, "priority" | "backfilled" | "light" | "inheritsParent"> &
+	Record<"priority" | "backfilled" | "light" | "inheritsParent", number>;
+
+const parse = (row: Row): Lease => ({
+	...row,
+	priority: row.priority === 1,
+	backfilled: row.backfilled === 1,
+	light: row.light === 1,
+	inheritsParent: row.inheritsParent === 1,
+});
+
+/**
+ * The Linux PID namespace this process runs in, such as a sandbox's own, or undefined elsewhere.
+ * A gate only sees the process IDs of its namespace, so it cannot tell whether a gate in another
+ * one still runs, and would drop that gate's lease at once.
+ */
+function pidNamespace(): string | undefined {
+	if (process.platform !== "linux") return undefined;
+	try {
+		return /^pid:\[(\d+)\]$/.exec(readlinkSync("/proc/self/ns/pid"))?.[1];
+	} catch {
+		return undefined;
+	}
+}
+
+/** This boot of a Linux host, or null elsewhere. */
+function currentBoot(): string | null {
+	if (process.platform !== "linux") return null;
+	try {
+		return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null;
+	} catch {
+		return null;
+	}
+}
+
+const codeOf = (error: unknown) => String((error as { code?: unknown }).code);
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const corrupt = (error: unknown) => /^SQLITE_(CORRUPT|NOTADB)/.test(codeOf(error));
+/** Whether the open file is no longer the one at its path. */
+const replaced = (error: unknown) => ["SQLITE_IOERR_VNODE", "SQLITE_READONLY_DBMOVED"].includes(codeOf(error));
+
+/** Whether a command's lease holds CPUs and memory now. */
+export const occupies = ({ state }: Lease) => state === "running" || state === "reaping";
+
+/**
+ * Finds the lease a given one runs on: its own, or up its chain of parents, the one whose reservation it inherited.
+ * One whose parent is gone runs on its own.
+ */
+export function reservations(leases: Lease[]): (id: string) => Lease | undefined {
+	const byId = new Map(leases.map((lease) => [lease.id, lease]));
+	const find = (id: string): Lease | undefined => {
+		const own = byId.get(id);
+		return own?.inheritsParent ? (find(own.parentId!) ?? own) : own;
+	};
+	return find;
+}
+
+/**
+ * The commands' leases as the host's capacity sees them. One that inherited its parent's reservation is folded into it,
+ * raising it to the larger of the two. A scope's memory counts the scopes nested in it, so that of a nested command
+ * with a reservation of its own comes off its parent's.
+ */
+export function commands(leases: Lease[]): Lease[] {
+	const all = leases.filter(({ kind }) => kind === "command");
+	const holderOf = reservations(all);
+	const folded = new Map(all.filter((lease) => holderOf(lease.id) === lease).map((lease) => [lease.id, { ...lease }]));
+	for (const lease of all) {
+		if (!occupies(lease) || lease.parentId === null) continue;
+		const holder = folded.get(holderOf(lease.parentId)?.id ?? "");
+		if (holder === undefined) continue;
+		if (lease.inheritsParent) {
+			holder.cpus = Math.max(holder.cpus, lease.cpus);
+			holder.predictedBytes = Math.max(holder.predictedBytes, lease.predictedBytes);
+		} else holder.currentRssBytes = Math.max(0, holder.currentRssBytes - lease.currentRssBytes);
+	}
+	return [...folded.values()];
+}
+
+/** What a ledger reads and does outside its database, replaceable in tests. */
+interface LedgerOptions {
+	env?: NodeJS.ProcessEnv;
+	now?(): number;
+	owner?: Owner;
+	bootId?: string | null;
+	/** Stops a dead command's scope, or throws when it cannot confirm that. */
+	stop?(unit: string): void;
+}
+
+/**
+ * The ledger's connection for one process. Its file is named for the host, since a home directory may be shared
+ * between machines, and for the PID namespace (see `pidNamespace`). It opens on first use, and again after `close`.
+ */
+export class LeaseLedger {
+	readonly path: string;
+	readonly now: () => number;
+	readonly #owner: Owner;
+	readonly #bootId: string | null;
+	readonly #stop: (unit: string) => void;
+	/** The command leases this process holds, to put back should the ledger lose them. */
+	readonly #held = new Map<string, { lease: Lease; refresh?: ReturnType<typeof setInterval> }>();
+	#open: { database: Database; identity: string } | undefined;
+
+	constructor({
+		env = process.env,
+		now = Date.now,
+		owner = currentOwner(),
+		bootId = currentBoot(),
+		stop = stopScope,
+	}: LedgerOptions = {}) {
+		const namespace = pidNamespace();
+		const host = namespace === undefined ? hostname() : `${hostname()}-pid${namespace}`;
+		this.path = join(gateDirectory([], env), `gate-v${SCHEMA_VERSION}-${host}.sqlite`);
+		this.now = now;
+		this.#owner = owner;
+		this.#bootId = bootId;
+		this.#stop = stop;
+	}
+
+	/** Every live lease, in order, after clearing the others and stopping what their dead owners left running. */
+	leases(): Lease[] {
+		const read = () => this.#run((database) => this.#read(database));
+		const leases = read();
+		const now = this.now();
+		if (!leases.some((lease) => this.#dead(lease, now) || this.#stale(lease, now))) return leases;
+		this.#exclusive(() => {});
+		return read();
+	}
+
+	/**
+	 * Queue a command, starting it in the same transaction when `decide` finds room, so nothing sees it wait in between.
+	 * Returns its lease, and what it waits for.
+	 */
+	enqueue<W>({ agent, ...request }: LeaseRequest, decide: Decide<W>): { id: string; wait: W | undefined } {
+		this.leases();
+		const result = this.#exclusive((database, now) => {
+			const upgraded =
+				agent === undefined ? undefined : this.#read(database).find(({ id, kind }) => id === agent && kind === "agent");
+			const lease: Lease = {
+				...this.#lease(database, "command", now),
+				...request,
+				// In its agent's place, though it only starts to wait now.
+				...(upgraded && { id: upgraded.id, seq: upgraded.seq }),
+			};
+			this.#write(database, lease);
+			return { lease, wait: this.#settle(database, lease, decide, now) };
+		});
+		const { id } = result.lease;
+		this.#held.set(id, {
+			lease: result.lease,
+			// Until its release, waiting or running, since a wait may outlast the leases nothing refreshes.
+			refresh:
+				this.#owner.start === undefined ? setInterval(() => this.#beat(id, () => {}), REFRESH_MS).unref() : undefined,
+		});
+		return { id, wait: result.wait };
+	}
+
+	/** Start a queued command when `decide` finds room, or return what it waits for. */
+	poll<W>(id: string, decide: Decide<W>): W | undefined {
+		// Most polls find no room, so they read alone; one that finds some decides again under the write lock.
+		const leases = this.leases();
+		const own = leases.find((lease) => lease.id === id);
+		if (own !== undefined) {
+			const { wait } = decide(leases, own, this.now());
+			if (wait !== undefined) return wait;
+		}
+		return this.#exclusive((database, now) => {
+			const { lease } = this.#held.get(id)!;
+			lease.refreshedAt = now; // Or one whose host slept would be put back expired.
+			this.#restore(database, lease);
+			return this.#settle(database, lease, decide, now);
+		});
+	}
+
+	/** The running command `id`, or undefined once it ended or where this ledger never held it. */
+	running(id: string): Lease | undefined {
+		return this.leases().find((lease) => lease.id === id && lease.kind === "command" && lease.state === "running");
+	}
+
+	/** Claim room for one agent for PENDING_MS, or return why `refuse` finds none. */
+	claimAgent<W>(
+		request: Pick<Lease, "cpus" | "predictedBytes">,
+		refuse: (leases: Lease[], now: number) => W | null,
+	): { id: string } | { reason: W } {
+		const reason = refuse(this.leases(), this.now());
+		if (reason !== null) return { reason };
+		return this.#exclusive((database, now) => {
+			const reason = refuse(this.#read(database), now);
+			if (reason !== null) return { reason };
+			const lease = { ...this.#lease(database, "agent", now), ...request };
+			this.#write(database, lease);
+			return { id: lease.id };
+		});
+	}
+
+	/** Record the memory a running command and those nested in it hold now. */
+	measure(id: string, bytes: number): void {
+		this.#beat(id, (lease) => {
+			lease.currentRssBytes = bytes;
+		});
+	}
+
+	/** Give up a command's lease. One that cannot be removed ends with this process, so that fails nothing. */
+	release(id: string): void {
+		clearInterval(this.#held.get(id)?.refresh);
+		this.#held.delete(id);
+		try {
+			this.#run((database) => database.query("DELETE FROM leases WHERE id = ?").run(id));
+		} catch (error) {
+			process.stderr.write(`quest gate: cannot release ${id}: ${message(error)}\n`);
+		}
+	}
+
+	/** Close the connection and stop refreshing what this process still holds. */
+	close = (): void => {
+		for (const { refresh } of this.#held.values()) clearInterval(refresh);
+		this.#disconnect();
+	};
+
+	#disconnect = (): void => {
+		openSqliteCaches.delete(this.close);
+		const open = this.#open;
+		this.#open = undefined;
+		open?.database.close();
+	};
+
+	/** Refresh a held lease as `change` leaves it. A failure only leaves the last reading, which the next replaces. */
+	#beat(id: string, change: (lease: Lease) => void): void {
+		const held = this.#held.get(id);
+		if (held === undefined) return;
+		const { lease } = held;
+		lease.refreshedAt = this.now();
+		change(lease);
+		try {
+			this.#run((database) =>
+				database
+					.transaction(() => {
+						this.#restore(database, lease);
+						database
+							.query("UPDATE leases SET refreshed_at = ?, current_rss_bytes = ? WHERE id = ?")
+							.run(lease.refreshedAt, lease.currentRssBytes, id);
+					})
+					.immediate(),
+			);
+		} catch (error) {
+			process.stderr.write(`quest gate: cannot refresh ${id}: ${message(error)}\n`);
+		}
+	}
+
+	/** Mark `lease` running when `decide` lets it start, or return what it waits for. */
+	#settle<W>(database: Database, lease: Lease, decide: Decide<W>, now: number): W | undefined {
+		const leases = this.#read(database);
+		const { wait, ...start } = decide(leases, leases.find(({ id }) => id === lease.id)!, now);
+		if (wait !== undefined) return wait;
+		Object.assign(lease, start, { state: "running", admittedAt: now, refreshedAt: now });
+		this.#write(database, lease);
+		return undefined;
+	}
+
+	/** A new lease of this process's, last in line, reserving nothing yet. */
+	#lease(database: Database, kind: Lease["kind"], now: number): Lease {
+		const last = database.query<{ last: number | null }, []>("SELECT MAX(seq) AS last FROM leases").get()?.last;
+		return {
+			id: `${kind === "agent" ? "agent" : "cmd"}-${randomUUID()}`,
+			seq: (last ?? 0) + 1,
+			kind,
+			state: kind === "agent" ? "pending" : "queued",
+			host: this.#owner.host,
+			bootId: this.#bootId,
+			pid: this.#owner.pid,
+			pidStart: this.#owner.start ?? null,
+			unit: null,
+			priority: false,
+			backfilled: false,
+			light: false,
+			parentId: null,
+			inheritsParent: false,
+			cpus: 1,
+			predictedBytes: 0,
+			currentRssBytes: 0,
+			createdAt: now,
+			admittedAt: null,
+			refreshedAt: now,
+			reapStartedAt: null,
+		};
+	}
+
+	#read = (database: Database): Lease[] => database.query<Row, []>(`${SELECT} ORDER BY seq`).all().map(parse);
+
+	#write(database: Database, lease: Lease, conflict = "REPLACE"): void {
+		database.query(`INSERT OR ${conflict} ${WRITE}`).run(...FIELDS.map((field) => lease[field]));
+	}
+
+	/** Put back a held lease that is missing: a suspended process's expired, or the ledger was replaced. */
+	#restore = (database: Database, lease: Lease): void => this.#write(database, lease, "IGNORE");
+
+	/** Whether nothing holds this lease any more. */
+	#dead(lease: Lease, now: number): boolean {
+		// Either way from its start, so one dated ahead by a clock that stepped back expires too.
+		if (lease.kind === "agent") return Math.abs(now - lease.createdAt) >= PENDING_MS;
+		if (this.#rebooted(lease)) return true;
+		if (lease.state === "reaping") return false;
+		const { host, pid, pidStart } = lease;
+		return (
+			!alive({ host, pid, start: pidStart ?? undefined }) ||
+			(pidStart === null && now - lease.refreshedAt >= 3 * REFRESH_MS)
+		);
+	}
+
+	#rebooted = ({ bootId }: Lease) => bootId !== null && this.#bootId !== null && bootId !== this.#bootId;
+
+	/** Whether the process that was stopping a dead command must have died itself, or failed. */
+	#stale = ({ state, reapStartedAt }: Lease, now: number) =>
+		state === "reaping" && Math.abs(now - reapStartedAt!) > REAP_MS;
+
+	/**
+	 * Remove dead leases, and return those whose scope may still run, for the caller to stop once its transaction ends.
+	 * Each keeps its reservation, as `reaping`, until then.
+	 */
+	#claimDead(database: Database, now: number): Lease[] {
+		return this.#read(database).filter((lease) => {
+			const dead = this.#dead(lease, now);
+			if (!dead && !this.#stale(lease, now)) return false;
+			if (lease.unit !== null && occupies(lease) && !this.#rebooted(lease)) {
+				database.query("UPDATE leases SET state = 'reaping', reap_started_at = ? WHERE id = ?").run(now, lease.id);
+				return true;
+			}
+			database.query("DELETE FROM leases WHERE id = ?").run(lease.id);
+			return false;
+		});
+	}
+
+	#reap({ id, unit }: Lease): void {
+		try {
+			this.#stop(unit!);
+		} catch (error) {
+			// systemd removes the slice with its last scope, so without either, nothing is left to stop.
+			if (existsSync(unit!) || existsSync(dirname(unit!))) {
+				process.stderr.write(`quest gate: ${message(error)}\n`);
+				return;
+			}
+		}
+		this.#run((database) => database.query("DELETE FROM leases WHERE id = ? AND state = 'reaping'").run(id));
+	}
+
+	/** Run `action` alone under the write lock, on live leases only. */
+	#exclusive<T>(action: (database: Database, now: number) => T): T {
+		const { claimed, result } = this.#run((database) =>
+			database
+				.transaction(() => {
+					const now = this.now();
+					return { claimed: this.#claimDead(database, now), result: action(database, now) };
+				})
+				.immediate(),
+		);
+		for (const lease of claimed) this.#reap(lease);
+		return result;
+	}
+
+	/** `action`'s result, retried once on a new connection when the file was moved, or was damaged and set aside. */
+	#run<T>(action: (database: Database) => T): T {
+		try {
+			return action(this.#connect());
+		} catch (error) {
+			if (corrupt(error)) this.#quarantine(error);
+			else if (replaced(error)) this.#disconnect();
+			else throw error;
+			return action(this.#connect());
+		}
+	}
+
+	#identify(): string | undefined {
+		const stat = statSync(this.path, { throwIfNoEntry: false });
+		return stat && `${stat.dev}:${stat.ino}`;
+	}
+
+	#connect(): Database {
+		if (this.#open !== undefined) {
+			if (this.#identify() === this.#open.identity) return this.#open.database;
+			// Someone removed or replaced the file, which this connection alone would still write to.
+			this.#disconnect();
+		}
+		let database = existsSync(this.path) ? this.#prepare() : undefined;
+		database ??= lockedSync(`${this.path}.init`, "the gate's lease ledger", () => this.#prepare(true)!);
+		this.#open = { database, identity: this.#identify() ?? "" };
+		openSqliteCaches.add(this.close);
+		return database;
+	}
+
+	/** The database, or undefined when it still needs `create`, which the `.init` lock guards. */
+	#prepare(create = false): Database | undefined {
+		let database: Database;
+		try {
+			database = new Database(this.path, { readwrite: true, create });
+		} catch (error) {
+			if (!create && codeOf(error).startsWith("SQLITE_CANTOPEN")) return undefined; // Set aside since.
+			throw error;
+		}
+		try {
+			database.run("PRAGMA busy_timeout = 5000");
+			database.run("PRAGMA synchronous = NORMAL");
+			const version = database.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
+			if (version === SCHEMA_VERSION) return database;
+			if (version !== 0) throw new Error(`${this.path} holds version ${version}, not ${SCHEMA_VERSION}`);
+			if (!create) {
+				database.close();
+				return undefined;
+			}
+			chmodSync(this.path, 0o600);
+			database.run("PRAGMA journal_mode = WAL");
+			database
+				.transaction(() => {
+					database.run(`CREATE TABLE leases (${FIELDS.map((field) => COLUMNS[field].join(" ")).join(", ")})`);
+					database.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+				})
+				.immediate();
+			return database;
+		} catch (error) {
+			database.close();
+			throw error;
+		}
+	}
+
+	/** Set the damaged database aside, unless another process already did, so the next connection makes a new one. */
+	#quarantine(error: unknown): void {
+		// One that never opened is whatever is at the path now.
+		const damaged = this.#open?.identity ?? this.#identify();
+		this.#disconnect();
+		lockedSync(`${this.path}.init`, "the gate's lease ledger", () => {
+			if (damaged === undefined || this.#identify() !== damaged) return;
+			const aside = `${this.path}.${new Date(this.now()).toISOString().replaceAll(":", "")}.corrupt`;
+			// The database first: a new one beside the old log would replay it.
+			for (const suffix of ["", "-wal", "-shm"])
+				if (existsSync(this.path + suffix)) renameSync(this.path + suffix, aside + suffix);
+			process.stderr.write(
+				`quest gate: moved the damaged lease ledger to ${aside} (${message(error)}); commands already running are counted again as they report\n`,
+			);
+		});
+	}
+}

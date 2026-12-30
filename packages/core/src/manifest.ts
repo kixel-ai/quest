@@ -13,6 +13,7 @@ import {
 	type TaskTier,
 } from "@kixel-ai/quest-protocol/constants";
 import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
+import { BYTES_EXPECTED, parseBytes } from "./bytes";
 import { InputError } from "./forge";
 import { matches, patternError } from "./paths";
 import { parseToml, TomlError } from "./toml";
@@ -83,6 +84,8 @@ export interface Manifest {
 	fmt: ManifestFmt | null;
 	/** The `[land]` table: how `quest-land` treats the base's PRs. */
 	land: ManifestLand;
+	/** The `[gate]` table: what `quest gate` asks of the tests. */
+	gate: ManifestGate;
 }
 
 /** What pins a task's tools: the repository's Nix shell, mise's lockfiles, or the host's own tools. */
@@ -95,6 +98,12 @@ type CacheScope = (typeof CACHE_SCOPES)[number];
 
 /** Root files that pin mise tasks. */
 export const MISE_FILES = ["mise.toml", "mise.lock"] as const;
+
+/** The manifest's `[gate]` table. */
+interface ManifestGate {
+	/** `require_memory`: whether each test of the `main` phase must declare its `memory`; false unless set. */
+	requireMemory: boolean;
+}
 
 /** The manifest's `[land]` table. */
 interface ManifestLand {
@@ -230,6 +239,10 @@ export type ManifestTask = {
 	inputs: string[];
 	/** The shared build caches the task uses, such as `mbx`, for a runner to provision. */
 	caches: string[];
+	/** The CPUs the task reserves on its host, and the most workers it gets, or null for the default. */
+	cpus: number | null;
+	/** The most memory it will use, in bytes, which it reserves on its host, or null for the default. */
+	memory: number | null;
 	/** The operating systems the task runs on. */
 	os: Host[];
 	/** Every platform the task runs on, in `TASK_PLATFORMS` order. */
@@ -335,6 +348,8 @@ const SETUP_KEYS = [
 	"exclude",
 	"inputs",
 	"caches",
+	"cpus",
+	"memory",
 	"os",
 	"arch",
 	"platforms",
@@ -405,6 +420,20 @@ class Reader {
 		if (typeof value === "boolean") return value;
 		this.problem(where, "expected true or false");
 		return undefined;
+	}
+
+	/** A positive whole number. */
+	count(where: string, value: unknown): number | null {
+		if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) return value;
+		this.problem(where, "expected a positive whole number");
+		return null;
+	}
+
+	/** A size in bytes. */
+	bytes(where: string, value: unknown): number | null {
+		const bytes = typeof value === "string" ? parseBytes(value) : null;
+		if (bytes === null) this.problem(where, BYTES_EXPECTED);
+		return bytes;
 	}
 
 	/** A list of distinct strings, each of which `check` accepts or explains. */
@@ -497,10 +526,11 @@ export function manifestIncludes(text: string): string[] {
 export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 	const read = new Reader();
 	const root = document(read, readFile(MANIFEST_FILE));
-	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land"]);
+	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "land", "gate"]);
 	const repo = readRepo(read, root.repo ?? {});
 	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt, repo.toolchain);
 	const land = readLand(read, root.land ?? {});
+	const gate = readGate(read, root.gate ?? {});
 	const tasks: ManifestTask[] = [];
 	/** The tests whose `cache` is the default, which depends on whether another task runs after them. */
 	const settle: ManifestTask[] = [];
@@ -536,6 +566,8 @@ export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 					continue;
 				}
 				tasks.push(task);
+				if (gate.requireMemory && task.phase === "main" && (table as Table).memory === undefined)
+					read.problem(header(task), "missing `memory`, which [gate] require_memory asks of each main-phase test");
 				if ((table as Table).cache === "remote") {
 					shared.add(task);
 					if (repo.taskCache === null)
@@ -593,7 +625,7 @@ export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 	checkReports(read, tasks);
 	return read.problems.length > 0
 		? { ok: false, problems: read.problems }
-		: { ok: true, manifest: { repo, tasks, fmt, land } };
+		: { ok: true, manifest: { repo, tasks, fmt, land, gate } };
 }
 
 /** Why `path` cannot name an artifact or an included manifest, or null when it can. */
@@ -831,6 +863,16 @@ function readCommand(
 	return { run: run ?? "", toolchain, os, platforms, environment };
 }
 
+function readGate(read: Reader, table: unknown): ManifestGate {
+	if (!isTable(table)) {
+		read.problem("[gate]", "expected a table");
+		return { requireMemory: false };
+	}
+	read.keys("[gate]", table, ["require_memory"]);
+	const { require_memory: value } = table;
+	return { requireMemory: value !== undefined && (read.boolean("[gate] require_memory", value) ?? false) };
+}
+
 function readLand(read: Reader, table: unknown): ManifestLand {
 	if (!isTable(table)) {
 		read.problem("[land]", "expected a table");
@@ -1010,6 +1052,8 @@ function readTask(
 		exclude: list("exclude", (where, value) => read.patterns(where, value)),
 		inputs: list("inputs", (where, value) => read.patterns(where, value)),
 		caches: list("caches", (where, value) => read.labels(where, value)),
+		cpus: table.cpus === undefined ? null : read.count(field("cpus"), table.cpus),
+		memory: table.memory === undefined ? null : read.bytes(field("memory"), table.memory),
 		os,
 		platforms,
 		scoped: table.platforms !== undefined || table.os !== undefined || table.arch !== undefined,

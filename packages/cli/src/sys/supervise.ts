@@ -72,6 +72,9 @@ const STOP_TIMEOUT = 10_000;
 /** How often a running systemd scope is sampled for its cgroup resource counters. */
 const CGROUP_POLL_MS = 1_000;
 
+/** How often the memory it holds is reported, for the gates that wait beside it. */
+const USAGE_MS = 5_000;
+
 /** Signal a process group, if it still runs. One this user may not signal, such as sudo's, only warns. */
 function send(group: number, name: NodeJS.Signals): void {
 	try {
@@ -224,6 +227,26 @@ function cgroupSample(group: string): CgroupSample | undefined {
 	return { cpuUsec, peakMemBytes };
 }
 
+/**
+ * The bytes the scope with cgroup directory `unit` and those nested in it hold now, less file cache, which the kernel
+ * reclaims first, plus what they have in swap; undefined once `unit` is gone, or where the kernel does not count it.
+ */
+export function scopeMemory(unit: string): number | undefined {
+	const held = (group: string) =>
+		unlessRemoved(() => {
+			const read = (name: string) => readFileSync(join(group, name), "utf8");
+			const cache = [...read("memory.stat").matchAll(/^(?:in)?active_file (\d+)$/gm)];
+			const resident = Number(read("memory.current")) - cache.reduce((sum, [, bytes]) => sum + Number(bytes), 0);
+			return Math.max(0, resident) + (unlessRemoved(() => Number(read("memory.swap.current"))) ?? 0);
+		});
+	const own = held(unit);
+	if (own === undefined) return undefined;
+	const slice = dirname(unit);
+	const prefix = `${basename(unit, ".scope")}-`;
+	const nested = readdirSync(slice).filter((name) => name.startsWith(prefix));
+	return nested.reduce((sum, name) => sum + (held(join(slice, name)) ?? 0), own);
+}
+
 /** Poll a systemd scope and nested scope siblings while preserving counters from scopes that exit between polls. */
 class CgroupMonitor {
 	private readonly cpu = new Map<string, number>();
@@ -234,7 +257,12 @@ class CgroupMonitor {
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private interval = DRAIN_MS;
 
-	constructor(private readonly unit: string) {}
+	private reported = -Infinity;
+
+	constructor(
+		private readonly unit: string,
+		private readonly onUsage?: (bytes: number) => void,
+	) {}
 
 	private poll(): void {
 		try {
@@ -260,6 +288,12 @@ class CgroupMonitor {
 				this.memoryMax,
 				[...this.memory.values()].reduce((sum, value) => sum + value, 0),
 			);
+			if (this.onUsage && performance.now() - this.reported >= USAGE_MS) {
+				const bytes = scopeMemory(this.unit);
+				if (bytes === undefined) return;
+				this.reported = performance.now();
+				this.onUsage(bytes);
+			}
 		} catch {
 			// Telemetry is best effort. A transient read failure must never change a gate's outcome.
 			return;
@@ -380,6 +414,8 @@ export interface SuperviseOptions extends Placement {
 	grace?: number;
 	/** Variables only the command gets, not what launches it. Windows only: elsewhere, `env` sets them in the command. */
 	childEnv?: Record<string, string>;
+	/** Receives, every few seconds while the command runs, the bytes its Linux cgroup and those nested in it hold. */
+	onUsage?(bytes: number): void;
 	/** Receives Linux cgroup counters after the command exits and before its scope is stopped. */
 	onMetrics?(metrics: SuperviseMetrics): void;
 }
@@ -408,6 +444,7 @@ export async function supervise(
 		outputFile,
 		grace = CANCEL_GRACE,
 		childEnv,
+		onUsage,
 		onMetrics,
 		...placement
 	}: SuperviseOptions = {},
@@ -430,7 +467,7 @@ export async function supervise(
 		stdio: outputFile === undefined ? placed(placement).stdio : ["inherit", outputFile, outputFile],
 		detached: true,
 	});
-	const monitor = process.platform === "linux" && unit !== undefined ? new CgroupMonitor(unit) : undefined;
+	const monitor = process.platform === "linux" && unit !== undefined ? new CgroupMonitor(unit, onUsage) : undefined;
 	const read = reading(child, placement);
 	let ended = "never reported a status";
 	const exit = new Promise<number>((resolve, reject) => {

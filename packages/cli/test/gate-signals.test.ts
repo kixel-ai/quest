@@ -22,17 +22,18 @@ import {
 } from "../src/sys/supervise";
 import { INTERRUPTS, onTerminal, onTestEnd, pipeReceipt, signalled, tempDir } from "./fixture";
 import {
+	admittedEnv,
 	bin,
 	cancellation,
 	config,
 	descendant,
+	ids,
 	just,
-	numbers,
 	phase,
 	quote,
 	type Run,
 	stopped,
-	testLine,
+	testLedger,
 } from "./gate-shared";
 
 afterEach(() => unstubAllEnvs());
@@ -201,7 +202,7 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 			const dir = tempDir();
 			const leaf = signalled(dir, [name], 200);
 			const { stop, cancel } = cancellation();
-			const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+			const env = { ...process.env, ...admittedEnv() };
 			// Just also forwards SIGTERM to its own child, the nested gate, on top of the owner's.
 			const nested = [process.execPath, config, bin, "gate", process.execPath, leaf.script].map(quote).join(" ");
 			const result = run(just(dir, nested), env, cancel);
@@ -279,7 +280,7 @@ function outermostUnderJust(dir: string, command: string[]) {
 		process.exit(cancel.signal.aborted ? cancelled(cancel.signal) : status);`,
 	);
 	const env = { ...process.env };
-	delete env.QUEST_GATE_ADMITTED;
+	delete env.QUEST_GATE_LEASE;
 	const [file, ...args] = just(dir, [process.execPath, config, script].map(quote).join(" "));
 	const child = spawn(file, args, { env, stdio: ["inherit", "pipe", "inherit"], detached: true });
 	const lines = createInterface({ input: child.stdout });
@@ -373,7 +374,7 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		const script = `${inner} & read -r pid < ${quote(ready)}; echo $pid > ${quote(pid)}; exit 3`;
 		const command = ["/bin/sh", "-c", script];
 		const unit = scopeUnit()!;
-		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		const env = { ...process.env, ...admittedEnv() };
 		expect(await supervise(command, env, cancellation().cancel, { unit })).toBe(3);
 		expect(stopped(Number(readFileSync(pid, "utf8")))).toBe(true);
 	});
@@ -387,21 +388,21 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		await expect(result).rejects.toThrow(new RegExp(`^cannot confirm that .*; the command itself ${ended}$`));
 	});
 
-	test("outlives a killed gate only until the next one reads the line", async () => {
+	test("outlives a killed gate only until the next one reads the ledger", async () => {
 		const state = tempDir();
 		const ready = join(state, "ready");
 		const started = pipeReceipt(ready);
 		const env: NodeJS.ProcessEnv = { ...process.env, XDG_STATE_HOME: state };
-		delete env.QUEST_GATE_ADMITTED;
+		delete env.QUEST_GATE_LEASE;
 		const command = ["/bin/sh", "-c", `echo $$ > ${quote(ready)}; exec sleep 1000`];
 		const child = spawn(process.execPath, [config, bin, "gate", ...command], { env, stdio: "inherit" });
 		const pid = Number(await started);
 		child.kill("SIGKILL");
 		await once(child, "exit");
 		expect(stopped(pid)).toBe(false);
-		// The ticket alone tells the reader where the scope is.
+		// The lease alone tells the reader where the scope is.
 		brokenBus();
-		expect(numbers(testLine(undefined, state))).toEqual([]);
+		expect(ids(testLedger(undefined, state))).toEqual([]);
 		expect(stopped(pid)).toBe(true);
 	});
 });
@@ -411,7 +412,7 @@ test.skipIf(process.platform === "win32")(
 	async () => {
 		const leaf = signalled(tempDir(), ["SIGTERM"]);
 		const { kill, cancel } = cancellation();
-		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		const env = { ...process.env, ...admittedEnv() };
 		const result = supervise([process.execPath, config, bin, "gate", process.execPath, leaf.script], env, cancel);
 		const pid = Number(await leaf.ready);
 		kill.abort();
@@ -426,7 +427,7 @@ describe.skipIf(process.platform === "win32")("a process group", () => {
 	test("delivers SIGINT once to a command under a nested gate", async () => {
 		const leaf = signalled(tempDir(), ["SIGINT"], 200);
 		const { stop, cancel } = cancellation();
-		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		const env = { ...process.env, ...admittedEnv() };
 		const result = supervise([process.execPath, bin, "gate", process.execPath, leaf.script], env, cancel);
 		await leaf.ready;
 		stop.abort("SIGINT");
@@ -450,7 +451,7 @@ test.if(process.platform === "linux")("a terminal Ctrl-C reaches the gated comma
 	writeFileSync(child, INTERRUPTS);
 	const result = await onTerminal([process.execPath, bin, "gate", process.execPath, child], "\x03", {
 		...process.env,
-		QUEST_GATE_ADMITTED: "1",
+		...admittedEnv(),
 	});
 	expect(result.output).toContain("interrupts=1");
 	expect(result.code).toBe(128 + constants.signals.SIGINT);

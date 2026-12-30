@@ -151,6 +151,14 @@ export const GATE_OPTIONS = {
 		value: "duration",
 		description: "Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
 	},
+	cpus: {
+		value: "count",
+		description: "CPUs to reserve while it runs (default: 4, or 1 with --memory of at most 1G)",
+	},
+	memory: {
+		value: "size",
+		description: "Most memory it will use, reserved while it runs, such as 512M or 20G (default: 4G)",
+	},
 	tail: { value: "lines", description: "Print only the last lines of the command's output, once it ends" },
 } as const satisfies Record<string, { value: string; description: string }>;
 

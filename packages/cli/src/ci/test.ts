@@ -57,8 +57,9 @@ import { hostMetricsConsent } from "../telemetry/telemetry-config";
 import { changes, resolveBase } from "./changed";
 import { hostCpuFeatures } from "./cpu-features";
 import { worktree } from "./failures";
-import { COMMAND_CPUS, gate, LIGHT_MEMORY, Line } from "./gate";
+import { COMMAND_CPUS, gate, LIGHT_CPUS, LIGHT_MEMORY } from "./gate";
 import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
+import { commands, LeaseLedger, occupies, reservations } from "./lease-ledger";
 import { nativeOs, parseRoot, readManifest, toolchainProblem, workingTree } from "./manifest";
 import { miseEnvironment } from "./mise";
 import {
@@ -1177,14 +1178,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let asking = false;
 	/** Batches whose command runs now. */
 	const admitted = new Set<Batch>();
-	/**
-	 * Inside a gate, one batch at a time runs on that gate's admission, and any beside it waits for room of its own. The
-	 * heir is the batch waiting now, if any, which takes the admission over once its holder ends: on a host with no
-	 * other room, nothing else would let it start.
-	 */
-	const enclosed = io.env.QUEST_GATE_ADMITTED === "1";
-	let holder: Batch | undefined;
-	let heir: { batch: Batch; inherit: AbortController } | undefined;
 	// A run inside another's task, or under a caller's own limit, divides what it was given.
 	const workers = explicitWorkers(io.env.QUEST_WORKERS);
 	/** How each unit that passed or ran got its outcome, for the summary: a cached pass, or its run's seconds. */
@@ -1448,25 +1441,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const prefix = `${(workspaceTask ? task.name : first.name).padEnd(width)} | `;
 				const tail = boundedTail();
 				const env = envOf(batch, runtime);
-				let inherit: AbortController | undefined;
-				if (enclosed && holder === undefined) holder = queued;
-				else if (enclosed) {
-					inherit = new AbortController();
-					heir = { batch: queued, inherit };
-					delete env.QUEST_GATE_ADMITTED;
-				}
-				/** Whether it was admitted or gave up, no batch hands it anything any more. */
-				const disinherit = () => {
-					if (heir?.batch === queued) heir = undefined;
-				};
 				const flushes: (() => void)[] = [];
 				let started: number | undefined;
 				const code = await (io.gate ?? gate)(command(batch, runtime), {
-					memory: queued.quick ? LIGHT_MEMORY : undefined,
+					cpus: task.cpus ?? (queued.quick ? LIGHT_CPUS : undefined),
+					memory: task.memory ?? (queued.quick ? LIGHT_MEMORY : undefined),
 					run: {
 						cwd: top,
 						env,
-						inherit: inherit?.signal,
 						...(process.platform === "win32" && !("develop" in runtime) ? { childEnv: task.environment } : {}),
 						cancel,
 						tree: () => worktree(top),
@@ -1482,13 +1464,16 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						admitted: () => {
 							const limit = workers ?? hostWorkers(io);
 							started = io.now();
-							disinherit();
 							io.stderr(`quest: ${label} started\n`);
 							admitted.add(queued);
 							const share = workerShare(limit, queued, [...admitted, ...ready]);
-							const capped = workers === undefined && task.workspace === "js";
 							asked();
-							return { QUEST_WORKERS: String(capped ? Math.min(share, JS_WORKER_CAP) : share) };
+							// The caller's own count stands. Otherwise a task spawns no more than it reserves.
+							const caps =
+								workers === undefined
+									? [task.workspace === "js" ? JS_WORKER_CAP : Infinity, task.cpus ?? Infinity]
+									: [];
+							return { QUEST_WORKERS: String(Math.min(share, ...caps)) };
 						},
 					},
 				}).catch((error: unknown) => {
@@ -1500,12 +1485,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				for (const flush of flushes) flush();
 				for (const unit of batch) running.delete(unit);
 				admitted.delete(queued);
-				disinherit();
-				if (holder === queued) {
-					holder = heir?.batch;
-					heir?.inherit.abort();
-					heir = undefined;
-				}
 				if (started === undefined) asked();
 				const seconds = started === undefined ? 0 : (io.now() - started) / 1000;
 				for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);
@@ -1685,7 +1664,7 @@ interface Batch {
 	cancel: Canceller;
 	/** Its share of the workers beside the others': a JS package's test files, or one command's CPUs. */
 	weight: number;
-	/** Whether it goes ahead, since it ends in seconds, while the memory a longer one reserves holds others for a minute. */
+	/** Whether it goes ahead, since it ends in seconds, while a longer one may hold the room others need. */
 	quick: boolean;
 }
 
@@ -1706,15 +1685,17 @@ function testFiles(units: Unit[], listed: string[]): number | null {
 /** Sample at admission, since the commands beside a batch may have changed while it waited. */
 function hostWorkers({ env, gate }: TestIO): number {
 	const cpus = availableParallelism();
-	if (gate !== undefined) return cpus; // A substitute gate holds no tickets.
-	// Our own commands already count in workerShare, including the one just admitted.
-	const others = new Line("commands", { env })
-		.tickets()
-		.filter(({ admitted, owner }) => admitted !== undefined && owner?.pid !== process.pid);
-	// QUEST_GATE_ADMITTED means this run already owns its enclosing gate ticket, which is parent-owned and therefore
-	// absent from the process-id filter above. Do not divide for that ticket a second time.
-	const own = env.QUEST_GATE_ADMITTED === "1" ? 0 : 1;
-	return Math.max(1, Math.floor(cpus / Math.max(1, others.length + own)));
+	if (gate !== undefined) return cpus; // A substitute gate holds no leases.
+	const ledger = new LeaseLedger({ env });
+	const leases = ledger.leases();
+	ledger.close();
+	// Our own commands already count in workerShare, including the one just admitted, and the gate around this run, if
+	// any, holds the CPUs they share.
+	const enclosing = env.QUEST_GATE_LEASE ? reservations(leases)(env.QUEST_GATE_LEASE)?.id : undefined;
+	const others = commands(leases).filter(
+		(lease) => occupies(lease) && lease.pid !== process.pid && lease.id !== enclosing,
+	);
+	return Math.max(1, Math.floor(cpus / (others.length + 1)));
 }
 
 /** The workers `own` starts with, from one to `limit`: its weighted share beside every batch in `active`. */

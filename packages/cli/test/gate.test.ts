@@ -10,23 +10,27 @@ import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
 import { GATE_OPTIONS } from "@kixel-ai/quest-core/wrappers";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { repeated, worktree } from "../src/ci/failures";
-import { gate, Line } from "../src/ci/gate";
+import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_CPUS, LIGHT_MEMORY } from "../src/ci/gate";
+import type { Lease } from "../src/ci/lease-ledger";
 import { argumentBoundary } from "../src/commands/arguments";
 import { createCli } from "../src/commands/cli";
 import { registerGate } from "../src/commands/gate";
 import { main } from "../src/main";
 import { processStart } from "../src/pr/hold-owners";
 import { readWaits } from "../src/pr/waits";
-import { type GroupProbe, signalGroup, statProcess } from "../src/sys/interrupt";
+import { canceller, type GroupProbe, signalGroup, statProcess } from "../src/sys/interrupt";
 import { alive, CANCEL_GRACE, job, supervise } from "../src/sys/supervise";
 import { created, pipeReceipt, run, tempDir } from "./fixture";
 import {
+	admitted,
+	admittedEnv,
 	bin,
 	cancellation,
 	config,
 	detached,
 	GiB,
-	numbers,
+	hold,
+	ids,
 	outermost,
 	quote,
 	REFUSES,
@@ -35,6 +39,7 @@ import {
 	STALLED,
 	stopped,
 	testHost,
+	testLedger,
 	until,
 	unwritable,
 } from "./gate-shared";
@@ -68,12 +73,12 @@ function holdTimers(...delays: number[]) {
 
 test("a nested gate runs at once and keeps the exact exit status", async () => {
 	// A gated recipe that calls another one must not wait for admission twice.
-	stubEnv("QUEST_GATE_ADMITTED", "1");
+	admitted();
 	expect(await gate([process.execPath, "-e", "process.exit(23)"])).toBe(23);
 });
 
 test("a priority gate schedules mbx at normal priority unless the command sets its own", async () => {
-	stubEnv("QUEST_GATE_ADMITTED", "1");
+	admitted();
 	stubEnv("QUEST_GATE_PRIORITY", undefined);
 	stubEnv("MBX_SCHEDULER_PRIORITY", undefined);
 	const exits = "process.exit({ normal: 3, low: 4 }[process.env.MBX_SCHEDULER_PRIORITY] ?? 5)";
@@ -90,7 +95,7 @@ test.if(process.platform === "linux")("a gated command's piped output blocks", (
 	const O_NONBLOCK = 0o4000;
 	const fds = ["/proc/self/fdinfo/1", "/proc/self/fdinfo/2"];
 	const result = spawnSync(process.execPath, [config, bin, "gate", "--", "grep", "-h", "^flags:", ...fds], {
-		env: { ...process.env, QUEST_GATE_ADMITTED: "1" },
+		env: { ...process.env, ...admittedEnv() },
 		stdio: ["ignore", "pipe", "pipe"],
 		encoding: "utf8",
 	});
@@ -105,7 +110,7 @@ test.if(process.platform === "linux")("a gated command's piped output blocks", (
 
 describe.skipIf(process.platform === "win32")("a gate's own cancellation", () => {
 	test("at its deadline, stops a descendant that ignores SIGTERM once its grace ends", async () => {
-		stubEnv("QUEST_GATE_ADMITTED", "1");
+		admitted();
 		const ready = join(tempDir(), "ready");
 		const started = pipeReceipt(ready);
 		const leaf = `sh -c 'trap "" TERM; echo $$ > "$0"; sleep 1000; sleep 1000' ${quote(ready)} & wait`;
@@ -129,7 +134,7 @@ describe.skipIf(process.platform === "win32")("a gate's own cancellation", () =>
 		const leaf = ["/bin/sh", "-c", `echo $$ > ${quote(ready)}; exec sleep 1000`];
 		const script = `require("node:child_process").spawn(process.execPath, ${JSON.stringify([config, bin, "gate", ...leaf])}, { stdio: "inherit" });`;
 		const parent = spawn(process.execPath, ["-e", script], {
-			env: { ...process.env, QUEST_GATE_ADMITTED: "1" },
+			env: { ...process.env, ...admittedEnv() },
 			stdio: "inherit",
 		});
 		const pid = Number(await started);
@@ -252,7 +257,7 @@ test("the checkout's Bun config hands a gated command no .env files from its dir
 	const result = spawnSync(process.execPath, [config, bin, "gate", process.execPath, "--no-env-file", "-e", script], {
 		cwd: dir,
 		encoding: "utf8",
-		env: { ...process.env, QUEST_GATE_ADMITTED: "1", CALLER: "kept" },
+		env: { ...process.env, ...admittedEnv(), CALLER: "kept" },
 	});
 	expect(result.status, result.stderr).toBe(0);
 	const seen = JSON.parse(result.stdout);
@@ -354,7 +359,7 @@ test("every option gate registers is read past to find its command, which may be
 
 test("global options after gate keep working", async () => {
 	expect((await run("gate", "--version")).stdout).toMatch(/^quest /);
-	stubEnv("QUEST_GATE_ADMITTED", "1");
+	admitted();
 	const out = { stdout: () => {}, stderr: () => {} };
 	expect(await main(["gate", "--root", ".", process.execPath, "-e", "process.exit(5)"], out)).toBe(5);
 });
@@ -392,7 +397,7 @@ test("gate accepts a deadline before the command and passes its own 124 through"
 		"--force",
 	]);
 	expect((await run("gate", "--timeout=0s", "echo")).code).toBe(2);
-	stubEnv("QUEST_GATE_ADMITTED", "1");
+	admitted();
 	expect(await gate([process.execPath, "-e", "process.exit(124)"])).toBe(124);
 	expect(await gate([process.execPath, "-e", "setInterval(() => {}, 1000)"], { timeout: 20 })).toBe(124);
 });
@@ -411,19 +416,20 @@ test.skipIf(process.platform === "win32")(
 		outermost();
 		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
 		const timers = holdTimers(HOUR);
-		// Whether the deadline ran at each look for free memory, which the third finds.
+		// Whether the deadline ran at each look for free memory, which the third to decide finds.
 		const armed: boolean[] = [];
 		const host = testHost();
 		host.memory = () => {
 			armed.push(timers.armed(HOUR));
-			return { total: 64 * GiB, available: armed.length < 3 ? 0 : Infinity };
+			return { total: 64 * GiB, available: armed.length < 4 ? 0 : Infinity };
 		};
-		const line = new Line("commands");
+		const ledger = testLedger(undefined, process.env.XDG_STATE_HOME);
 		const before = Date.now();
 		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 		try {
 			expect(await gate(["just", "--version"], { host, timeout: HOUR })).toBe(0);
-			expect(armed).toEqual([false, false, false]);
+			expect(armed).toEqual(armed.map(() => false));
+			expect(armed.length).toBeGreaterThan(3);
 			expect(timers.armed(HOUR)).toBe(true);
 			expect(stderr.mock.calls.map(([text]) => text)).toEqual([
 				"quest gate: waiting for free memory (0 waiting ahead, 0 running)\n",
@@ -431,7 +437,7 @@ test.skipIf(process.platform === "win32")(
 		} finally {
 			stderr.mockRestore();
 		}
-		expect(numbers(line)).toEqual([]);
+		expect(ids(ledger)).toEqual([]);
 		const [logged, ...rest] = readWaits(before);
 		expect(rest).toEqual([]);
 		if (logged?.kind !== "gate") throw new Error("expected a gate line");
@@ -453,17 +459,110 @@ test.each([
 	["more lines than printed", 9, "a\nb\nc\n"],
 ])("--tail prints the last lines of both streams once the command ends, with its status: %s", (_, lines, printed) => {
 	const script = "console.log('a'); console.error('b'); console.log('c'); process.exitCode = 7";
-	const env = { ...process.env, XDG_STATE_HOME: tempDir(), QUEST_GATE_ADMITTED: "1" };
+	const env = { ...process.env, ...admittedEnv() };
 	const args = [config, bin, "gate", "--tail", String(lines), process.execPath, "-e", script];
 	const { status, stdout, stderr } = spawnSync(process.execPath, args, { encoding: "utf8", env });
 	expect([status, stdout, stderr]).toEqual([7, printed, ""]);
 });
 
+/** Runs a gate with `options` on `host`, returning what its command's lease reserved and what the gate said. */
+async function reserves(options: { cpus?: number; memory?: number }, host = testHost({ commands: 8 })) {
+	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	let held: Lease[] = [];
+	const run = {
+		cwd: process.cwd(),
+		env: process.env,
+		cancel: canceller(),
+		output: () => {},
+		say: (text: string) => void process.stderr.write(text),
+		admitted: () => {
+			held = testLedger(undefined, process.env.XDG_STATE_HOME).leases();
+			return {};
+		},
+		tree: () => null,
+	};
+	try {
+		expect(await gate([process.execPath, "-e", "0"], { ...options, host, run })).toBe(0);
+		return { held, said: stderr.mock.calls.map(([text]) => text) };
+	} finally {
+		stderr.mockRestore();
+	}
+}
+
+test("a gate reserves what its command declares, a light one's share for little memory, else an ordinary one's", async () => {
+	outermost();
+	const reserved = async (options: Parameters<typeof reserves>[0]) => {
+		const { held, said } = await reserves(options);
+		expect(said).toEqual([]);
+		expect(held).toHaveLength(1);
+		const { cpus, predictedBytes, light, state } = held[0]!;
+		expect(state).toBe("running");
+		return [cpus, predictedBytes, light];
+	};
+	expect(await reserved({})).toEqual([COMMAND_CPUS, COMMAND_MEMORY, false]);
+	expect(await reserved({ memory: LIGHT_MEMORY })).toEqual([LIGHT_CPUS, LIGHT_MEMORY, true]);
+	expect(await reserved({ memory: LIGHT_MEMORY + 1 })).toEqual([COMMAND_CPUS, LIGHT_MEMORY + 1, false]);
+	expect(await reserved({ memory: LIGHT_MEMORY, cpus: 2 })).toEqual([2, LIGHT_MEMORY, false]);
+	expect(await reserved({ cpus: 1 })).toEqual([1, COMMAND_MEMORY, false]);
+});
+
+test("a gate that declares more than the host has says so once, and reserves all of it", async () => {
+	outermost();
+	const { held, said } = await reserves({ cpus: 12, memory: 100 * GiB }, testHost({ available: 11 * GiB }));
+	expect(held).toMatchObject([{ cpus: 8, predictedBytes: 64 * GiB }]);
+	expect(said).toEqual([
+		"quest gate: this command reserves 100 GiB, but the host has 64 GiB, so it reserves all of it",
+		"quest gate: this command reserves 12 CPUs, but the host has 8, so it reserves them all",
+	]);
+});
+
+test("an admitted agent's first gate takes its lease over, and a second beside it holds its own", async () => {
+	outermost();
+	const ledger = testLedger(undefined, process.env.XDG_STATE_HOME);
+	const claimed = ledger.claimAgent({ cpus: 4, predictedBytes: 1 }, () => null);
+	if (!("id" in claimed)) throw new Error("expected a lease");
+	const other = ledger.claimAgent({ cpus: 4, predictedBytes: 1 }, () => null);
+	stubEnv("QUEST_GATE_ADMIT_LEASE", claimed.id);
+	const { held } = await reserves({});
+	expect(held).toHaveLength(2);
+	expect(held[0]).toMatchObject({ id: claimed.id, seq: 1, kind: "command", state: "running", cpus: COMMAND_CPUS });
+	expect(held[1]).toMatchObject({ ...other, kind: "agent", state: "pending" });
+	const again = (await reserves({})).held;
+	expect(again.map(({ kind }) => kind)).toEqual(["agent", "command"]);
+	expect(again[1]!.id).toStartWith("cmd-");
+});
+
+test("a gate tells its command its lease, and one whose enclosing lease is gone stands alone", async () => {
+	outermost();
+	stubEnv("QUEST_GATE_LEASE", "cmd-gone");
+	const { held } = await reserves({});
+	expect(held).toMatchObject([{ parentId: null, inheritsParent: false }]);
+	const env = join(tempDir(), "lease");
+	const script = `require("node:fs").writeFileSync(${JSON.stringify(env)}, process.env.QUEST_GATE_LEASE)`;
+	expect(await gate([process.execPath, "-e", script], { host: testHost() })).toBe(0);
+	expect(readFileSync(env, "utf8")).toMatch(/^cmd-[0-9a-f-]{36}$/);
+	admitted();
+	const nested = (await reserves({ cpus: 6 })).held;
+	expect(nested).toMatchObject([
+		{ id: process.env.QUEST_GATE_LEASE, cpus: 4 },
+		{ parentId: process.env.QUEST_GATE_LEASE, inheritsParent: true, cpus: 6 },
+	]);
+});
+
+test("gate refuses reservations that are not positive counts and sizes", async () => {
+	for (const cpus of ["0", "-1", "1.5", "many", ""]) expect((await run("gate", `--cpus=${cpus}`, "echo")).code).toBe(2);
+	for (const memory of ["4", "0G", "-1G", "4g", "4 G", "1PB", "0.1K0", ""]) {
+		const { code, stderr } = await run("gate", `--memory=${memory}`, "echo");
+		expect([memory, code]).toEqual([memory, 2]);
+		expect(stderr).toContain("expected a positive size with a unit");
+	}
+});
+
 test("a gate held by CPU pressure says so and logs the wait", async () => {
 	const { logs } = hostMetricsConfig(true);
 	const host = testHost({ cpu: STALLED });
-	const line = new Line("commands");
-	line.admit(line.take());
+	const ledger = testLedger(undefined, process.env.XDG_STATE_HOME);
+	hold(ledger);
 	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => {
 		host.cpu = null;
 		return true;
@@ -532,13 +631,13 @@ test("a gate that fails before admission logs its wait, and fails itself", async
 	const host = testHost();
 	let reads = 0;
 	host.memory = () => {
-		if (++reads > 1) throw new Error("unreadable");
+		if (++reads > 2) throw new Error("unreadable");
 		return { total: 64 * GiB, available: 0 };
 	};
 	await expect(gate(["true"], { host })).rejects.toThrow("unreadable");
 	const [logged] = hostRuns(logs);
 	expect(logged).toMatchObject({ admitted: null, exit: 1, waitReason: "memory" });
-	expect(numbers(new Line("commands"))).toEqual([]);
+	expect(ids(testLedger(undefined, process.env.XDG_STATE_HOME))).toEqual([]);
 });
 
 test.each([false, true])("opting out mid-run discards its readings even if re-enabled: %s", async (reenter) => {

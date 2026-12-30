@@ -260,7 +260,7 @@ function place(item: Placed, { host, probe, error }: Candidate, contributor: boo
 /**
  * `actions`, each `dispatch_*` one with its {@link Fleet}. Hosts rank by room now, then the best model entry they run,
  * then `--hosts` order; one whose probe failed comes last. Each action is counted on its first host before the next is
- * ranked, so a batch fills one host's CPU slots or memory before moving on. `contributors` holds the URLs of the PRs
+ * ranked, so a batch fills one host's CPUs or memory before moving on. `contributors` holds the URLs of the PRs
  * whose author cannot push to the base, which two reviewers read.
  */
 export function rankFleet<T extends Placed>(

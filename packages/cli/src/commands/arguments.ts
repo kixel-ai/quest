@@ -2,6 +2,7 @@
 
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
+import { BYTES_EXPECTED, parseBytes } from "@kixel-ai/quest-core/bytes";
 import { gateBoundary } from "@kixel-ai/quest-core/wrappers";
 import { InvalidArgumentError } from "commander";
 import { envSessions } from "../sys/session";
@@ -139,6 +140,13 @@ export function gateTimeout(value: string): number {
 	if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 2 ** 31 - 1)
 		throw new InvalidArgumentError("expected a duration from 1ms to 2147483647ms, such as 90m or 2h");
 	return ms;
+}
+
+/** A `--memory` size in bytes. */
+export function byteSize(value: string): number {
+	const bytes = parseBytes(value);
+	if (bytes === null) throw new InvalidArgumentError(BYTES_EXPECTED);
+	return bytes;
 }
 
 /** Parses a positive, safe integer option named `name`. */

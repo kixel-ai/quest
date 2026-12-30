@@ -165,12 +165,12 @@ size (one at XS or S and two above unless [that host's `models.json`](../routing
 whole PR. The rest
 rank, in order, by:
 
-1. `ready`, room for an agent now, in memory and in CPU slots, with no CPU pressure or sustained gate queue ([admission details](../gate.md#admit-agents));
+1. `ready`, room for an agent now, in memory and CPUs, with no CPU pressure or sustained gate queue ([admission details](../gate.md#admit-agents));
 2. `entry`, the index of the first of the action's `models` that runs there;
 3. the order given to `--hosts`.
 
 Each action is counted on its first host before the next is ranked, so a batch
-fills the first host until its CPU slots or memory run out, then moves to the
+fills the first host until its CPUs or memory run out, then moves to the
 next. `load` ranks nothing: it is the CPUs running, queued, and expected of agents
 admitted in the last five minutes, over the host's budget. `routeCommand` already names the entries passed over there;
 `entry` and `routeCommand` are null for a `dispatch_review`. Plain output adds a column naming the ranked hosts.

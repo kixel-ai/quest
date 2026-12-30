@@ -1,6 +1,6 @@
 # Gate CPU-heavy commands
 
-`quest gate [--timeout <duration>] [--tail <lines>] <command> [args...]` holds a CPU-heavy command until the host has room for it,
+`quest gate [--cpus <count>] [--memory <size>] [--timeout <duration>] [--tail <lines>] <command> [args...]` holds a CPU-heavy command until the host has room for it,
 across all of a user's repositories and worktrees (`quest gate status` prints
 the host snapshot below):
 
@@ -8,12 +8,13 @@ the host snapshot below):
 quest gate bun run test
 quest gate cargo build --release
 quest gate --timeout 90m cargo test --workspace
+quest gate --cpus 12 --memory 20G lake build
 ```
 
 Gate a command by the CPU it may use, not by how long it runs. Leave model
 calls, such as `quest review`, long-running servers, and quick tools such as
 formatters out of the gate: the first two wait rather than compute, a server
-would hold its slot for its lifetime, and a quick tool would only wait for room
+would hold its CPUs for its lifetime, and a quick tool would only wait for room
 it barely uses.
 
 Arguments, working directory, environment, terminal streams, and the exit
@@ -22,11 +23,12 @@ Bun otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given. [`quest test`](ci.md) gates each of its tasks
 itself, so `just check` and `just test` need no gate around them.
 
-A nested gate, inside an already admitted command, runs at once. A `quest test`
-there, such as in the pre-push hook of a gated `git push`, runs one task at a
-time on that command's admission. Any task beside it waits for room of its own,
-or until the one before it ends and hands the admission over, so a full host
-still makes progress.
+A nested gate, inside an already admitted command, runs on that command's
+reservation, at once, one at a time. Any beside it, such as the tasks of a
+`quest test` in the pre-push hook of a gated `git push`, waits for room of its
+own, or until the one before it ends, so a full host still makes progress. A
+nested command that declares more than the one around it raises that reservation
+while it runs.
 
 `--tail <lines>` holds the command's output and prints its last lines once it
 exits, keeping its status, which `| tail` would lose.
@@ -43,22 +45,37 @@ command. The local SSH client runs outside the gate. If the SSH server leaves
 the gate's parent running after disconnect, the deadline still bounds the
 remote command.
 
+## Reservations
+
+Each command reserves CPUs and memory from its start to its end: 4 CPUs, and 4
+GiB or a quarter of a smaller host's memory. Declare what a heavier or lighter
+one uses:
+
+- `--cpus <count>` sets the CPUs. It does not limit what the command may use.
+- `--memory <size>` sets the most memory it will use, with a unit: `K`, `M`, `G`,
+  and `T`, or `KiB` to `TiB`, are powers of 1024, and `KB` to `TB` of 1000. A
+  command that declares at most 1 GiB is light, and reserves 1 CPU unless
+  `--cpus` says otherwise.
+
+In [`quest test`](ci.md), a task's `cpus` and `memory` do the same. A
+`phase = "fast"` test, or a small JavaScript suite with at most 16 test files, is
+light without declaring anything, unless it is a Cargo workspace task or uses the
+`mbx` cache.
+
+A command that declares more than the host has says so and reserves all of it.
+
 ## Admission
 
-Admission is sized from the host, with no configuration. Commands start first
-come, first served, once all hold:
+Commands start first come, first served, once all hold:
 
-- **A slot is free.** A host has one slot per two logical CPUs, and at least
-  one: each command is taken to use 4 CPUs, against twice the CPUs the host has,
-  since commands also wait on I/O.
-- **Memory is available** for one command, 4 GiB or a quarter of a smaller
-  host's memory, on top of as much for each command waiting ahead and a share for
-  each admitted in the last minute, whose memory may not show yet, shrinking to
-  nothing over that minute. A `phase = "fast"` test or a small JavaScript suite with
-  at most 16 test files in [`quest test`](ci.md) counts for 1 GiB instead. Cargo
-  workspace tasks and tasks using the `mbx` cache keep the full reservation. On macOS, a command
-  starts beside nothing else whatever memory reads, since macOS keeps little
-  free and compresses or swaps instead. On Linux no command starts while some
+- **Its CPUs are free**: those it reserves, on top of those of the commands
+  running and waiting ahead, are at most the host's logical CPUs, or 4 on a smaller
+  host.
+- **Its memory is available**, on top of that of each command waiting ahead and
+  what each one running reserved but does not hold yet, since a build may stay
+  small for minutes before it grows. What a command holds is read from its Linux
+  systemd scope and those nested in it every 5 seconds; elsewhere, its whole
+  reservation counts until it ends. On Linux no command starts while some
   task stalls for memory for 25% of the last 10 seconds, or 15% of both the last
   10 and 60, half or less of what makes systemd-oomd kill by default. That is PSI
   `some` in the `memory.pressure` of the cgroup gated commands run in, or
@@ -69,9 +86,17 @@ come, first served, once all hold:
   `/proc/pressure/cpu`). On macOS it is a load average per CPU of 2 over the last
   minute, or 1.5 over both the last one and five. Windows, and Linux without PSI,
   skip this check. Once pressure eases, waiting commands start in order, 10
-  seconds apart, until the longer average is below its level too. A command with none
-  running or waiting ahead starts anyway, so a host busy with other work still
-  runs one at a time.
+  seconds apart, until the longer average is below its level too.
+
+A command with none running or waiting ahead needs neither free CPUs nor calm
+ones, and only the memory one reserves by default, whatever it declares, so a
+host busy with other work still runs one at a time. On macOS it needs no free
+memory at all, since macOS keeps little free and compresses or swaps instead.
+
+Up to two light commands at a time may start ahead of heavier ones that wait,
+once their own CPUs and memory are free. They stop as soon as the first of those
+waiting would fit without them, so a stream of light commands never holds back a
+heavy one for longer than those already running take.
 
 Available memory is Linux's `MemAvailable`, macOS's `vm_stat` with file cache
 and purgeable memory counted as free, as Activity Monitor does, or what Windows
@@ -86,19 +111,21 @@ A waiting gate prints why and its place, then backs off from 250 milliseconds at
 the head of the line to at most 2 seconds deeper in the queue, with jitter. It
 waits without a deadline, checking again after each backoff.
 
-Each gate holds a ticket, a file under `$XDG_STATE_HOME/quest/gate/commands`
-(`~/.local/state` by default) in a directory named for the host. A gate judges
-whether another still runs by its process ID, so on Linux each PID namespace,
-such as a sandbox's, has a line of its own that does not count the host's.
-Callers whose sandbox forbids writing there share one under the temporary
+Each gate holds a lease in a SQLite database under `$XDG_STATE_HOME/quest/gate`
+(`~/.local/state` by default) named for its layout's version and the host. A gate
+judges whether another still runs by its process ID, so on Linux each PID
+namespace, such as a sandbox's, has a ledger of its own that does not count the
+host's. Callers whose sandbox forbids writing there share one under the temporary
 directory instead, and warn that it does not count the host's; any other error,
-such as a full disk, fails the gate. A ticket frees its place once its gate exits, however it died; on macOS
-and Windows, which offer no cheap way to tell a reused process ID, within a
-minute.
+such as a full disk, fails the gate. A lease ends once its gate exits, however it
+died; on macOS and Windows, which offer no cheap way to tell a reused process ID,
+within a minute. When a gate died before its command's systemd scope, the next
+one stops that scope, and the reservation stands until it has. A damaged ledger is
+renamed with a `.corrupt` suffix, and a new one made.
 
 With `QUEST_GATE_PRIORITY=1`, set where a check that lands PRs starts, such as a
-merge queue build's workflow, a gate passes the line and the slots, waiting only
-for memory beside the commands running and the priority gates ahead of it. Its command gets
+merge queue build's workflow, a gate passes the others and the CPU checks, waiting only
+for memory beside the commands running and the priority gates ahead of it, and no light command passes it. Its command gets
 `MBX_SCHEDULER_PRIORITY=normal` unless it sets its own, so
 [mbx](https://github.com/jdx/mr-boxington), where installed, schedules its
 compiles ahead of lower-priority builds.
@@ -123,7 +150,7 @@ none, and the notice never changes the exit status or blocks a run. The
 counts live in `$XDG_STATE_HOME/quest/gate/failures.json`, keyed by a hash of
 the directory, command, and `quest test` unit, so they outlast a session's
 compaction. A caller that cannot write there uses the temporary directory, as
-for tickets.
+for leases.
 
 ## Cancellation and descendants
 
@@ -152,7 +179,7 @@ Quest. How far ownership reaches depends on the host:
   gated work. The scope holds every descendant, including ones that start their
   own session; only a process that asks another service manager to start it
   escapes. A nested gate's scope ends with the enclosing one. A gate that is
-  killed outright leaves its scope running until the next gate reads the line or,
+  killed outright leaves its scope running until the next gate reads the ledger or,
   at the latest, a minute past the deadline.
 - macOS, and Linux without such a user manager (as in most containers and on
   Ubuntu 22.04), run the command under `nice -n 10` and own its process group,
@@ -178,21 +205,21 @@ or `ANTIGRAVITY_CONVERSATION_ID` is set,
 an outermost gate adds a line to the waits log (`$XDG_STATE_HOME/quest/waits`),
 and one it cannot write fails the gate. The line names the command by its program
 and known subcommand alone, and records when it was queued, admitted, and done, and
-	`waited`, the milliseconds it waited for a slot (`queue`), for `memory`, and for CPU
+	`waited`, the milliseconds it waited for free CPUs (`queue`), for `memory`, and for CPU
 	pressure to ease (`load`). With host metrics enabled, the gate also uploads the run (see
 	[telemetry](telemetry.md)). Linux cgroup v2 scopes add lower-bound CPU and peak-memory
 	measurements, while other platforms and hosts without a readable scope leave them null.
 
 ## Admit agents
 
-`quest admit --probe` prints a read-only JSON snapshot without reserving a
-slot or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
+`quest admit --probe` prints a read-only JSON snapshot without reserving
+anything or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need`, and `headroom`, which is `available` minus what pending agents still
 reserve). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
-are taken to use, `runningCpu` and `queuedCpu` (4 each), the `budget` those are
+reserve, `runningCpu` and `queuedCpu`, the `budget` those are
 held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
-decaying slot reservations reach `budget`, or any command has waited in the queue
+decaying CPU reservations reach `budget`, or any command has waited in the queue
 for at least 10 seconds), and `pressure`: Linux's stall percentages
 `avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
 where neither exists.
@@ -256,10 +283,15 @@ Before dispatch, run `quest admit --try` on the target host. On busy
 (exit 3), leave one `quest admit` waiting in the background there while
 other work continues. Each success admits one dispatch, which stays `pending` for
 five minutes, about as long as an agent takes to start its first build, and
-reserves one command's memory and one gate slot share that shrink linearly to
-nothing over them. Admission waits for the CPUs not to be saturated, a free gate
-slot on top of those reservations, no command queued for 10 seconds, and one
+reserves one command's memory and 4 CPUs that shrink linearly to
+nothing over them. Admission waits for the CPUs not to be saturated, free CPUs
+on top of those reservations, no command queued for 10 seconds, and one
 command's memory on top of them; on
 macOS, with no agent pending, it skips the memory check. Running agents continue
 and their builds queue independently. Use `quest gate -- status` to run an
 executable named `status`.
+
+`--print-lease` prints the claimed lease's ID. Set it as `QUEST_GATE_ADMIT_LEASE`
+in the agent's environment, and the first gate the agent runs there takes the
+claim over, in its place in line, instead of counting beside it. Any later gate,
+or one after the five minutes, holds a lease of its own.

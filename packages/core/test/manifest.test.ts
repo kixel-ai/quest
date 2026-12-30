@@ -111,6 +111,8 @@ nix = false
 		// test runs after it, and a reused pass would restore none of its files.
 		cache: false,
 		cpuFeatures: false,
+		cpus: null,
+		memory: null,
 		releaseGate: true,
 		environment: {},
 		pass: [],
@@ -504,6 +506,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 		tasks: [],
 		fmt: null,
 		land: { generated: null, pruneEmptyEpics: true, landingChecks: [] },
+		gate: { requireMemory: false },
 	});
 	expect(manifest("[repo]\nshell_env_cache = false\n").repo.shellEnvCache).toBe(false);
 	expect(problems('[repo]\nshell_env_cache = "no"\n')).toEqual([
@@ -1831,4 +1834,45 @@ test("repoBranches reads only the two branch names, so another release's manifes
 	expect(repoBranches('[repo]\nmerge = "dev"\nstable = "main"\n')).toEqual({ merge: "dev", stable: "main" });
 	for (const broken of ["[repo", "[repo]\nmerge = 1\n", '[repo]\nstable = " "\n'])
 		expect(repoBranches(broken)).toBeNull();
+});
+
+test("a test or setup step declares the CPUs and memory it reserves", () => {
+	const declared = manifest(
+		'[tests.a]\ntier = "pr"\nrun = "x"\ncpus = 12\nmemory = "20G"\n[setup.b]\nrun = "x"\nmemory = "512MB"\n',
+	);
+	expect(declared.tasks.map(({ name, cpus, memory }) => ({ name, cpus, memory }))).toEqual([
+		{ name: "a", cpus: 12, memory: 20 * 2 ** 30 },
+		{ name: "b", cpus: null, memory: 512e6 },
+	]);
+	for (const cpus of ["0", "-1", "1.5", '"4"'])
+		expect(problems(`[tests.a]\ntier = "pr"\nrun = "x"\ncpus = ${cpus}\n`)).toEqual([
+			"quest.toml: [tests.a] cpus: expected a positive whole number",
+		]);
+	for (const memory of ["4", '"4"', '"0G"', '"4g"'])
+		expect(problems(`[tests.a]\ntier = "pr"\nrun = "x"\nmemory = ${memory}\n`)).toEqual([
+			"quest.toml: [tests.a] memory: expected a positive size with a unit, such as 512M, 4G, or 20GiB",
+		]);
+});
+
+test("[gate] require_memory asks every main-phase test for its memory", () => {
+	const required = "[gate]\nrequire_memory = true\n";
+	const tests = [
+		'[tests.implied]\ntier = "pr"\nrun = "x"\n',
+		'[tests.named]\ntier = "pr"\nphase = "main"\nrun = "x"\n',
+		'[tests.quick]\ntier = "pr"\nphase = "fast"\nrun = "x"\n',
+		'[tests.told]\ntier = "pr"\nrun = "x"\nmemory = "4G"\n',
+		'[setup.step]\nrun = "x"\n',
+	].join("");
+	const missing = "missing `memory`, which [gate] require_memory asks of each main-phase test";
+	expect(problems(required + tests)).toEqual([
+		`quest.toml: [tests.implied]: ${missing}`,
+		`quest.toml: [tests.named]: ${missing}`,
+	]);
+	expect(manifest(tests).gate).toEqual({ requireMemory: false });
+	expect(manifest(`[gate]\nrequire_memory = false\n${tests}`).gate).toEqual({ requireMemory: false });
+	expect(problems('[gate]\nrequire_memory = "yes"\n')).toEqual([
+		"quest.toml: [gate] require_memory: expected true or false",
+	]);
+	expect(problems("[gate]\nmemory = true\n")).toEqual(["quest.toml: [gate]: unknown key `memory`"]);
+	expect(problems("gate = true\n")).toEqual(["quest.toml: [gate]: expected a table"]);
 });

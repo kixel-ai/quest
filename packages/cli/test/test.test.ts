@@ -29,7 +29,7 @@ import { which } from "../src/sys/program";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
 import { CACHED_FLAKE, described, INTERRUPTS, onTerminal, tempDir } from "./fixture";
-import { testHost } from "./gate-shared";
+import { admittedEnv, testHost } from "./gate-shared";
 import { jsFiles } from "./js-fixture";
 import {
 	cachedKeys,
@@ -278,7 +278,7 @@ test.if(posix)("fail-fast stops a task that ignores SIGTERM under an enclosing g
 			task("broken", `read -r pid < ${quote(fifo)}; echo "$pid" > .git/slow; exit 1`),
 		].join(""),
 	});
-	const env = { ...process.env, QUEST_GATE_ADMITTED: "1", XDG_STATE_HOME: tempDir() };
+	const env = { ...process.env, ...admittedEnv() };
 	const options = { all: true, failFast: true, grace: 100 };
 	const roomy: typeof gate = (command, options) => gate(command, { ...options, host: testHost() });
 	const out = await runIn(dir, options, env, undefined, undefined, undefined, roomy);
@@ -310,7 +310,7 @@ test.if(process.platform === "linux")("terminal Ctrl-C reaches tasks under an ou
 		join(bin, "quest"),
 		...["--root", dir, "test", "--tier", "pr", "--all", "--no-cache"],
 	];
-	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
+	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...admittedEnv() };
 	const result = await onTerminal(command, "\x03", env);
 	expect(result.output).toContain("interrupts=1");
 	expect(result.code).toBe(130);
@@ -845,9 +845,8 @@ test.if(posix)("quest test runs a fixture repository's quest.toml end to end", a
 	write(dir, { "test/a.ts": "" });
 	const bin = realQuest();
 	const report = join(tempDir(), "report");
-	const previous = { PATH: process.env.PATH, admitted: process.env.QUEST_GATE_ADMITTED };
-	process.env.PATH = `${bin}:${process.env.PATH}`;
-	process.env.QUEST_GATE_ADMITTED = "1";
+	const { PATH, XDG_STATE_HOME } = process.env;
+	Object.assign(process.env, { PATH: `${bin}:${PATH}`, ...admittedEnv() });
 	let stdout = "";
 	let stderr = "";
 	try {
@@ -861,9 +860,8 @@ test.if(posix)("quest test runs a fixture repository's quest.toml end to end", a
 		});
 		expect(code, stderr).toBe(0);
 	} finally {
-		process.env.PATH = previous.PATH;
-		if (previous.admitted === undefined) delete process.env.QUEST_GATE_ADMITTED;
-		else process.env.QUEST_GATE_ADMITTED = previous.admitted;
+		Object.assign(process.env, { PATH, XDG_STATE_HOME });
+		delete process.env.QUEST_GATE_LEASE;
 	}
 	// test/ picks test, which pulls in build; docs and the nightly task stay out.
 	expect(stdout).toBe("test  | built\n");
@@ -887,7 +885,7 @@ test.if(posix)("a scoped quest test fails when a producer changes the input a do
 	const scoped = () =>
 		spawnSync(join(bin, "quest"), ["--root", dir, "test", "--tier", "gate", "--base", "HEAD"], {
 			encoding: "utf8",
-			env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" },
+			env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...admittedEnv() },
 		});
 
 	write(dir, { "src/value": "changed\n" });
@@ -1467,14 +1465,13 @@ test.if(process.platform === "win32")(
 					...process.env,
 					XDG_CONFIG_HOME: state,
 					XDG_STATE_HOME: state,
-					QUEST_GATE_ADMITTED: undefined,
 					QUEST_GATE_PRIORITY: "1",
 				},
 				encoding: "utf8",
 			},
 		);
 		expect(result.status, result.stderr).toBe(0);
-		expect(readdirSync(join(state, "quest", "gate"))).toEqual(["commands"]);
+		expect(readdirSync(join(state, "quest", "gate"))).toEqual([expect.stringMatching(/^gate-v1-.*\.sqlite$/)]);
 		const posted: unknown[] = [];
 		await hostLogsPass({
 			env: {
@@ -1518,15 +1515,14 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 				PATH: `${old}:${process.env.PATH}`,
 				XDG_CONFIG_HOME: state,
 				XDG_STATE_HOME: state,
-				QUEST_GATE_ADMITTED: undefined,
 				QUEST_GATE_PRIORITY: "1",
 			},
 			encoding: "utf8",
 		},
 	);
 	expect(result.status, result.stderr).toBe(0);
-	// The task's gate queued in the run's own line, not the host's.
-	expect(readdirSync(join(state, "quest", "gate"))).toEqual(["commands"]);
+	// The task's gate queued in the run's own ledger, not the host's.
+	expect(readdirSync(join(state, "quest", "gate"))).toEqual([expect.stringMatching(/^gate-v1-.*\.sqlite$/)]);
 	const logs = join(state, "quest", "host-runs");
 	const records = readdirSync(logs).flatMap((file) => readFileSync(join(logs, file), "utf8").trim().split("\n"));
 	expect(records.map((line) => JSON.parse(line))).toEqual([

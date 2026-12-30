@@ -5,16 +5,18 @@ import { type Cli, DOCS } from "./cli";
 
 /** Register `quest admit`. */
 export function registerAdmit(cli: Cli): void {
-	const { outputs, printJson, program, settle, warn } = cli;
+	const { outputs, print, printJson, program, settle, warn } = cli;
 	outputs.set("admit --probe", async () => (await import("../ci/probe")).hostProbeOutput);
 	outputs.set("admit --rank", async () => (await import("../pr/fleet")).fleet);
 	program
 		.command("admit")
 		.summary("Wait for room on this host to dispatch one subagent")
 		.description(
-			"Wait for CPU pressure to ease, a free gate slot and memory for one more agent, then claim " +
+			"Wait for CPU pressure to ease, and free CPUs and memory for one more agent, then claim " +
 				"that room for 5 minutes, about as long as an agent takes to start its first build. Each success " +
 				"admits one dispatch. Waits without a deadline, naming on stderr what holds it. Admission also pauses while a command has been queued for 10 seconds.\n\n" +
+				"--print-lease prints the claimed lease's ID. Set it as QUEST_GATE_ADMIT_LEASE in the agent's " +
+				"environment, and its first quest gate takes the claim over instead of counting beside it.\n\n" +
 				"--probe claims nothing and prints a JSON snapshot of the host's platform, capacity, provider quota, " +
 				"reviewer readiness, and review ladders. Its ready and reason say whether an agent fits. It exits 0 " +
 				"even when none does, and fails on an invalid models.json.\n\n" +
@@ -25,13 +27,16 @@ export function registerAdmit(cli: Cli): void {
 				`${DOCS}/gate.md#admit-agents`,
 		)
 		.option("--try", "Exit 3 when busy instead of waiting")
-		.addOption(new Option("--probe", "Print host capacity as JSON without claiming room").conflicts("try"))
+		.option("--print-lease", "Print the claimed lease's ID once admitted")
+		.addOption(
+			new Option("--probe", "Print host capacity as JSON without claiming room").conflicts(["try", "printLease"]),
+		)
 		.addOption(
 			new Option("--rank <file>", "Rank hosts for one dispatch from this JSON (- for stdin)")
 				.argParser(nonEmpty)
-				.conflicts(["try", "probe"]),
+				.conflicts(["try", "probe", "printLease"]),
 		)
-		.action(async (options: { try?: boolean; probe?: boolean; rank?: string }) => {
+		.action(async (options: { try?: boolean; printLease?: boolean; probe?: boolean; rank?: string }) => {
 			const { admission, processAdmission } = await import("../ci/admission");
 			const { hostProbe, hostProbeOutput } = await import("../ci/probe");
 			const { fleet, rankWork } = await import("../pr/fleet");
@@ -51,7 +56,11 @@ export function registerAdmit(cli: Cli): void {
 				admission
 					.admit(deps, cancel.signal, { tryOnly: options.try })
 					.then(
-						(admitted) => (admitted ? 0 : 3),
+						(lease) => {
+							if (lease === false) return 3;
+							if (options.printLease) print(lease);
+							return 0;
+						},
 						(error: unknown) => {
 							if (cancel.signal.aborted) return cancelled(cancel.signal);
 							throw error;

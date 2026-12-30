@@ -38,6 +38,8 @@ paths = ["rs/", "Cargo.*"]
 exclude = ["rs/**/*.md"]          # never selects the task
 inputs = ["test/vectors/"]        # read outside paths, so selects it too
 caches = ["mbx"]                  # shared build caches a runner provisions
+cpus = 12                         # reserved while it runs, and its most QUEST_WORKERS; see gate.md
+memory = "20G"                    # the most it uses, reserved while it runs; see gate.md
 os = ["linux", "macos"]           # see Platforms; or arch = [...], or platforms = [...]
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
@@ -66,6 +68,9 @@ os = ["windows"]
 tier = "nightly"
 run = "just soak"
 release_gate = false              # signal only: runs nightly, never holds a release
+
+[gate]
+require_memory = true             # quest check refuses a main-phase test that declares no memory; false unless set
 
 # Runs uncached when a selected test needs it to execute, or --only requests it.
 [setup.codegen]
@@ -122,7 +127,7 @@ offline](#changed-paths). `--all` skips the diff.
   (other than `include`) or any `invalidate_all` path selects every test in the
   tier, as does any `quest.toml` change when the base lacks a valid one.
   Changing `[tests.<name>]` or `[setup.<name>]` selects that task and those
-  after it (ignoring exclusions); comments or `[fmt]`/`[land]` edits select only
+  after it (ignoring exclusions); comments or `[fmt]`/`[land]`/`[gate]` edits select only
   tests whose paths match `quest.toml`. Editing an included manifest selects
   only its tasks and dependents (included manifests never match task input or
   workspace patterns, even `**/quest.toml`). Changing `flake.nix`, `flake.lock`,
@@ -258,7 +263,8 @@ When a task starts, `quest test` divides the available CPUs equally between
 this run and each command admitted by another process on the host. It divides
 the run's share among its running and ready tasks, counting each JS package
 by its number of test files and other tasks as four. Each task gets its share
-in `QUEST_WORKERS`, with a minimum of one and a maximum of 24 for JS batches.
+in `QUEST_WORKERS`, with a minimum of one and a maximum of 24 for JS batches,
+and no more than the `cpus` a task declares.
 
 Set `QUEST_WORKERS` to a positive integer to supply the run's budget directly,
 bypassing the host calculation and JS cap. A task's `environment` can pin its

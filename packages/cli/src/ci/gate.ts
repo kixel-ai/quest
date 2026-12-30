@@ -1,23 +1,9 @@
-// Host-wide command admission: each waiting or running gate holds a ticket in one line, and starts once the commands
-// running and those waiting ahead of it leave one of the host's slots, available memory leaves room, and the host's CPUs
-// are not saturated. The gate then owns the command's descendants until they stop (see sys/supervise.ts).
+// Host-wide command admission: each waiting or running gate holds a lease (see lease-ledger.ts) on the CPUs and memory
+// its command may use, and starts once those of the commands running and waiting ahead of it leave room, and the host's
+// CPUs are not saturated. The gate then owns the command's descendants until they stop (see sys/supervise.ts).
 import { spawnSync } from "node:child_process";
-import {
-	closeSync,
-	existsSync,
-	fstatSync,
-	mkdtempSync,
-	openSync,
-	readdirSync,
-	readFileSync,
-	readlinkSync,
-	readSync,
-	rmSync,
-	statSync,
-	utimesSync,
-	writeFileSync,
-} from "node:fs";
-import { availableParallelism, cpus, freemem, hostname, loadavg, tmpdir, totalmem } from "node:os";
+import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync } from "node:fs";
+import { availableParallelism, cpus, freemem, loadavg, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isCommandName } from "@kixel-ai/quest-core/command";
@@ -26,223 +12,53 @@ import { programName, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { logWait } from "../pr/waits";
 import { type Canceller, cancelled, interrupts } from "../sys/interrupt";
 import { envSessions } from "../sys/session";
-import { saveText } from "../sys/state-io";
-import {
-	alive,
-	CANCEL_GRACE,
-	currentOwner,
-	type Owner,
-	type Placement,
-	scopeUnit,
-	stopScope,
-	supervise,
-} from "../sys/supervise";
+import { CANCEL_GRACE, type Placement, scopeUnit, supervise } from "../sys/supervise";
 import { gateContext, gateSource, isoTime, logHostRun } from "../telemetry/host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
 import { repeated, worktree } from "./failures";
-import { gateDirectory } from "./gate-directory";
+import { commands, type Decide, type Lease, LeaseLedger, type LeaseRequest, occupies } from "./lease-ledger";
 
 /** How often a gate checks whether its parent still runs. */
 const POLL_MS = 250;
 
-/** How long an admitted command may take to grow into its memory; the share still reserved for it shrinks until then. */
-export const RAMP_MS = 60_000;
-
 /** How long an admitted command takes to show in Linux's shortest CPU stall average, which spans 10 seconds. */
 export const SETTLE_MS = 10_000;
 
-/** The memory a command needs free to start: one parallel build's typical working set, less on a small host. */
+/** The memory a command reserves unless it declares its own: one parallel build's typical working set, less on a small host. */
 export const COMMAND_MEMORY = 4 * 2 ** 30;
 
 /**
- * What a check declared light, such as a formatter or linter, reserves instead: over twice the most any of this
+ * What a check declared light, such as a formatter or linter, reserves instead, and the most a command may declare and
+ * still pass heavier ones that wait: over twice the most any of this
  * repository's `phase = "fast"` tests used at its peak (326 MiB).
  */
 export const LIGHT_MEMORY = 2 ** 30;
 
-/** The CPUs one command is taken to use. Slots give the host two CPUs of work per CPU, since commands also wait on I/O. */
+/** The CPUs a command reserves unless it declares its own. */
 export const COMMAND_CPUS = 4;
+
+/** The CPUs a light one does. */
+export const LIGHT_CPUS = 1;
+
+/** The most light commands that run at once ahead of one that waited before them. */
+const BACKFILL = 2;
 
 /** The outermost gate's execution budget, excluding its wait for admission. */
 const DEFAULT_TIMEOUT = 55 * 60_000;
 
-/** A ticket whose owner has no start time to tell it from a reused PID is refreshed this often, and dead after three. */
-const REFRESH_MS = 20_000;
-
-/** How long a ticket may read as incomplete before its writer must have died. */
-const WRITE_MS = 10_000;
-
-const ADMITTED = "QUEST_GATE_ADMITTED";
+/** The enclosing gate's lease, which it sets for its command. */
+const LEASE = "QUEST_GATE_LEASE";
+/** The lease `quest admit --print-lease` printed, which the first gate of the agent it admitted takes over. */
+const ADMIT_LEASE = "QUEST_GATE_ADMIT_LEASE";
 /** Set to 1 where a check that lands PRs starts, which goes ahead of other work. */
 const PRIORITY = "QUEST_GATE_PRIORITY";
 const EXPIRED = Symbol("gate deadline");
 const PARENT_EXITED = Symbol("gate parent exited");
 
-/** What holds a place in a line, and since when. */
-export interface Ticket {
-	/** Its place: epoch milliseconds when taken, or one past the last ticket's if that is later. */
-	number: number;
-	owner?: Owner;
-	/** When its command was admitted, in epoch milliseconds. */
-	admitted?: number;
-	/** The cgroup directory of the systemd scope that holds its command. */
-	unit?: string;
-	/** Whether it passes the line, waiting only for memory. */
-	priority?: boolean;
-	/** The memory its command reserves in bytes, when less than one command's. */
-	memory?: number;
-}
-
-/**
- * The Linux PID namespace this process runs in, such as a sandbox's own, or undefined elsewhere.
- * A gate only sees the process IDs of its namespace, so it cannot tell whether a gate in another
- * one still runs, and would drop that gate's ticket at once.
- */
-function pidNamespace(): string | undefined {
-	if (process.platform !== "linux") return undefined;
-	try {
-		return /^pid:\[(\d+)\]$/.exec(readlinkSync("/proc/self/ns/pid"))?.[1];
-	} catch {
-		return undefined;
-	}
-}
-
-/**
- * A line of tickets, one file each, shared by one user's processes on one host. It is named for the host, since a home
- * directory may be shared between machines, and for the PID namespace (see `pidNamespace`).
- */
-export class Line {
-	readonly directory: string;
-	readonly now: () => number;
-	readonly #lifetime: number | undefined;
-	readonly #refreshing = new Map<number, ReturnType<typeof setInterval>>();
-
-	/** With a `lifetime` in milliseconds, a ticket lives that long after it is taken, not as long as its owner. */
-	constructor(
-		name: string,
-		{
-			env = process.env,
-			now = Date.now,
-			lifetime,
-		}: { env?: NodeJS.ProcessEnv; now?(): number; lifetime?: number } = {},
-	) {
-		this.now = now;
-		this.#lifetime = lifetime;
-		const namespace = pidNamespace();
-		const host = namespace === undefined ? hostname() : `${hostname()}-pid${namespace}`;
-		this.directory = gateDirectory([name, host], env);
-	}
-
-	/** Every live ticket, in order, after clearing the others and stopping what their dead owners left running. */
-	tickets(): Ticket[] {
-		return this.#numbers().flatMap((number) => {
-			const file = this.#file(number);
-			let ticket: Omit<Ticket, "number"> | undefined;
-			let age: number;
-			try {
-				ticket = parse(readFileSync(file, "utf8"));
-				age = this.now() - statSync(file).mtimeMs;
-			} catch (error) {
-				if (["ENOENT", "EPERM", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "")) return []; // Released.
-				throw error;
-			}
-			const live =
-				this.#lifetime !== undefined
-					? Math.abs(this.now() - number) < this.#lifetime
-					: ticket?.owner === undefined
-						? age < WRITE_MS
-						: alive(ticket.owner) && (ticket.owner.start !== undefined || age < 3 * REFRESH_MS);
-			// One still being written may prove to be a priority ticket, so its memory is kept for it until it is read whole.
-			if (live) return { number, ...(ticket ?? { priority: true }) };
-			try {
-				if (ticket?.unit) stopScope(ticket.unit);
-			} catch (error) {
-				process.stderr.write(`quest gate: ${message(error)}\n`);
-			}
-			this.release(number);
-			return [];
-		});
-	}
-
-	/**
-	 * Take the last place in the line. A ticket created out of order, below one that may already have counted the
-	 * tickets ahead of it, is given up for a later one, so every ticket sees all of those ahead of it.
-	 */
-	take(fields: Pick<Ticket, "unit" | "priority" | "memory"> = {}): number {
-		let number = Math.max((this.#numbers().at(-1) ?? 0) + 1, this.now());
-		const retry = () => {
-			const delay = Math.floor(Math.random() * 4);
-			if (delay > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
-			number = Math.max(number + 1, (this.#numbers().at(-1) ?? 0) + 1, this.now() + 1);
-		};
-		for (;;) {
-			const owner = currentOwner();
-			try {
-				writeFileSync(this.#file(number), JSON.stringify({ owner, ...fields }), { flag: "wx", mode: 0o600 });
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === "EEXIST") {
-					retry();
-					continue;
-				}
-				throw error;
-			}
-			if (owner.start === undefined)
-				this.#refreshing.set(number, setInterval(() => this.#refresh(number), REFRESH_MS).unref());
-			if (this.#numbers().at(-1) === number) return number;
-			this.release(number);
-			retry();
-		}
-	}
-
-	/** Record that a ticket's command starts now, with its owner refreshed. Readers see the old ticket or the new one. */
-	admit(number: number, fields: Pick<Ticket, "unit" | "memory"> = {}): void {
-		saveText(this.#file(number), JSON.stringify({ owner: currentOwner(), admitted: this.now(), ...fields }));
-	}
-
-	/** Give up a ticket, if it still exists. */
-	release(number: number): void {
-		clearInterval(this.#refreshing.get(number));
-		this.#refreshing.delete(number);
-		try {
-			rmSync(this.#file(number), { force: true });
-		} catch (error) {
-			// Windows may still hold a file open that another process is reading or removing; Bun reports the latter as EFAULT.
-			if (!["EPERM", "EBUSY", "EFAULT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
-		}
-	}
-
-	#refresh(number: number): void {
-		try {
-			utimesSync(this.#file(number), new Date(), new Date());
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-	}
-
-	#numbers(): number[] {
-		return readdirSync(this.directory)
-			.flatMap((name) => (/^\d+$/.test(name) ? Number(name) : []))
-			.sort((a, b) => a - b);
-	}
-
-	#file(number: number): string {
-		return join(this.directory, String(number));
-	}
-}
-
-/** A ticket's fields, or undefined while its writer has not finished. */
-function parse(text: string): Omit<Ticket, "number"> | undefined {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return undefined;
-	}
-}
-
 /** What the gate reads of the host, replaceable in tests. */
 export interface Host {
-	/** The most commands that run at once. */
-	slots: number;
+	/** The CPUs commands may reserve at once, never fewer than one takes by default. */
+	cpuBudget: number;
 	/** Whether a command waits for free memory even with nothing else running. */
 	idleFloor: boolean;
 	/** The memory gated commands may use, and how much of it is free now, in bytes. */
@@ -301,8 +117,8 @@ const hostCpus = () => Math.max(availableParallelism(), cpus().length);
  * once.
  */
 export const thisHost: Host = {
-	get slots() {
-		return Math.max(1, Math.floor((2 * hostCpus()) / COMMAND_CPUS));
+	get cpuBudget() {
+		return Math.max(COMMAND_CPUS, hostCpus());
 	},
 	idleFloor: process.platform !== "darwin",
 	memory() {
@@ -453,8 +269,8 @@ function readDarwinMemory(): number {
 	return darwinMemory(vmStat.stdout, totalmem());
 }
 
-/** The memory one command, or one agent's work, needs free before it starts. */
-export const commandMemory = (total: number) => Math.min(COMMAND_MEMORY, total / 4);
+/** The memory one command, or one agent's work, reserves on a host with `total`. */
+export const commandMemory = (total: number) => Math.min(COMMAND_MEMORY, Math.floor(total / 4));
 
 /** The share of its memory still kept for work admitted at `since`: all of it then, shrinking linearly to none `span` ms later. */
 export const reserved = (since: number, now: number, span: number) => Math.max(0, 1 - Math.abs(now - since) / span);
@@ -473,40 +289,108 @@ export function admissionBackoff(ahead: number, random = Math.random): number {
 	return base === 250 ? base : Math.min(2000, Math.round(base * (0.75 + random() * 0.5)));
 }
 
+/** A verdict on one queued command: why it waits, or how it starts. */
+type Verdict = ReturnType<Decide<Wait>>;
+
+const STARTS: Verdict = { backfilled: false, inheritsParent: false };
+
+const sum = (leases: Lease[], of: (lease: Lease) => number) => leases.reduce((total, lease) => total + of(lease), 0);
+
+/** The memory a running command may yet take beyond what the host's available memory already shows. */
+const residual = ({ predictedBytes, currentRssBytes }: Lease) => Math.max(0, predictedBytes - currentRssBytes);
+
 /**
- * Why the holder of ticket `own` cannot start yet, or undefined once it can. With `priority`, it passes the line and
- * the slots, waiting only for memory behind the priority tickets taken before it. A saturated host still runs one
- * command at a time, since the pressure may come from work outside the gate that never ends.
+ * Whether the queued command `own` may start now, beside the rest of `leases`.
+ *
+ * A command starts first come, first served, once its CPUs and memory fit beside those running and those waiting ahead.
+ * With `priority`, it passes the others and the CPU checks, waiting only for memory behind the priority ones before it.
+ * With nothing running or ahead, any command starts once the memory one takes by default is free, so one that reserves
+ * more than the host ever has, or CPUs saturated by work outside the gate that never ends, cannot hold it for good.
+ *
+ * Inside another gate, one command at a time runs on that gate's reservation whatever the host has left, since the gate
+ * around it waits for it, and those beside it wait for room of their own or for their turn on it.
  */
-export function blocked(host: Host, tickets: Ticket[], own: number, now: number, priority = false): Wait | undefined {
-	const others = tickets.filter(({ number }) => number !== own);
+export function schedule(host: Host, leases: Lease[], own: Lease, now: number): Verdict {
+	if (leases.some(({ id, state }) => id === own.parentId && state === "running")) {
+		const taken = leases.some((each) => each.parentId === own.parentId && each.inheritsParent && occupies(each));
+		if (!taken) return { backfilled: false, inheritsParent: true };
+	}
+	const others = commands(leases).filter(({ id }) => id !== own.id);
+	const running = others.filter(occupies);
+	const { priority } = own;
 	const ahead = others.filter(
-		(each) => each.number < own && each.admitted === undefined && (!priority || each.priority),
+		(each) => !occupies(each) && (each.priority === priority ? each.seq < own.seq : each.priority),
 	);
-	const waiting = ahead.length;
-	const running = others.filter(({ admitted }) => admitted !== undefined);
-	const wait = (reason: WaitReason): Wait => ({ reason, ahead: waiting, running: running.length });
-	if (!priority && waiting + running.length >= host.slots) return wait("queue");
-	if (memorySaturated(host.memoryPressure?.() ?? null)) return wait("memory");
-	const alone = running.length + waiting === 0;
-	if (!host.idleFloor && alone) return undefined;
+	const wait = (reason: WaitReason): Verdict => ({ wait: { reason, ahead: ahead.length, running: running.length } });
+
+	const { cpuBudget } = host;
+	const cpusOf = ({ cpus }: Lease) => Math.min(cpus, cpuBudget);
+	const freeCpus = cpuBudget - sum(running, cpusOf);
+	const alone = running.length + ahead.length === 0;
+	const stalled = memorySaturated(host.memoryPressure?.() ?? null);
+	const head = priority ? undefined : [...ahead].sort((a, b) => Number(b.priority) - Number(a.priority))[0];
+	/** Whether it may start ahead of those waiting, given why it would otherwise wait. */
+	const orBackfill = (reason: WaitReason): Verdict =>
+		head !== undefined && !stalled && backfills(host, own, head, ahead, running, now)
+			? { backfilled: true, inheritsParent: false }
+			: wait(reason);
+
+	if (!priority && !alone && freeCpus < cpusOf(own) + sum(ahead, cpusOf)) return orBackfill("queue");
+	if (stalled) return wait("memory");
+	if (!host.idleFloor && alone) return STARTS;
 	const { total, available } = host.memory();
-	// The memory callers ahead are about to take, and what commands admitted lately may have yet to use, less as they age.
-	const memory = (ticket?: Ticket) => Math.min(commandMemory(total), ticket?.memory ?? Infinity);
-	const needed =
-		memory(tickets.find(({ number }) => number === own)) +
-		ahead.reduce((sum, ticket) => sum + memory(ticket), 0) +
-		running.reduce((sum, ticket) => sum + memory(ticket) * reserved(ticket.admitted!, now, RAMP_MS), 0);
-	if (available < needed) return wait("memory");
-	if (priority || alone) return undefined;
+	const memoryOf = ({ predictedBytes }: Lease) => Math.min(predictedBytes, total);
+	const needed = alone
+		? Math.min(memoryOf(own), commandMemory(total))
+		: memoryOf(own) + sum(ahead, memoryOf) + sum(running, residual);
+	if (available < needed) return orBackfill("memory");
+	if (priority || alone) return STARTS;
 	const pressure = host.pressure();
-	if (pressure === null) return undefined;
-	if (saturated(pressure)) return wait("load");
+	if (pressure === null) return STARTS;
 	// Right after saturation, start one at a time, or all it held would start at once. Linux's average shows each before
 	// the next; macOS's 1-minute load shows it only in part, so there this just spaces them.
+	return saturated(pressure) || settling(pressure, running, now, ahead.length > 0) ? wait("load") : STARTS;
+}
+
+/** Whether commands still start one at a time after `pressure` saturated the host, and it is not yet time for another. */
+function settling(pressure: Pressure, running: Lease[], now: number, waiting = false): boolean {
 	const { long, sustained } = levels(pressure);
-	const settling = waiting > 0 || running.some(({ admitted }) => Math.abs(now - admitted!) < SETTLE_MS);
-	return long >= sustained && settling ? wait("load") : undefined;
+	return long >= sustained && (waiting || running.some(({ admittedAt }) => Math.abs(now - admittedAt!) < SETTLE_MS));
+}
+
+/**
+ * Whether the light command `own` may start ahead of `head`, the first of those waiting. It may only while `head` would
+ * not fit even without the light ones that already did, so they never delay it by more than the few still running once
+ * it does, however many keep coming. Light ones start in order.
+ */
+function backfills(host: Host, own: Lease, head: Lease, ahead: Lease[], running: Lease[], now: number): boolean {
+	if (!own.light || head.priority) return false;
+	const lights = ahead.filter(({ light }) => light);
+	const passed = running.filter(({ backfilled }) => backfilled);
+	if (passed.length + lights.length >= BACKFILL) return false;
+
+	const { total, available } = host.memory();
+	const { cpuBudget, idleFloor } = host;
+	const steady = running.filter(({ backfilled }) => !backfilled);
+	const headMemory =
+		steady.length > 0
+			? Math.min(head.predictedBytes, total)
+			: idleFloor
+				? Math.min(head.predictedBytes, commandMemory(total))
+				: 0;
+	const cpusOf = ({ cpus }: Lease) => Math.min(cpus, cpuBudget);
+	// What it holds may be unmeasured. Counting all it reserved can only stop the light ones early.
+	const frees = ({ predictedBytes, currentRssBytes }: Lease) => Math.max(predictedBytes, currentRssBytes);
+	const headFits =
+		available + sum(passed, frees) - sum(steady, residual) >= headMemory &&
+		cpuBudget - sum(steady, cpusOf) >= cpusOf(head);
+	if (headFits) return false;
+
+	const starting = [own, ...lights];
+	if (available - sum(running, residual) < sum(starting, ({ predictedBytes }) => predictedBytes)) return false;
+	if (cpuBudget - sum(running, cpusOf) < sum(starting, cpusOf)) return false;
+	const pressure = host.pressure();
+	return pressure === null || !(saturated(pressure) || settling(pressure, running, now));
 }
 
 /**
@@ -522,41 +406,65 @@ export function memorySaturated(pressure: Pressure | null): boolean {
 const NOTICES: Record<WaitReason, string> = {
 	load: "waiting for CPU pressure to ease",
 	memory: "waiting for free memory",
-	queue: "waiting for a free slot",
+	queue: "waiting for free CPUs",
 };
 
 /** How `admit` waits, and what it reports. */
-interface Admission extends Pick<Ticket, "unit" | "priority" | "memory"> {
+interface Admission extends LeaseRequest {
 	waited: GateWaited;
 	notice(wait: Wait): void;
 }
 
-/** Wait in `line` until the host has room, adding the wait to `waited`; returns the ticket to release. */
+/** Wait in `ledger` until the host has room, adding the wait to `waited`; returns the lease to release. */
 export async function admit(
-	line: Line,
+	ledger: LeaseLedger,
 	host: Host,
 	signal: AbortSignal,
-	{ unit, priority, memory, waited, notice }: Admission,
-): Promise<number> {
-	const own = line.take({ unit, priority, memory });
+	{ waited, notice, ...request }: Admission,
+): Promise<string> {
+	signal.throwIfAborted();
+	const decide: Decide<Wait> = (leases, own, now) => schedule(host, leases, own, now);
+	const queued = ledger.enqueue(request, decide);
+	const { id } = queued;
 	try {
-		for (;;) {
-			signal.throwIfAborted();
-			const wait = blocked(host, line.tickets(), own, line.now(), priority);
-			if (wait === undefined) {
-				line.admit(own, { unit, memory });
-				return own;
-			}
+		for (let { wait } = queued; wait !== undefined; wait = ledger.poll(id, decide)) {
 			notice(wait);
+			const { reason } = wait;
 			const since = performance.now();
 			await sleep(admissionBackoff(wait.ahead), undefined, { signal }).finally(() => {
-				waited[wait.reason] += performance.now() - since;
+				waited[reason] += performance.now() - since;
 			});
 		}
+		return id;
 	} catch (error) {
-		line.release(own);
+		ledger.release(id);
 		throw error;
 	}
+}
+
+/**
+ * What a command reserves on `host`: what it declares, else a light one's or an ordinary one's share. More than the
+ * host has is cut to all of it, which nothing then runs beside.
+ */
+function sized(
+	host: Host,
+	{ cpus, memory }: Pick<GateOptions, "cpus" | "memory">,
+	say: (text: string) => void,
+): Pick<Lease, "cpus" | "predictedBytes" | "light"> {
+	const { total } = host.memory();
+	const light = memory !== undefined && memory <= LIGHT_MEMORY;
+	cpus ??= light ? LIGHT_CPUS : COMMAND_CPUS;
+	memory ??= commandMemory(total);
+	const GiB = (bytes: number) => `${Number((bytes / 2 ** 30).toFixed(1))} GiB`;
+	if (memory > total)
+		say(`quest gate: this command reserves ${GiB(memory)}, but the host has ${GiB(total)}, so it reserves all of it`);
+	if (cpus > host.cpuBudget)
+		say(`quest gate: this command reserves ${cpus} CPUs, but the host has ${host.cpuBudget}, so it reserves them all`);
+	return {
+		cpus: Math.min(cpus, host.cpuBudget),
+		predictedBytes: Math.min(memory, total),
+		light: light && cpus <= LIGHT_CPUS,
+	};
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -576,7 +484,9 @@ interface GateOptions {
 	host?: Host;
 	/** Hold output back and print only this many trailing lines. */
 	tail?: number;
-	/** The memory it reserves in bytes, when less than one command's. */
+	/** The CPUs it reserves, when not what a command is taken to use. */
+	cpus?: number;
+	/** The memory it reserves in bytes, likewise. */
 	memory?: number;
 	/** The run this gate is part of, which `quest gate` alone has none of. */
 	run?: GateRun;
@@ -595,11 +505,6 @@ export interface GateRun extends Required<Placement> {
 	tree(): string | null;
 	/** Variables only the command gets, not what launches it; Windows only (see `SuperviseOptions`). */
 	childEnv?: Record<string, string>;
-	/**
-	 * For a command beside another in an already admitted run, which waits for room of its own: aborts once the run hands
-	 * it the enclosing gate's admission instead, which starts it at once.
-	 */
-	inherit?: AbortSignal;
 }
 
 /** What one gate observed of its run, for its logs. */
@@ -617,9 +522,12 @@ interface Observed {
 
 /** Run from the CLI. A cancelled command reports its cancellation, and an expired one exits 124. */
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
-	// A nested gate runs inside the already admitted command, which its outermost gate logs.
 	const { env = process.env, say = (text: string) => void process.stderr.write(`${text}\n`) } = options.run ?? {};
-	const nested = env[ADMITTED] === "1" || options.run?.inherit !== undefined;
+	const ledger = new LeaseLedger({ env });
+	// A nested gate runs inside the already admitted command, which its outermost gate logs. One whose lease this ledger
+	// does not hold, as in a sandbox with process IDs of its own, stands alone.
+	const enclosing = env[LEASE] ? ledger.running(env[LEASE])?.id : undefined;
+	const nested = enclosing !== undefined;
 	const started = Date.now();
 	const consent = nested ? undefined : hostMetricsConsent(env);
 	const waits = !nested && envSessions(env).length > 0;
@@ -637,10 +545,11 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	let status = 1; // What the CLI exits with for a gate's own failure.
 	let failure: unknown;
 	try {
-		status = await gated(command, options, { env, nested, cancel, observed, say });
+		status = await gated(command, options, { env, ledger, enclosing, cancel, observed, say });
 	} catch (error) {
 		failure = error;
 	} finally {
+		ledger.close();
 		own?.close();
 	}
 	const now = Date.now();
@@ -699,18 +608,19 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 
 /** What `gate` settled before running its command. */
 interface Gated extends Pick<GateRun, "env" | "cancel" | "say"> {
-	/** Whether an enclosing gate already logs, prioritizes, and bounds the command. */
-	nested: boolean;
+	ledger: LeaseLedger;
+	/** The lease of the gate around this one, if any, which already logs, prioritizes, and bounds the command. */
+	enclosing: string | undefined;
 	observed: Observed;
 }
 
-/** Admit the command unless it already is, then run it under its deadline, noting what the logs need in `observed`. */
+/** Admit the command, then run it under its deadline, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
-	{ host = thisHost, timeout, tail, memory, run }: GateOptions,
-	{ env, nested, cancel, observed, say }: Gated,
+	{ host = thisHost, timeout, tail, cpus, memory, run }: GateOptions,
+	{ env, ledger, enclosing, cancel, observed, say }: Gated,
 ): Promise<number> {
-	const waits = env[ADMITTED] !== "1";
+	const nested = enclosing !== undefined;
 	const priority = env[PRIORITY] === "1";
 	const parent = process.ppid;
 	let grace: ReturnType<typeof setTimeout> | undefined;
@@ -726,31 +636,24 @@ async function gated(
 			}, POLL_MS);
 	const unit = scopeUnit(env);
 	let deadline: ReturnType<typeof setTimeout> | undefined;
-	let release: (() => void) | undefined;
+	let lease: string | undefined;
 	try {
-		if (waits) {
-			const line = new Line("commands", { env });
-			const { inherit } = run ?? {};
-			try {
-				const ticket = await admit(line, host, inherit ? AbortSignal.any([cancel.signal, inherit]) : cancel.signal, {
-					unit,
-					priority,
-					memory,
-					waited: observed.waited,
-					notice: notices(observed, say),
-				});
-				release = () => line.release(ticket);
-			} catch (error) {
-				// Handed the enclosing gate's admission, it needs no ticket, and `admit` gave its own up.
-				if (!inherit?.aborted || cancel.signal.aborted) throw error;
-			}
-			observed.admitted = Date.now();
-		}
+		lease = await admit(ledger, host, cancel.signal, {
+			unit: unit ?? null,
+			priority,
+			parentId: enclosing ?? null,
+			agent: env[ADMIT_LEASE],
+			...sized(host, { cpus, memory }, say),
+			waited: observed.waited,
+			notice: notices(observed, say),
+		});
+		const id = lease;
+		observed.admitted = Date.now();
 		if (!nested) timeout ??= DEFAULT_TIMEOUT;
 		// CI runs each command once, with nobody to advise, and an enclosing gate tracks a `quest gate` nested in it.
 		if (gateContext(env) === undefined && (run || !nested)) observed.tree = run ? run.tree() : worktree(process.cwd());
 		if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
-		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(), [ADMITTED]: "1" };
+		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(), [LEASE]: id };
 		// mbx otherwise takes its configured priority, which agents' hosts may lower.
 		if (priority) inner.MBX_SCHEDULER_PRIORITY ??= "normal";
 		const status = await tailed(tail, (output) =>
@@ -762,6 +665,7 @@ async function gated(
 				nested,
 				unit,
 				timeout,
+				onUsage: (bytes) => ledger.measure(id, bytes),
 				onMetrics: (metrics) => {
 					observed.cpuMs = metrics.cpuMs;
 					observed.peakMemBytes = metrics.peakMemBytes;
@@ -771,9 +675,9 @@ async function gated(
 		if (!cancel.signal.aborted) return status;
 	} catch (error) {
 		// Only a wait for admission ends in an error by being cancelled.
-		if (!cancel.signal.aborted || !waits || observed.admitted !== undefined) throw error;
+		if (!cancel.signal.aborted || lease !== undefined) throw error;
 	} finally {
-		release?.();
+		if (lease !== undefined) ledger.release(lease);
 		clearInterval(watcher);
 		clearTimeout(deadline);
 		clearTimeout(grace);

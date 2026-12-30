@@ -1,9 +1,10 @@
-// The line gated commands wait in: slots, memory, priority, and owners that died.
+// Which waiting command starts: CPUs, memory, priority, and what the host reports of each. lease-ledger.test.ts covers
+// where they wait.
 
 import { afterEach, expect, test, vi } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
@@ -11,7 +12,7 @@ import { admission } from "../src/ci/admission";
 import {
 	admissionBackoff,
 	admit,
-	blocked,
+	COMMAND_CPUS,
 	COMMAND_MEMORY,
 	cgroupMemory,
 	cgroupMemoryPressure,
@@ -19,23 +20,36 @@ import {
 	darwinMemory,
 	darwinPressure,
 	type Host,
+	LIGHT_CPUS,
 	LIGHT_MEMORY,
 	linuxMemory,
 	linuxPressure,
 	type Pressure,
-	RAMP_MS,
 	SETTLE_MS,
 	saturated,
-	type Ticket,
+	schedule,
 	thisHost,
 	type Wait,
 } from "../src/ci/gate";
+import type { Lease } from "../src/ci/lease-ledger";
 import { hostProbeOutput } from "../src/ci/probe";
 import { main } from "../src/main";
 import { REVIEWS } from "../src/review/models";
-import { currentOwner, stopScope } from "../src/sys/supervise";
+import { scopeMemory, stopScope } from "../src/sys/supervise";
 import { described, onTestEnd, tempDir } from "./fixture";
-import { config, GiB, numbers, quote, REFUSES, STALLED, testHost, testLine, unwritable } from "./gate-shared";
+import {
+	config,
+	GiB,
+	ids,
+	lease,
+	quote,
+	REFUSES,
+	request,
+	STALLED,
+	testHost,
+	testLedger,
+	unwritable,
+} from "./gate-shared";
 
 afterEach(() => unstubAllEnvs());
 
@@ -49,116 +63,195 @@ test("admission backoff is short at the head, then grows with bounded jitter", (
 	expect(admissionBackoff(100, () => 1)).toBe(2000);
 });
 
-test("a ticket starts once fewer tickets than slots are ahead of it, in the order taken", () => {
+/** What command `seq` of `leases` waits for, or undefined once it may start. */
+const waits = (host: Host, leases: Lease[], seq: number, now = 0): Wait | undefined =>
+	schedule(host, leases, leases.find((each) => each.seq === seq)!, now).wait;
+
+/** The waiting commands of `leases` that may start now. */
+const starts = (host: Host, leases: Lease[], now = 0) =>
+	leases
+		.filter(({ seq, state }) => state === "queued" && waits(host, leases, seq, now) === undefined)
+		.map(({ seq }) => seq);
+
+/** The least available memory that starts command `seq`, which a byte less leaves waiting for memory. */
+function needs(host: ReturnType<typeof testHost>, leases: Lease[], seq: number, bytes: number) {
+	host.available = bytes;
+	expect(waits(host, leases, seq)).toBeUndefined();
+	host.available = bytes - 1;
+	expect(waits(host, leases, seq)?.reason).toBe("memory");
+}
+
+const running = (fields: Partial<Lease> = {}) => ({ admittedAt: 0, ...fields });
+const light = { light: true, cpus: LIGHT_CPUS, predictedBytes: LIGHT_MEMORY };
+
+test("a command starts once its CPUs fit beside those running and ahead of it, in the order taken", () => {
 	const host = testHost();
-	const waiting = [1, 2, 3, 4].map((number): Ticket => ({ number }));
-	const starts = (tickets: Ticket[]) =>
-		tickets.filter(({ number }) => blocked(host, tickets, number, 0) === undefined).map(({ number }) => number);
-	expect(starts(waiting)).toEqual([1, 2]);
-	expect(blocked(host, waiting, 4, 0)).toEqual({ reason: "queue", ahead: 3, running: 0 });
-	// A running command keeps its slot, whichever finishes first.
-	const running = waiting.map((ticket) => (ticket.number < 3 ? { ...ticket, admitted: 0 } : ticket));
-	expect(blocked(host, running, 3, 0)).toEqual({ reason: "queue", ahead: 0, running: 2 });
-	expect(blocked(host, running.slice(1), 3, 0)).toBeUndefined();
-	expect(thisHost.slots).toBeGreaterThanOrEqual(1);
+	const waiting = [1, 2, 3, 4].map((seq) => lease(seq));
+	expect(starts(host, waiting)).toEqual([1, 2]);
+	expect(waits(host, waiting, 4)).toEqual({ reason: "queue", ahead: 3, running: 0 });
+	// A running command keeps its CPUs, whichever finishes first.
+	const some = [lease(1, running()), lease(2, running()), lease(3), lease(4)];
+	expect(waits(host, some, 3)).toEqual({ reason: "queue", ahead: 0, running: 2 });
+	expect(waits(host, some.slice(1), 3)).toBeUndefined();
+	// Declared CPUs count as declared, and a dead command's until it stops.
+	expect(starts(host, [lease(1, { cpus: 5 }), lease(2, { cpus: 4 }), lease(3, { cpus: 1 })])).toEqual([1]);
+	expect(waits(host, [lease(1, running({ cpus: 5, state: "reaping" })), lease(2)], 2)?.reason).toBe("queue");
+	expect(thisHost.cpuBudget).toBeGreaterThanOrEqual(COMMAND_CPUS);
 });
 
-test("a command needs its memory free after what those ahead and just admitted have yet to use", () => {
-	const host = testHost({ slots: 8 });
-	const need = (tickets: Ticket[], own: number, now = 0) => {
-		// The least available memory, in commands' worth, that starts it.
-		for (let commands = 0; commands < 9; commands++) {
-			host.available = commands * COMMAND_MEMORY;
-			const wait = blocked(host, tickets, own, now);
-			if (wait === undefined) return commands;
-			expect(wait.reason).toBe("memory");
-		}
-		return Infinity;
-	};
-	expect(need([{ number: 1 }], 1)).toBe(1);
-	expect(need([{ number: 1 }, { number: 2 }, { number: 3 }], 3)).toBe(3);
+test("a command reserves its memory for its whole life, less what it already holds", () => {
+	const host = testHost({ commands: 8 });
+	needs(host, [lease(1)], 1, COMMAND_MEMORY);
+	needs(host, [lease(1), lease(2), lease(3)], 3, 3 * COMMAND_MEMORY);
 	// Later callers do not hold back earlier ones, except once they started.
-	expect(need([{ number: 1 }, { number: 2 }], 1)).toBe(1);
-	expect(need([{ number: 1 }, { number: 2, admitted: 0 }], 1)).toBe(2);
-	// Once grown, a command's use shows in the host's available memory instead.
-	const running = [{ number: 1, admitted: 0 }, { number: 2 }];
-	expect(need(running, 2, 1)).toBe(2);
-	expect(need(running, 2, RAMP_MS)).toBe(1);
-	host.available = 1.5 * COMMAND_MEMORY;
-	expect(blocked(host, running, 2, RAMP_MS / 2 - 1)?.reason).toBe("memory");
-	expect(blocked(host, running, 2, RAMP_MS / 2)).toBeUndefined();
+	needs(host, [lease(1), lease(2)], 1, COMMAND_MEMORY);
+	needs(host, [lease(1), lease(2, running())], 1, 2 * COMMAND_MEMORY);
+	// An hour on, only what it holds, which shows in the host's available memory, comes off.
+	const old = (currentRssBytes: number) => [
+		lease(1, running({ admittedAt: -3_600_000, predictedBytes: 20 * GiB, currentRssBytes })),
+		lease(2),
+	];
+	needs(host, old(0), 2, 24 * GiB);
+	needs(host, old(15 * GiB), 2, 9 * GiB);
+	needs(host, old(30 * GiB), 2, 4 * GiB);
+	needs(host, [lease(1, { ...light, ...running() }), lease(2)], 2, LIGHT_MEMORY + COMMAND_MEMORY);
 	// A small host asks for a quarter of its memory.
-	const small: Host = { ...host, slots: 1, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
-	expect(blocked(small, [{ number: 1 }], 1, 0)).toBeUndefined();
-});
-
-test("a light command reserves only its own memory, waiting, growing, or starting", () => {
-	const host = testHost({ slots: 8 });
-	const light = { memory: LIGHT_MEMORY };
-	const starts = (tickets: Ticket[], own: number, available: number) => {
-		host.available = available;
-		return blocked(host, tickets, own, 0) === undefined;
-	};
-	const need = (tickets: Ticket[], own: number, bytes: number) => {
-		expect(starts(tickets, own, bytes)).toBe(true);
-		expect(starts(tickets, own, bytes - 1)).toBe(false);
-	};
-	need([{ number: 1, ...light }], 1, LIGHT_MEMORY);
-	need([{ number: 1, ...light }, { number: 2 }], 2, LIGHT_MEMORY + COMMAND_MEMORY);
-	need([{ number: 1, ...light, admitted: 0 }, { number: 2 }], 2, LIGHT_MEMORY + COMMAND_MEMORY);
-	need(
-		[
-			{ number: 1, admitted: 0 },
-			{ number: 2, ...light },
-		],
-		2,
-		LIGHT_MEMORY + COMMAND_MEMORY,
-	);
-	// No reservation exceeds what a small host asks of a full command.
 	const small: Host = { ...host, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
-	expect(blocked(small, [{ number: 1, ...light }], 1, 0)).toBeUndefined();
-	// It stays with the ticket once admitted, for the gates behind it.
-	const line = testLine();
-	const own = line.take(light);
-	line.admit(own, light);
-	expect(line.tickets()).toEqual([expect.objectContaining({ number: own, ...light })]);
+	expect(waits(small, [lease(1)], 1)).toBeUndefined();
 });
 
-test("a priority caller passes the line and the slots, waiting only for memory beside the running commands", () => {
-	const host = testHost({ slots: 1, available: 2 * COMMAND_MEMORY });
-	const tickets = [{ number: 1, admitted: 0 }, { number: 2 }, { number: 3 }];
-	expect(blocked(host, tickets, 3, 0)?.reason).toBe("queue");
-	expect(blocked(host, tickets, 3, 0, true)).toBeUndefined();
+test("alone, a command that reserves more than is free starts on what one takes by default, then holds all of it", () => {
+	for (const [total, available] of [
+		[16 * GiB, 11 * GiB],
+		[32 * GiB, 18 * GiB],
+	] as const) {
+		const host: Host = { ...testHost({ commands: 8 }), memory: () => ({ total, available }) };
+		const predictedBytes = Math.min(20 * GiB, total);
+		expect(waits(host, [lease(1, { predictedBytes })], 1)).toBeUndefined();
+		const held = [lease(1, running({ predictedBytes })), lease(2)];
+		expect(waits(host, held, 2)).toEqual({ reason: "memory", ahead: 0, running: 1 });
+		// A command being reaped is still there.
+		held[0]!.state = "reaping";
+		expect(waits(host, [held[0]!, lease(2, { predictedBytes })], 2)?.reason).toBe("memory");
+		const floor: Host = { ...host, memory: () => ({ total, available: 4 * GiB - 1 }) };
+		expect(waits(floor, [lease(1, { predictedBytes })], 1)?.reason).toBe("memory");
+	}
+	// Likewise for CPUs.
+	const host = testHost();
+	expect(waits(host, [lease(1, { cpus: 12 })], 1)).toBeUndefined();
+	expect(waits(host, [lease(1, running({ cpus: 12 })), lease(2, { cpus: 1 })], 2)?.reason).toBe("queue");
+});
+
+test("a priority caller passes the others and the CPUs, waiting only for memory beside the running commands", () => {
+	const host = testHost({ commands: 1, available: 2 * COMMAND_MEMORY });
+	const leases = [lease(1, running()), lease(2), lease(3), lease(4, { priority: true })];
+	expect(waits(host, leases, 3)?.reason).toBe("queue");
+	expect(waits(host, leases, 4)).toBeUndefined();
 	host.available -= 1;
-	expect(blocked(host, tickets, 3, 0, true)).toEqual({ reason: "memory", ahead: 0, running: 1 });
-	// Once started, it holds a slot against those it passed.
-	const passed = [{ number: 2 }, { number: 3, admitted: 0 }];
-	expect(blocked(host, passed, 2, 0)).toEqual({ reason: "queue", ahead: 0, running: 1 });
+	expect(waits(host, leases, 4)).toEqual({ reason: "memory", ahead: 0, running: 1 });
+	// Waiting, it is ahead of the earlier others; started, its CPUs count against them.
+	expect(waits(host, leases, 2)?.ahead).toBe(1);
+	expect(waits(host, [lease(2), lease(3, running({ priority: true }))], 2)).toEqual({
+		reason: "queue",
+		ahead: 0,
+		running: 1,
+	});
 });
 
-test("waiting priority tickets keep their memory from each other, in order", () => {
-	const host = testHost({ slots: 8, available: COMMAND_MEMORY });
-	const tickets: Ticket[] = [{ number: 1 }, { number: 2, priority: true }, { number: 3, priority: true }];
-	const starts = () =>
-		tickets
-			.slice(1)
-			.filter(({ number, priority }) => blocked(host, tickets, number, 0, priority) === undefined)
-			.map(({ number }) => number);
-	expect(starts()).toEqual([2]);
+test("waiting priority callers keep their memory from each other, in order", () => {
+	const host = testHost({ commands: 8, available: COMMAND_MEMORY });
+	const leases = [lease(1), lease(2, { priority: true }), lease(3, { priority: true })];
+	expect(starts(host, leases)).toEqual([2]);
 	host.available = 2 * COMMAND_MEMORY;
-	expect(starts()).toEqual([2, 3]);
-	expect(blocked(testHost({ available: 0, idleFloor: false }), tickets, 3, 0, true)?.reason).toBe("memory");
+	expect(starts(host, leases)).toEqual([2, 3]);
+	expect(waits(testHost({ available: 0, idleFloor: false }), leases, 3)?.reason).toBe("memory");
+	expect(starts(testHost({ available: 0, idleFloor: false }), leases)).toEqual([2]);
+});
+
+test("up to two light commands pass a heavier one, while it would not fit without them", () => {
+	const host = testHost({ commands: 4, available: 30 * GiB });
+	const build = lease(1, running({ cpus: 12, predictedBytes: 20 * GiB }));
+	const head = lease(2, { cpus: 12, predictedBytes: 20 * GiB });
+	const passed = (seq: number) => lease(seq, { ...light, ...running({ backfilled: true }) });
+	const verdict = (leases: Lease[], seq: number) => schedule(host, leases, leases.find((each) => each.seq === seq)!, 0);
+	expect(verdict([build, head, lease(3, light)], 3)).toEqual({ backfilled: true, inheritsParent: false });
+	// In order, two at once, whether they wait or run.
+	expect(starts(host, [build, head, lease(3, light), lease(4, light), lease(5, light)])).toEqual([3, 4]);
+	expect(starts(host, [build, head, passed(3), lease(4, light), lease(5, light)])).toEqual([4]);
+	expect(starts(host, [build, head, passed(3), passed(4), lease(5, light)])).toEqual([]);
+	// Not an ordinary command, nor one past a priority caller.
+	expect(starts(host, [build, head, lease(3)])).toEqual([]);
+	host.available = 20 * GiB + LIGHT_MEMORY;
+	const first = lease(3, { priority: true, predictedBytes: 20 * GiB });
+	expect(starts(host, [build, first, lease(4, light)])).toEqual([]);
+	// Once the build ends the head fits but for those that passed it, so no more do.
+	host.available = 21 * GiB;
+	expect(starts(host, [head, passed(3), lease(4, light)])).toEqual([2]);
+	host.available = 20 * GiB;
+	expect(starts(host, [head, passed(3), lease(4, light)])).toEqual([]);
+	// They too need room, and a host whose memory or CPUs are not saturated.
+	expect(starts({ ...host, memoryPressure: () => STALLED }, [build, head, lease(3, light)])).toEqual([]);
+	host.available = 20 * GiB + LIGHT_MEMORY;
+	expect(starts(host, [build, head, lease(3, light)])).toEqual([3]);
+	host.cpu = STALLED;
+	expect(starts(host, [build, head, lease(3, light)])).toEqual([]);
+	host.cpu = null;
+	host.available -= 1;
+	expect(starts(host, [build, head, lease(3, light)])).toEqual([]);
+});
+
+test("light commands stop passing one that needs more than the host has as soon as it could run alone", () => {
+	const passed = lease(3, { ...light, ...running({ backfilled: true }) });
+	const memory = (total: number, available: number) => () => ({ total, available });
+	for (const [host, head] of [
+		[testHost(), { cpus: 12 }],
+		[{ ...testHost({ commands: 8 }), memory: memory(16 * GiB, 11 * GiB) }, { predictedBytes: 20 * GiB }],
+		[{ ...testHost({ commands: 8, idleFloor: false }), memory: memory(16 * GiB, 3 * GiB) }, {}],
+	] as [Host, Partial<Lease>][]) {
+		const leases = [lease(2, head), passed, lease(4, light)];
+		expect(starts(host, leases)).toEqual([]);
+		expect(starts(host, [leases[0]!, leases[2]!])).toContain(2);
+	}
+});
+
+test("inside a gate, one command at a time runs on its reservation, however full the host", () => {
+	const full = testHost({ commands: 1, available: 0, cpu: STALLED });
+	const outer = lease(1, running());
+	const child = (seq: number, fields: Partial<Lease> = {}) => lease(seq, { parentId: "1", ...fields });
+	const inherits = running({ inheritsParent: true });
+	const inherited = { backfilled: false, inheritsParent: true };
+	expect(schedule(full, [outer, child(2)], child(2), 0)).toEqual(inherited);
+	expect(waits(full, [outer, child(2, inherits), child(3)], 3)).toEqual({ reason: "queue", ahead: 0, running: 1 });
+	// What a dead one left still runs there until it stops, and the next takes its turn then.
+	expect(waits(full, [outer, child(2, { ...inherits, state: "reaping" }), child(3)], 3)?.reason).toBe("queue");
+	expect(schedule(full, [outer, child(3)], child(3), 0)).toEqual(inherited);
+	// Without the enclosing one, it stands alone in line.
+	expect(waits(full, [lease(9, running()), child(3)], 3)?.reason).toBe("queue");
+	// With room, one beside another holds its own.
+	expect(schedule(testHost(), [outer, child(2, inherits), child(3)], child(3), 0)).toEqual({
+		backfilled: false,
+		inheritsParent: false,
+	});
+	// The larger of the two counts, once: 4 GiB, then 10.
+	const host = testHost({ commands: 8 });
+	needs(host, [outer, child(2, inherits), lease(3)], 3, 8 * GiB);
+	needs(host, [outer, child(2, { ...inherits, predictedBytes: 10 * GiB }), lease(3)], 3, 14 * GiB);
+	const wide = [outer, child(2, { ...inherits, cpus: 29 }), lease(3)];
+	expect(waits(testHost({ commands: 8 }), wide, 3)?.reason).toBe("queue");
+	// The outer scope's memory counts a nested one's with a reservation of its own, whose growth is not the outer's.
+	const grown = child(2, running({ predictedBytes: 10 * GiB, currentRssBytes: 10 * GiB }));
+	needs(host, [lease(1, running({ currentRssBytes: 11 * GiB })), grown, lease(3)], 3, 7 * GiB);
 });
 
 test("concurrent priority callers never start on the same free memory", async () => {
-	const line = testLine();
-	const host = testHost({ slots: 1, available: COMMAND_MEMORY });
+	const ledger = testLedger();
+	const host = testHost({ commands: 1, available: COMMAND_MEMORY });
 	const cancel = new AbortController();
 	/** Queues a priority caller, returning its admission and what it first waits for. */
 	const caller = () => {
-		let admission!: Promise<number>;
+		let admission!: Promise<string>;
 		const waits = new Promise<Wait>((notice) => {
-			admission = admit(line, host, cancel.signal, { priority: true, waited: unwaited(), notice });
+			admission = admit(ledger, host, cancel.signal, { ...request({ priority: true }), waited: unwaited(), notice });
 		});
 		return { admission, waits };
 	};
@@ -170,118 +263,21 @@ test("concurrent priority callers never start on the same free memory", async ()
 	expect(await third.waits).toEqual({ reason: "memory", ahead: 1, running: 1 });
 	cancel.abort();
 	await Promise.allSettled([second.admission, third.admission]);
-	expect(numbers(line)).toEqual([first]);
+	expect(ids(ledger)).toEqual([first]);
 });
-
-// A read that failed would count the ticket as released, so the reader tolerates no error, on Windows either.
-test("a ticket is admitted whole while other gates read it", async () => {
-	const line = testLine();
-	const own = line.take();
-	const file = join(line.directory, String(own));
-	const reader = `
-		const { readFileSync } = require("node:fs");
-		let torn = 0;
-		process.stdout.write("ready");
-		process.stdin.on("end", () => { process.stdout.write(" torn " + torn); process.exit(); }).resume();
-		(function read() {
-			for (let i = 0; i < 50; i++) {
-				const text = readFileSync(process.argv[1], "utf8");
-				try { JSON.parse(text); } catch { torn++; }
-			}
-			setImmediate(read);
-		})();`;
-	const child = spawn(process.execPath, ["-e", reader, file], { stdio: ["pipe", "pipe", "inherit"] });
-	let output = "";
-	child.stdout.on("data", (chunk) => (output += chunk));
-	await once(child.stdout, "data");
-	for (let i = 0; i < 200; i++) line.admit(own);
-	child.stdin.end();
-	await once(child, "close");
-	expect(output).toBe("ready torn 0");
-	expect(line.tickets()).toMatchObject([{ number: own, admitted: expect.any(Number) }]);
-	expect(readdirSync(line.directory)).toEqual([String(own)]);
-}, 30_000);
 
 test("where the host has no idle floor, as on macOS, a command starts beside nothing whatever memory reads", () => {
 	const host = testHost({ available: 0, idleFloor: false });
-	expect(blocked(host, [{ number: 1 }, { number: 2 }], 1, 0)).toBeUndefined();
-	expect(blocked(host, [{ number: 1 }, { number: 2 }], 2, 0)?.reason).toBe("memory");
-	expect(blocked(host, [{ number: 1, admitted: -RAMP_MS }, { number: 2 }], 2, 0)?.reason).toBe("memory");
+	expect(waits(host, [lease(1), lease(2)], 1)).toBeUndefined();
+	expect(waits(host, [lease(1), lease(2)], 2)?.reason).toBe("memory");
+	expect(waits(host, [lease(1, running()), lease(2)], 2)?.reason).toBe("memory");
 	expect(thisHost.idleFloor).toBe(process.platform !== "darwin");
-});
-
-test("a ticket created below a later one is given up for a place behind it", () => {
-	const state = tempDir();
-	const other = testLine(() => 1000, state);
-	let taken: number | undefined;
-	// The other caller takes its ticket after this one chose a number, but before it created the file.
-	const line = testLine(() => {
-		taken ??= other.take();
-		return 900;
-	}, state);
-	expect(line.take()).toBe(1001);
-	expect(taken).toBe(1000);
-	expect(numbers(line)).toEqual([1000, 1001]);
-	// Callers in the same millisecond, or after the clock stepped back, still queue in order.
-	expect(testLine(() => 5, state).take()).toBe(1002);
-});
-
-test("a burst of direct takers converges on unique tickets", async () => {
-	const state = tempDir();
-	const log = join(state, "tickets");
-	writeFileSync(log, "");
-	const script = `
-		import { appendFileSync } from "node:fs";
-		import { Line } from ${quote(fileURLToPath(new URL("../src/ci/gate.ts", import.meta.url)))};
-		const line = new Line("burst");
-		const ticket = line.take();
-		appendFileSync(${quote(log)}, ticket + "\\n");
-		await new Promise((resolve) => setTimeout(resolve, 50));
-		line.release(ticket);
-	`;
-	const env = { ...process.env, XDG_STATE_HOME: state };
-	const callers = Array.from({ length: 24 }, () =>
-		spawn(process.execPath, [config, "-e", script], { env, stdio: "inherit" }),
-	);
-	expect(await Promise.all(callers.map(async (child) => (await once(child, "exit"))[0]))).toEqual(callers.map(() => 0));
-	const tickets = readFileSync(log, "utf8").trim().split("\n").map(Number);
-	expect(tickets).toHaveLength(callers.length);
-	expect(new Set(tickets).size).toBe(callers.length);
-});
-
-test("a dead owner's ticket frees its place, and a half-written one only once its writer must have died", () => {
-	const line = testLine();
-	const own = line.take();
-	const file = (number: number) => join(line.directory, String(number));
-	const { pid } = spawnSync(process.execPath, ["-e", ""]);
-	writeFileSync(file(1), JSON.stringify({ owner: { ...currentOwner(), pid } }));
-	writeFileSync(file(2), "");
-	expect(numbers(line)).toEqual([2, own]);
-	const stale = new Date(Date.now() - 60_000);
-	utimesSync(file(2), stale, stale);
-	// Another host's owner cannot be checked, but neither shares this line.
-	expect(numbers(line)).toEqual([own]);
-	expect(readdirSync(line.directory)).toEqual([String(own)]);
-	line.release(own);
-	line.release(own);
-	expect(numbers(line)).toEqual([]);
-});
-
-test("an owner without a start time to identify it keeps its ticket only while it refreshes it", () => {
-	const line = testLine();
-	const { start: _, ...owner } = currentOwner();
-	const file = join(line.directory, "1");
-	writeFileSync(file, JSON.stringify({ owner }));
-	expect(numbers(line)).toEqual([1]);
-	const stale = new Date(Date.now() - 61_000);
-	utimesSync(file, stale, stale);
-	expect(numbers(line)).toEqual([]);
 });
 
 test("a state directory broken for another reason than a sandbox fails the gate", () => {
 	const state = join(tempDir(), "file");
 	writeFileSync(state, "");
-	expect(() => testLine(undefined, state)).toThrow();
+	expect(() => testLedger(undefined, state)).toThrow();
 });
 
 /** A slice's cgroup directory with these scopes in it, each still holding processes or not. */
@@ -307,6 +303,29 @@ test("stopping a scope kills it and those nested in it at any depth, but no othe
 	expect(killed()).toEqual(nested);
 });
 
+test("a scope's memory is what it and those nested in it hold, less file cache, plus swap", () => {
+	const { directory } = slice({
+		"quest-gate-a.scope": true,
+		"quest-gate-a-1.scope": true,
+		"quest-gate-ab.scope": true,
+	});
+	const holds = (name: string, current: number, cache: number, swap?: number) => {
+		const files = {
+			"memory.current": current,
+			"memory.stat": `anon 1\nactive_file ${cache}\ninactive_file 1`,
+			...(swap === undefined ? {} : { "memory.swap.current": swap }),
+		};
+		for (const [file, text] of Object.entries(files)) writeFileSync(join(directory, name, file), `${text}\n`);
+	};
+	const unit = join(directory, "quest-gate-a.scope");
+	expect(scopeMemory(unit)).toBeUndefined();
+	holds("quest-gate-a.scope", 100, 9, 5);
+	holds("quest-gate-ab.scope", 1000, 0);
+	expect(scopeMemory(unit)).toBe(95);
+	holds("quest-gate-a-1.scope", 50, 60, 7);
+	expect(scopeMemory(unit)).toBe(102);
+});
+
 test("a scope systemd already removed is stopped, and those nested in it are still killed", () => {
 	const { directory, killed } = slice({ "quest-gate-a-1.scope": false });
 	stopScope(join(directory, "quest-gate-a.scope"));
@@ -322,20 +341,20 @@ test("a scope that keeps its processes, or one nested in it, fails the stop", ()
 	);
 });
 
-test.if(REFUSES)("a line in a state directory that cannot be written is shared under TMPDIR, saying so once", () => {
+test.if(REFUSES)("a ledger in a state directory that cannot be written is shared under TMPDIR, saying so once", () => {
 	const scratch = tempDir();
 	const state = unwritable();
 	stubEnv("TMPDIR", scratch);
 	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 	onTestEnd(async () => void stderr.mockRestore());
-	const line = testLine(undefined, state);
-	expect(line.directory.startsWith(`${scratch}/quest-gate-`)).toBe(true);
-	expect(testLine(undefined, state).directory).toBe(line.directory);
-	expect(statSync(line.directory).mode & 0o777).toBe(0o700);
+	const { path } = testLedger(undefined, state);
+	expect(path.startsWith(`${scratch}/quest-gate-`)).toBe(true);
+	expect(testLedger(undefined, state).path).toBe(path);
+	expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
 	expect(stderr.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining("do not count the host's")]);
 });
 
-test("concurrent processes never exceed the slots, and every one runs", async () => {
+test("concurrent processes never exceed the CPUs, and every one runs", async () => {
 	const dir = tempDir();
 	const log = join(dir, "log");
 	const script = join(dir, "caller.ts");
@@ -343,15 +362,17 @@ test("concurrent processes never exceed the slots, and every one runs", async ()
 	writeFileSync(
 		script,
 		`import { appendFileSync } from "node:fs";
-		import { admit, Line } from ${quote(fileURLToPath(new URL("../src/ci/gate.ts", import.meta.url)))};
-		const line = new Line("commands");
-		const host = { slots: 2, idleFloor: true, memory: () => ({ total: 1, available: 64 }), pressure: () => null };
-		const options = { waited: { load: 0, memory: 0, queue: 0 }, notice() {} };
-		const ticket = await admit(line, host, new AbortController().signal, options);
+		import { admit } from ${quote(fileURLToPath(new URL("../src/ci/gate.ts", import.meta.url)))};
+		import { LeaseLedger } from ${quote(fileURLToPath(new URL("../src/ci/lease-ledger.ts", import.meta.url)))};
+		const ledger = new LeaseLedger();
+		const host = { cpuBudget: 8, idleFloor: true, memory: () => ({ total: 1, available: 64 }), pressure: () => null };
+		const options = { ...${JSON.stringify(request({ predictedBytes: 0 }))}, waited: { load: 0, memory: 0, queue: 0 }, notice() {} };
+		const id = await admit(ledger, host, new AbortController().signal, options);
 		appendFileSync(${quote(log)}, "+");
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		appendFileSync(${quote(log)}, "-");
-		line.release(ticket);`,
+		ledger.release(id);
+		ledger.close();`,
 	);
 	const env = { ...process.env, XDG_STATE_HOME: dir };
 	const callers = Array.from({ length: 6 }, () => spawn(process.execPath, [config, script], { env, stdio: "inherit" }));
@@ -364,62 +385,55 @@ test("concurrent processes never exceed the slots, and every one runs", async ()
 	expect(readFileSync(log, "utf8")).toHaveLength(12);
 });
 
-test("a queued caller learns why it waits, starts once a slot frees, and leaves the line when cancelled", async () => {
-	const line = testLine();
-	const host = testHost({ slots: 1 });
+test("a queued caller learns why it waits, starts once CPUs free, and leaves the ledger when cancelled", async () => {
+	const ledger = testLedger();
+	const host = testHost({ commands: 1 });
 	const stop = new AbortController();
 	const waited = unwaited();
-	const held = await admit(line, host, stop.signal, { waited, notice: () => {} });
-	expect(line.tickets()).toMatchObject([{ number: held, admitted: expect.any(Number) }]);
-	const waits: Wait[] = [];
-	const second = admit(line, host, stop.signal, {
-		waited,
-		notice: (wait) => {
-			waits.push(wait);
-			line.release(held);
-		},
+	const caller = (notice: (wait: Wait) => void) => admit(ledger, host, stop.signal, { ...request(), waited, notice });
+	const held = await caller(() => {});
+	expect(ledger.leases()).toMatchObject([{ id: held, state: "running", admittedAt: expect.any(Number) }]);
+	const noted: Wait[] = [];
+	const own = await caller((wait) => {
+		noted.push(wait);
+		ledger.release(held);
 	});
-	const own = await second;
-	expect(waits).toEqual([{ reason: "queue", ahead: 0, running: 1 }]);
+	expect(noted).toEqual([{ reason: "queue", ahead: 0, running: 1 }]);
 	expect(waited.queue).toBeGreaterThan(0);
 	expect(waited.memory).toBe(0);
-	const cancelled = admit(line, host, stop.signal, { waited, notice: () => stop.abort("SIGTERM") });
+	const cancelled = caller(() => stop.abort("SIGTERM"));
 	expect(await cancelled.catch((error) => error)).toBeInstanceOf(Error);
-	expect(numbers(line)).toEqual([own]);
+	expect(ids(ledger)).toEqual([own]);
 });
 
-test("a saturated host holds a command with a free slot, but never the only one", () => {
-	const running = [{ number: 1, admitted: 0 }, { number: 2 }];
+test("a saturated host holds a command with free CPUs, but never the only one", () => {
+	const beside = [lease(1, running()), lease(2)];
+	const first = [lease(1), lease(2)];
+	const urgent = [lease(1, running()), lease(2, { priority: true })];
 	for (const idleFloor of [true, false]) {
-		const host = testHost({ slots: 8, idleFloor, cpu: STALLED });
-		expect(blocked(host, running, 2, 0)).toEqual({ reason: "load", ahead: 0, running: 1 });
+		const host = testHost({ commands: 8, idleFloor, cpu: STALLED });
+		expect(waits(host, beside, 2)).toEqual({ reason: "load", ahead: 0, running: 1 });
 		// Work outside the gate may saturate the host for good, so one starts at a time, the first in line.
-		expect(blocked(host, [{ number: 1 }, { number: 2 }], 1, 0)).toBeUndefined();
-		expect(blocked(host, [{ number: 1 }, { number: 2 }], 2, 0)).toEqual({ reason: "load", ahead: 1, running: 0 });
-		expect(blocked(host, running, 2, 0, true)).toBeUndefined();
+		expect(waits(host, first, 1)).toBeUndefined();
+		expect(waits(host, first, 2)).toEqual({ reason: "load", ahead: 1, running: 0 });
+		expect(waits(host, urgent, 2)).toBeUndefined();
 		host.cpu = null;
-		expect(blocked(host, running, 2, 0)).toBeUndefined();
+		expect(waits(host, beside, 2)).toBeUndefined();
 	}
 	// A priority caller still waits for memory.
-	const full = testHost({ available: 0, cpu: STALLED });
-	expect(blocked(full, running, 2, 0, true)?.reason).toBe("memory");
+	expect(waits(testHost({ available: 0, cpu: STALLED }), urgent, 2)?.reason).toBe("memory");
 });
 
 test("what a saturated host held starts one at a time until its long average eases", () => {
-	const host = testHost({ slots: 8, cpu: { avg10: 5, avg60: 30 } });
-	const tickets: Ticket[] = [{ number: 1, admitted: -RAMP_MS }, { number: 2 }, { number: 3 }];
-	const starts = (now: number) =>
-		tickets
-			.filter(({ number, admitted }) => admitted === undefined && !blocked(host, tickets, number, now))
-			.map(({ number }) => number);
-	expect(starts(0)).toEqual([2]);
-	tickets[1]!.admitted = 0;
-	expect(starts(SETTLE_MS - 1)).toEqual([]);
-	expect(starts(SETTLE_MS)).toEqual([3]);
+	const host = testHost({ commands: 8, cpu: { avg10: 5, avg60: 30 } });
+	const old = lease(1, running({ admittedAt: -60_000 }));
+	expect(starts(host, [old, lease(2), lease(3)])).toEqual([2]);
+	const leases = [old, lease(2, running()), lease(3)];
+	expect(starts(host, leases, SETTLE_MS - 1)).toEqual([]);
+	expect(starts(host, leases, SETTLE_MS)).toEqual([3]);
 	host.cpu = { avg10: 5, avg60: 14.99 };
-	expect(starts(0)).toEqual([3]);
-	tickets[1]!.admitted = undefined;
-	expect(starts(0)).toEqual([2, 3]);
+	expect(starts(host, leases)).toEqual([3]);
+	expect(starts(host, [old, lease(2), lease(3)])).toEqual([2, 3]);
 });
 
 test("CPUs are saturated by a spike, or by a lower level both averages hold", () => {
@@ -500,9 +514,9 @@ test("a memory stall holds every command, a spike or a lower level both averages
 	] as const) {
 		const host: Host = { ...testHost(), memoryPressure: () => ({ avg10, avg60 }) };
 		for (const priority of [false, true])
-			expect(blocked(host, [{ number: 1 }], 1, 0, priority)?.reason).toBe(holds ? "memory" : undefined);
+			expect(waits(host, [lease(1, { priority })], 1)?.reason).toBe(holds ? "memory" : undefined);
 	}
-	expect(blocked({ ...testHost(), memoryPressure: () => null }, [{ number: 1 }], 1, 0)).toBeUndefined();
+	expect(waits({ ...testHost(), memoryPressure: () => null }, [lease(1)], 1)).toBeUndefined();
 });
 
 test("Linux has no memory available once memory and swap both near systemd-oomd's limits, never for full swap alone", () => {
@@ -514,7 +528,7 @@ test("Linux has no memory available once memory and swap both near systemd-oomd'
 	expect(linuxMemory(meminfo(200, 0, 0))).toBe(200 * 1024);
 	expect(() => linuxMemory("MemTotal: 1000 kB\n")).toThrow("cannot read Linux's MemAvailable");
 	// With none available, even a light command alone waits.
-	expect(blocked(testHost({ available: 0 }), [{ number: 1, memory: LIGHT_MEMORY }], 1, 0)?.reason).toBe("memory");
+	expect(waits(testHost({ available: 0 }), [lease(1, light)], 1)?.reason).toBe("memory");
 });
 
 test("a cap on the cgroup commands run in bounds their memory, whose file cache counts as free", () => {
@@ -589,7 +603,7 @@ test("logs name a gated command by its program and known subcommand alone", () =
 });
 
 test("admit waits for coordinator admission without launching a process", async () => {
-	const admit = vi.spyOn(admission, "admit").mockResolvedValue(true);
+	const admit = vi.spyOn(admission, "admit").mockResolvedValue("agent-1");
 	try {
 		const output: string[] = [];
 		const write = (text: string) => {
@@ -602,6 +616,18 @@ test("admit waits for coordinator admission without launching a process", async 
 		admit.mockResolvedValueOnce(false);
 		expect(await main(["admit", "--try"], { stdout: write, stderr: write })).toBe(3);
 		expect(admit.mock.calls[1][2]?.tryOnly).toBe(true);
+		admit.mockResolvedValueOnce(false);
+		expect(await main(["admit", "--try", "--print-lease"], { stdout: write, stderr: write })).toBe(3);
+		expect(output).toEqual([]);
+		for (const args of [["--try"], []]) {
+			output.length = 0;
+			expect(await main(["admit", ...args, "--print-lease"], { stdout: write, stderr: write })).toBe(0);
+			expect(output.join("").trim()).toBe("agent-1");
+		}
+		admit.mockClear();
+		for (const args of [["--probe"], ["--rank", "-"]])
+			expect(await main(["admit", ...args, "--print-lease"], { stdout: write, stderr: write })).toBe(2);
+		expect(admit).not.toHaveBeenCalled();
 	} finally {
 		admit.mockRestore();
 	}

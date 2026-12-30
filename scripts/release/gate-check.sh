@@ -7,7 +7,7 @@
 set -euo pipefail
 
 binary=${1:?usage: gate-check.sh /absolute/path/to/quest}
-unset QUEST_GATE_ADMITTED
+unset QUEST_GATE_LEASE QUEST_GATE_ADMIT_LEASE
 work=$(mktemp -d "${TMPDIR:-/tmp}/quest-gate.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"

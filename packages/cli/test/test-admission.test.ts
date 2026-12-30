@@ -1,17 +1,18 @@
-// quest test's scheduling: how it admits its tasks through the host's gate line, shares workers among them, and tells
+// quest test's scheduling: how it admits its tasks through the host's lease ledger, shares workers among them, and tells
 // an entered dev shell that holds a task's own.
 
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { availableParallelism, hostname } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { COMMAND_MEMORY, gate, LIGHT_MEMORY, Line, thisHost } from "../src/ci/gate";
+import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_CPUS, LIGHT_MEMORY, thisHost } from "../src/ci/gate";
 import { nativeOs } from "../src/ci/manifest";
 import { inDevShell, test as questTest, type TestOptions, workerShare } from "../src/ci/test";
 import { canceller } from "../src/sys/interrupt";
+import { startTime } from "../src/sys/supervise";
 import { initRepository, tempDir } from "./fixture";
-import { STALLED, until } from "./gate-shared";
+import { admittedEnv, hold, ids, queue, STALLED, stateOf, testLedger } from "./gate-shared";
 import { jsFiles } from "./js-fixture";
 
 // The tasks and the stub Nix are shell scripts.
@@ -22,7 +23,8 @@ const real = Object.getOwnPropertyDescriptors(thisHost);
 beforeEach(() => {
 	const memory = () => ({ total: Infinity, available: Infinity });
 	Object.defineProperties(thisHost, {
-		slots: { value: 8, configurable: true },
+		cpuBudget: { value: 8 * COMMAND_CPUS, configurable: true },
+		idleFloor: { value: true, configurable: true },
 		memory: { value: memory, writable: true, configurable: true },
 		pressure: { value: () => null, writable: true, configurable: true },
 		memoryPressure: { value: () => null, writable: true, configurable: true },
@@ -48,7 +50,7 @@ function repository(files: Record<string, string>): string {
 const task = (name: string, run: string, extra = "") =>
 	`[tests.${name}]\ntier = "gate"\nnix = false\nrun = ${JSON.stringify(run)}\n${extra}\n`;
 
-/** Run every gate task of `dir`, gated in a line of the run's own unless `env` says it is already admitted. */
+/** Run every gate task of `dir`, gated in a ledger of the run's own unless `env` says it is already admitted. */
 async function run(dir: string, env: NodeJS.ProcessEnv = {}, options: Partial<TestOptions> = {}, gated?: typeof gate) {
 	const state = tempDir();
 	let [stdout, stderr] = ["", ""];
@@ -85,31 +87,30 @@ async function run(dir: string, env: NodeJS.ProcessEnv = {}, options: Partial<Te
 			gate: gated,
 		},
 	);
-	const line = new Line("commands", { env: { XDG_STATE_HOME: state } });
 	const started = [...stderr.matchAll(/^quest: (.*) started$/gm)].map(([, name]) => name);
-	return { code, stdout, stderr, started, tickets: line.tickets() };
+	return { code, stdout, stderr, started, leases: ids(testLedger(undefined, state)) };
 }
 
 /** A script that ends only once the scripts of all `names` run at once. */
 const together = (name: string, names: string[]) =>
 	`touch out/${name}; while ! { ${names.map((each) => `[ -e out/${each} ]`).join(" && ")}; }; do sleep 0.01; done`;
 
-test.if(posix)("a run holds one waiting ticket at a time, however many tasks are ready", async () => {
+test.if(posix)("a run holds one waiting lease at a time, however many tasks are ready", async () => {
 	const names = ["a", "b", "c", "d"];
 	const dir = repository({ "quest.toml": names.map((name) => task(name, `echo ${name}`)).join("") });
 	const state = tempDir();
-	const line = new Line("commands", { env: { XDG_STATE_HOME: state } });
+	const ledger = testLedger(undefined, state);
 	const waiting: number[] = [];
-	// Room for one command at a time, as each still grows into its memory.
+	// Room for one command at a time.
 	thisHost.memory = () => {
-		waiting.push(line.tickets().filter(({ admitted }) => admitted === undefined).length);
+		waiting.push(ledger.leases().filter((lease) => lease.state === "queued").length);
 		return { total: 64 * 2 ** 30, available: COMMAND_MEMORY };
 	};
 	const out = await run(dir, { XDG_STATE_HOME: state });
 	expect(out.code, out.stderr).toBe(0);
 	expect(out.started).toEqual(names);
-	expect(new Set(waiting)).toEqual(new Set([1]));
-	expect(line.tickets()).toEqual([]);
+	expect(Math.max(...waiting)).toBe(1);
+	expect(ids(ledger)).toEqual([]);
 });
 
 test.if(posix)("a saturated host runs one of the run's tasks at a time", async () => {
@@ -154,19 +155,18 @@ test.if(posix)(
 			...Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`packages/large/${i}.test.ts`, ""])),
 			"quest.toml": task("build", "true") + task("unit", "true", 'workspace = "js"'),
 		});
-		const out = await run(dir, { QUEST_GATE_ADMITTED: "1" });
+		const out = await run(dir, admittedEnv());
 		expect(out.code, out.stderr).toBe(0);
 		expect(out.started).toEqual(["unit (small)", "unit (large)", "build"]);
 	},
 );
 
-test.if(posix)("a failure stops the tasks still waiting for room, leaving no ticket", async () => {
+test.if(posix)("a failure stops the tasks still waiting for room, leaving no lease", async () => {
 	const dir = repository({
-		"quest.toml": task("broken", "exit 3") + task("next", "echo never") + task("last", "echo never"),
+		"quest.toml": task("broken", "sleep 0.3; exit 3") + task("next", "echo never") + task("last", "echo never"),
 	});
-	let polls = 0;
 	// Only the first task ever finds room.
-	thisHost.memory = () => ({ total: 64 * 2 ** 30, available: polls++ === 0 ? COMMAND_MEMORY : 0 });
+	thisHost.memory = () => ({ total: 64 * 2 ** 30, available: COMMAND_MEMORY });
 	const out = await run(dir, {}, { failFast: true });
 	expect(out.code).toBe(1);
 	expect(out.stdout).toBe("");
@@ -174,123 +174,130 @@ test.if(posix)("a failure stops the tasks still waiting for room, leaving no tic
 	expect(out.stderr).toContain("quest: broken failed in 0.0s: exit 3\n");
 	expect(out.stderr).toContain("next   | quest gate: waiting for free memory (0 waiting ahead, 1 running)\n");
 	expect(out.stderr).toContain("quest: 1 failed, 2 cancelled\n");
-	expect(out.tickets).toEqual([]);
+	expect(out.leases).toEqual([]);
 });
 
-const nested = { QUEST_GATE_ADMITTED: "1" };
-
 for (const [full, reason] of [
-	["slots", "a free slot"],
+	["cpuBudget", "free CPUs"],
 	["memory", "free memory"],
 	["memoryPressure", "free memory"],
 ] as const)
 	test.if(posix)(
-		`inside a gate on a host with no other room (${full}), tasks take turns on its admission`,
+		`inside a gate on a host with no other room (${full}), tasks take turns on its reservation`,
 		async () => {
 			const names = ["a", "b", "c"];
 			const state = tempDir();
-			const line = new Line("commands", { env: { XDG_STATE_HOME: state } });
-			const outer = line.take();
-			line.admit(outer);
+			const ledger = testLedger(undefined, state);
+			const outer = hold(ledger);
 			// Each ends only once the next waits for room.
 			const dir = repository({
 				"quest.toml": names
 					.map((name, i) => task(name, i === 2 ? "true" : `while ! [ -e out/held${i} ]; do sleep 0.01; done`))
 					.join(""),
 			});
-			const held = new Set<number>();
+			const held = new Set<string>();
 			const probe =
 				<T>(value: T) =>
 				() => {
-					for (const { number, admitted } of line.tickets()) if (admitted === undefined) held.add(number);
+					for (const { id, state } of ledger.leases()) if (state === "queued") held.add(id);
 					if (held.size > 0) write(dir, { [`out/held${held.size - 1}`]: "" });
 					return value;
 				};
 			const probes = {
-				slots: { get: probe(1) },
+				cpuBudget: { get: probe(COMMAND_CPUS) },
 				memory: { value: probe({ total: 64 * 2 ** 30, available: 0 }) },
 				memoryPressure: { value: probe(STALLED) },
 			};
 			Object.defineProperty(thisHost, full, { ...probes[full], configurable: true });
-			const out = await run(dir, { ...nested, XDG_STATE_HOME: state });
+			const out = await run(dir, { XDG_STATE_HOME: state, QUEST_GATE_LEASE: outer });
 			expect(out.code, out.stderr).toBe(0);
 			expect(out.started).toEqual(names);
 			expect(out.stderr).not.toContain("a | quest gate");
 			for (const name of ["b", "c"]) expect(out.stderr).toContain(`${name} | quest gate: waiting for ${reason}`);
-			expect(line.tickets().map(({ number }) => number)).toEqual([outer]);
+			expect(ids(ledger)).toEqual([outer]);
 		},
 	);
 
-test("inside a gate, a task that ends before it starts leaves the admission to the next", async () => {
-	const names = ["a", "b", "c"];
-	const dir = repository({ "quest.toml": names.map((name) => task(name, "true")).join("") });
+test("every task inside a gate names it, in one scope, declaring what it reserves", async () => {
+	const dir = repository({
+		"quest.toml":
+			task("plain", "true") +
+			task("fast", "true", 'phase = "fast"') +
+			task("fast-big", "true", 'phase = "fast"\nmemory = "2G"') +
+			task("declared", "true", 'cpus = 12\nmemory = "20G"'),
+	});
 	const scope = "/slice/quest-gate-outer.scope";
+	const reserved = new Set<string>();
 	const envs: NodeJS.ProcessEnv[] = [];
-	let queued = false;
-	const out = await run(dir, { ...nested, QUEST_GATE_SCOPE: scope }, {}, async (_command, options) => {
-		const { env, inherit, admitted } = options!.run!;
-		const call = envs.push(env);
-		if (call === 2) throw new Error("no ticket");
-		if (call === 3) {
-			const handed = new Promise((resolve) => inherit!.addEventListener("abort", resolve));
-			queued = true;
-			await handed;
-		}
-		admitted();
-		if (call === 1) await until(() => queued);
+	const inside = { QUEST_GATE_LEASE: "cmd-outer", QUEST_GATE_SCOPE: scope };
+	const out = await run(dir, inside, {}, async (_command, options) => {
+		const { cpus, memory, run: gated } = options!;
+		gated!.admitted();
+		envs.push(gated!.env);
+		reserved.add(`${cpus} ${memory}`);
 		return 0;
 	});
-	expect(out.code).toBe(1);
-	expect(out.started).toEqual(["a", "c"]);
-	expect(out.stderr).toContain("quest: 2 passed, 1 failed\n");
-	expect(envs.map((env) => env.QUEST_GATE_ADMITTED)).toEqual(["1", undefined, undefined]);
-	expect(envs.map((env) => env.QUEST_GATE_SCOPE)).toEqual([scope, scope, scope]);
+	expect(out.code, out.stderr).toBe(0);
+	expect(envs).toHaveLength(4);
+	expect(reserved).toEqual(
+		new Set([
+			"undefined undefined",
+			`${LIGHT_CPUS} ${LIGHT_MEMORY}`,
+			`${LIGHT_CPUS} ${2 * 2 ** 30}`,
+			`12 ${20 * 2 ** 30}`,
+		]),
+	);
+	for (const env of envs) expect(env).toMatchObject(inside);
 });
 
-/** Run `command` as a task beside another inside a gate, returning its status and every timer's delay. */
-async function beside(inherit: AbortSignal | undefined, cancel = canceller()) {
-	const state = tempDir();
+/** Run a command as a task inside `enclosing`'s gate, if any, returning its status and every timer's delay. */
+async function beside(enclosing: NodeJS.ProcessEnv, cancel = canceller()) {
+	const state = enclosing.XDG_STATE_HOME ?? tempDir();
 	const timers = spyOn(globalThis, "setTimeout");
 	try {
 		const code = await gate(["true"], {
 			run: {
 				cwd: state,
-				env: { PATH: process.env.PATH, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: state },
+				env: {
+					PATH: process.env.PATH,
+					XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+					XDG_STATE_HOME: state,
+					...enclosing,
+				},
 				cancel,
-				inherit,
 				output: () => {},
 				say: () => {},
 				admitted: () => ({}),
 				tree: () => null,
 			},
 		});
-		const { directory } = new Line("commands", { env: { XDG_STATE_HOME: state } });
-		return { code, delays: timers.mock.calls.map(([, delay]) => delay), tickets: readdirSync(directory) };
+		const left = ids(testLedger(undefined, state)).filter((id) => id !== enclosing.QUEST_GATE_LEASE);
+		return { code, delays: timers.mock.calls.map(([, delay]) => delay), left };
 	} finally {
 		timers.mockRestore();
 	}
 }
 
-test.if(posix)("a task beside another inside a gate has no deadline of its own", async () => {
+test.if(posix)("a task inside a gate has no deadline of its own", async () => {
 	const deadline = 55 * 60_000;
-	expect((await beside(undefined)).delays).toContain(deadline);
-	const inside = await beside(new AbortController().signal);
-	expect(inside).toMatchObject({ code: 0, tickets: [] });
+	expect((await beside({})).delays).toContain(deadline);
+	const inside = await beside(admittedEnv());
+	expect(inside).toMatchObject({ code: 0, left: [] });
 	expect(inside.delays).not.toContain(deadline);
 });
 
-test.if(posix)("a task cancelled before it asks for room never waits, even handed the admission", async () => {
+test.if(posix)("a task cancelled before it asks for room never waits, even inside a gate", async () => {
 	thisHost.memory = () => ({ total: 64 * 2 ** 30, available: 0 });
-	for (const inherit of [new AbortController().signal, AbortSignal.abort()]) {
+	for (const enclosing of [{}, admittedEnv()]) {
 		const cancel = canceller();
 		cancel.stop("SIGTERM");
-		expect(await beside(inherit, cancel)).toMatchObject({ code: 143, tickets: [] });
+		expect(await beside(enclosing, cancel)).toMatchObject({ code: 143, left: [] });
 	}
 });
 
 test.if(posix)("inside a gate, a task that keeps getting killed is noticed", async () => {
 	const dir = repository({ "quest.toml": task("big", "exit 137") });
-	const env = { ...nested, XDG_STATE_HOME: tempDir() };
+	const env = admittedEnv();
 	expect((await run(dir, env)).stderr).not.toContain("SIGKILL");
 	const again = await run(dir, env);
 	expect(again.code).toBe(1);
@@ -309,22 +316,23 @@ test.if(posix)(
 	"a run shares CPUs with other admitted commands, ignoring waiters and honoring an explicit budget",
 	async () => {
 		const dir = repository({ "quest.toml": task("one", "echo $QUEST_WORKERS") });
-		const env = { XDG_STATE_HOME: tempDir() };
-		const line = new Line("commands", { env });
-		// Use a live external owner, with two commands running and a third still queued.
-		const owner = { host: hostname(), pid: process.ppid };
-		for (const number of [1, 2, 3])
-			writeFileSync(
-				join(line.directory, String(number)),
-				JSON.stringify({ owner, admitted: number === 3 ? undefined : Date.now() }),
-			);
+		// Two commands of another live process run, and a third waits.
+		const external = () =>
+			testLedger(undefined, undefined, {
+				owner: { host: hostname(), pid: process.ppid, start: startTime(process.ppid) },
+			});
+		const ledger = external();
+		hold(ledger);
+		hold(ledger);
+		queue(ledger);
+		const env = { XDG_STATE_HOME: stateOf(ledger) };
 		const host = await run(dir, env);
 		expect(host.code, host.stderr).toBe(0);
 		expect(host.stdout).toBe(`one | ${Math.max(1, Math.floor(availableParallelism() / 3))}\n`);
-		const nestedState = tempDir();
-		const nestedLine = new Line("commands", { env: { XDG_STATE_HOME: nestedState } });
-		writeFileSync(join(nestedLine.directory, "1"), JSON.stringify({ owner, admitted: Date.now() }));
-		const nested = await run(dir, { XDG_STATE_HOME: nestedState, QUEST_GATE_ADMITTED: "1" });
+		// The gate around the run holds the CPUs its tasks share.
+		const enclosing = external();
+		const outer = hold(enclosing);
+		const nested = await run(dir, { XDG_STATE_HOME: stateOf(enclosing), QUEST_GATE_LEASE: outer });
 		expect(nested.code, nested.stderr).toBe(0);
 		expect(nested.stdout).toBe(`one | ${availableParallelism()}\n`);
 		const pinned = await run(dir, { ...env, QUEST_WORKERS: "40" });
@@ -352,6 +360,18 @@ test.if(posix)("the JS suite cap applies only to an automatic worker budget", as
 	expect((await run(dir, { QUEST_WORKERS: "40" })).stdout).toBe("unit | 40\n");
 });
 
+test.if(posix)(
+	"a task gets no more workers than the CPUs it declares, unless the caller sets their count",
+	async () => {
+		const dir = repository({ "quest.toml": task("one", "echo $QUEST_WORKERS", "cpus = 1") });
+		expect((await run(dir)).stdout).toBe("one | 1\n");
+		expect((await run(dir, admittedEnv())).stdout).toBe("one | 1\n");
+		expect((await run(dir, { QUEST_WORKERS: "40" })).stdout).toBe("one | 40\n");
+		const wide = repository({ "quest.toml": task("one", "echo $QUEST_WORKERS", "cpus = 100000") });
+		expect((await run(wide)).stdout).toBe(`one | ${availableParallelism()}\n`);
+	},
+);
+
 test.if(posix)("each task gets its share of the workers, and all of them once it runs alone", async () => {
 	const names = ["a", "b", "c"];
 	const dir = repository({
@@ -360,7 +380,7 @@ test.if(posix)("each task gets its share of the workers, and all of them once it
 			task("alone", "echo $QUEST_WORKERS", 'after = ["a", "b", "c"]') +
 			task("pinned", "echo $QUEST_WORKERS", 'after = ["alone"]\nenvironment = { QUEST_WORKERS = "2" }'),
 	});
-	const admitted = { QUEST_GATE_ADMITTED: "1" };
+	const admitted = admittedEnv();
 	const out = await run(dir, { ...admitted, QUEST_WORKERS: "12" });
 	expect(out.code, out.stderr).toBe(0);
 	expect(out.stdout.split("\n").sort()).toEqual(
