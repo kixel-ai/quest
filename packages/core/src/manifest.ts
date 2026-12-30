@@ -608,16 +608,24 @@ export function loadQuestManifest(readFile: ReadFile): ParsedManifest {
 			return usesMise(before, seen);
 		});
 	for (const task of tasks) if (task.cache === "remote" && !shared.has(task) && usesMise(task)) task.cache = "local";
-	if (land.generated !== null && tasks.length > 0) {
+	if (land.generated !== null) {
 		read.source = MANIFEST_FILE;
 		const where = "[land.generated] on_failure_units";
 		for (const unit of land.generated.onFailureUnits) {
-			const [name, member] = unit.split(":", 2);
-			const task = byName.get(name!);
-			if (task?.kind !== "test") read.problem(where, `no test is named \`${name}\``);
+			const [name = "", member, extra] = unit.split(":", 3);
+			const task = byName.get(name);
+			if (unit.trim() === "") continue; // readGenerated already reported it.
+			if (member === "" && extra === undefined) read.problem(where, `\`${unit}\` needs a member name after the colon`);
+			// Use the same alphabet as failedUnit in land-watch-red.
+			else if (!/^[a-zA-Z0-9._@/-]+(?::[a-zA-Z0-9._@/-]+)?$/.test(unit))
+				read.problem(where, `\`${unit}\` must be a unit or unit:member`);
+			else if (task === undefined) {
+				// The queue may report checks outside quest.toml. Catch likely typos before exact matching drops them.
+				const close = tasks.find((t) => t.kind === "test" && oneTypo(name, t.name));
+				if (close) read.problem(where, `no test is named \`${name}\`. Did you mean \`${close.name}\`?`);
+			} else if (task.kind !== "test") read.problem(where, `no test is named \`${name}\``);
 			else if (member !== undefined && task.workspace === null)
 				read.problem(where, `\`${unit}\` names a member but \`${name}\` has no workspace`);
-			else if (member?.trim() === "") read.problem(where, `\`${unit}\` needs a member name after the colon`);
 		}
 	}
 	checkAfter(read, tasks);
@@ -931,6 +939,23 @@ function readLandingChecks(read: Reader, tables: unknown): LandingCheck[] {
 	return checks;
 }
 
+/** Short language codes (js vs rs, js-check vs rs-check) and numbered shards can name parallel checks. */
+function checkFamily(name: string): string {
+	return name.replace(/(^|[-_])[a-z]{1,2}(?=$|[-_])/gi, "$1@").replace(/\d+/g, "#");
+}
+
+/** A single insertion, deletion, substitution, or adjacent swap in distinct task names. */
+function oneTypo(a: string, b: string): boolean {
+	if (Math.abs(a.length - b.length) > 1 || checkFamily(a) === checkFamily(b)) return false;
+	let i = 0;
+	while (i < a.length && a[i] === b[i]) i++;
+	if (a.length > b.length) return a.slice(i + 1) === b.slice(i);
+	if (a.length < b.length) return a.slice(i) === b.slice(i + 1);
+	return (
+		a.slice(i + 1) === b.slice(i + 1) || (a[i] === b[i + 1] && b[i] === a[i + 1] && a.slice(i + 2) === b.slice(i + 2))
+	);
+}
+
 function readGenerated(read: Reader, generated: unknown): LandGenerated | null {
 	if (generated === undefined) return null;
 	if (!isTable(generated)) {
@@ -1100,11 +1125,6 @@ function readTask(
 		junit: table.junit === undefined ? null : read.file(field("junit"), table.junit),
 		metrics: table.metrics === undefined ? null : read.file(field("metrics"), table.metrics),
 	};
-	if (Array.isArray(table.paths) && table.paths.length === 0)
-		read.problem(
-			field("paths"),
-			"selects no files on diffs. Omit paths to run on any change, or list at least one pattern",
-		);
 	for (const key of ["paths", "inputs"] as const)
 		for (const path of task[key] ?? []) {
 			if (/[*?]/.test(path)) continue;
@@ -1175,12 +1195,22 @@ function readTask(
 				if (Array.isArray(after) && after.length === 0) read.problem(`${at} ${name}`, "expected at least one task");
 			}
 	}
+	if (
+		Array.isArray(table.paths) &&
+		table.paths.length === 0 &&
+		task.inputs.length === 0 &&
+		task.after.length === 0 &&
+		Object.keys(task.unitInputs).length === 0 &&
+		Object.keys(task.unitAfter).length === 0 &&
+		task.workspace === null
+	)
+		read.problem(
+			field("paths"),
+			"selects no files on diffs. Omit paths to run on any change, or list at least one pattern",
+		);
 	if (task.workspace !== null) {
 		const cargo = task.workspace === "cargo";
-		const selection = cargo
-			? /\$\{?(?:QUEST_CARGO_PACKAGES|QUEST_UNITS)\b/
-			: /\$\{?(?:QUEST_BUN_FILTERS|QUEST_UNITS)\b/;
-		if (!selection.test(run) && selectsWorkspace(run, task.workspace))
+		if (selectsWorkspace(run, task.workspace))
 			read.problem(
 				field("run"),
 				`selects the whole workspace without referencing $${cargo ? "QUEST_CARGO_PACKAGES" : "QUEST_BUN_FILTERS"} or $QUEST_UNITS`,
@@ -1192,39 +1222,74 @@ function readTask(
 	return task;
 }
 
-/** Check direct Cargo and Bun invocations only. Wrappers may consume the selection internally. */
-function selectsWorkspace(run: string, workspace: WorkspaceKind): boolean {
-	const tool = workspace === "cargo" ? "cargo" : "bun";
-	// Keep quoted arguments together, and stop at comments, command boundaries and forwarded arguments.
-	const tokens = /#[^\n]*|[;&|()\n]|(?:[^\s;&|()'"]|'[^']*'|"[^"]*")+/g;
-	let command: string | undefined;
-	let filter = false;
-	for (const [token] of run.replaceAll("\\\n", "").matchAll(tokens)) {
-		if (/^[;&|()\n]$/.test(token)) {
-			command = undefined;
-			filter = false;
+/** Skip the options and operands of wrappers that pass the remaining argv to a command. */
+function wrappedCommand(words: string[], start: number): number {
+	let i = start;
+	while (i < words.length) {
+		const word = words[i]!;
+		if (/^(?:\w+=|(?:exec|command|then|do|if|else|!)$)/.test(word)) {
+			i++;
 			continue;
 		}
-		const word = token.replace(/['"]/g, "");
-		if (command === undefined) {
-			if (!/^(?:\w+=|(?:env|exec|command|then|do|if|else|!)$)/.test(word)) command = word;
-		} else if (word === "--") {
-			if (command !== tool) command = undefined;
-			else command = "";
-		} else if (command === tool && workspace === "js" && (word === "--filter" || word === "-F")) filter = true;
-		else if (filter) {
-			const whole = word === "*";
-			filter = false;
-			if (whole) return true;
+		if (!["env", "timeout", "flock", "nice"].includes(word)) break;
+		i++;
+		while (words[i]?.startsWith("-")) {
+			const option = words[i++]!;
+			if (option === "--") break;
+			if (
+				(word === "env" && ["-u", "--unset", "-C", "--chdir"].includes(option)) ||
+				(word === "timeout" && ["-k", "--kill-after", "-s", "--signal"].includes(option)) ||
+				(word === "flock" && ["-w", "--timeout", "-E", "--conflict-exit-code"].includes(option)) ||
+				(word === "nice" && ["-n", "--adjustment"].includes(option))
+			)
+				i++;
+		}
+		if (word === "timeout" || word === "flock") i++; // Duration or lock file.
+	}
+	return i;
+}
+
+/** Match a direct invocation or the command after a wrapper's --, stopping at the tool's own --. */
+function wholeCommand(words: string[], tool: "cargo" | "bun"): boolean {
+	let i = wrappedCommand(words, 0);
+	while (words[i] !== tool) {
+		const separator = words.indexOf("--", i);
+		if (separator < 0) return false;
+		i = wrappedCommand(words, separator + 1);
+	}
+	for (i++; i < words.length && words[i] !== "--"; i++) {
+		const flag = words[i]!;
+		if (tool === "cargo") {
+			if (flag === "--workspace" || flag === "--all") return true;
 		} else if (
-			command === tool &&
-			(workspace === "cargo"
-				? word === "--workspace" || word === "--all"
-				: word === "--workspaces" || word === "--filter=*")
+			flag === "--workspaces" ||
+			flag === "--filter=*" ||
+			flag === "-F=*" ||
+			((flag === "--filter" || flag === "-F") && words[i + 1] === "*")
 		)
 			return true;
 	}
 	return false;
+}
+
+/** Check direct Cargo and Bun invocations only. Scripts may consume the selection internally. */
+function selectsWorkspace(run: string, workspace: WorkspaceKind): boolean {
+	const tool = workspace === "cargo" ? "cargo" : "bun";
+	const selection =
+		tool === "cargo" ? /\$\{?(?:QUEST_CARGO_PACKAGES|QUEST_UNITS)\b/ : /\$\{?(?:QUEST_BUN_FILTERS|QUEST_UNITS)\b/;
+	// Keep quoted arguments together. Comments count neither as commands nor as selection references.
+	const tokens = /#[^\n]*|[;&|()\n]|(?:[^\s;&|()'"]|'[^']*'|"[^"]*")+/g;
+	const words: string[] = [];
+	let whole = false;
+	for (const [token] of run.replaceAll("\\\n", "").matchAll(tokens)) {
+		if (token.startsWith("#")) continue;
+		if (selection.test(token)) return false;
+		if (/^[;&|()\n]$/.test(token)) {
+			whole ||= wholeCommand(words, tool);
+			words.length = 0;
+		} else words.push(token.replace(/['"]/g, ""));
+	}
+	return whole || wholeCommand(words, tool);
 }
 
 /** Whether `name`, a unit's name, matches `pattern`, where `*` matches any run of characters and `?` any one. */

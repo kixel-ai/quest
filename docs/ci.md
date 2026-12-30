@@ -112,8 +112,9 @@ offline](#changed-paths). `--all` skips the diff.
   everything under it) and none of its `exclude` patterns. A changed path also
   selects tests that depend on an affected test or setup step through `after`,
   as long as it survives exclusions along the chain in the selected tier and
-  platform. Omit `paths` to match any change outside `exclude`. When present,
-  `paths` and each `unit_inputs` entry need at least one pattern. Literal paths
+  platform. Omit `paths` to match any change outside `exclude`. Use `paths = []`
+  to rely solely on inputs, prerequisites, or workspace selection. At least one
+  of those must be present. Each `unit_inputs` entry needs a pattern. Literal paths
   in `paths` or `inputs` must survive the task's own exclusions.
 - **Filtering (`--only`, `--tag`, `--skip`)**: `--only` selects the named tests
   or setup steps and their prerequisites (the diff still picks a workspace

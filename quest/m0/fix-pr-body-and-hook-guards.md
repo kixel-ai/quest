@@ -29,7 +29,3 @@ Implementation details:
    - Add `packages/cli/src/quest/rules.ts` and `docs/context.md` to `INSTRUCTIONS` (`packages/core/src/paths.ts:116-135`) so isolated edits to checked context rules require human picks under `agent_rules`. (Do not edit `packages/cli/assets/` here.)
 
 Tests: add regression unit tests in `packages/core/test/pr-body.test.ts`, `packages/core/test/paths.test.ts`, `packages/cli/test/forge-writes.test.ts`, and `packages/cli/test/rules.test.ts` covering every item above (including uncited `## Review` deletion refusal); verify `just check` and `just test`.
-
-## Related
-
-- [Fix quest.toml manifest checks, local quest-check false positives, and offline review](/quest/m0/fix-manifest-and-quest-check.md) - companion non-governance fixes from `#2929`–`#2931`

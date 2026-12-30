@@ -5,14 +5,36 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import { EXCLUDED, REVIEW_OPUS_MEDIUM } from "@kixel-ai/quest-core/experiments";
-import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { passed } from "../src/review/record";
 import type { Round, Started } from "../src/review/types";
-import { accept, FINDING, fakes, git, quest, review, setup, UNRECORDED, write } from "./review-fakes";
+import { accept, FINDING, fakes, git, quest, questFrom, review, setup, UNRECORDED, write } from "./review-fakes";
 import { onGitHub, reviewersOf } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
+});
+
+fakes("checkout-only --size runs without attestation during a GitHub outage", async () => {
+	const s = setup();
+	onGitHub(s.repo, []);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+	stubGlobal("fetch", async () => new Response("offline", { status: 503, headers: { "retry-after": "0" } }));
+	try {
+		const args = ["--root", s.repo, "review", "--size", "S", "--json"];
+		const local = await questFrom([join(s.repo, "src/lib.ts")], ...args);
+		expect(local.code, local.stderr).toBe(UNRECORDED);
+		expect(JSON.parse(local.stdout)).toMatchObject({
+			disposition: "unrecorded",
+			level: "S",
+			rounds: [expect.anything()],
+		});
+		const installed = await questFrom(undefined, ...args);
+		expect(installed.stderr).toContain("GitHub HTTP 503");
+		expect(installed.stdout).toBe("");
+	} finally {
+		unstubAllGlobals();
+	}
 });
 
 fakes("a branch's level holds for its work, and a later PR from a branch of the same name starts over", async () => {

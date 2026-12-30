@@ -352,7 +352,8 @@ recurring quest over to the next milestone does; a README in a new directory
 holding one and a quest the base already has pass too.
 
 On custom branches, the same restriction on new quests applies when the PR
-also changes files outside `quest/`. Quest-only plans, initial adoption in a
+also changes tracked files outside `quest/`. Local untracked files outside
+`quest/` do not count until staged. Quest-only plans, initial adoption in a
 repository without quests, and quests brought in from another parent during
 a sync merge pass. The check exempts planning and automation branches under
 `quest-plan/`, `quest-import/`, `quest-run/`, `quest-land/`, `quest-sync/`, and

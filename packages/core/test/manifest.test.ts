@@ -215,8 +215,8 @@ metrics = "out/bench.json"
 });
 
 test("unit_inputs selects a workspace task and its consumers outside paths, respecting exclusions", () => {
-	const task = '[tests.t]\ntier = "pr"\nrun = "test"\npaths = ["packages/"]\n';
-	const js = `${task}workspace = "js"\nexclude = ["schemas/old/"]\n`;
+	const task = '[tests.t]\ntier = "pr"\nrun = "test"\n';
+	const js = `${task}paths = []\nworkspace = "js"\nexclude = ["schemas/old/"]\n`;
 	const parsed = manifest(
 		js +
 			`
@@ -226,7 +226,7 @@ test("unit_inputs selects a workspace task and its consumers outside paths, resp
 tier = "pr"
 run = "check"
 after = ["t"]
-paths = ["consumer/"]
+paths = []
 `,
 	);
 	const picked = (path: string) =>
@@ -321,7 +321,7 @@ test("tasks ordered only for some units cannot share a report, and a mise produc
 });
 
 test("planning counts every unit_after producer, while only after reaches every unit", () => {
-	const text = `${pr("gen", 'paths = ["rt/"]')}${pr("all", 'paths = ["all/"]')}${UNITS}after = ["all"]\nexclude = ["rt/doc"]\nunit_after.a = ["gen"]\n${pr("late", 'after = ["t"]\npaths = ["late/"]')}`;
+	const text = `${pr("gen", 'paths = ["rt/"]')}${pr("all", 'paths = ["all/"]')}${UNITS}after = ["all"]\nexclude = ["rt/doc"]\nunit_after.a = ["gen"]\n${pr("late", 'after = ["t"]\npaths = []')}`;
 	const parsed = manifest(text);
 	const [, , t] = parsed.tasks;
 	const selection = { tier: "pr", only: null, tags: null, base: null, platform: "linux/aarch64" } as const;
@@ -359,19 +359,32 @@ test("workspace commands reject explicit whole-workspace flags unless they refer
 		"cargo test --workspace",
 		"cd rs && cargo nextest run --all;",
 		"cargo check --all $QUEST_BUN_FILTERS",
+		"# $QUEST_CARGO_PACKAGES\ncargo test --workspace",
+		"cargo test --all # $QUEST_UNITS",
+		"timeout -k 2s 30s cargo test --workspace",
+		"flock -n build.lock cargo check --all",
+		"nice -n 10 cargo test --all",
+		"env -u RUSTFLAGS cargo test --workspace",
 	])
 		expect(check("cargo", run), run).toEqual([expect.stringContaining("[tests.t] run: selects the whole workspace")]);
-	for (const flag of ["--filter='*'", '--filter="*"', "--filter=*", "--workspaces"])
+	for (const flag of ["--filter='*'", '--filter="*"', "--filter=*", "-F=*", "--workspaces"])
 		expect(check("js", `bun run ${flag} test`), flag).toEqual([
 			expect.stringContaining("[tests.t] run: selects the whole workspace"),
 		]);
-	for (const run of ["bun run --filter '*' test", "bun run -F '*' test"])
+	for (const run of [
+		"bun run --filter '*' test",
+		"bun run -F '*' test",
+		"env -u CI timeout 5 nice flock -w 2 a.lock bun -F='*' test # $QUEST_UNITS",
+	])
 		expect(check("js", run), run).toEqual([expect.stringContaining("[tests.t] run: selects the whole workspace")]);
 	expect(check("js", "bun run --filter web test -- '*'")).toEqual([]);
 	for (const run of [
 		"bash scripts/nextest.sh",
 		"cargo test --all-features --all-targets",
 		"cargo test -- --all",
+		"timeout 5 cargo test -- --workspace",
+		"nice env -u CI bash scripts/test.sh --all",
+		"echo '#' && cargo test --all $QUEST_UNITS",
 		"cargo test --workspace $QUEST_CARGO_PACKAGES",
 		`cargo test --all \${QUEST_UNITS}`,
 		"git fetch --all && bash scripts/nextest.sh # cargo test --workspace",
@@ -386,9 +399,27 @@ test("workspace commands reject explicit whole-workspace flags unless they refer
 		expect(check("js", run), run).toEqual([]);
 });
 
+test("empty paths select only explicit inputs and their consumers", () => {
+	const parsed = manifest(
+		pr("source", 'paths = []\ninputs = ["input"]') + pr("consumer", 'paths = []\nafter = ["source"]'),
+	);
+	const picked = (path: string) =>
+		pickTasks(parsed, {
+			tier: "pr",
+			only: null,
+			tags: null,
+			changed: [path],
+			base: null,
+			platform: "linux/aarch64",
+		}).map(({ name }) => name);
+	expect(picked("input")).toEqual(["source", "consumer"]);
+	expect(picked("other")).toEqual([]);
+});
+
 test("path lists must select files and literal inputs must survive the task's exclusions", () => {
+	expect(problems(pr("a", "paths = []"))).toEqual([expect.stringContaining("[tests.a] paths: selects no files")]);
+	expect(problems(pr("a", 'paths = []\nworkspace = "js"'))).toEqual([]);
 	expect(problems(pr("a", 'paths = []\nworkspace = "js"\nunit_inputs.b = []'))).toEqual([
-		expect.stringContaining("[tests.a] paths: selects no files"),
 		"quest.toml: [tests.a] unit_inputs b: expected at least one pattern",
 	]);
 	expect(problems(pr("a", 'paths = ["src/a.ts"]\ninputs = ["docs/a.md"]\nexclude = ["src/", "**/*.md"]'))).toEqual([
@@ -788,11 +819,7 @@ test.each<[string, (base: string) => string, string[]]>([
 	["the order of a table's keys", (text) => text.replace('A = "1", B = "2"', 'B = "2", A = "1"'), []],
 	["the [land] table", (text) => `${text}[land]\nprune_empty_epics = false\n`, []],
 	["one test", (text) => text.replace('run = "lint"', 'run = "lint --all"'), ["lint"]],
-	[
-		"one test's paths",
-		(text) => text.replace('paths = ["test/"]', 'paths = ["spec/"]'),
-		["install", "bundle", "verify"],
-	],
+	["one test's paths", (text) => text.replace('paths = ["test/"]', "paths = []"), ["install", "bundle", "verify"]],
 	["a producer", (text) => text.replace('run = "bundle"', 'run = "x"'), ["install", "bundle", "verify"]],
 	["a setup step", (text) => text.replace('run = "install"', 'run = "x"'), ["install", "bundle", "verify"]],
 	["a new test", (text) => text.replace(/\[tests\.lint\][^{]*\{.*\}\n/, ""), ["lint"]],
@@ -1277,25 +1304,38 @@ test("regeneration triggers and explicit remote cache settings are checked acros
 	const tasks = `${pr("rs", 'workspace = "cargo"')}${pr("lint")}[setup.gen]\nrun = "gen"\n`;
 	expect(
 		load({
-			"quest.toml": `${root}on_failure_units = ["rs", "rs:crate", "lint"]`,
+			"quest.toml": `${root}on_failure_units = ["rs", "rs:crate", "lint", "check-hashes", "external:pkg"]`,
 			"ci/quest.toml": tasks,
 		}).ok,
 	).toBe(true);
 	expect(
 		load({
-			"quest.toml": `${root}on_failure_units = ["typo", "gen", "lint:pkg", "rs:"]`,
+			"quest.toml": `${root}on_failure_units = ["lintt", "gen", "lint:pkg", "rs:"]`,
 			"ci/quest.toml": tasks + pr("shared", 'cache = "remote"'),
 		}),
 	).toEqual({
 		ok: false,
 		problems: [
 			'ci/quest.toml: [tests.shared] cache: cache = "remote" requires [repo] task_cache = "public" or "private"',
-			"quest.toml: [land.generated] on_failure_units: no test is named `typo`",
+			"quest.toml: [land.generated] on_failure_units: no test is named `lintt`. Did you mean `lint`?",
 			"quest.toml: [land.generated] on_failure_units: no test is named `gen`",
 			"quest.toml: [land.generated] on_failure_units: `lint:pkg` names a member but `lint` has no workspace",
 			"quest.toml: [land.generated] on_failure_units: `rs:` needs a member name after the colon",
 		],
 	});
+});
+
+test("queue-only units still require valid separators and cannot be one typo from a test", () => {
+	const triggers = (unit: string) =>
+		`[land.generated]\npaths = ["out"]\ncommand = ["gen"]\non_failure_units = ["${unit}"]\n`;
+	for (const unit of ["rs:a:b", "rs:", ":pkg", "rs: ", "lint ", "rs:a b"])
+		expect(problems(triggers(unit)), unit).toHaveLength(1);
+	for (const unit of ["lintt", "lnt", "link", "lnit:pkg"])
+		expect(problems(pr("lint") + triggers(unit)), unit).toEqual([expect.stringContaining("Did you mean `lint`?")]);
+	expect(problems(pr("lint") + pr("link") + triggers("link"))).toEqual([]);
+	const hybrid = pr("js") + pr("js-check") + pr("test-1");
+	for (const unit of ["rs", "rs:crate", "rs-check", "test-2", "test-12"])
+		expect(problems(hybrid + triggers(unit)), unit).toEqual([]);
 });
 
 test("[land.generated] names exact paths and an argv, and every malformed one is refused", () => {
@@ -1730,7 +1770,7 @@ outputs = ["out/"]
 tier = "pr"
 run = "arm"
 after = ["build"]
-paths = ["arm/"]
+paths = []
 platforms = ["linux/armv7"]
 `;
 
@@ -1807,7 +1847,7 @@ test("a bad include is refused, naming the file at fault", () => {
 
 test("an edit to an included manifest picks its tasks and their consumers alone", () => {
 	const files = {
-		"quest.toml": `[repo]\ninclude = ["rs/quest.toml", "js/quest.toml"]\n${pr("any")}${pr("late", 'after = ["rs"]\npaths = ["late/"]')}`,
+		"quest.toml": `[repo]\ninclude = ["rs/quest.toml", "js/quest.toml"]\n${pr("any")}${pr("late", 'after = ["rs"]\npaths = []')}`,
 		"rs/quest.toml": pr("rs", 'paths = ["rs/src/"]'),
 		"js/quest.toml": pr("js", 'paths = ["js/"]'),
 	};

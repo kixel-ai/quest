@@ -255,10 +255,17 @@ a merge conflicts only in the declared paths, the watcher takes the base's
 side and regenerates those files regardless of `on_failure_units`.
 
 For `failed_checks`, list the exact names of units that detect stale output
-in `on_failure_units`. When the manifest declares tasks, each entry must name
-a test. Only workspace tests can use `test:member`, and a batched failure
-can report the test name alone. The watcher runs the command only if it finds at least
-one failing unit across all jobs and every reported failing unit is listed.
+in `on_failure_units`. These may include checks the queue runs outside
+the manifest. Use `unit` or `unit:member`. For declared tasks, the unit must
+be a test and only workspace tests can name a member. A batched failure can
+report the test name alone. To catch typos, Quest rejects an undeclared name
+one insertion, deletion, substitution, or adjacent swap away from a test.
+Distinct numbers and one- or two-letter codes separated by `-` or `_` can
+identify parallel checks, so `test-1` and `test-2`, `js` and `rs`, or
+`js-check` and `rs-check` can coexist.
+
+The watcher runs the command only if it finds at least one failing unit
+across all jobs and every reported failing unit is listed.
 With the configuration above, a failed `check-hashes` triggers regeneration
 unless another unit such as `lint` also fails. Omit the list or set it to
 `[]` to regenerate only on conflicts. After failed checks the watcher

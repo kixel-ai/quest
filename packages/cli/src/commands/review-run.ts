@@ -1,5 +1,6 @@
 import type { Size } from "@kixel-ai/quest-core/doc";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
+import { GitHubOutage } from "@kixel-ai/quest-github/client";
 import { readSnapshots } from "@kixel-ai/quest-github/hold";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { SIZES } from "@kixel-ai/quest-protocol/constants";
@@ -175,7 +176,12 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 						return await pullModels(context, base, branch, github);
 					} catch (error) {
 						// A checkout's own local run can work offline and cannot attest a status.
-						if (own && !selected && error instanceof CredentialError) return null;
+						if (
+							own &&
+							!selected &&
+							(error instanceof CredentialError || (options.size !== undefined && error instanceof GitHubOutage))
+						)
+							return null;
 						throw error;
 					}
 				},

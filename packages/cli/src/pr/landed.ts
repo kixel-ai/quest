@@ -133,13 +133,9 @@ function changed(root: string, ref: string, heads: string[], paths: string[]): b
 	throw new Error(`git diff ${ref}: ${diff.stderr.trim()}`);
 }
 
-/** Include untracked work for local checks. Scope both Git commands to the same checkout subtree. */
+/** Only tracked changes outside quest/ turn a custom branch into implementation work. */
 function changesOutsideQuests(root: string, fork: string, heads: string[]): boolean {
-	const scope = [".", ":(exclude)quest/"];
-	return (
-		changed(root, fork, heads, scope) ||
-		(!heads.length && git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--", ...scope]) !== "")
-	);
+	return changed(root, fork, heads, [".", ":(exclude)quest/"]);
 }
 
 /** The most recent addition on the first-parent line must have taken the path from another parent. */

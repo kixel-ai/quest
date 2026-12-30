@@ -179,7 +179,7 @@ describe("new quests on implementation branches", () => {
 		expect(await adds(tree)).toEqual([]);
 	});
 
-	test("custom branches can plan quests until they also change files outside quest/", async () => {
+	test("custom branches can plan quests until they also change tracked files outside quest/", async () => {
 		const tree = repo("feat/work");
 		const file = "quest/m0/new.md";
 		tree.write(file, NEW);
@@ -187,7 +187,7 @@ describe("new quests on implementation branches", () => {
 		commit(tree, "plan");
 		expect((await tree.run("check", "--base", "main")).code).toBe(0);
 		tree.write("src.ts", "work");
-		expect(await adds(tree)).toEqual([file]);
+		expect((await tree.run("check", "--base", "main")).code).toBe(0);
 		git(tree, "add", "src.ts");
 		expect(await adds(tree, "--branch", "fix/work")).toEqual([file]);
 		commit(tree, "work");
