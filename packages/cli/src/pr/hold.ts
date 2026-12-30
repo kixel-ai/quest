@@ -33,6 +33,7 @@ import {
 	handedBack,
 	hasActionWait,
 	openMaintainerWaits,
+	reviewRefused,
 	withoutHandBack,
 } from "@kixel-ai/quest-core/pr-body";
 import {
@@ -345,6 +346,8 @@ export async function finish(
 		return null;
 	};
 	const settled = (body: string) => {
+		const review = reviewRefused(body);
+		if (review) throw new Refusal(`${snapshot.url}: ${review}`);
 		const waits = openMaintainerWaits(body);
 		if (waits.length > 0)
 			throw new Refusal(
@@ -608,7 +611,12 @@ export async function land(
 			throw new Refusal(
 				`${fresh.url} needs a person's pick, and this token is a bot's; run QUEST_USER_ASKED=1 quest pr land --pick with a person's token`,
 			);
-		const why = asks.map(({ detail }) => detail ?? "its review flagged decisions nobody settled").join("; ");
+		// Never repost quoted PR body text as the picker's comment.
+		const why = asks
+			.map(({ code, detail }) =>
+				code === "decisions_pending" ? "its review flagged decisions nobody settled" : detail,
+			)
+			.join("; ");
 		await labels.comment(landPickComment(sha, `Picked with \`quest pr land --pick\`, although ${why}.`));
 	};
 	const findings = await request.check(head);
@@ -826,6 +834,7 @@ function refusal(
 		case "security_pass":
 			return new Refusal(`${url} head ${detail}; run quest review on it, then land it again`);
 		case "decisions_pending": {
+			if (detail !== null) return new Refusal(`${url}: ${detail} A person may pick it with quest pr land --pick.`);
 			const reviewOrch = orchestratorSettlesReview(facts.orchestratorDecisions, facts.askFirst);
 			return new Refusal(
 				facts.trusted

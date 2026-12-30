@@ -61,6 +61,18 @@ describe("merge --land of a head changing a protected path", () => {
 		const pick = (pull: FakePull, auto: boolean, check = clean) =>
 			land(PR, { sha: HEAD, method: "merge", auto, check }, pull.deps());
 
+		test("quotes malformed Review lines locally without copying them into pick comments", async () => {
+			const pull = guarded();
+			review(pull, HEAD, "Review: passed, asks none");
+			pull.body = "## Review\n\nNo findings.";
+			const reason = await refused(pick(pull, true));
+			expect(reason).toContain("No findings.");
+			expect(reason).toContain("## Validation");
+			expect(pull.writes).toEqual([]);
+			await pick(pull, false);
+			expect(pull.comments[0]!.body).not.toContain("No findings.");
+		});
+
 		test.each([
 			["lists none", ""],
 			["leaves them open", LISTED],

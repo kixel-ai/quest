@@ -87,7 +87,7 @@ until a person picks its head, when:
 
 | Refusal | Why |
 | --- | --- |
-| `decisions_pending` | `## Review` lists an item, or the review that counts flagged decisions, and `## Decisions` does not settle each one. An entry settles an item by naming its `path:line`, or a code span or link around the path for a whole-file decision. It is a `Maintainer:` entry, or an `Orchestrator:` one when no `Ask first` gate tripped or the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. Nothing in the body of an author who cannot push settles one. |
+| `decisions_pending` | `## Review` contains [unrecognized content](pr.md), or `## Decisions` leaves a choice flagged by the body or the counted review unsettled. An entry settles an item by naming its `path:line`, or a code span or link around the path for a whole-file decision. It is a `Maintainer:` entry, or an `Orchestrator:` one when no `Ask first` gate tripped or the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. Nothing in the body of an author who cannot push settles one. |
 | `ask_first` | The review that counts attested a tripped `Ask first` gate (`plan_override`, `pivot`, `trust_boundary`, or `irreversible`), or attests none at all, as when none counts for the head or it is a contributor's. With `decisions = "orchestrator"`, `trust_boundary` and `irreversible` still do. |
 | `breaking` | Its title marks a breaking change (`feat!:`), unless the base sets `decisions = "orchestrator"`. |
 
@@ -135,7 +135,7 @@ is `clear` (or `exempt`) on that exact head and body. It checks the head out in 
 `.worktrees/` or the configured worktree root, pushes it to a branch of yours (default `takeover/pr-<number>` on `origin`, retrying past failed checks as a checkpoint does), opens a draft PR whose body credits the
 author and carries a [`Supersedes:`](../pull-requests.md#supersede-a-pull-request) line, links it on
 the original, turns the original's auto-merge off, and releases its hold. It refuses an original that lands or moves meanwhile. The contributor's `## Waiting`,
-`## Decisions`, `## Models`, and `Supersedes:` lines are stripped (hidden `Supersedes:` lines are refused), so give the replacement its own `Size:`.
+`## Decisions`, `## Review`, `## Models`, and `Supersedes:` lines are stripped (hidden `Supersedes:` lines are refused). Give the replacement its own `Size:` and copy over the decisions flagged by the writer’s review.
 
 ### Land without a pick
 

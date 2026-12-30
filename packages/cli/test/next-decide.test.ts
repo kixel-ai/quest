@@ -39,6 +39,16 @@ test("a PR that passes every mechanical gate is a merge candidate, never an appr
 	expect(item!.judge.every(({ question }) => question.endsWith("?") || question.includes("?"))).toBe(true);
 });
 
+test("a newer body with invalid Review content supersedes a clear status in quest next", () => {
+	const state = pull({ body: "## Review\n\nNo findings." });
+	state.shown = state.status!;
+	const [item] = plan(facts({ pulls: [state], only: [1] }));
+	expect(item!.status?.decisions).toBe("pending");
+	expect(item!.reasons[0]?.code).toBe("decisions_pending");
+	expect(item!.reasons[0]?.detail).toContain("No findings.");
+	expect(item!.reasons[0]?.detail).toContain("## Validation");
+});
+
 const cases: [string, Given, string][] = [
 	// Waits
 	["queued", { mergeQueue: { state: "queued", position: 1, enqueuedAt: AT } }, "wait: queued"],

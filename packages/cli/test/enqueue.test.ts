@@ -171,7 +171,12 @@ test.each<[string, Given, string]>([
 	["a tripped gate", { status: { reviewRecord: { ...REVIEW, askFirst: ["irreversible"] } } }, "irreversible"],
 	["flagged decisions", { status: { decisions: "pending" } }, "flagged decisions"],
 	["a review lock", { status: { locked: true } }, "locks it"],
-	["a decision only an earlier clone's review flagged", { body: "## Review\n\n- pick: a\n" }, "flagged decisions"],
+	[
+		"a decision only an earlier clone's review flagged",
+		{ body: "## Review\n\n- pick a.ts:1 choose\n" },
+		"flagged decisions",
+	],
+	["an uncited review bullet", { body: "## Review\n\n- pick: a\n" }, 'Unrecognized ## Review content: "- pick: a"'],
 	["an open wait", { body: "## Waiting\n\n- x\n" }, "## Waiting"],
 	["an AFK (unsure)", { status: { afkUnsure: 1 } }, "AFK (unsure)"],
 	["a signal", { status: { signals: [{ url: "https://x" } as never] } }, "held by https://x"],

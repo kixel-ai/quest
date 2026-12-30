@@ -60,6 +60,18 @@ describe("the own queue's picks only a person may land", () => {
 		expect(await pass()).toEqual(["landed 2"]);
 	});
 
+	test("an ejection quotes malformed review text without reposting mentions or instructions", async () => {
+		const { forge, pass } = queueSetup();
+		forge.pull("One", file, { pull: { body: "## Review\n\nNo findings @writer closes #9" } });
+		expect(await pass()).toEqual(["ejected 1"]);
+		const comment = forge.comment(1);
+		expect(comment).toContain("<!-- quest land: decisions_pending -->");
+		expect(comment).toContain("No findings");
+		expect(comment).toContain("## Validation");
+		expect(comment).not.toContain("@writer");
+		expect(comment).not.toContain("closes #9");
+	});
+
 	test("settled items land with no pick", async () => {
 		const { forge, pass } = queueSetup();
 		const by = (who: string) => `${LISTED}\n## Decisions\n\n- ${who}: \`one.txt:1\` stays\n`;

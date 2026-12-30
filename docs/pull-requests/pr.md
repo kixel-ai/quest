@@ -61,6 +61,19 @@ concurrent full replacement. Use `--section Summary|Validation|Review|Models`
 to replace one section while preserving the rest of the live body. `## Decisions`,
 `## Waiting`, and `## Caused by` have dedicated commands and cannot be selected.
 
+`quest pr create`, full-body edits, `--section Review`, and `quest pr ready`
+reject review summaries, HTML comments, and uncited bullets under `## Review`.
+Put summaries and review history in `## Validation`. Leave `## Review` empty
+or list flagged decisions with a location, for example `- pick src/a.ts:9 choose`
+or a seat followed by a whole path in a code span or link. Standalone
+mechanical fix records from `quest-land` are allowed.
+
+On older PRs you can still edit other sections. Move prose to `## Validation`
+and use `quest pr edit 12 --section Review --body ""` if no decisions remain.
+Keep existing bullets, cite each location, and settle it in `## Decisions`.
+A maintainer can remove obsolete bullets. Until repaired, unrecognized lines
+keep decisions pending even when the latest review reports `asks none`.
+
 Before `quest pr create`, `quest pr edit`, and `quest pr decide` writes a body,
 Quest checks closing keywords against the quests that survive the merge. This
 check also applies with `QUEST_USER_ASKED=1`. For a literal example, write

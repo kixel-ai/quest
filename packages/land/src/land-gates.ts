@@ -10,7 +10,7 @@ import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
 import { described } from "./land";
 import { generatedBy } from "./land-generated";
-import { carriedBy } from "./land-publish";
+import { carriedBy, quoted } from "./land-publish";
 import { regeneratedFrom } from "./land-regenerate";
 import { readLanding } from "./land-watch-landing";
 import { readRed } from "./land-watch-red";
@@ -85,6 +85,11 @@ export async function unpicked(
 /** `blocker` as the watcher hands it back. A writer's head no review attests gets one; anything else takes a person. */
 function asked({ code, detail }: PrBlocker, trusted: boolean): { reason: Reason; detail: string } {
 	const pick = "a person picks it with quest pr land --pick";
+	if (code === "decisions_pending" && detail !== null)
+		return {
+			reason: code,
+			detail: `move summaries from ## Review to ## Validation and cite each decision's path:line (${quoted(detail)}), or ${pick}`,
+		};
 	if (code === "decisions_pending")
 		return {
 			reason: code,

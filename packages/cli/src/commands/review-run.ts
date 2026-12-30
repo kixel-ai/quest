@@ -146,7 +146,8 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 			context,
 			options,
 			github,
-			async (pull) => (await pullRequestStatuses([named(pull)], await readDeps(named(pull), undefined, signal)))[0]!,
+			async (pull) =>
+				(await pullRequestStatuses([named(pull)], await readDeps(named(pull), undefined, signal), "review"))[0]!,
 			async (pull) => (await readSnapshots(await deps.reader(named(pull)), [named(pull)]))[0]!.body,
 			signal,
 		);

@@ -1,15 +1,20 @@
 // Editing part of a PR's body while other sessions edit the rest of it.
 import { type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
-import { validatePrBodyWrite } from "@kixel-ai/quest-core/pr-body";
+import { type EditableSection, validatePrBodyWrite } from "@kixel-ai/quest-core/pr-body";
 import { type GitHub, GitHubReader, object } from "@kixel-ai/quest-github/client";
 
 import { envSessions } from "../sys/session";
 
 /** Validate a caller-supplied PR description before creating or editing a PR. */
-export function checkBodyWrite(after: string, before?: string, allowGovernanceBypass?: boolean): void {
+export function checkBodyWrite(
+	after: string,
+	before?: string,
+	allowGovernanceBypass?: boolean,
+	section?: EditableSection,
+): void {
 	const allow =
 		allowGovernanceBypass ?? (envSessions(process.env).length === 0 || process.env.QUEST_USER_ASKED === "1");
-	const reasons = validatePrBodyWrite(after, { before, allowGovernanceBypass: allow });
+	const reasons = validatePrBodyWrite(after, { before, section, allowGovernanceBypass: allow });
 	if (reasons.length) throw new Refusal(reasons.join("\n"));
 }
 

@@ -192,6 +192,23 @@ describe("pr hold --checkpoint", () => {
 });
 
 describe("ready", () => {
+	test.each([false, true])("refuses malformed Review before ready, changed during check: %s", async (changed) => {
+		const pull = new FakePull();
+		pull.draft = true;
+		const invalid = "## Review\n\n<!-- no flagged decisions -->";
+		if (!changed) pull.body = invalid;
+		const writes = new GitHubWrites(pull.deps(), async () => {
+			expect(changed).toBe(true);
+			pull.body = invalid;
+			return [];
+		});
+		const reason = await refused(writes.ready(PR, null));
+		expect(reason).toContain("<!-- no flagged decisions -->");
+		expect(reason).toContain("## Validation");
+		expect(pull.writes).toEqual([]);
+		expect(pull.draft).toBe(true);
+	});
+
 	test("checks committed objects against the stacked base even after a local quest deletion", async () => {
 		const dir = repository();
 		const pull = new FakePull();

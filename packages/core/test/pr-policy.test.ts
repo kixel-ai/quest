@@ -278,6 +278,21 @@ test("a refused restore stays a person's until the branch leaves the unlanded co
 	});
 });
 
+test.each(["No concerns.", "<!-- no flagged decisions -->", "- passed"])(
+	"asks none still reports %s consistently",
+	(line) => {
+		const given = { body: `## Review\n\n${line}\n` };
+		for (const verdict of [triage(given), enqueue(given), ...UNPICKED.map((mode) => land(mode, given))]) {
+			expect(codes(verdict)).toEqual(["decisions_pending"]);
+			const detail = verdict.blockers[0]!.detail;
+			expect(detail).toContain(line);
+			expect(detail).toContain("## Validation");
+			expect(detail).toContain('quest pr edit --section Review --body ""');
+			expect(detail?.includes("QUEST_USER_ASKED=1")).toBe(line.startsWith("-"));
+		}
+	},
+);
+
 test("a mechanical fix record in Review lists no flagged decision", () => {
 	const body = `## Review\n\nmechanical fix by quest-land: \`merge main\` (head ${HEAD})\n`;
 	expect(triage({ body }).action).toBe("merge_candidate");

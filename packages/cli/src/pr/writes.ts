@@ -132,7 +132,7 @@ export class GitHubWrites {
 						);
 					const next =
 						section === undefined ? body : patchPrBody(before, [{ op: "replaceSection", section, text: body }]);
-					checkBodyWrite(next, before, options.allowGovernanceBypass);
+					checkBodyWrite(next, before, options.allowGovernanceBypass, section);
 					return next;
 				},
 				reader,

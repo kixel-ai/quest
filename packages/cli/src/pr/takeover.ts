@@ -27,7 +27,7 @@ import type { GitHubWrites } from "./writes";
 
 /**
  * The replacement's body: who wrote it and at which commit, a `Supersedes:` line so landing it closes the original, and
- * the original's body. It drops what the contributor may not say as a writer: `## Waiting`, `## Decisions`, the size
+ * the original's body. It drops what the contributor may not say as a writer: `## Waiting`, `## Decisions`, `## Review`, the size
  * in `## Models` that picks the review level, and any `Supersedes:` line of theirs.
  */
 export function takeoverBody(pr: PullRequest, author: string, sha: string, original: string): string {
@@ -35,6 +35,7 @@ export function takeoverBody(pr: PullRequest, author: string, sha: string, origi
 	const rest = patchPrBody(original, [
 		{ op: "drop", section: "Waiting" },
 		{ op: "drop", section: "Decisions" },
+		{ op: "drop", section: "Review" },
 		{ op: "drop", section: "Models" },
 	])
 		.replace(/^.*\bSupersedes:.*$/gim, "")

@@ -446,6 +446,37 @@ describe("quest pr decide and caused-by", () => {
 		expect(orch.comments).toEqual(["Orchestrator decision: ship w"]);
 	});
 
+	test("validates full and scoped Review writes, including headings inserted through other sections", async () => {
+		for (const args of [
+			["--body", "## Review\n\n- passed"],
+			["--section", "Review", "--body", "- passed"],
+			["--section", "Validation", "--body", "OK\n\n## Review\n\n- passed"],
+		]) {
+			stubEnv("QUEST_USER_ASKED", "1");
+			const result = await run("", ["edit", ...args], { agent: true });
+			expect(result).toMatchObject({ code: 3, writes: 0 });
+			expect(result.stderr).toContain("- passed");
+			expect(result.stderr).toContain("## Validation");
+		}
+	});
+
+	test("agents can edit around legacy prose and clear it, but cannot drop a review bullet", async () => {
+		const edit = (body: string, section: string, text: string) =>
+			run(body, ["edit", "--section", section, "--body", text], { agent: true });
+		for (const line of ["No findings.", "<!-- no flagged decisions -->"]) {
+			const body = `## Review\n\n${line}\n`;
+			for (const section of ["Summary", "Validation", "Models"]) {
+				const result = await edit(body, section, "Updated.");
+				expect(result).toMatchObject({ code: 0, writes: 1 });
+				expect(result.body).toContain(line);
+			}
+			expect(await edit(body, "Review", "")).toMatchObject({ code: 0, writes: 1, body: "## Review\n" });
+		}
+		const blocked = await edit("## Review\n\n- pick one\n", "Review", "");
+		expect(blocked).toMatchObject({ code: 3, writes: 0 });
+		expect(blocked.stderr).toContain("path:line");
+	});
+
 	test("quest pr edit validates full replacements and merges section replacements", async () => {
 		const governed = "Summary.\n\n## Decisions\n\n- Agent: keep x\n\n## Models\n\n- Size: M\n";
 		const refused = await run(governed, ["edit", "--body", "Replaced."], { agent: true });

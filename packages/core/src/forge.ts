@@ -194,9 +194,8 @@ export const status = s.object({
 	 */
 	securityPassExempt: s.boolean,
 	/**
-	 * Whether the counted pass attests unsettled decisions
-	 * (`pending`) or none (`clear`); absent when no passing review counts, or from a Kixel Quest predating it. Only
-	 * `clear` permits automatic merge selection; `pending` never blocks a maintainer's pick.
+	 * Whether the counted pass or a writer's ## Review flags decisions (`pending`), before checking settlements
+	 * in ## Decisions. Absent when no passing review counts.
 	 */
 	decisions: s.optional(s.enum(["pending", "clear"])),
 	reactions: s.array(reaction),

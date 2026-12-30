@@ -8,6 +8,8 @@ import {
 	causedByItem,
 	decisions,
 	hasActionWait,
+	invalidReviewLines,
+	listsReview,
 	models,
 	type NewCaused,
 	patchPrBody,
@@ -138,7 +140,7 @@ test.each<[string, string, string, boolean]>([
 	],
 	[
 		"a reference Markdown link citation",
-		"- pick a.ts:1 choose\n\n[a-location]: https://example.test/a",
+		"- pick a.ts:1 choose",
 		"- Maintainer: [a.ts:1][a-location]\n\n[a-location]: https://example.test/a",
 		true,
 	],
@@ -219,6 +221,54 @@ test.each<[string, string, string, boolean]>([
 	),
 ])("settlesReview: %s", (_, review, decided, expected) => {
 	expect(settlesReview(`## Review\n\n${review}\n\n## Decisions\n\n${decided}\n`)).toBe(expected);
+});
+
+describe("## Review content", () => {
+	const fix = `mechanical fix by quest-land: \`merge main\` (head ${"a".repeat(40)})`;
+	const body = (text: string) => `## Review\n\n${text}\n`;
+
+	test("allows only standalone repairs and cited leaves", () => {
+		for (const content of ["", body(" \t"), body(`${fix}\n${fix}`)]) {
+			expect(invalidReviewLines(content)).toEqual([]);
+			expect(listsReview(content)).toBe(false);
+		}
+		for (const item of [
+			"- a.ts:1 choose",
+			"- pick `justfile` choose",
+			"- second [a.ts](a.ts) choose",
+			"- group\n  - a.ts:1 choose",
+		]) {
+			const content = body(`${fix}\n\n${item}`);
+			expect(invalidReviewLines(content)).toEqual([]);
+			expect(listsReview(content)).toBe(true);
+			expect(validatePrBodyWrite(content, { allowGovernanceBypass: false })).toEqual([]);
+		}
+	});
+
+	test.each([
+		"No issues.",
+		"<!-- no flagged decisions -->",
+		"### Round 1",
+		"> a.ts:1",
+		"[ref]: a.ts",
+		"- pick :2",
+		"- pick `:2-4`",
+		"- passed",
+		"----",
+	])("quotes %s, even beside a settled decision or with bypass", (line) => {
+		const content = body(`- a.ts:1 choose\n\n${line}\n\n## Decisions\n\n- Maintainer: keep a.ts:1`);
+		expect(invalidReviewLines(content)).toEqual([line]);
+		expect(settlesReview(content)).toBe(false);
+		const error = validatePrBodyWrite(content, { allowGovernanceBypass: true }).join("\n");
+		expect(error).toContain(line);
+		expect(error).toContain("## Validation");
+	});
+
+	test("checks every line, including fences, indented code, and repeated headings", () => {
+		const content = body(`${fix}\nHistory.\n\n~~~\n- a.ts:1\n~~~`) + body(`    ${fix}`);
+		expect(invalidReviewLines(content)).toEqual(["History.", "~~~", "- a.ts:1", "~~~", fix]);
+		expect(listsReview(body(`    ${fix}`))).toBe(true);
+	});
 });
 
 test("settlesReview accepts Orchestrator: entries only when orchestrator is enabled", () => {

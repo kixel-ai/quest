@@ -10,7 +10,7 @@ import type {
 	Status,
 	Thread,
 } from "@kixel-ai/quest-core/forge";
-import { afkUnsure, handBackWaits } from "@kixel-ai/quest-core/pr-body";
+import { afkUnsure, handBackWaits, listsReview } from "@kixel-ai/quest-core/pr-body";
 import { idleReason, QUEUE_CHECK, REVIEW_CONTEXT } from "@kixel-ai/quest-core/pr-policy";
 import { headBefore, reportedHead } from "./activity";
 import { eachPull } from "./batch";
@@ -154,6 +154,8 @@ interface BaseNeeds extends Repository {
 
 /** What a caller reading many PRs already read, so each status need not read it again. */
 interface Known {
+	/** Review coverage needs the attestation alone. A body edit cannot require another round. */
+	decisionSource?: "review" | "pr";
 	/** The PR's state node as its first page of each connection reads it, from {@link stateOf}. */
 	state?: ObjectValue;
 	/** Authors' access read for earlier PRs, by repository, login, and association, which this read adds to. */
@@ -282,7 +284,12 @@ export async function pullRequestStatus(
 		};
 		// Without a pass the check could decide, only a new review can cover the head.
 		if (unread !== undefined && counted.state === "unknown") status.reviewUnread = unread;
-		status.decisions = counted.attested.decisions ? "pending" : "clear";
+		const listed =
+			known.decisionSource !== "review" &&
+			status.author?.access === "write" &&
+			typeof first!.body === "string" &&
+			listsReview(first!.body);
+		status.decisions = counted.attested.decisions || listed ? "pending" : "clear";
 	}
 	// Indexed copies of this read lag body edits, so it reports a contributor's pass; landing reads it live again.
 	// GitHub sends an empty body as "".
@@ -362,7 +369,11 @@ export async function pullRequestStatus(
  * pages, and signals are read in queries per repository, and each base's requirements and author's access once, so many
  * PRs cost far fewer queries than a status each.
  */
-export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubReadDependencies): Promise<Status[]> {
+export async function pullRequestStatuses(
+	pulls: PullRequest[],
+	deps: GitHubReadDependencies,
+	decisionSource: "review" | "pr" = "pr",
+): Promise<Status[]> {
 	const github = new GitHubReader(deps);
 	const states = await eachPull(github, pulls, {
 		operation: "PullStates",
@@ -392,6 +403,7 @@ export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubRead
 	const access = new Map<string, Promise<Author | null>>();
 	const statuses = await boundedMap(pulls, 8, async (pull, index) => {
 		const known: Known = {
+			decisionSource,
 			state: states[index]!,
 			hold: ownership[index]!,
 			access,

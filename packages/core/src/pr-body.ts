@@ -86,6 +86,10 @@ interface Item {
 
 /** Every list item in `body`'s `## <title>` sections, in source order. */
 function items(body: string, title: PrSection): Item[] {
+	return sections(body, title).flatMap(({ nodes }) => listItems(body, nodes));
+}
+
+function listItems(body: string, nodes: readonly Nodes[]): Item[] {
 	const found: Item[] = [];
 	const visit = (nodes: readonly Nodes[]) => {
 		for (const list of nodes) {
@@ -98,7 +102,7 @@ function items(body: string, title: PrSection): Item[] {
 			}
 		}
 	};
-	for (const { nodes } of sections(body, title)) visit(nodes);
+	visit(nodes);
 	return found;
 }
 
@@ -349,16 +353,62 @@ function reviewPlace({ text, node }: Item): string | undefined {
 	return tokens.find(({ value }) => LINE.test(value))?.value;
 }
 
-/** The location of each leaf review item, or none if even one lacks an unambiguous path. */
-export function reviewPlaces(body: string): string[] {
+const mechanicalFix = (line: string) => /^mechanical fix by .+: `.*` \(head [a-f0-9]{40}\)$/.test(line);
+
+/** Preserve even uncited leaves for write protection. Only standalone quest-land records are exempt. */
+function readReview(body: string) {
 	const places: string[] = [];
-	for (const item of items(body, "Review")) {
-		if (item.node.children.some(({ type }) => type === "list")) continue;
-		const place = reviewPlace(item);
-		if (!place || /^:\d+(?:-\d+)?$/.test(place)) return [];
-		places.push(place);
+	const invalid: string[] = [];
+	let count = 0;
+	const lines = (node: Nodes) =>
+		body
+			.slice(...span(node))
+			.split(/\r?\n/)
+			.map((line) => line.trim())
+			.filter(Boolean);
+	for (const { nodes } of sections(body, "Review")) {
+		for (const node of nodes) {
+			if (node.type !== "list") {
+				for (const line of lines(node)) if (node.type !== "paragraph" || !mechanicalFix(line)) invalid.push(line);
+				continue;
+			}
+			for (const item of listItems(body, [node])) {
+				if (item.node.children.some(({ type }) => type === "list")) continue;
+				count++;
+				const place = reviewPlace(item);
+				if (!place || /^:\d+(?:-\d+)?$/.test(place)) invalid.push(...lines(item.node));
+				else places.push(place);
+			}
+		}
 	}
-	return places;
+	return { places, count, invalid };
+}
+
+/** Earlier rounds can leave decisions in the body that the latest passing review never saw. */
+export function listsReview(body: string): boolean {
+	const { count, invalid } = readReview(body);
+	return count > 0 || invalid.length > 0;
+}
+
+/** The exact nonblank lines that cannot be settled as review decisions. */
+export const invalidReviewLines = (body: string): string[] => readReview(body).invalid;
+
+/** Explain how to repair the section without telling agents to delete protected list items. */
+export function reviewRefused(body: string, unchangedFrom?: string): string | null {
+	const { count, invalid } = readReview(body);
+	if (!invalid.length) return null;
+	// Editing a different section can introduce another ## Review heading or change a link reference.
+	if (unchangedFrom !== undefined && !missingFrom(invalid, invalidReviewLines(unchangedFrom)).length) return null;
+	const repair = count
+		? 'Cite each item and settle it in ## Decisions. Only a maintainer can clear obsolete bullets with QUEST_USER_ASKED=1 quest pr edit --section Review --body "" <pr>.'
+		: 'After moving the text, clear it with quest pr edit --section Review --body "" <pr>.';
+	return `Unrecognized ## Review content: ${invalid.map((line) => JSON.stringify(line)).join(", ")} — move summaries and history to ## Validation. Keep only flagged decision bullets citing path:line or a seat followed by a code span or link naming the path. ${repair}`;
+}
+
+/** No subset of a malformed section can settle the whole review. */
+export function reviewPlaces(body: string): string[] {
+	const { places, invalid } = readReview(body);
+	return invalid.length ? [] : places;
 }
 
 /** Count each location once per decision. A whole file needs a code span or link on both sides. */
@@ -482,19 +532,10 @@ const waitingItems = (body: string) => {
 	return { open, checked };
 };
 
-/** Valid review locations, ignoring malformed items so an edit can repair them. */
-const validReviewPlaces = (body: string): string[] =>
-	items(body, "Review")
-		.filter(({ node }) => !node.children.some(({ type }) => type === "list"))
-		.map((item) => reviewPlace(item))
-		.filter((place): place is string => place !== undefined && !/^:\d+(?:-\d+)?$/.test(place));
-
-/** Number of top-level review decisions, including prose that has no path citation yet. */
-const reviewItems = (body: string): number =>
-	items(body, "Review").filter(({ node }) => !node.children.some(({ type }) => type === "list")).length;
-
-const bodyWriteProblems = (body: string): string[] => {
+const bodyWriteProblems = (body: string, before?: string, section?: EditableSection): string[] => {
 	const problems: string[] = [];
+	const review = reviewRefused(body, section && section !== "Review" ? before : undefined);
+	if (review) problems.push(review);
 	const caused = causedByRefused(body);
 	if (caused !== null) problems.push(caused);
 	for (const item of handBackItems(body))
@@ -510,10 +551,10 @@ const bodyWriteProblems = (body: string): string[] => {
  */
 export function validatePrBodyWrite(
 	after: string,
-	options: { before?: string; allowGovernanceBypass: boolean },
+	options: { before?: string; section?: EditableSection; allowGovernanceBypass: boolean },
 ): string[] {
 	const before = options.before;
-	const reasons = bodyWriteProblems(after);
+	const reasons = bodyWriteProblems(after, before, options.section);
 	if (options.allowGovernanceBypass) return reasons;
 
 	const afterDecisions = decisions(after);
@@ -549,13 +590,16 @@ export function validatePrBodyWrite(
 	if (missingFrom(causedBy(before).map(causedKey), causedBy(after).map(causedKey)).length > 0)
 		reasons.push("removing an existing ## Caused by culprit entry is forbidden; use quest pr caused-by to update it");
 
-	const beforePlaces = validReviewPlaces(before);
-	const afterPlaces = validReviewPlaces(after);
-	if (missingFrom(beforePlaces, afterPlaces).length > 0)
+	const previousReview = readReview(before);
+	const currentReview = readReview(after);
+	if (missingFrom(previousReview.places, currentReview.places).length > 0)
 		reasons.push("removing an already-cited ## Review location is forbidden");
 	if (missingFrom(supersedesKeys(before), supersedesKeys(after)).length > 0)
 		reasons.push("removing a Supersedes: line is forbidden because it protects takeover and parked drafts");
-	if (reviewItems(after) < reviewItems(before)) reasons.push("removing an existing ## Review decision is forbidden");
+	if (currentReview.count < previousReview.count)
+		reasons.push(
+			"removing an existing ## Review decision is forbidden. Cite its path:line and settle it in ## Decisions, or ask a maintainer to remove obsolete bullets",
+		);
 
 	const sizeBefore = recordedSize(before);
 	if (sizeBefore !== null) {

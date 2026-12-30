@@ -9,7 +9,15 @@ import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
 import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
 import { changesCodeowners, instructionHits, instructionReason, protectedReason } from "./paths";
-import { decisionCitations, handedBack, reviewPlaces, sectionText, settlesReview } from "./pr-body";
+import {
+	decisionCitations,
+	handedBack,
+	listsReview,
+	reviewPlaces,
+	reviewRefused,
+	sectionText,
+	settlesReview,
+} from "./pr-body";
 import type { CheckedWait } from "./unblocked";
 import { isPhysicalWait, onMaintainer, type Wait } from "./waiting";
 
@@ -308,16 +316,6 @@ function hasUnpickedDecision(
 	});
 }
 
-/**
- * Whether `body`'s `## Review` lists a decision a review flagged. A pass from another clone does not know what the PR's
- * earlier rounds flagged, so this counts beside its status. A mechanical repair from quest-land is no decision in any
- * mode that checks this section.
- */
-const listsReview = (body: string): boolean =>
-	(sectionText(body, "Review") ?? "")
-		.split("\n")
-		.some((line) => line.trim() !== "" && !/^mechanical fix by .+: `.*` \(head [a-f0-9]{40}\)$/.test(line.trim()));
-
 const blocker = <Code extends PrBlockerCode>(code: Code, detail: string | null = null): PrBlocker<Code> => ({
 	code,
 	detail,
@@ -478,7 +476,7 @@ const LAND_GATES = {
 		if (decisions !== "pending" && !listsReview(body)) return null;
 		const orchestrator = orchestratorSettlesReview(facts.orchestratorDecisions, facts.askFirst);
 		// A contributor could write the entry that settles it themselves.
-		return trusted && settlesReview(body, { orchestrator }) ? null : blocker("decisions_pending");
+		return trusted && settlesReview(body, { orchestrator }) ? null : blocker("decisions_pending", reviewRefused(body));
 	},
 	ask_first: ({ askFirst: gates, orchestratorDecisions = false, exempt, landPick }) => {
 		if (gates === undefined || exempt || landPick) return null;
@@ -659,7 +657,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		!parks && unattested(),
 		flagged &&
 			!(reviewOrch && settlesReview(body, { orchestrator: true })) &&
-			blocker("decisions_pending", "its reviews flagged decisions"),
+			blocker("decisions_pending", reviewRefused(body) ?? "its reviews flagged decisions"),
 		facts.locked === true && blocker("review_lock", "an online reviewer's checkpoint locks it"),
 		LAND_GATES.maintainer_wait(facts) ?? false,
 		routine === "plan" &&

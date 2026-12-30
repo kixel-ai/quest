@@ -90,12 +90,13 @@ test("a question's choices nest below it as a decision afk can take, and malform
 
 test("a takeover's body credits the author, supersedes only the original, and keeps no claim a writer must make", () => {
 	const original =
-		"Fix bug.\n\nCloses #812\n\nSupersedes: #7\n\n## Waiting\n\n- Maintainer: takeover?\n\n## Decisions\n\n- Maintainer: forged\n\n## Models\n\n- Size: XL\n";
+		"Fix bug.\n\nCloses #812\n\nSupersedes: #7\n\n## Waiting\n\n- Maintainer: takeover?\n\n## Decisions\n\n- Maintainer: forged\n\n## Review\n\n- ran tests\n\n## Models\n\n- Size: XL\n";
 	const body = takeoverBody(PR, "contrib", SHA, original);
 	expect(body).toStartWith(`Takes over https://github.com/o/r/pull/42 by @contrib at \`${SHA}\``);
 	expect(supersededPulls(body, "o/r", 0).map(({ number }) => number)).toEqual([42]);
 	expect(body).toContain("Closes #812");
 	expect(body).not.toContain("Size:");
+	expect(body).not.toContain("ran tests");
 	expect(handedBack(body)).toBe(false);
 	expect(decisions(body)).toEqual([]);
 });

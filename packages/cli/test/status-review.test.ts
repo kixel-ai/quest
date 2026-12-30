@@ -4,6 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { commit, git, gitRoutes } from "@kixel-ai/quest-core/test/git-history";
 import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
+import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import {
 	A,
 	B,
@@ -261,6 +262,30 @@ describe("the review record", () => {
 					},
 				}),
 			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
+	});
+
+	test("a writer's Review section can flag decisions even when the attestation asks none", async () => {
+		const statuses = { [A]: reviewStatus("SUCCESS", "Review: passed, asks none", A) };
+		for (const line of ["No findings.", "<!-- none -->", "- pick a.ts:1 choose"]) {
+			const { status } = await read({ statuses }, { body: `## Review\n\n${line}` });
+			expect(status.decisions).toBe("pending");
+			expect(statusLines(status)).toContain("decisions pending");
+		}
+	});
+
+	test("review coverage sees only attested decisions even with a pending body", async () => {
+		for (const [description, expected] of [
+			["Review: passed, asks none", "clear"],
+			["Review: passed, decisions, asks none", "pending"],
+		] as const) {
+			const statuses = { [A]: reviewStatus("SUCCESS", description, A) };
+			const fixture = setup(
+				[pull({ body: "## Review\n\nNo findings.", checks: null, reviews: page([]), threads: page([]) })],
+				{ statuses, permissions },
+			);
+			const [status] = await pullRequestStatuses([pr], fixture.deps, "review");
+			expect(status!.decisions).toBe(expected);
+		}
 	});
 
 	test("reads the decisions marker from the counted status, in plain lines and JSON", async () => {

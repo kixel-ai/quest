@@ -57,6 +57,11 @@ export function plan(facts: NextFacts): NextAction[] {
 		const verdict = classify(state, facts, byPath.has(named) || (inBase && SKILL_BRANCH.test(pull.branch)));
 		if (verdict === null) return [];
 		const { action, reasons, judge, waits, decidable } = verdict;
+		// The body used for triage can be newer than the separate status read.
+		const shown =
+			state.shown?.decisions === "clear" && reasons.some(({ code }) => code === "decisions_pending")
+				? { ...state.shown, decisions: "pending" as const }
+				: state.shown;
 		const item = {
 			...common(byPath.has(named) ? named : null),
 			pr: sweep.url,
@@ -65,7 +70,7 @@ export function plan(facts: NextFacts): NextAction[] {
 			reasons,
 			judge: judging(judge),
 			waits: [...waits],
-			...(state.shown && { status: state.shown }),
+			...(shown && { status: shown }),
 		};
 		if (action === "wait" && reasons[0]?.code === "held") {
 			// Use the snapshot that decided the wait. A draft's last activity is no acquisition time.
