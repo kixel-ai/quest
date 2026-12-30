@@ -368,6 +368,28 @@ test("a child in a deleted checkout borrows its repository from outside the targ
 	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1", "child"]);
 });
 
+test("a deleted queued child falls back when its context parent cannot identify the checkout", async () => {
+	const env = home();
+	const root = checkout();
+	const cwd = join(tempDir(), "deleted");
+	queue({ ...stopped(root), session: "child" }, env);
+	const child = session("child", "quest/m0/a", { parent: "parent", cwd, repositories: null });
+	const parent = session("parent", "main", { cwd, repositories: null });
+	const mate = session("mate", "quest/m0/a", { cwd, recorded: true, repositories: ["acme/proj"] });
+	const pass = sender(env, 200, [child, parent, mate]);
+	const read = pass.deps.sessions;
+	pass.deps.sessions = async (prices, since, only) => {
+		const all = await read(prices, since, only);
+		if (only?.roots.includes("child")) return [child];
+		if (only?.roots.includes("parent")) return [parent];
+		return all;
+	};
+	await sendPass(pass.deps);
+	expect(pass.selections).toEqual([["child"], ["parent"]]);
+	expect(pass.windows).toHaveLength(3);
+	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => r.session)).toEqual(["child"]);
+});
+
 test("a session `quest review` queued is sent on the PR it recorded on, as the role it played", async () => {
 	const env = home();
 	const root = checkout();

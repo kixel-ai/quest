@@ -24,6 +24,7 @@ import {
 	stopped,
 	transcript,
 	URL_,
+	unpriced,
 } from "./send-fixture";
 
 test("a token Kixel Quest refuses at GET /ingest/repositories keeps the queue and stops sending until it changes", async () => {
@@ -223,6 +224,20 @@ test("a token a new sign-in replaced during the pass keeps the queue for the new
 	await sendPass(deps);
 	expect(uploads.map((upload) => upload.token)).toEqual(["Bearer fresh"]);
 	expect(pending(env)).toEqual([]);
+});
+
+test("a price catalog 401 refuses remembered sessions without turning the clean notice into a failure", async () => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const pass = sender(env, 200, [unpriced(session("s1", "quest/m0/a", { files: [transcript()] }))]);
+	await sendPass(pass.deps);
+	const fetch = pass.deps.fetch;
+	pass.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+		String(input) === `${URL_}/ingest/prices` ? new Response("", { status: 401 }) : fetch(input, init)) as typeof fetch;
+	expect(await sendPass(pass.deps)).toEqual([]);
+	expect(pending(env)).toEqual([]);
+	expect(queue(stopped(root), env).notices).toEqual([expect.stringContaining("refused this host's token (401)")]);
 });
 
 test("the sender fails loud without token-max, keeping the queue", async () => {

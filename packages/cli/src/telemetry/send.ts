@@ -47,6 +47,7 @@ import {
 	readPull,
 	type Session,
 	startOf,
+	TOKEN_MAX_TIMEOUT,
 } from "./sessions";
 import {
 	coverage,
@@ -67,7 +68,12 @@ export interface SendDependencies {
 	/** Read each repository with its brokered App token when one covers it. */
 	reader?: (repository: Repository) => Promise<GitHubReader>;
 	/** token-max's sessions on this host since an instant, priced with `prices`, or null when it is not installed. */
-	sessions(prices: PriceCatalog, since: Date, only?: { roots: readonly string[] }): Promise<Session[] | null>;
+	sessions(
+		prices: PriceCatalog,
+		since: Date,
+		only?: { roots: readonly string[] },
+		options?: { timeout?: number },
+	): Promise<Session[] | null>;
 	/** What `sessions` prices with, its token-max version and `prices`, or null when token-max is not installed. */
 	pricingKey(prices: PriceCatalog): Promise<string | null>;
 	waits(since: number): LoggedWait[];
@@ -118,20 +124,21 @@ function readBeat(env: NodeJS.ProcessEnv, url: string): Beat {
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	let ended: EndedSession[] = [];
+	const ended: { at: number; ended: EndedSession }[] = [];
 	try {
-		ended = readdirSync(beatEndedDirectory(env, url))
-			.filter((name) => name.endsWith(".json"))
-			.map((name) => {
-				const path = join(beatEndedDirectory(env, url), name);
-				return { at: statSync(path).mtimeMs, ended: JSON.parse(readFileSync(path, "utf8")) as EndedSession };
-			})
-			.sort((a, b) => a.at - b.at)
-			.map(({ ended: each }) => each);
+		for (const name of readdirSync(beatEndedDirectory(env, url)).filter((name) => name.endsWith(".json"))) {
+			const path = join(beatEndedDirectory(env, url), name);
+			try {
+				ended.push({ at: statSync(path).mtimeMs, ended: JSON.parse(readFileSync(path, "utf8")) as EndedSession });
+			} catch (error) {
+				// noteEnded may win the unlink race after the directory was read.
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+		}
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	return { url, last, ended };
+	return { url, last, ended: ended.sort((a, b) => a.at - b.at).map(({ ended: each }) => each) };
 }
 
 function writeBeatLast(env: NodeJS.ProcessEnv, beat: Beat): void {
@@ -215,11 +222,9 @@ const endedKey = (e: EndedSession) => `${e.harness}\0${e.session}`;
 /** Add `ended`, whose records go to `url`, to its next heartbeat, each session once. */
 function noteEnded(env: NodeJS.ProcessEnv, url: string, ended: EndedSession[]): void {
 	if (ended.length === 0) return;
-	const seen = new Set(readBeat(env, url).ended.map(endedKey));
 	for (const each of ended) {
-		if (seen.has(endedKey(each))) continue;
+		if (existsSync(beatEndedPath(env, url, each))) continue;
 		writeObject(beatEndedPath(env, url, each), each);
-		seen.add(endedKey(each));
 	}
 }
 
@@ -260,8 +265,7 @@ export async function heartbeat(
 		if (!response.ok && response.status !== 400 && response.status !== 413)
 			throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
 		// Sessions noted while it was posted wait for the next.
-		const now = readBeat(deps.env, url);
-		writeBeatLast(deps.env, { url, last: deps.now(), ended: now.ended });
+		writeBeatLast(deps.env, { url, last: deps.now(), ended: [] });
 		for (const each of body.ended) {
 			const path = beatEndedPath(deps.env, url, each);
 			try {
@@ -394,13 +398,38 @@ async function sendOnce(deps: SendDependencies, dir: string, log: (line: string)
 					.then(deps.pricingKey)
 					.catch((error) => {
 						if (error instanceof Interrupted) throw error;
-						out.failures.push(String(error));
+						if (
+							error instanceof Refused &&
+							error.status === 401 &&
+							telemetryToken(`${target.url}/ingest`, deps.env) === target.token
+						) {
+							refuse(deps.env, `${target.url}/ingest`, target.token);
+							out.notes.push(
+								`${target.url}/ingest refused this host's token (401), so it is sent no more session records until ${telemetryRecovery}`,
+							);
+						} else out.failures.push(String(error));
 						return null;
 					})),
 		};
 		pricing = pass;
 		// A refused token can send nothing, nor fetch the catalog that says what to reprice.
-		if (!existsSync(refusal(deps.env, `${target.url}/ingest`, target.token))) await requeueRepriced(deps, pricing, out);
+		if (!existsSync(refusal(deps.env, `${target.url}/ingest`, target.token))) {
+			try {
+				await requeueRepriced(deps, pricing, out);
+			} catch (error) {
+				if (error instanceof Interrupted) throw error;
+				if (
+					error instanceof Refused &&
+					error.status === 401 &&
+					telemetryToken(`${target.url}/ingest`, deps.env) === target.token
+				) {
+					refuse(deps.env, `${target.url}/ingest`, target.token);
+					out.notes.push(
+						`${target.url}/ingest refused this host's token (401), so it is sent no more session records until ${telemetryRecovery}`,
+					);
+				} else out.failures.push(String(error));
+			}
+		}
 	}
 	const { byUrl: queued, corrupt } = queuedByUrl(dir);
 	out.notes.push(...corrupt);
@@ -585,7 +614,11 @@ async function readSessions(
 ): Promise<Session[] | null> {
 	const queued = [...groups];
 	const requested = new Set(queued.flatMap(([, { group }]) => group.map(({ pending }) => pending.session)));
-	const initial = await deps.sessions(catalog, new Date(since), { roots: [...requested] });
+	// All sequential token-max reads share one budget, so context and fallback rounds cannot multiply the pass time.
+	const deadline = deps.now() + TOKEN_MAX_TIMEOUT;
+	const scan = (only?: { roots: readonly string[] }) =>
+		deps.sessions(catalog, new Date(since), only, { timeout: Math.max(1, deadline - deps.now()) });
+	const initial = await scan({ roots: [...requested] });
 	if (initial === null) return null;
 	const listed: Session[] = [];
 	const selected = new Map<string, Session>();
@@ -605,7 +638,7 @@ async function readSessions(
 	// A newly read ancestor or wait peer can itself need context. Trace a failed
 	// lookup back through its requesters and up descendant trees to queued stops.
 	const requestedBy = new Map<string, Set<Session>>();
-	const groupsFor = (affected: Set<Session>, fullWindow = false) => {
+	const groupsFor = (affected: Set<Session>, fullWindow = false, allWhenUnmatched = true) => {
 		for (const s of affected) {
 			const parent = s.parent === null ? undefined : selected.get(`${s.harness}\0${s.parent}`);
 			if (parent) affected.add(parent);
@@ -620,7 +653,11 @@ async function readSessions(
 			}
 		}
 		// An unnamed or disconnected session may have no traceable queued root.
-		return fallbackGroups.size ? [...fallbackGroups].filter((id) => groups.has(id)) : [...groups.keys()];
+		return fallbackGroups.size
+			? [...fallbackGroups].filter((id) => groups.has(id))
+			: allWhenUnmatched
+				? [...groups.keys()]
+				: [];
 	};
 	const fail = (error: unknown, ids: string[]) => {
 		if (error instanceof Interrupted) throw error;
@@ -654,7 +691,7 @@ async function readSessions(
 		for (const id of extra) requested.add(id);
 		let more: Session[] | null;
 		try {
-			more = await deps.sessions(catalog, new Date(since), { roots: [...extra] });
+			more = await scan({ roots: [...extra] });
 		} catch (error) {
 			fail(error, groupsFor(sources));
 			break;
@@ -664,15 +701,24 @@ async function readSessions(
 	}
 
 	// Only a deleted checkout can require a folder-mate whose ID we don't know.
-	const borrowers = listed.filter(
-		(s) => s.cwd !== null && ownRepositories(s, (h, id) => readStarted(deps.env, h, id)) === null,
-	);
-	const fallbackGroups = borrowers.length ? groupsFor(new Set(borrowers), true) : [];
-	if (fallbackGroups.length) {
+	const initialSessions = new Set(initial.flatMap((s) => (s.id === null ? [] : [`${s.harness}\0${s.id}`])));
+	const borrowers = listed.filter((s) => {
+		if (s.id === null || !initialSessions.has(`${s.harness}\0${s.id}`) || s.cwd === null || existsSync(s.cwd))
+			return false;
+		const parent = s.parent === null ? undefined : selected.get(`${s.harness}\0${s.parent}`);
+		return (
+			!(parent && parent.cwd === s.cwd && ownRepositories(parent, (h, id) => readStarted(deps.env, h, id)) !== null) &&
+			ownRepositories(s, (h, id) => readStarted(deps.env, h, id)) === null
+		);
+	});
+	// Context-only peers and ancestors are not emitted. Keep a borrower tied to the groups it can trace to, without
+	// widening a deleted group's fallback scan to unrelated surviving groups.
+	const fallbackGroups = new Set(borrowers.length ? groupsFor(new Set(borrowers), false, false) : []);
+	if (fallbackGroups.size) {
 		try {
-			return await deps.sessions(catalog, new Date(since));
+			return await scan();
 		} catch (error) {
-			fail(error, fallbackGroups);
+			fail(error, [...fallbackGroups]);
 		}
 	}
 	return listed;
@@ -691,6 +737,13 @@ async function sendTo(deps: SendDependencies, ready: Prepared, prices: Pricing, 
 		sessions = await readSessions(deps, ready, catalog, waits);
 	} catch (error) {
 		if (error instanceof Interrupted) throw error;
+		if (error instanceof Refused && error.status === 401) {
+			const origin = groups.values().next().value?.group[0]?.pending.origin;
+			if (origin !== undefined) {
+				refuseAll(origin, 0);
+				return;
+			}
+		}
 		for (const [id, { group }] of groups) failed(id, group[0]!.pending.origin, error);
 		return;
 	}
@@ -1319,6 +1372,7 @@ async function requeueRepriced(deps: SendDependencies, prices: Pricing, out: Pas
 				await requeue(path);
 			} catch (error) {
 				if (error instanceof Interrupted) throw error;
+				if (error instanceof Refused && error.status === 401) throw error;
 				out.failures.push(`${path}: ${String(error)}`);
 			}
 		}

@@ -7,7 +7,7 @@ markers, size colours, and mark. The CLI prints plain text and uses none of it.
 The theme is presentation only. Quest files, `quest check`, `quest guide`, and
 the skills keep the format's own terms (quest, epic, milestone, ready,
 blocked, `Required`, `Goal`), with no display aliases. Its files live in `design/theme/`, not `packages/cli/assets/`, which holds the
-agent instructions and price catalog embedded in the binary.
+agent instructions embedded in the binary.
 
 ## Rules
 

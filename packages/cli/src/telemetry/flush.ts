@@ -118,21 +118,27 @@ async function duePass(
 		log("another flush is sending, so this one leaves its request for a later flush");
 		return heartbeatPass(deps, log);
 	}
-	const at = nextPass(deps);
-	// Another pass took up the request before the lock was ours.
-	if (at === null) {
+	let released = false;
+	const unlock = async () => {
+		if (released) return;
+		released = true;
 		await release();
-		return heartbeatPass(deps, log);
-	}
-	if (at > deps.now() && !existsSync(failedPath(deps.env))) {
-		log(`the next pass is due at ${new Date(at).toISOString()}, so this request waits for a later flush`);
-		await release();
-		return heartbeatPass(deps, log);
-	}
+	};
 	try {
+		const at = nextPass(deps);
+		// Another pass took up the request before the lock was ours.
+		if (at === null) {
+			await unlock();
+			return heartbeatPass(deps, log);
+		}
+		if (at > deps.now() && !existsSync(failedPath(deps.env))) {
+			log(`the next pass is due at ${new Date(at).toISOString()}, so this request waits for a later flush`);
+			await unlock();
+			return heartbeatPass(deps, log);
+		}
 		return await pass(deps, log, maintenance);
 	} finally {
-		await release();
+		await unlock();
 	}
 }
 

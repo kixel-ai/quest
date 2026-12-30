@@ -432,6 +432,17 @@ test("a flush run by hand or a timer never waits for a running pass", async () =
 	expect(existsSync(flushRequest(env))).toBe(true);
 });
 
+test.each([500, 401])("a held pass lock still attempts its due heartbeat, including HTTP %s", async (status) => {
+	const env = home();
+	const sent = sender(env, 200, []);
+	const { once, locks, log } = flushing(sent);
+	locks.add(join(flushRequest(env), "..", "lock"));
+	sent.clock.now += HEARTBEAT_INTERVAL + 1;
+	sent.beat.status = status;
+	expect(await once()).toBe(false);
+	expect(log.at(-1)).toContain(status === 401 ? "refused this host's token (401)" : "answered 500");
+});
+
 test("an interval-deferred flush sends a due heartbeat, and a held heartbeat lock skips it", async () => {
 	const env = home();
 	const root = checkout();

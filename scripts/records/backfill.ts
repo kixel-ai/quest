@@ -17,7 +17,12 @@ import { readWaits } from "../../packages/cli/src/pr/waits";
 import { lockFile } from "../../packages/cli/src/sys/lock";
 import { withPassLock } from "../../packages/cli/src/telemetry/flush";
 import { BACKOFF_START, background, type SendDependencies } from "../../packages/cli/src/telemetry/send";
-import { pricingKey, runTokenMax, TOKEN_MAX_TIMEOUT } from "../../packages/cli/src/telemetry/sessions";
+import {
+	pricingKey,
+	runTokenMax,
+	TOKEN_MAX_TIMEOUT,
+	TOKEN_MAX_VERSION_TIMEOUT,
+} from "../../packages/cli/src/telemetry/sessions";
 import { repriceIncomplete } from "./reprice";
 import { resendLines, resendMissing } from "./resend";
 
@@ -58,7 +63,7 @@ async function run(backfill: Backfill): Promise<void> {
 		env: process.env,
 		github: () => gitHubDependencies((message) => console.error(message)),
 		sessions: (prices, since, only) => runTokenMax(prices, since, only, { timeout: BACKFILL_TOKEN_MAX_TIMEOUT }),
-		pricingKey: (prices) => pricingKey(prices, { timeout: BACKFILL_TOKEN_MAX_TIMEOUT }),
+		pricingKey: (prices) => pricingKey(prices, { timeout: TOKEN_MAX_VERSION_TIMEOUT }),
 		waits: (since) => readWaits(since),
 		fetch: globalThis.fetch,
 		now: Date.now,

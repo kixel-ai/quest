@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { stubEnv, unstubAllEnvs, waitFor } from "@kixel-ai/quest-test-support/stubs";
 import { Interrupted, processes } from "../src/sys/interrupt";
 import { implementer } from "../src/telemetry/models-record";
 import { fold, parseSessions, pricingKey, runTokenMax } from "../src/telemetry/sessions";
@@ -114,24 +114,32 @@ while :; do sleep 1; done
 			{ mode: 0o755 },
 		);
 		stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
-		await expect(runTokenMax(prices, since, undefined, { timeout: 100 })).rejects.toThrow(
-			"token-max sessions timed out after 0.1s",
-		);
+		const timedOut = runTokenMax(prices, since, undefined, { timeout: 1_000 });
+		await waitFor(() => {
+			for (const name of ["parent", "child"])
+				if (!existsSync(join(marker, name))) throw new Error(`${name} has not started`);
+		});
+		await expect(timedOut).rejects.toThrow("token-max sessions timed out after 1s");
 		for (const name of ["parent", "child"]) {
 			expect(existsSync(join(marker, name))).toBe(true);
 			const pid = Number(readFileSync(join(marker, name), "utf8"));
 			// A killed orphan stays a zombie, which signal 0 still finds, until init collects it.
 			expect(processes().some((each) => each.pid === pid)).toBe(false);
 		}
-		await expect(pricingKey(prices, { timeout: 100 })).rejects.toThrow("token-max --version timed out after 0.1s");
+		await expect(pricingKey(prices, { timeout: 1_000 })).rejects.toThrow("token-max --version timed out after 1s");
 	});
 
 	test("forwards SIGTERM and reaps a cancelled token-max", async () => {
 		const bin = tempDir();
-		writeFileSync(join(bin, "token-max"), "#!/bin/sh\ntrap '' TERM\nsleep 30\n", { mode: 0o755 });
+		writeFileSync(join(bin, "token-max"), `#!/bin/sh\ntouch "${join(bin, "ready")}"\ntrap '' TERM\nsleep 30\n`, {
+			mode: 0o755,
+		});
 		stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
 		const running = runTokenMax(prices, since, undefined, { timeout: 5_000 });
-		setTimeout(() => process.kill(process.pid, "SIGTERM"), 50);
+		await waitFor(() => {
+			if (!existsSync(join(bin, "ready"))) throw new Error("token-max has not started");
+		});
+		process.kill(process.pid, "SIGTERM");
 		await expect(running).rejects.toBeInstanceOf(Interrupted);
 	});
 });
