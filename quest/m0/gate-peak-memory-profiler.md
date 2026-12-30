@@ -54,8 +54,11 @@ Decided 2026-12-29 (maintainer, `/quest-import` of [kixel-ai/quest#2934](https:/
 
 - [SQLite WAL gate lease ledger with CPU and memory reservations](/quest/m0/gate-sqlite-lease-ledger.md) - provides the SQLite gate lease ledger, live non-file-cache scope-RSS monitor, and reservation hook
 
+## Closes
+
+- [kixel-ai/quest#2886](https://github.com/kixel-ai/quest/issues/2886) - slow-ramping memory OOM cascade solved by hybrid explicit + learned peak reservations
+
 ## Related
 
-- [kixel-ai/quest#2886](https://github.com/kixel-ai/quest/issues/2886) - slow-ramping memory OOM cascade solved by hybrid explicit + learned peak reservations (already closed)
 - [kixel-ai/quest#2934](https://github.com/kixel-ai/quest/issues/2934) - parent gate capacity and CPU/memory admission tracking issue
 - [SQLite lease ledger and peak-memory profiler spike](/docs/spikes/gate-lease-and-memory-profiler.md) - adopted peak-memory profiler benchmark and platform notes

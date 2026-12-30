@@ -39,5 +39,5 @@ Decided 2026-12-29 (maintainer, `/quest-plan` after `VISION.md`/`AGENTS.md` audi
 
 ## Related
 
-- [Two-stage CLI canary releases and one-command release rollback](/quest/m0/ci/release-canary-and-rollback.md) - companion blast-radius containment for CLI releases
+- [One-command CLI release rollback](/quest/m0/ci/release-rollback.md) - companion blast-radius containment for CLI releases
 - [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - scheduled nightly workflows that feed `land-watch-red.ts`

@@ -2,7 +2,7 @@
 
 ## Goal
 
-Keep Kixel Quest's existing `quest.toml` CI runner (`quest test`), fast formatting (`quest fmt`), Nix cache publishing (`quest cache push`), flake helper (`quest.lib.mkFlake`), `mise` Windows toolchain caching, and `main` + `stable` GitHub Actions release/promotion flow healthy in maintenance mode (keeping `justfile` for interactive local tasks), without expanding into a custom distributed CI scheduler or task runner.
+Keep Kixel Quest's existing `quest.toml` CI runner (`quest test`), fast formatting (`quest fmt`), Nix cache publishing (`quest cache push`), flake helper (`quest.lib.mkFlake`), `mise` Windows toolchain caching, and `main` + `stable` GitHub Actions release/promotion flow lean—building or rewriting only what compounds product-repo velocity, proof strength, or reliability (keeping `justfile` for interactive local tasks), without expanding into a custom distributed CI scheduler or task runner.
 
 Non-goals: configuring agent or review model routing in `quest.toml`, building a custom distributed CI scheduler / `quest worker` daemon / R2 CI log viewer, replacing `justfile`, or placing private host deployment configs in this public repository.
 
