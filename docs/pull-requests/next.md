@@ -167,7 +167,8 @@ rank, in order, by:
 
 1. `ready`, room for an agent now, in memory and CPUs, with no CPU pressure or sustained gate queue ([admission details](../gate.md#admit-agents));
 2. `entry`, the index of the first of the action's `models` that runs there;
-3. the order given to `--hosts`.
+3. quota headroom for that picked model: hosts reporting positive quota rank ahead of hosts with unknown quota, highest `headroomPerDay` first (falling back to `remainingPercent` when any quota-reporting host in that tier omits `headroomPerDay`, then `remainingPercent` on ties). Hosts reporting the same `account` share their freshest reading across the fleet so refresh skew never breaks `--hosts` order (and drop behind unknown hosts if that fresher reading is `0%`). `dispatch_review` has no single picked model, and harnesses without per-host quota readings (such as shared gateways) keep `--hosts` order;
+4. the order given to `--hosts`.
 
 Each action is counted on its first host before the next is ranked, so a batch
 fills the first host until its CPUs or memory run out, then moves to the

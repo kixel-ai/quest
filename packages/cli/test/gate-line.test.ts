@@ -680,8 +680,10 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 			providers: {
 				agy: {
 					remainingPercent: 82,
+					headroomPerDay: 24.5,
 					resetsAt: future,
-					models: { "gemini-4-neon": { remainingPercent: 82, resetsAt: future } },
+					account: "acct-a",
+					models: { "gemini-4-neon": { remainingPercent: 82, headroomPerDay: 24.5, resetsAt: future } },
 				},
 			},
 		}),
@@ -692,8 +694,10 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 	expect(withQuota.json.quota).toEqual({
 		agy: {
 			remainingPercent: 82,
+			headroomPerDay: 24.5,
 			resetsAt: future,
-			models: { "gemini-4-neon": { remainingPercent: 82, resetsAt: future } },
+			account: "acct-a",
+			models: { "gemini-4-neon": { remainingPercent: 82, headroomPerDay: 24.5, resetsAt: future } },
 			updatedAt,
 		},
 	});

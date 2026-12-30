@@ -171,10 +171,83 @@ function readable(value: unknown): HostProbe {
 	return probe;
 }
 
+/** One host's parsed quota reading for a model, safe on caller-supplied `admit --rank` probes. */
+interface QuotaReading {
+	remainingPercent: number;
+	headroomPerDay: number | null;
+	account: string | null;
+	updatedAtMs: number;
+	modelSpecific: boolean;
+}
+
+const finiteNonNegative = (value: unknown): number | null =>
+	typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+
+/** The quota reading `probe` reports for `entry`'s model, falling back to its provider total, or null when unknown. */
+function quotaReading(probe: HostProbe, entry: Model): QuotaReading | null {
+	const quota = probe.quota?.[entry.harness];
+	if (quota == null || typeof quota !== "object") return null;
+	const models = quota.models != null && typeof quota.models === "object" ? quota.models : null;
+	const specific = models?.[canonicalModel(entry.model)];
+	const reading = specific !== undefined ? specific : quota;
+	if (reading == null || typeof reading !== "object") return null;
+	const remainingPercent = finiteNonNegative(reading.remainingPercent);
+	if (remainingPercent === null) return null;
+	const account = typeof quota.account === "string" && quota.account.trim() !== "" ? quota.account.trim() : null;
+	const parsedAt = typeof quota.updatedAt === "string" ? Date.parse(quota.updatedAt) : Number.NaN;
+	return {
+		remainingPercent,
+		headroomPerDay: finiteNonNegative(reading.headroomPerDay),
+		account,
+		updatedAtMs: Number.isFinite(parsedAt) ? parsedAt : -Infinity,
+		modelSpecific: specific !== undefined,
+	};
+}
+
 /** The remaining percentage `probe` reports for `entry`'s model, or null when unknown. */
 function remaining(probe: HostProbe, entry: Model): number | null {
-	const quota = probe.quota?.[entry.harness];
-	return (quota?.models?.[canonicalModel(entry.model)] ?? quota)?.remainingPercent ?? null;
+	return quotaReading(probe, entry)?.remainingPercent ?? null;
+}
+
+/** Whether `next` replaces `current` for a shared account: model-specific beats provider total, then fresher, then tighter. */
+function fresherReading(next: QuotaReading, current: QuotaReading): boolean {
+	if (next.modelSpecific !== current.modelSpecific) return next.modelSpecific;
+	if (next.updatedAtMs !== current.updatedAtMs) return next.updatedAtMs > current.updatedAtMs;
+	if (next.remainingPercent !== current.remainingPercent) return next.remainingPercent < current.remainingPercent;
+	return (next.headroomPerDay ?? Infinity) < (current.headroomPerDay ?? Infinity);
+}
+
+/**
+ * The freshest quota reading per `(harness, model, account)` across all probed hosts, so hosts sharing an account
+ * receive one score and preserve `--hosts` order instead of flipping on refresh skew.
+ */
+function sharedAccountReadings(probes: readonly Candidate[], models: readonly Model[]): Map<string, QuotaReading> {
+	const best = new Map<string, QuotaReading>();
+	for (const entry of models) {
+		const id = canonicalModel(entry.model);
+		for (const { probe } of probes) {
+			if (probe === null) continue;
+			const reading = quotaReading(probe, entry);
+			if (reading === null || reading.account === null) continue;
+			const key = `${entry.harness}\0${id}\0${reading.account}`;
+			const prev = best.get(key);
+			if (prev === undefined || fresherReading(reading, prev)) best.set(key, reading);
+		}
+	}
+	return best;
+}
+
+/** The quota reading used to rank `at` for `picked`, unifying hosts that share an `account`. */
+function resolvedQuota(
+	at: Candidate,
+	picked: Model | null,
+	shared: ReadonlyMap<string, QuotaReading>,
+): QuotaReading | null {
+	if (at.probe === null || picked === null) return null;
+	const reading = quotaReading(at.probe, picked);
+	if (reading === null) return null;
+	if (reading.account === null) return reading;
+	return shared.get(`${picked.harness}\0${canonicalModel(picked.model)}\0${reading.account}`) ?? reading;
 }
 
 /**
@@ -221,14 +294,18 @@ const committed = ({ cpu, pending }: HostProbe) => cpu.runningCpu + cpu.queuedCp
 
 type Candidate = { host: string; probe: HostProbe | null; error: string | null };
 
-/** `item`'s ranked host on this candidate, or why it cannot go there. */
-function place(item: Placed, { host, probe, error }: Candidate, contributor: boolean): RankedHost | string {
+/** `item`'s ranked host and picked model on this candidate, or why it cannot go there. */
+function place(
+	item: Placed,
+	{ host, probe, error }: Candidate,
+	contributor: boolean,
+): { ranked: RankedHost; picked: Model | null } | string {
 	const { os = [], arch = [], nix = false } = item.hosts ?? {};
 	const work = "models" in item ? item : null;
 	if (probe === null) {
 		if (os.length || arch.length || nix) return `unknown whether it meets the quest's hosts: ${error}`;
 		const routeCommand = work?.models[0]?.routeCommand ?? null;
-		return { host, ready: null, load: null, entry: work && 0, routeCommand, error };
+		return { ranked: { host, ready: null, load: null, entry: work && 0, routeCommand, error }, picked: null };
 	}
 	const unmet = unmetHosts({ os, arch, nix }, probe);
 	if (unmet !== null) return unmet;
@@ -246,22 +323,28 @@ function place(item: Placed, { host, probe, error }: Candidate, contributor: boo
 	if (work && picked === undefined)
 		return `no entry can run: ${passed.map((each) => `${each.harness} ${each.reason}`).join(", ")}`;
 	return {
-		host,
-		// committed(probe) charges pending * COMMAND_CPUS, while probe.ready uses decaying pending shares.
-		// This caps the simulated pending + 1 placements inside rankFleet() at the CPU budget.
-		ready: probe.ready && committed(probe) < probe.cpu.budget,
-		load: Math.round((committed(probe) / probe.cpu.budget) * 1000) / 1000,
-		entry: work && passed.length,
-		routeCommand: work && picked ? routeWork(picked, work, passed) : null,
-		error: null,
+		ranked: {
+			host,
+			// committed(probe) charges pending * COMMAND_CPUS, while probe.ready uses decaying pending shares.
+			// This caps the simulated pending + 1 placements inside rankFleet() at the CPU budget.
+			ready: probe.ready && committed(probe) < probe.cpu.budget,
+			load: Math.round((committed(probe) / probe.cpu.budget) * 1000) / 1000,
+			entry: work && passed.length,
+			routeCommand: work && picked ? routeWork(picked, work, passed) : null,
+			error: null,
+		},
+		picked: picked ?? null,
 	};
 }
 
 /**
  * `actions`, each `dispatch_*` one with its {@link Fleet}. Hosts rank by room now, then the best model entry they run,
- * then `--hosts` order; one whose probe failed comes last. Each action is counted on its first host before the next is
- * ranked, so a batch fills one host's CPUs or memory before moving on. `contributors` holds the URLs of the PRs
- * whose author cannot push to the base, which two reviewers read.
+ * then quota headroom for that picked model (higher `headroomPerDay` first, falling back to `remainingPercent` when any
+ * quota-reporting host in that tier omits it, ahead of unknown quota), then `--hosts` order; one whose probe failed
+ * comes last. Hosts reporting the same `account` share their freshest reading so within-account ties keep `--hosts`
+ * order. Each action is counted on its first host before the next is ranked, so a batch fills one host's CPUs or memory
+ * before moving on. `contributors` holds the URLs of the PRs whose author cannot push to the base, which two reviewers
+ * read.
  */
 export function rankFleet<T extends Placed>(
 	actions: readonly T[],
@@ -273,18 +356,45 @@ export function rankFleet<T extends Placed>(
 		if (!item.action.startsWith("dispatch_")) return item;
 		const contributor = item.pr != null && contributors.has(item.pr);
 		const excluded: Fleet["excluded"] = [];
-		const fits = state.flatMap((at) => {
+		const shared = "models" in item ? sharedAccountReadings(state, item.models) : new Map<string, QuotaReading>();
+		const placed = state.flatMap((at) => {
 			const found = place(item, at, contributor);
-			if (typeof found !== "string") return [{ at, ranked: found }];
+			if (typeof found !== "string") {
+				return [{ at, ranked: found.ranked, quota: resolvedQuota(at, found.picked, shared) }];
+			}
 			excluded.push({ host: at.host, why: found });
 			return [];
+		});
+		// Within each (ready, entry) tier, rank by headroomPerDay only when every quota-reporting host in that tier
+		// supplies it; mixing %/day against raw % during a rolling upgrade would invert the order.
+		const rateReady = new Map<string, boolean>();
+		for (const { at, ranked, quota } of placed) {
+			if (at.probe === null || quota === null || quota.remainingPercent <= 0) continue;
+			const key = `${ranked.ready}:${ranked.entry}`;
+			rateReady.set(key, (rateReady.get(key) ?? true) && quota.headroomPerDay !== null);
+		}
+		const fits = placed.map((entry) => {
+			const { at, ranked, quota } = entry;
+			// Tier 0: known positive quota (highest first); Tier 1: unknown quota; Tier 2: exhausted via fresher sibling.
+			if (at.probe === null || quota === null) return { ...entry, tier: 1, primary: 0, secondary: 0 };
+			if (quota.remainingPercent <= 0) return { ...entry, tier: 2, primary: 0, secondary: 0 };
+			const useRate = rateReady.get(`${ranked.ready}:${ranked.entry}`) ?? false;
+			return {
+				...entry,
+				tier: 0,
+				primary: useRate ? quota.headroomPerDay! : quota.remainingPercent,
+				secondary: quota.remainingPercent,
+			};
 		});
 		// A stable sort, so ties keep the caller's order.
 		fits.sort(
 			(a, b) =>
 				Number(a.at.probe === null) - Number(b.at.probe === null) ||
 				Number(b.ranked.ready) - Number(a.ranked.ready) ||
-				(a.ranked.entry ?? 0) - (b.ranked.entry ?? 0),
+				(a.ranked.entry ?? 0) - (b.ranked.entry ?? 0) ||
+				a.tier - b.tier ||
+				b.primary - a.primary ||
+				b.secondary - a.secondary,
 		);
 		const first = fits[0]?.at;
 		if (first?.probe) {

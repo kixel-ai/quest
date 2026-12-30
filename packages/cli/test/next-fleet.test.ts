@@ -232,13 +232,222 @@ test("a host runs the first entry it can, naming those passed over, and ranks be
 		`quest records route --size S --harness claude --model ${opus!.model} --effort ${opus!.effort} --role implementing --arm A --cohort s-try --passed codex/${astra!.model}/${astra!.effort}=limited`,
 	);
 	expect(excluded).toHaveLength(1);
-	// Antigravity's quota ranks nothing until it runs out, which excludes the host with no other entry.
+	// Positive quota ranks ready hosts by remaining quota ahead of unknown quota; 0% excludes when no other entry runs.
 	spyOn(models, "questWriters").mockReturnValue({ role: "advice", arm: null, cohort: null, models: [neon!] });
 	const left = (host: string, load: number, quota?: number) =>
 		probed(host, { load, ...(quota !== undefined && { quota: { agy: percent(quota) } }) });
 	const spread = fleetOf([left("unknown", 0), left("some", 1, 40), left("out", 0, 0), left("most", 20, 90)]);
-	expect(spread.names).toEqual(["unknown", "some", "most"]);
+	expect(spread.names).toEqual(["most", "some", "unknown"]);
 	expect(spread.excluded).toEqual(["out: no entry can run: agy limited"]);
+});
+
+test("quota headroom ranks ready hosts by headroomPerDay, falls back on mixed snapshots, and keeps shared accounts in listed order", () => {
+	const [opus, astra, neon] = models.WRITERS.S;
+	spyOn(models, "questWriters").mockReturnValue({ role: "advice", arm: null, cohort: null, models: [neon!] });
+	const reading = (
+		remainingPercent: number,
+		extra: { headroomPerDay?: number; account?: string; updatedAt?: string } = {},
+	) => ({
+		agy: {
+			remainingPercent,
+			...(extra.headroomPerDay !== undefined && { headroomPerDay: extra.headroomPerDay }),
+			...(extra.account !== undefined && { account: extra.account }),
+			updatedAt: extra.updatedAt ?? AT,
+		},
+	});
+
+	// Higher headroomPerDay wins even with lower raw remainingPercent (earlier weekly reset), ahead of unknown.
+	const expiring = probed("expiring", { quota: reading(44, { headroomPerDay: 39.1, account: "acct-c" }) });
+	const full = probed("full", { quota: reading(77, { headroomPerDay: 23.7, account: "acct-b" }) });
+	const low = probed("low", { quota: reading(30, { headroomPerDay: 9.2, account: "acct-a" }) });
+	const unknown = probed("unknown");
+	expect(fleetOf([unknown, low, full, expiring]).names).toEqual(["expiring", "full", "low", "unknown"]);
+
+	// Model-specific headroomPerDay overrides the provider total.
+	const byModel = fleetOf([
+		probed("provider-high", {
+			quota: {
+				agy: {
+					...reading(90, { headroomPerDay: 45 }).agy,
+					models: { [neon!.model]: { remainingPercent: 20, headroomPerDay: 6 } },
+				},
+			},
+		}),
+		probed("model-high", {
+			quota: {
+				agy: {
+					...reading(20, { headroomPerDay: 6 }).agy,
+					models: { [neon!.model]: { remainingPercent: 80, headroomPerDay: 26 } },
+				},
+			},
+		}),
+	]);
+	expect(byModel.names).toEqual(["model-high", "provider-high"]);
+
+	// Rolling upgrade: if any quota-reporting host in the tier omits headroomPerDay, fall back to remainingPercent
+	// instead of comparing %/day against raw %.
+	const mixed = fleetOf([
+		probed("upgraded-high", { quota: reading(77, { headroomPerDay: 23.7 }) }),
+		probed("legacy-low", { quota: reading(30) }),
+		probed("unknown"),
+	]);
+	expect(mixed.names).toEqual(["upgraded-high", "legacy-low", "unknown"]);
+
+	// Hosts sharing an account take their freshest snapshot so refresh skew never flips --hosts order (cloud before home).
+	const t1 = "2026-12-20T00:01:00.000Z";
+	const t4 = "2026-12-20T00:04:00.000Z";
+	const shared = fleetOf([
+		probed("cloud-a", { quota: reading(30, { headroomPerDay: 9.2, account: "acct-a", updatedAt: t4 }) }),
+		probed("cloud-b", { quota: reading(76.8, { headroomPerDay: 23.62, account: "acct-b", updatedAt: t4 }) }),
+		probed("home-a", { quota: reading(30.4, { headroomPerDay: 9.4, account: "acct-a", updatedAt: t1 }) }),
+		probed("home-b", { quota: reading(77.0, { headroomPerDay: 23.72, account: "acct-b", updatedAt: t1 }) }),
+	]);
+	expect(shared.names).toEqual(["cloud-b", "home-b", "cloud-a", "home-a"]);
+
+	// If a fresher sibling already reports 0%, a stale host on that account drops behind healthy and unknown hosts.
+	const siblingOut = fleetOf([
+		probed("cloud-a", { quota: reading(0, { headroomPerDay: 0, account: "acct-a", updatedAt: t4 }) }),
+		probed("home-a", { quota: reading(1, { headroomPerDay: 0.3, account: "acct-a", updatedAt: t1 }) }),
+		probed("unknown"),
+		probed("cloud-b", { quota: reading(60, { headroomPerDay: 18, account: "acct-b", updatedAt: t4 }) }),
+	]);
+	expect(siblingOut.names).toEqual(["cloud-b", "unknown", "home-a"]);
+	expect(siblingOut.excluded).toEqual(["cloud-a: no entry can run: agy limited"]);
+
+	// A fresher sibling's provider total does not override another sibling's model-specific reading.
+	const modelBeatsFallback = fleetOf([
+		probed("cloud-a", { quota: reading(80, { headroomPerDay: 40, account: "acct-a", updatedAt: t4 }) }),
+		probed("home-a", {
+			quota: {
+				agy: {
+					...reading(80, { headroomPerDay: 40, account: "acct-a", updatedAt: t1 }).agy,
+					models: { [neon!.model]: { remainingPercent: 3, headroomPerDay: 1 } },
+				},
+			},
+		}),
+		probed("cloud-b", { quota: reading(60, { headroomPerDay: 18, account: "acct-b", updatedAt: t4 }) }),
+	]);
+	expect(modelBeatsFallback.names).toEqual(["cloud-b", "cloud-a", "home-a"]);
+
+	// Compute readiness and better model entry still outrank quota headroom.
+	spyOn(models, "questWriters").mockReturnValue({
+		role: "code",
+		arm: "A",
+		cohort: "s-try",
+		models: [astra!, opus!, neon!],
+	});
+	const priority = fleetOf([
+		probed("busy-high", { ready: false, reason: "queue", quota: reading(99, { headroomPerDay: 90 }) }),
+		probed("fallback-high", {
+			quota: { codex: percent(0), claude: percent(0), ...reading(99, { headroomPerDay: 90 }) },
+		}),
+		// Shared-gateway harness with no codex quota preserves --hosts order regardless of agy readings.
+		probed("first-primary", { quota: reading(10, { headroomPerDay: 3 }) }),
+		probed("second-primary", { quota: reading(90, { headroomPerDay: 45 }) }),
+	]);
+	expect(priority.names).toEqual(["first-primary", "second-primary", "fallback-high", "busy-high"]);
+
+	// `admit --rank` shares the same quota ranking and stays safe on null or malformed caller-supplied quota fields.
+	const ranked = rankWork(
+		JSON.stringify({
+			hosts: [
+				probed("null-harness", { quota: { agy: null } as never }),
+				probed("null-model", {
+					quota: { agy: { remainingPercent: 50, models: { [neon!.model]: null } } } as never,
+				}),
+				probed("bad-quota", { quota: { agy: { remainingPercent: "oops", headroomPerDay: -1 } } as never }),
+				probed("low-rate", { quota: reading(80, { headroomPerDay: 11.4, account: "acct-a" }) }),
+				probed("high-rate", { quota: reading(45, { headroomPerDay: 38.0, account: "acct-b" }) }),
+			],
+			work: { action: "dispatch_start", size: "S", models: [neon!] },
+		}),
+	);
+	expect(ranked.ranked.map(({ host }) => host)).toEqual([
+		"high-rate",
+		"low-rate",
+		"null-harness",
+		"null-model",
+		"bad-quota",
+	]);
+
+	// Seeded property check: ranking is a permutation, respects ready > tier > rate, and keeps same-account order.
+	spyOn(models, "questWriters").mockReturnValue({ role: "advice", arm: null, cohort: null, models: [neon!] });
+	let state = 20261230;
+	const nextRand = () => {
+		state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+		return state / 2 ** 32;
+	};
+	for (let seed = 0; seed < 80; seed++) {
+		const accounts = ["acct-a", "acct-b", "acct-c"] as const;
+		const truth = new Map(
+			accounts.map((acct) => [
+				acct,
+				{
+					percent: Math.round((1 + nextRand() * 99) * 100) / 100,
+					rate: Math.round((1 + nextRand() * 80) * 100) / 100,
+				},
+			]),
+		);
+		const candidates: ProbedHost[] = [];
+		const memberOrder = new Map<string, string[]>();
+		const hostAccount = new Map<string, string>();
+		const freshest = new Map<string, { at: number; percent: number; rate: number }>();
+		for (let i = 0; i < 8; i++) {
+			const host = `h${i}`;
+			const kind = Math.floor(nextRand() * 5);
+			if (kind === 0) {
+				candidates.push(probed(host));
+				continue;
+			}
+			const acct = accounts[kind % accounts.length]!;
+			const list = memberOrder.get(acct) ?? [];
+			list.push(host);
+			memberOrder.set(acct, list);
+			hostAccount.set(host, acct);
+			const base = truth.get(acct)!;
+			// Perturb timestamps and readings slightly across siblings sharing an account.
+			const minute = Math.floor(nextRand() * 5);
+			const updatedAt = `2026-12-20T00:0${minute}:00.000Z`;
+			const jitter = (nextRand() - 0.5) * 0.4;
+			const pct = Math.max(0.5, base.percent + jitter);
+			const rate = Math.max(0.1, base.rate + jitter);
+			const at = Date.parse(updatedAt);
+			const prev = freshest.get(acct);
+			if (
+				prev === undefined ||
+				at > prev.at ||
+				(at === prev.at && (pct < prev.percent || (pct === prev.percent && rate < prev.rate)))
+			) {
+				freshest.set(acct, { at, percent: pct, rate });
+			}
+			candidates.push(
+				probed(host, {
+					ready: nextRand() > 0.2,
+					quota: reading(pct, { headroomPerDay: rate, account: acct, updatedAt }),
+				}),
+			);
+		}
+		const { ranked: placed } = fleetOf(candidates);
+		expect(placed.map(({ host }) => host).sort()).toEqual(candidates.map(({ host }) => host).sort());
+		// Every ready host comes before every busy host; within each tier, known positive accounts descend by rate
+		// ahead of unknown hosts, and siblings sharing an account keep --hosts order.
+		const readyNames = placed.filter(({ ready }) => ready).map(({ host }) => host);
+		const busyNames = placed.filter(({ ready }) => !ready).map(({ host }) => host);
+		expect(placed.map(({ host }) => host)).toEqual([...readyNames, ...busyNames]);
+		for (const slice of [readyNames, busyNames]) {
+			const inSlice = new Set(slice);
+			for (const members of memberOrder.values()) {
+				expect(slice.filter((host) => members.includes(host))).toEqual(members.filter((host) => inSlice.has(host)));
+			}
+			const tiers = slice.map((host) => (hostAccount.has(host) ? 0 : 1));
+			expect(tiers).toEqual([...tiers].sort((a, b) => a - b));
+			const rates = slice.flatMap((host) => {
+				const acct = hostAccount.get(host);
+				return acct === undefined ? [] : [freshest.get(acct)!.rate];
+			});
+			expect(rates).toEqual([...rates].sort((a, b) => b - a));
+		}
+	}
 });
 
 test("a quest's hosts exclude any other platform, and one nobody can tell", () => {

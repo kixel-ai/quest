@@ -250,17 +250,21 @@ check again at once.
 
 When fresh local provider quota readings exist, `--probe` also includes an
 optional `quota` map keyed by harness (`claude`, `codex`, `agy`) with
-`remainingPercent` (`0`–`100`), optional `resetsAt`, optional per-model
-`models` entries (`{ remainingPercent, resetsAt? }`), and `updatedAt`. `ready`
+`remainingPercent` (`0`–`100`), optional `headroomPerDay` (`>= 0`, usable
+remaining percentage per remaining day of the active quota window), optional
+`resetsAt`, optional `account` (non-empty string identifying a shared provider
+account across hosts), optional per-model `models` entries
+(`{ remainingPercent, headroomPerDay?, resetsAt? }`), and `updatedAt`. `ready`
 stays scoped to host compute capacity so an exhausted `agy` account still
 accepts Codex and Claude tasks. External host tooling writes
 `$XDG_STATE_HOME/quest/provider-quota.json` (overridable via
 `QUEST_PROVIDER_QUOTA_PATH`) atomically with
-`{ "updatedAt": "<ISO>", "providers": { "<harness>": { "remainingPercent": <0-100>, "resetsAt"?: "<ISO>", "models"?: { "<model>": { "remainingPercent": <0-100>, "resetsAt"?: "<ISO>" } } } } }`.
+`{ "updatedAt": "<ISO>", "providers": { "<harness>": { "remainingPercent": <0-100>, "headroomPerDay"?: <>=0>, "resetsAt"?: "<ISO>", "account"?: "<id>", "models"?: { "<model>": { "remainingPercent": <0-100>, "headroomPerDay"?: <>=0>, "resetsAt"?: "<ISO>" } } } } }`.
 Missing, unreadable, malformed, or stale (`updatedAt` older than 30 minutes)
 snapshots are omitted. An expired provider (`resetsAt` in the past) is omitted
 unless it still has unexpired per-model entries, in which case it stays with
-`remainingPercent` set to the maximum of those models' readings.
+`remainingPercent` set to the maximum of those models' readings (and
+`headroomPerDay` set to their maximum when every surviving model provides one).
 
 `quest admit --rank <file>`, or `-` for stdin, ranks probes you gathered as
 [`quest next --hosts`](pull-requests/next.md#choose-a-host) does, for a dispatch that

@@ -15,11 +15,16 @@ export const PROVIDER_QUOTA_PATH_ENV = "QUEST_PROVIDER_QUOTA_PATH";
 export const SNAPSHOT_TTL_MS = 30 * 60_000;
 
 /** One model's or provider's remaining quota reading. */
-const quotaReading = { remainingPercent: s.number({ min: 0, max: 100 }), resetsAt: s.optional(s.instant) };
+const quotaReading = {
+	remainingPercent: s.number({ min: 0, max: 100 }),
+	headroomPerDay: s.optional(s.number({ min: 0 })),
+	resetsAt: s.optional(s.instant),
+};
 
 /** One provider's combined quota reading exposed by `quest admit --probe`. */
 const providerQuota = s.object({
 	...quotaReading,
+	account: s.optional(s.string()),
 	models: s.optional(s.record(s.string(), s.object(quotaReading))),
 	updatedAt: s.instant,
 });
@@ -30,12 +35,15 @@ export type ProviderQuotaMap = Infer<typeof providerQuotaMap>;
 
 interface ParsedReading {
 	remainingPercent: number;
+	headroomPerDay: number | null;
 	resetsAtMs: number | null;
 }
 
 interface ParsedProviderSnapshot {
 	remainingPercent: number;
+	headroomPerDay: number | null;
 	resetsAtMs: number | null;
+	account: string | null;
 	providerExpired: boolean;
 	models: Map<string, ParsedReading>;
 }
@@ -55,6 +63,15 @@ const isHarness = (value: unknown): value is HarnessName =>
 
 const parsePercent = (value: unknown): number | null =>
 	typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100 ? value : null;
+
+const parseOptionalHeadroom = (value: unknown): number | null =>
+	typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+
+function parseOptionalAccount(value: unknown): string | null {
+	if (typeof value !== "string") return null;
+	const trimmed = value.trim();
+	return trimmed === "" ? null : trimmed;
+}
 
 function parseOptionalTime(value: unknown): { ok: true; ms: number | null } | { ok: false } {
 	if (value === undefined || value === null) return { ok: true, ms: null };
@@ -100,8 +117,11 @@ function readSnapshot(env: NodeJS.ProcessEnv, now: number): ParsedSnapshot | nul
 		if (!isHarness(harness) || !isPlainObject(rawProvider)) continue;
 		const remainingPercent = parsePercent(rawProvider.remainingPercent);
 		if (remainingPercent === null) continue;
+		// Invalid optional ranking hints fall back to absent so a bad hint never drops a 0% limit.
+		const headroomPerDay = parseOptionalHeadroom(rawProvider.headroomPerDay);
 		const resets = parseOptionalTime(rawProvider.resetsAt);
 		if (!resets.ok) continue;
+		const account = parseOptionalAccount(rawProvider.account);
 		if (rawProvider.models !== undefined && !isPlainObject(rawProvider.models)) continue;
 
 		const models = new Map<string, ParsedReading>();
@@ -111,6 +131,7 @@ function readSnapshot(env: NodeJS.ProcessEnv, now: number): ParsedSnapshot | nul
 				if (trimmed === "" || !isPlainObject(rawEntry)) continue;
 				const modelPercent = parsePercent(rawEntry.remainingPercent);
 				if (modelPercent === null) continue;
+				const modelHeadroom = parseOptionalHeadroom(rawEntry.headroomPerDay);
 				const modelResets = parseOptionalTime(rawEntry.resetsAt);
 				if (!modelResets.ok) continue;
 				const effectiveReset = modelResets.ms ?? resets.ms;
@@ -120,16 +141,29 @@ function readSnapshot(env: NodeJS.ProcessEnv, now: number): ParsedSnapshot | nul
 				if (
 					prev === undefined ||
 					modelPercent < prev.remainingPercent ||
-					(modelPercent === prev.remainingPercent && (modelResets.ms ?? -Infinity) > (prev.resetsAtMs ?? -Infinity))
+					(modelPercent === prev.remainingPercent &&
+						((modelResets.ms ?? -Infinity) > (prev.resetsAtMs ?? -Infinity) ||
+							(modelResets.ms === prev.resetsAtMs && (modelHeadroom ?? Infinity) < (prev.headroomPerDay ?? Infinity))))
 				) {
-					models.set(id, { remainingPercent: modelPercent, resetsAtMs: modelResets.ms });
+					models.set(id, {
+						remainingPercent: modelPercent,
+						headroomPerDay: modelHeadroom,
+						resetsAtMs: modelResets.ms,
+					});
 				}
 			}
 		}
 
 		const providerExpired = resets.ms !== null && resets.ms <= now;
 		if (providerExpired && models.size === 0) continue;
-		providers[harness] = { remainingPercent, resetsAtMs: resets.ms, providerExpired, models };
+		providers[harness] = {
+			remainingPercent,
+			headroomPerDay,
+			resetsAtMs: resets.ms,
+			account,
+			providerExpired,
+			models,
+		};
 	}
 
 	return { updatedAtMs, providers };
@@ -143,16 +177,20 @@ export function readProviderQuota(env: NodeJS.ProcessEnv = process.env, now = Da
 		const provider = snapshot?.providers[harness];
 		if (provider === undefined) continue;
 		const readings = [...provider.models.values()];
-		let { remainingPercent, resetsAtMs } = provider;
+		let { remainingPercent, headroomPerDay, resetsAtMs } = provider;
 		// Past the provider's own reset, only its models' readings still hold.
 		if (provider.providerExpired) {
 			remainingPercent = Math.max(...readings.map((reading) => reading.remainingPercent));
+			const headrooms = readings.flatMap(({ headroomPerDay }) => headroomPerDay ?? []);
+			headroomPerDay = headrooms.length === readings.length ? Math.max(...headrooms) : null;
 			const resets = readings.flatMap(({ resetsAtMs }) => resetsAtMs ?? []);
 			resetsAtMs = remainingPercent === 0 && resets.length > 0 ? Math.min(...resets) : null;
 		}
 		out[harness] = {
 			remainingPercent,
+			...(headroomPerDay !== null && { headroomPerDay }),
 			...(resetsAtMs !== null && { resetsAt: iso(resetsAtMs) }),
+			...(provider.account !== null && { account: provider.account }),
 			...(readings.length > 0 && {
 				models: Object.fromEntries(
 					[...provider.models]
@@ -161,6 +199,7 @@ export function readProviderQuota(env: NodeJS.ProcessEnv = process.env, now = Da
 							id,
 							{
 								remainingPercent: reading.remainingPercent,
+								...(reading.headroomPerDay !== null && { headroomPerDay: reading.headroomPerDay }),
 								...(reading.resetsAtMs !== null && { resetsAt: iso(reading.resetsAtMs) }),
 							},
 						]),

@@ -140,3 +140,102 @@ test("snapshot parsing drops invalid entries, canonicalizes models, and omits ex
 		},
 	});
 });
+
+test("headroomPerDay and account round-trip, validate, and carry over expired providers", () => {
+	const dir = tempDir();
+	const env = { XDG_STATE_HOME: dir };
+	const file = providerQuotaPath(env);
+	mkdirSync(join(dir, "quest"), { recursive: true });
+	const updatedAt = new Date(NOW - 60_000).toISOString();
+
+	writeSnapshot(file, {
+		updatedAt,
+		providers: {
+			// Invalid optional hints are omitted instead of dropping an exhausted 0% reading.
+			claude: { remainingPercent: 0, headroomPerDay: -1 },
+			codex: { remainingPercent: 0, account: "   " },
+			agy: {
+				remainingPercent: 76.7,
+				headroomPerDay: 23.6,
+				resetsAt: FUTURE,
+				account: " acct-a ",
+				models: {
+					"Gemini 4 Neon": { remainingPercent: 76.7, headroomPerDay: 25.0, resetsAt: FUTURE },
+					"gemini-4-neon": { remainingPercent: 76.7, headroomPerDay: 23.6, resetsAt: FUTURE },
+					"bad-rate": { remainingPercent: 0, headroomPerDay: "nope", resetsAt: FUTURE },
+				},
+			},
+		},
+	});
+	expect(readProviderQuota(env, NOW)).toEqual({
+		claude: { remainingPercent: 0, updatedAt },
+		codex: { remainingPercent: 0, updatedAt },
+		agy: {
+			remainingPercent: 76.7,
+			headroomPerDay: 23.6,
+			resetsAt: FUTURE,
+			account: "acct-a",
+			models: {
+				"bad-rate": { remainingPercent: 0, resetsAt: FUTURE },
+				"gemini-4-neon": { remainingPercent: 76.7, headroomPerDay: 23.6, resetsAt: FUTURE },
+			},
+			updatedAt,
+		},
+	});
+
+	// Expired provider carries max headroomPerDay only when every surviving model supplies one.
+	writeSnapshot(file, {
+		updatedAt,
+		providers: {
+			agy: {
+				remainingPercent: 10,
+				headroomPerDay: 5,
+				resetsAt: PAST,
+				account: "acct-a",
+				models: {
+					"model-a": { remainingPercent: 40, headroomPerDay: 12.5, resetsAt: FUTURE },
+					"model-b": { remainingPercent: 60, headroomPerDay: 30, resetsAt: FUTURE },
+				},
+			},
+		},
+	});
+	expect(readProviderQuota(env, NOW)).toEqual({
+		agy: {
+			remainingPercent: 60,
+			headroomPerDay: 30,
+			account: "acct-a",
+			models: {
+				"model-a": { remainingPercent: 40, headroomPerDay: 12.5, resetsAt: FUTURE },
+				"model-b": { remainingPercent: 60, headroomPerDay: 30, resetsAt: FUTURE },
+			},
+			updatedAt,
+		},
+	});
+
+	writeSnapshot(file, {
+		updatedAt,
+		providers: {
+			agy: {
+				remainingPercent: 10,
+				headroomPerDay: 5,
+				resetsAt: PAST,
+				account: "acct-a",
+				models: {
+					"model-a": { remainingPercent: 40, headroomPerDay: 12.5, resetsAt: FUTURE },
+					"model-b": { remainingPercent: 60, resetsAt: FUTURE },
+				},
+			},
+		},
+	});
+	expect(readProviderQuota(env, NOW)).toEqual({
+		agy: {
+			remainingPercent: 60,
+			account: "acct-a",
+			models: {
+				"model-a": { remainingPercent: 40, headroomPerDay: 12.5, resetsAt: FUTURE },
+				"model-b": { remainingPercent: 60, resetsAt: FUTURE },
+			},
+			updatedAt,
+		},
+	});
+});
