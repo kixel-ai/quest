@@ -108,6 +108,12 @@ test("agent instructions, skills, and context match across harnesses and shipped
 		"packages/cli/assets/CONTEXT.md",
 		"packages/cli/assets/context/rust.md",
 		"packages/cli/assets/skills/plan.md",
+		"packages/core/src/paths.ts",
+		"packages/core/src/pr-policy.ts",
+		"packages/cli/src/quest/context.ts",
+		"packages/cli/src/quest/rules.ts",
+		"packages/cli/src/quest/hooks/shared.ts",
+		"docs/context.md",
 	]) {
 		expect(instructionHits([path]), path).toEqual([path]);
 		expect(instructionReason(["src/a.ts", path]), path).toBe(`it changes ${path}, which steers agents`);

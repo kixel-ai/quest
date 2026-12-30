@@ -2,9 +2,15 @@
 
 import { type Gates, readGates } from "@kixel-ai/quest-cli/pr/landing-gates";
 import type { PullRequest } from "@kixel-ai/quest-core/forge";
-import { type PrBlocker, pickNeeded, UNATTESTED } from "@kixel-ai/quest-core/pr-policy";
+import {
+	destructiveMigrationReason,
+	MIGRATION,
+	type PrBlocker,
+	pickNeeded,
+	UNATTESTED,
+} from "@kixel-ai/quest-core/pr-policy";
 import type { GitHub, ObjectValue } from "@kixel-ai/quest-github/client";
-import { headFiles } from "@kixel-ai/quest-github/files";
+import { changedFile, headFiles, headTreePaths } from "@kixel-ai/quest-github/files";
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
@@ -46,9 +52,24 @@ export async function headGates(
 		headFiles(github, pr, at, head),
 		contributorClearance(github, pr, head),
 	]);
+	let destructiveMigration = files === null ? null : destructiveMigrationReason(files.map(changedFile));
+	if (files === null) {
+		const paths = await headTreePaths(github, pr, at, head);
+		destructiveMigration =
+			paths === null || paths.some((path) => MIGRATION.test(path)) ? destructiveMigrationReason(null) : null;
+	}
 	const own = [...readRed(state).filings, ...readLanding(state).filings].some((filing) => filing.head === head);
 	const read = (regenerated = generatedBy(state, pr.number, head)) =>
-		readGates(github, pr, { sha: head, at, files, regenerated, origin: heads.at(-1), own, closed: true });
+		readGates(github, pr, {
+			sha: head,
+			at,
+			files,
+			destructiveMigration,
+			regenerated,
+			origin: heads.at(-1),
+			own,
+			closed: true,
+		});
 	let gates = await read();
 	if (!gates.exempt && gates.askFirst === null) {
 		const replayed = regeneratedFrom(root, state, head);

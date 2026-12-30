@@ -53,6 +53,7 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 				state.changes ?? Object.entries(sweep.changes).map(([path, change]) => ({ path, change })),
 				pull.branch,
 			),
+			destructiveMigration: state.destructiveMigration,
 			waits,
 			checks: {
 				...status.checks,

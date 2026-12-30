@@ -78,5 +78,4 @@ Decided 2026-12-30 (maintainer, `/quest-import` [#2966](https://github.com/kixel
 
 ## Related
 
-- [Harden destructive-migration landing gates, agent_rules coverage, and VISION/AGENTS doc checks](/quest/m0/harden-land-and-agent-rules-gates.md) - companion `m0` landing-gate hardening sharing `landing-gates.ts`, `hold.ts`, `gather.ts`, and `land-gates.ts`
 - [Model-check Quest's core state machines and add fast-check property suites](/quest/m1/verify-state-machines.md) - `packages/land` queue and recovery state-machine verification

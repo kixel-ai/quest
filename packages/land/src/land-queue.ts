@@ -144,7 +144,10 @@ export interface OwnQueue extends Recovery {
 	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
 	warnedChecks?: Set<string>;
 	/** Agent-rule and quest-drop checks cached for each exact queued head and base. */
-	agentRules?: Record<string, { key: string; reason: string | null; questDrop: string | null }>;
+	agentRules?: Record<
+		string,
+		{ key: string; reason: string | null; questDrop: string | null; destructiveMigration?: string | null }
+	>;
 }
 
 type DropReason = "failed_checks" | "checks_timed_out" | "merge_conflict";

@@ -11,6 +11,8 @@ const ROOT = join(import.meta.dirname, "../../..");
 const FILES = [
 	"README.md",
 	"SETUP.md",
+	"AGENTS.md",
+	"VISION.md",
 	"llms.txt",
 	...readdirSync(join(ROOT, "docs"), { recursive: true, encoding: "utf8" })
 		.map((name) => name.replaceAll("\\", "/"))

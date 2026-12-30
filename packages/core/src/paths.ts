@@ -127,6 +127,12 @@ export const INSTRUCTIONS: readonly string[] = [
 	"packages/cli/assets/CONTEXT.md",
 	"packages/cli/assets/context/",
 	"packages/cli/assets/skills/",
+	"packages/core/src/paths.ts",
+	"packages/core/src/pr-policy.ts",
+	"packages/cli/src/quest/context.ts",
+	"packages/cli/src/quest/rules.ts",
+	"packages/cli/src/quest/hooks/",
+	"docs/context.md",
 ];
 
 const INSTRUCTION_RE = new RegExp(`^(?:${INSTRUCTIONS.map(patternSource).join("|")})(?:/.*)?$`, "s");

@@ -207,6 +207,19 @@ describe("the own queue's picks only a person may land", () => {
 		expect(forge.comment(3)).toContain("<!-- quest land: quest_drop -->");
 	});
 
+	test("a destructive migration is ejected until a maintainer picks its head", async () => {
+		const { forge, pass } = queueSetup();
+		const migration = forge.pull(
+			"Migration",
+			{ "db/migrations/002.sql": "DROP TABLE old;\n" },
+			{
+				pull: { reviewed: ", asks none" },
+			},
+		);
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(forge.comment(migration.number)).toContain("<!-- quest land: destructive_migration -->");
+	});
+
 	test("a branch that only names itself a park or a retirement is asked for one", async () => {
 		const { forge, pass } = queueSetup();
 		forge.pull("Park", file, { branch: "quest-park/m0/a", pull: { reviewed: null } });

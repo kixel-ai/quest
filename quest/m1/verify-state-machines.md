@@ -46,10 +46,6 @@ Decided 2026-12-29 (maintainer, `/quest-plan` after `VISION.md`/`AGENTS.md` audi
 - Every property/model-check test uses a fixed default seed (printing the failing seed and shrunk counterexample on failure) and runs inside `just gate` within normal test budgets.
 - Run `just gate`.
 
-## Required
-
-- [Harden destructive-migration landing gates, agent_rules coverage, and VISION/AGENTS doc checks](/quest/m0/harden-land-and-agent-rules-gates.md) - adds `destructive_migration` to `triage`, `auto_land`, and `queue_tick` proved by the `pr-policy` and `packages/land` suites
-
 ## Related
 
 - [Fuzz quest hook shell parser differentially against bash and pwsh](/quest/m1/fuzz-hook-shell-parser.md) - companion `fast-check` differential fuzzer for `quest hook`

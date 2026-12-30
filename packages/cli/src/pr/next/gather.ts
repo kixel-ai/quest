@@ -19,12 +19,19 @@ import {
 	PROMOTION,
 } from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
-import { PICK_CLEARS } from "@kixel-ai/quest-core/pr-policy";
+import { destructiveMigrationReason, MIGRATION, PICK_CLEARS } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
 import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
 import { GitHubGraphQLError, type GitHubReader, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
-import { fileTexts, headChanges, headFiles, namedPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
+import {
+	changedFile,
+	fileTexts,
+	headChanges,
+	headFiles,
+	namedPullFiles,
+	openPullFilesAndPulls,
+} from "@kixel-ai/quest-github/files";
 import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
@@ -75,6 +82,8 @@ export interface PullState {
 	shown?: Status;
 	/** Why its failing review stopped converging since a writer last commented, or null while it has not. */
 	stall: string | null;
+	/** Why its migration changes may destroy stored data, or null when they are safe. */
+	destructiveMigration?: string | null;
 }
 
 /** Everything `plan` decides from. */
@@ -281,6 +290,19 @@ export async function gather(
 			}),
 		),
 	);
+	const destructive = new Map(
+		await Promise.all(
+			unsettled.map(async (sweep) => {
+				const previous = renamed.get(sweep.number);
+				const paths = [...sweep.files, ...(previous?.paths ?? [])];
+				if (!paths.some((path) => MIGRATION.test(path))) return [sweep.number, undefined] as const;
+				const statusHead = status.get(sweep.number)?.head;
+				if (statusHead === undefined) return [sweep.number, destructiveMigrationReason(null)] as const;
+				const rows = await headFiles(reader, repository, sweep.base!, statusHead);
+				return [sweep.number, destructiveMigrationReason(rows?.map(changedFile) ?? null)] as const;
+			}),
+		),
+	);
 	const defaultOrchestrator =
 		required.get(defaultBranch)?.orchestrator ?? orchestratorDecisions(commitReader((args) => git(root, args), base));
 	const facts: NextFacts = {
@@ -311,6 +333,7 @@ export async function gather(
 				routine: routines.get(sweep.number) ?? null,
 				recorded: records.get(sweep.number) ?? null,
 				stall: stalls.get(sweep.number) ?? null,
+				destructiveMigration: destructive.get(sweep.number) ?? null,
 			};
 		}),
 		waiting: waiting.filter(({ pr }) => pr === null),

@@ -761,6 +761,15 @@ describe("merge --land of what only a person may land", () => {
 		expect(impl.writes).toEqual([ARM]);
 	});
 
+	test("refuses automatic landing of an unread migration until picked", async () => {
+		const pull = new FakePull();
+		pull.files = ["db/migrations/002.sql"];
+		expect(await refused(pick(pull, true))).toContain("no diff of the migration");
+		expect(pull.writes).toEqual([]);
+		await pick(pull, false);
+		expect(pull.writes).toEqual([ARM]);
+	});
+
 	test("a claim that only deletes its quest waits for a pick, even with more files than GitHub's compare lists", async () => {
 		const repo = repository();
 		commit(repo, { "quest/m0/example.md": "# [S] Example\n" });

@@ -16,7 +16,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const REPOSITORY = "https://github.com/kixel-ai/quest";
 
 /** The pages whose links are checked. */
-const PAGE = /^(?:(?:README|SETUP|CONTRIBUTING|AGENTS)\.md|llms\.txt|docs\/.+\.md)$/;
+const PAGE = /^(?:(?:README|SETUP|CONTRIBUTING|AGENTS|VISION)\.md|llms\.txt|docs\/.+\.md)$/;
 
 /** Repository files by path, with their text read on demand. */
 interface Files {

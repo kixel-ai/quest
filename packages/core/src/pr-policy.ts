@@ -57,6 +57,7 @@ export const TRIAGE_BLOCKERS = [
 	"conflict",
 	"contributor_pick",
 	"decisions_pending",
+	"destructive_migration",
 	"failed_checks",
 	"head_moved",
 	"held",
@@ -177,6 +178,8 @@ export interface LandFacts extends IdleFacts {
 	agentRules?: string | null;
 	/** Why dropping a quest without implementing it needs a person's pick, or null. */
 	questDrop?: string | null;
+	/** Why changing a migration may destroy stored data, or null. */
+	destructiveMigration?: string | null;
 	/** Whether the active queue request pins this exact head with a manual `quest pr land` marker. */
 	manualPick?: boolean;
 	/** Whether the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
@@ -233,6 +236,8 @@ export interface EnqueueFacts extends Omit<PrFacts, "checks" | "waits" | "picked
 	inBase: boolean;
 	/** Null when GitHub cannot list them all. */
 	files: ChangedFile[] | null;
+	/** Why an unlisted migration may destroy stored data, or null when it is safe. */
+	destructiveMigration?: string | null;
 	/** The base has a required check or a merge queue, so landing waits for what still runs. */
 	gated: boolean;
 	/** The base has a merge queue or `quest land`, which tests the head again before it lands. */
@@ -286,9 +291,21 @@ const LIVE_STOPS = [
 ];
 /** A title that marks a breaking change, as `feat!:` or `feat(api)!:` does. */
 const BREAKING = /^[^:]*!(?:\([^)]*\))?:/;
-const MIGRATION = /\.sql$|(?:^|\/)migrations?\//i;
+export const MIGRATION = /\.sql$|(?:^|\/)migrations?\//i;
 const GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|--[^\n]*\n)+`;
 const DESTRUCTIVE = new RegExp(String.raw`\bDROP${GAP}(?:TABLE|COLUMN)\b|\bTRUNCATE\b`, "i");
+
+/** Why a migration may destroy stored data, or null when its added lines are safe. */
+export function destructiveMigrationReason(files: readonly ChangedFile[] | null): string | null {
+	if (files === null) return "GitHub sends no diff for a migration, so its destructive changes cannot be verified";
+	for (const file of files) {
+		const path = [file.path, file.previous].find((each): each is string => each !== null && MIGRATION.test(each));
+		if (path === undefined) continue;
+		if (file.added === null) return `GitHub sends no diff of the migration ${path}`;
+		if (DESTRUCTIVE.test(file.added)) return `${path} drops or truncates stored data`;
+	}
+	return null;
+}
 
 /**
  * Whether `Orchestrator:` entries in `## Decisions` may settle flagged `## Review` items: always under
@@ -497,6 +514,10 @@ const LAND_GATES = {
 		questDrop === null || exempt || (manualPick && head !== undefined && picked !== undefined && head === picked)
 			? null
 			: blocker("quest_drop", questDrop),
+	destructive_migration: ({ destructiveMigration = null, manualPick = false, head, picked }) =>
+		destructiveMigration === null || (manualPick && head !== undefined && picked !== undefined && head === picked)
+			? null
+			: blocker("destructive_migration", destructiveMigration),
 } satisfies Record<string, (facts: Partial<LandFacts>) => PrBlocker | null>;
 
 /** What of `facts` only a person's recorded pick of the head may land. */
@@ -527,6 +548,7 @@ const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (k
 		...PICK_CLEARS,
 		"agent_rules",
 		"quest_drop",
+		"destructive_migration",
 	],
 	// The pick already passed the rest, or the queue's own required checks decide them.
 	queue_tick: [
@@ -541,6 +563,7 @@ const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (k
 		...PICK_CLEARS,
 		"agent_rules",
 		"quest_drop",
+		"destructive_migration",
 	],
 };
 
@@ -606,9 +629,8 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		paths
 			.filter((path) => changesCodeowners([path]) || /(?:^|\/)quest\.toml$/.test(path))
 			.map((path) => `it changes ${path}`)[0];
-	const migrations = (files ?? []).filter(({ path }) => MIGRATION.test(path));
-	const unread = migrations.find(({ added }) => added === null);
-	const destroys = migrations.find(({ added }) => added !== null && DESTRUCTIVE.test(added));
+	const destructiveMigration =
+		facts.destructiveMigration ?? (files === null ? null : destructiveMigrationReason(files));
 	const orchestrator = facts.orchestratorDecisions === true;
 	const reviewOrch = orchestratorSettlesReview(orchestrator, record?.askFirst);
 	const flagged = !parks && (facts.decisions !== "clear" || listsReview(body));
@@ -678,8 +700,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		rules !== null && blocker("agent_rules", rules),
 		drop !== null && blocker("quest_drop", drop),
 		guarded !== undefined && blocker("protected_path", guarded),
-		unread !== undefined && blocker("destructive_migration", `GitHub sends no diff of the migration ${unread.path}`),
-		destroys !== undefined && blocker("destructive_migration", `${destroys.path} drops or truncates stored data`),
+		destructiveMigration !== null && blocker("destructive_migration", destructiveMigration),
 	];
 	return gates.filter((gate) => gate !== false);
 }
@@ -880,6 +901,7 @@ function triage(facts: TriageFacts): Triage {
 	const awaiting = LAND_GATES.awaiting_pick(facts);
 	const rules = facts.agentRules ?? instructionReason(facts.files);
 	const questDrop = exempt ? null : (facts.questDrop ?? null);
+	const destructiveMigration = facts.destructiveMigration ?? null;
 	const breaking = LAND_GATES.breaking(gates);
 	const picks = [
 		...(manual ? [blocker("manual_dequeue", detail)] : []),
@@ -889,6 +911,7 @@ function triage(facts: TriageFacts): Triage {
 		...(awaiting === null ? [] : [awaiting]),
 		...(rules === null ? [] : [blocker("agent_rules", rules)]),
 		...(questDrop === null ? [] : [blocker("quest_drop", questDrop)]),
+		...(destructiveMigration === null ? [] : [blocker("destructive_migration", destructiveMigration)]),
 	];
 	return {
 		action: picks.length > 0 ? "ask_human" : "merge_candidate",

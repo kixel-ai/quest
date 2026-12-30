@@ -4,7 +4,7 @@
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import { type LandingReceipt, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
 import { autoMergeOptOut, MANIFEST_FILE, manifestIncludes, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
-import { type ChangedFile, type EnqueueFacts, evaluatePr } from "@kixel-ai/quest-core/pr-policy";
+import { destructiveMigrationReason, type EnqueueFacts, evaluatePr } from "@kixel-ai/quest-core/pr-policy";
 import {
 	ALLOWS,
 	GitHub,
@@ -17,7 +17,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { fileChange, fileTexts, headFiles } from "@kixel-ai/quest-github/files";
+import { changedFile, fileTexts, headFiles } from "@kixel-ai/quest-github/files";
 import { pullRequestStatus } from "@kixel-ai/quest-github/status";
 import { OWN_MERGE } from "../ci/own-build";
 import type { RepositoryReader } from "./hold";
@@ -81,6 +81,7 @@ async function enqueueFacts(
 	if (status.head !== sha)
 		throw new Error(`the head of ${status.url} moved while it was read; run quest pr ready again`);
 	const files = rows?.map(changedFile) ?? null;
+	const destructiveMigration = files === null ? null : destructiveMigrationReason(files);
 	const inBase = head.repo != null && object(head.repo).id === object(base.repo).id;
 	const body = typeof pull.body === "string" ? pull.body : "";
 	const quest = `${prefix}${branchQuest(branch)}`;
@@ -109,20 +110,10 @@ async function enqueueFacts(
 		tracked: branch.startsWith("quest/") && read.get(quest) != null,
 		routine: files === null ? null : await readRoutine(reader, pr, pull, files, prefix, orchestrator),
 		files,
+		destructiveMigration,
 		resolvesThreads: needs.resolvesThreads,
 		gated: queue || needs.checks.length > 0 || needs.workflows.length > 0,
 		queued: queue || landed,
 		ambiguousMethod: !queue && !landed && methods.filter((name) => repository[name] === true).length > 1,
-	};
-}
-
-function changedFile(row: ObjectValue): ChangedFile {
-	const patch = typeof row.patch === "string" ? row.patch : null;
-	const lines = patch?.split("\n").filter((line) => line.startsWith("+"));
-	return {
-		path: string(row.filename),
-		previous: typeof row.previous_filename === "string" ? row.previous_filename : null,
-		change: fileChange(row.status),
-		added: lines?.map((line) => line.slice(1)).join("\n") ?? (Number(row.additions) === 0 ? "" : null),
 	};
 }

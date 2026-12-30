@@ -569,6 +569,7 @@ export async function land(
 		sha,
 		at: snapshot.base,
 		files: compared,
+		baseSha: snapshot.baseSha,
 		prefix,
 		// A person may pick what nobody can tell the review of; nothing else may.
 		closed: !auto,
@@ -849,6 +850,7 @@ function refusal(
 			);
 		case "agent_rules":
 		case "quest_drop":
+		case "destructive_migration":
 			return new Refusal(
 				`${url} cannot land automatically because ${detail}; a person picks it with quest pr land --pick`,
 			);

@@ -1,8 +1,10 @@
 // Every open PR's changed files and triage state, as GitHub lists them: what `gh pr list --json files` gives, without
 // its cap, in one paginated sweep.
+
 import type { FileChange, OpenPull, PullFiles, PullTriage, Repository } from "@kixel-ai/quest-core/forge";
 import { type HoldEnds, isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { afkUnsure, handBackWaits, handedBack } from "@kixel-ai/quest-core/pr-body";
+import type { ChangedFile } from "@kixel-ai/quest-core/pr-policy";
 import { type IdleFacts, idleReason } from "@kixel-ai/quest-core/pr-policy";
 import { eachPull } from "./batch";
 import {
@@ -123,6 +125,18 @@ export function fileChange(name: unknown): FileChange {
 	if (kind === "added" || kind === "copied") return "added";
 	if (kind === "removed" || kind === "deleted") return "removed";
 	return kind === "renamed" ? "renamed" : "modified";
+}
+
+/** A REST file row as the landing policy reads it, including the added lines when GitHub returned a patch. */
+export function changedFile(row: ObjectValue): ChangedFile {
+	const patch = typeof row.patch === "string" ? row.patch : null;
+	const lines = patch?.split("\n").filter((line) => line.startsWith("+"));
+	return {
+		path: string(row.filename),
+		previous: typeof row.previous_filename === "string" ? row.previous_filename : null,
+		change: fileChange(row.status),
+		added: lines?.map((line) => line.slice(1)).join("\n") ?? (Number(row.additions) === 0 ? "" : null),
+	};
 }
 
 /** `changes` as a PR's files and what it does to each. */
@@ -313,6 +327,40 @@ export async function headFiles(
 	const path = `${repositoryPath(repository)}/compare/${encodeURIComponent(base)}...${sha}`;
 	const files = array(object(await (await github.request(path)).json()).files);
 	return files.length >= COMPARE_LIMIT ? null : files;
+}
+
+/** Every changed path in a head, using Git trees when GitHub's compare endpoint hit its file limit. */
+export async function headTreePaths(
+	github: GitHubReader,
+	repository: Repository,
+	base: string,
+	sha: string,
+): Promise<string[] | null> {
+	const compared = object(
+		await (await github.request(`${repositoryPath(repository)}/compare/${encodeURIComponent(base)}...${sha}`)).json(),
+	);
+	const listed = array(compared.files);
+	const listedPaths = listed.flatMap((file) => [
+		string(file.filename),
+		...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
+	]);
+	if (listed.length < COMPARE_LIMIT) return listedPaths;
+	let baseSha = base;
+	if (!/^[a-f0-9]{40}$/i.test(base)) {
+		const ref = object(
+			await (await github.request(`${repositoryPath(repository)}/git/ref/heads/${encodeURIComponent(base)}`)).json(),
+		);
+		baseSha = string(object(ref.object).sha);
+	}
+	try {
+		return (await diff(github, repository, sha, baseSha)).map(([path]) => path);
+	} catch (error) {
+		if (error instanceof DiffLimitError) return null;
+		// The compare rows remain useful for migration detection when a test double or an older GitHub response omits
+		// the commit counts needed to walk the tree. Callers still fail closed through the ordinary unlisted-file gate.
+		if (error instanceof Error && /no commit counts/.test(error.message)) return listedPaths;
+		throw error;
+	}
 }
 
 /**

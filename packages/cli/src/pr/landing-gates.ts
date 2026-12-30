@@ -11,10 +11,10 @@ import {
 	repoBranches,
 } from "@kixel-ai/quest-core/manifest";
 import { protectedReason } from "@kixel-ai/quest-core/paths";
-import type { LandFacts } from "@kixel-ai/quest-core/pr-policy";
+import { destructiveMigrationReason, type LandFacts, MIGRATION } from "@kixel-ai/quest-core/pr-policy";
 import { pushedOnlyBy } from "@kixel-ai/quest-github/activity";
 import { type GitHubReader, type ObjectValue, object, repositoryPath, string } from "@kixel-ai/quest-github/client";
-import { fileChange, fileTexts } from "@kixel-ai/quest-github/files";
+import { changedFile, fileChange, fileTexts, headTreePaths } from "@kixel-ai/quest-github/files";
 import {
 	passExempt,
 	type Regeneration,
@@ -25,7 +25,9 @@ import { retiring } from "./retire";
 import { PARKING, readRoutine } from "./routine";
 
 /** What {@link readGates} reads of a head. */
-export type Gates = Required<Pick<LandFacts, "decisions" | "askFirst" | "orchestratorDecisions" | "exempt">>;
+export type Gates = Required<
+	Pick<LandFacts, "decisions" | "askFirst" | "orchestratorDecisions" | "exempt" | "destructiveMigration">
+>;
 
 /** A head as {@link readGates} judges it. */
 export interface GatedHead {
@@ -40,8 +42,12 @@ export interface GatedHead {
 	regenerated?: Regeneration;
 	/** The head the caller's own regenerations of it began from, which its author pushed; the head itself by default. */
 	origin?: string;
+	/** The base commit when `at` is a branch and GitHub did not list all changed files. */
+	baseSha?: string;
 	/** The caller wrote it itself. */
 	own?: boolean;
+	/** Why its migration changes may destroy stored data, or null when they are safe. */
+	destructiveMigration?: string | null;
 	/** Read a review nobody can tell counts as one that flagged everything, instead of throwing. */
 	closed?: boolean;
 }
@@ -72,7 +78,14 @@ export async function readGates(
 	head: GatedHead,
 ): Promise<Gates> {
 	const { root, orchestrator } = await baseDecisions(github, pr, head.at);
-	const none = { decisions: null, askFirst: null, orchestratorDecisions: orchestrator };
+	let destructiveMigration =
+		head.destructiveMigration ?? (head.files === null ? null : destructiveMigrationReason(head.files.map(changedFile)));
+	if (head.destructiveMigration === undefined && head.files === null) {
+		const paths = await headTreePaths(github, pr, head.baseSha ?? head.at, head.sha);
+		destructiveMigration =
+			paths === null || paths.some((path) => MIGRATION.test(path)) ? destructiveMigrationReason(null) : null;
+	}
+	const none = { decisions: null, askFirst: null, orchestratorDecisions: orchestrator, destructiveMigration };
 	if (await exempt(github, pr, head, root, orchestrator)) return { ...none, exempt: true };
 	try {
 		const attested = await reviewAttestation(github, pr, head.sha, head.regenerated);

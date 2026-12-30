@@ -155,7 +155,12 @@ test("named triage verifies picks and review exemptions only for the heads that 
 			if (url.endsWith("/branches/main")) return Response.json({ protected: false });
 			if (url.includes("/compare/")) {
 				reads.push("compare");
-				return Response.json({ files: state.sweep.files.map((filename) => ({ filename, status: "removed" })) });
+				return Response.json({
+					files: state.sweep.files.map((filename) => ({
+						filename,
+						status: filename.includes("migrations") ? "modified" : "removed",
+					})),
+				});
 			}
 			if (url.endsWith("/pulls/1"))
 				return Response.json({
@@ -198,11 +203,13 @@ test("named triage verifies picks and review exemptions only for the heads that 
 	expect(await next({ reviewRecord: null })).toEqual(["dispatch_review", "missing_review"]);
 	expect(reads).toEqual([]);
 	expect(await next({ title })).toEqual(["ask_human", "breaking"]);
+	expect(await next({ files: ["db/migrations/002.sql"] })).toEqual(["ask_human", "destructive_migration"]);
+	reads.length = 0;
 	expect(await next(unattested)).toEqual(["dispatch_review", "ask_first"]);
 	picked = HEAD;
 	for (const given of [{ title }, tripped, pending, unattested, { title, ...tripped, ...pending }])
 		expect(await next(given)).toEqual(candidate);
-	expect(reads).toEqual(Array(7).fill("comments"));
+	expect(reads).toEqual(Array(6).fill("comments"));
 	reads.length = 0;
 	const automated = { author: { login: bot.login, access: "read" as const }, securityPassExempt: true };
 	expect(await next({ branch: BACK_SYNC, reviewRecord: null })).toEqual(candidate);

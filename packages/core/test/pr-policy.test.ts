@@ -4,6 +4,7 @@ import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";
 
 import { handBackWaits, settlesReview } from "../src/pr-body";
 import {
+	destructiveMigrationReason,
 	type EnqueueFacts,
 	evaluatePr,
 	idleReason,
@@ -59,7 +60,10 @@ const clean = {
 } satisfies Partial<TriageFacts> & Partial<EnqueueFacts>;
 type Changes = Partial<
 	Omit<TriageFacts, "files"> &
-		Pick<LandFacts, "unreviewed" | "uncleared" | "trusted" | "state" | "exempt" | "title" | "landPick">
+		Pick<
+			LandFacts,
+			"unreviewed" | "uncleared" | "trusted" | "state" | "exempt" | "title" | "landPick" | "destructiveMigration"
+		>
 >;
 
 const triage = (given: Changes = {}, files = ["src/a.ts"]) =>
@@ -508,6 +512,35 @@ test("agent rules, skills, and context require a human pick in triage, ready, an
 	expect(enqueue({}, ["CONTRIBUTING.md"]).action).toBe("land");
 });
 
+test("destructive migrations require a human pick in every automatic mode", () => {
+	const files = [
+		{ path: "db/migrations/2.sql", previous: null, change: "modified" as const, added: "DROP TABLE old;" },
+	];
+	const reason = destructiveMigrationReason(files);
+	expect(reason).toContain("drops or truncates");
+	expect(destructiveMigrationReason([{ ...files[0]!, added: "ALTER TABLE old ADD COLUMN fresh int;" }])).toBeNull();
+	expect(destructiveMigrationReason([{ ...files[0]!, added: null }])).toContain("no diff");
+	expect(destructiveMigrationReason(null)).toContain("cannot be verified");
+	for (const mode of ["auto_land", "queue_tick"] as const)
+		expect(codes(land(mode, { destructiveMigration: reason }))).toEqual(["destructive_migration"]);
+	expect(codes(land("manual_land", { destructiveMigration: reason }))).toEqual([]);
+	expect(
+		codes(land("auto_land", { destructiveMigration: reason, manualPick: true, head: HEAD, picked: HEAD })),
+	).toEqual([]);
+	expect(triage({ destructiveMigration: reason })).toMatchObject({
+		action: "ask_human",
+		blockers: [{ code: "destructive_migration" }],
+	});
+	expect(
+		codes(
+			evaluatePr(
+				{ ...clean, title: "feat: migration", files, inBase: true, gated: true, queued: false, ambiguousMethod: false },
+				"cli_auto_enqueue",
+			),
+		),
+	).toEqual(["destructive_migration"]);
+});
+
 /** Every combination of `axes`' values, merged. */
 const product = (axes: Changes[][]): Changes[] =>
 	axes.reduce<Changes[]>((all, axis) => all.flatMap((given) => axis.map((next) => ({ ...given, ...next }))), [{}]);
@@ -522,6 +555,7 @@ const MIXES = product([
 		{ checks: { ...clean.checks, failing: [check("CI")] } },
 		{ checks: { ...clean.checks, pending: [check("CI")] } },
 	],
+	[{}, { destructiveMigration: "db/migrations/2.sql drops or truncates stored data" }],
 	[{ decisions: "clear" }, { decisions: "pending" }],
 	[
 		{},
@@ -553,10 +587,11 @@ function checkNesting(cases: readonly Changes[], files: string[]): number {
 		if (auto) expect(manual).toBe(true);
 		// The queue refuses only what a manual pick records itself for, which clears it there.
 		const unsettled = (given.decisions === "pending" || given.body === LISTED) && given.body !== SETTLED;
-		if (manual) expect(queue).toBe(!unsettled && !given.agentRules);
-		if (manual && !given.agentRules) expect(land("queue_tick", { ...given, landPick: true }).action).toBe("land");
+		if (manual) expect(queue).toBe(!unsettled && !given.agentRules && !given.destructiveMigration);
+		if (manual && !given.agentRules && !given.destructiveMigration)
+			expect(land("queue_tick", { ...given, landPick: true }).action).toBe("land");
 		// What automatic landing adds is exactly the label, the unsettled decisions, and agent rules.
-		expect(auto).toBe(manual && !given.awaitingPick && !unsettled && !given.agentRules);
+		expect(auto).toBe(manual && !given.awaitingPick && !unsettled && !given.agentRules && !given.destructiveMigration);
 		if (candidate) landed++;
 	}
 	return landed;
