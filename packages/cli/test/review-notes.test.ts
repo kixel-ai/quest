@@ -28,8 +28,6 @@ test.each([
 		head,
 		branch: "topic",
 		tallies: [],
-		state: { branch: "topic", sessions: [], tallies: [], floor: { level: "M", head } },
-		posts: [],
 		outcomes: [],
 		base: { ref: "main", sha: "b".repeat(40) },
 		sized: { size: "M", from: "--size" },

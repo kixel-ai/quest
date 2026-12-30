@@ -445,26 +445,6 @@ describe("merge --land of a head changing a protected path", () => {
 		expect(pull.writes).toEqual([]);
 	});
 
-	test.each(["passed", "passed with no local reviewer", "findings accepted"])(
-		"holds a head whose review is unrecorded (%s)",
-		async (outcome) => {
-			const pull = guarded();
-			review(pull, HEAD);
-			pull.statuses[HEAD] = {
-				...pull.statuses[HEAD]!,
-				state: "FAILURE",
-				description: `Review: ${outcome}, unrecorded`,
-			};
-			expect(await refused(land_(pull))).toContain(
-				`since ${WHY}, and the quest review status on ${HEAD}, the newest on its diff, is failure: Review: ${outcome}, unrecorded`,
-			);
-			pull.checks = [{ ...pull.statuses[HEAD], __typename: "StatusContext", context: "quest review" }];
-			const refusal = await refused(land_(pull));
-			expect(refusal).toContain("a failing quest review needs another quest review round");
-			expect(pull.writes).toEqual([]);
-		},
-	);
-
 	test("refuses an unreviewed head that changes a workflow or an action", async () => {
 		const pull = new FakePull();
 		review(pull, OLD);

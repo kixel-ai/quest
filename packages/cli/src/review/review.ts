@@ -21,7 +21,6 @@ import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manife
 import { instructionReason } from "@kixel-ai/quest-core/paths";
 import { questDropReason } from "@kixel-ai/quest-core/pr-policy";
 import type { Routing } from "@kixel-ai/quest-core/record";
-import type { FindingOutcome } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { mergeConflicts } from "../pr/base-merge";
 import { type GitContext, resolveGitContext } from "../pr/github";
@@ -43,17 +42,16 @@ import {
 } from "./errors";
 import type { ReviewHarness } from "./harness";
 import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./history";
-import { merged, openHydrated, recordedTurns, recounted, requireAnswers, turnOf } from "./hydrate";
+import { merged, openHydrated, recordedTurns, recounted, requireAnswers } from "./hydrate";
 import { baseRules, changedFiles, changedPaths, questOf } from "./instructions";
 import { seating } from "./lineup";
 import { fill, higher, ladders, type ReviewModel, reviewLadder } from "./models";
-import { copyOf, dropped, findingRef, mergeOutcomes, remembered, same, settledOutcomes, tallied } from "./outcomes";
+import { copyOf, findingRef, mergeOutcomes } from "./outcomes";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
+import { localOpens, type ReducedState, type RoundRecord, reduceRounds, type Session } from "./reducer";
 import {
 	continues,
 	matchesSeat,
-	type Open,
-	relieved,
 	repeats,
 	runSeats,
 	type Seat,
@@ -65,37 +63,23 @@ import {
 	sparable,
 } from "./seats";
 import { floorPlanned, postedLevel, reviewSize, type Sized } from "./size";
-import { attemptStall, linkCarried, localAttempt, sessionStall, streakStall } from "./stall";
-import {
-	type Checkpoints,
-	continued,
-	holds,
-	landedFor,
-	openStore,
-	type ReviewStore,
-	type Session,
-	type State,
-} from "./state";
+import { attemptStall, linkCarried, localAttempt, reducedStall } from "./stall";
+import { type Checkpoints, continued, holds, landedFor, openStore, type ReviewStore } from "./state";
 import {
 	type Change,
 	EXTRA_SEATS,
 	type IdentifiedPull,
 	openCount,
-	type Past,
 	type PostedOn,
 	type ReviewDependencies,
 	type ReviewOptions,
 	type ReviewResult,
 	type Round,
 	type Spent,
-	samePull,
-	sameSeat,
-	type Tally,
 	type Unneeded,
 	unread,
 } from "./types";
 import { digest } from "./values";
-import { flaggedUnion, trippedGates } from "./verdict";
 import { detachedReview, reapAbandoned } from "./worktree";
 
 /** What a run reviews and where its state lives, resolved before its engine starts. */
@@ -109,7 +93,9 @@ export interface ReviewTarget {
 	/** The open PR the run was asked to record on or name, or none. */
 	pull?: IdentifiedPull;
 	/** What the last finished run on the branch or PR left. */
-	saved: State | undefined;
+	saved: ReducedState | undefined;
+	/** Whether `--new` skipped a saved state file this quest cannot read. */
+	unreadable: boolean;
 	/** The prefix of the target's own scratch files, whose directory every review shares. */
 	prefix: string;
 }
@@ -204,7 +190,19 @@ export async function review(
 		const { saved, prefix, checkpoints } = store;
 		const run = (context: GitContext, env = deps.env) =>
 			runReviewEngine(
-				{ ...options, target: { checkout, context, branch, base, ...(pull && { pull }), saved, prefix } },
+				{
+					...options,
+					target: {
+						checkout,
+						context,
+						branch,
+						base,
+						...(pull && { pull }),
+						saved,
+						unreadable: store.unreadable,
+						prefix,
+					},
+				},
 				{ ...deps, env, checkpoints },
 			);
 		const result =
@@ -230,7 +228,7 @@ export async function runReviewEngine(
 	options: ReviewOptions & { target: ReviewTarget },
 	deps: EngineDependencies,
 ): Promise<ReviewResult> {
-	const { checkout, context, branch, base, pull: checked, saved, prefix } = options.target;
+	const { checkout, context, branch, base, pull: checked, saved, unreadable: savedUnreadable, prefix } = options.target;
 	const { root } = context;
 	const { ref: baseRef, sha: baseSha } = base;
 	const pull: PostedOn | undefined =
@@ -277,22 +275,9 @@ export async function runReviewEngine(
 	// A PR's own build judges itself and records nothing, so no other host's level holds it.
 	const progress = checked && !options.own ? ((await deps.progress?.(checked)) ?? null) : null;
 	const floor = higher(prior?.floor.level ?? SIZES[0], postedLevel(progress) ?? SIZES[0]);
-	const floorPull = pull ?? prior?.floor.pull;
-	const previous = prior?.sessions ?? [];
-	const saves = options.fresh ? [] : previous;
-	// The last run numbered each session's findings after those of the sessions before it.
-	const own = previous
-		.flatMap((session): Omit<Open, "number">[] => {
-			const { findings, head, at } = session.rounds.at(-1)!;
-			const holder = { reviewer: session.reviewer, ...(session.seat && { seat: session.seat }) };
-			return findings.map((finding, index) => ({ finding, holder, copy: copyOf(session, index), head, at }));
-		})
-		.map((each, i): Open => ({ ...each, number: i + 1 }));
-	// The turns this clone ran or settled, which no later run takes findings from again. `--new` drops every recorded one.
-	const turns = new Set([
-		...(prior?.turns ?? []),
-		...previous.map(({ last }) => turnOf({ ...last, harness: last.reviewer })),
-	]);
+	const sessions = options.fresh ? [] : (prior?.sessions ?? []);
+	const own = localOpens(prior?.sessions ?? []);
+	const turns = prior?.turns ?? new Set<string>();
 	const elsewhere =
 		pull === undefined || options.fresh || options.accept !== undefined
 			? { opens: options.fresh ? [] : own, settled: [], added: [] }
@@ -300,13 +285,6 @@ export async function runReviewEngine(
 	const { opens } = elsewhere;
 	if (opens.length > 0 && (elsewhere.settled.length > 0 || elsewhere.added.length > 0))
 		requireAnswers(opens, options.responses, `${prefix}.shown`);
-	for (const { copy } of elsewhere.added) turns.add(turnOf(copy!));
-	// A session whose every finding another host settled leaves none for its seat.
-	const sessions = saves.map((session) => {
-		const { reviewer, seat } = session;
-		const gone = elsewhere.settled.filter(({ holder }) => sameSeat(holder, { reviewer, seat })).length;
-		return gone > 0 && gone === session.rounds.at(-1)!.findings.length ? relieved(session) : session;
-	});
 	// A login or a missing CLI rules out its harness's every model; a usage limit only the model that hit it.
 	const down = new Map<ReviewHarness, ReviewerUnavailableError>();
 	// Models passed over this run, which no later seat falls to.
@@ -340,7 +318,7 @@ export async function runReviewEngine(
 	let level = levelAt(sized.size);
 	// Keep a PR whose saved Claude session already reviewed at high (pre-pilot, pre-PR, or replaced PR) out of both arms;
 	// genuine Arm A later rounds still stay in A via the earliest-real-draw rule in `reviews.sql`.
-	const alreadyHigh = saves.some((session) => session.reviewer === "claude" && session.last.effort === "high");
+	const alreadyHigh = sessions.some((session) => session.reviewer === "claude" && session.last.effort === "high");
 	// Only identified PRs at a pilot level record a draw or a deliberate exclusion, as on a host that draws none.
 	const drawn = (at: Size) => {
 		if (drawKey === undefined || !REVIEW_OPUS_MEDIUM.sizes.includes(at)) return null;
@@ -360,13 +338,18 @@ export async function runReviewEngine(
 	if (options.fresh) {
 		// Only the unrelated pre-PR state can be discarded freely. Foreign turns belong to this PR.
 		const local = unclaimed ? [] : own;
-		const { opens: discarding, unreadable } =
+		const { opens: discarding, unreadable: hydratedUnreadable } =
 			pull === undefined
 				? { opens: local, unreadable: undefined }
 				: openHydrated(progress, pull, local, turns, contributor !== null);
+		const unreadable = savedUnreadable || hydratedUnreadable !== undefined;
+		if (savedUnreadable && envSessions(deps.env).length && deps.env.QUEST_USER_ASKED !== "1")
+			throw new ReviewRefusal(
+				"--new would discard an unreadable saved review whose findings and decisions cannot be recovered. Prefix QUEST_USER_ASKED=1 only if the user explicitly asked to discard or recover it.",
+			);
 		// Foreign rounds have no head. Check the whole host ladder, even for --harness.
 		// An unreadable finding blocks --responses, leaving an authorized reset as the only recovery.
-		if (contributor && !unreadable) {
+		if (contributor && !hydratedUnreadable) {
 			const { models } = reviewLadder(level, both, docsOnly, opusMedium);
 			for (const open of discarding) {
 				if (open.head !== undefined && open.head !== head) continue;
@@ -381,7 +364,6 @@ export async function runReviewEngine(
 			throw new ReviewRefusal(
 				"--new would discard open findings. Fix or refute them with --responses, or prefix QUEST_USER_ASKED=1 only if the user explicitly asked to discard them or recover an unseated reviewer.",
 			);
-		for (const turn of recordedTurns(progress)) turns.add(turn);
 	}
 
 	// The reviewers holding a contributor's security findings, which no other settles.
@@ -412,12 +394,9 @@ export async function runReviewEngine(
 
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
 	const decided = prior?.decisions ?? [];
-	const tripped = prior?.askFirst ?? [];
 	/** The gates the head trips, when each of `rounds` judged them. */
-	const attestedGates = (rounds: readonly Round[]) =>
-		rounds.length > 0 && rounds.every((round) => round.askFirst !== undefined)
-			? { askFirst: trippedGates(tripped, rounds) }
-			: {};
+	const attestedGates = (rounds: readonly Round[], state: ReducedState) =>
+		rounds.length > 0 && rounds.every((round) => round.askFirst !== undefined) ? { askFirst: state.askFirst } : {};
 	const shared = {
 		root,
 		branch,
@@ -445,51 +424,7 @@ export async function runReviewEngine(
 		fresh: options.fresh === true,
 		...(deps.checkpoints && { checkpoints: deps.checkpoints }),
 	};
-	// Sessions `--new` drops take their open findings out of the tallies, since none can settle them.
-	const reset = options.fresh ? dropped(prior) : undefined;
-	const tallies = recounted(reset?.tallies ?? prior?.tallies ?? [], elsewhere);
-	// `--new` drops the sessions, never what the branch already settled.
-	const past = prior?.history ?? [];
-	// What a failed post left, which `--new` keeps too.
-	const carried = saved?.pending ?? [];
-	// Capture the predecessor before this round updates its tallies in place.
-	const continuedFrom =
-		prior?.floor.pull && pull && !samePull(prior.floor.pull, pull)
-			? digest(JSON.stringify(prior))
-			: prior?.continuedFrom;
 	let replay: ReviewResult["moved"];
-	// An acceptance takes its rounds' size instead.
-	const state = (
-		kept: Session[],
-		tallies: Tally[],
-		history: Past[],
-		pending: FindingOutcome[],
-		acceptedAt = prior?.acceptedAt,
-		{ decisions, askFirst, runSeat, failedAt }: Pick<State, "decisions" | "askFirst" | "runSeat" | "failedAt"> = {
-			decisions: decided,
-			askFirst: tripped,
-			runSeat: prior?.runSeat,
-			failedAt: prior?.failedAt,
-		},
-	): State => ({
-		branch,
-		continuedFrom,
-		sessions: kept,
-		tallies,
-		history,
-		...(turns.size > 0 && { turns: [...turns] }),
-		...(pending.length > 0 && { pending }),
-		...(decisions?.length && { decisions }),
-		...(askFirst?.length && { askFirst }),
-		...(runSeat && { runSeat }),
-		...(acceptedAt !== undefined && { acceptedAt }),
-		...(failedAt !== undefined && failedAt.length > 0 && { failedAt }),
-		floor: {
-			level,
-			head: replay?.head ?? reviewedHead,
-			...(floorPull !== undefined && { pull: floorPull }),
-		},
-	});
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
 	if (options.accept !== undefined) {
 		const acceptedBy = options.acceptedBy ?? "maintainer";
@@ -521,12 +456,8 @@ export async function runReviewEngine(
 		);
 		const unneeded = read.find((session) => session.unneeded)?.unneeded;
 		const accepting = read.filter((session) => session.seat === undefined || session.seat !== unneeded?.seat);
-		const from = accepting[0]?.rounds.at(-1)?.mergeBase;
-		if (
-			from === undefined ||
-			accepting.some((session) => session.rounds.at(-1)!.mergeBase !== from) ||
-			(!moved && from !== mergeBase)
-		)
+		const from = accepting[0]?.mergeBase;
+		if (from === undefined || accepting.some((session) => session.mergeBase !== from) || (!moved && from !== mergeBase))
 			throw new ReviewRefusal(
 				`no round reviewed ${head} against ${baseRef} from ${mergeBase}; review it before accepting its findings, or name the PR if it merges into another branch`,
 			);
@@ -563,22 +494,7 @@ export async function runReviewEngine(
 		);
 		level = levelAt(acceptSized.size);
 		const required = reviewLadder(level, both, docsOnly).seats;
-		// Levels can seat as many, so only the level each round ran at shows a higher rung, as after a resize or a lone
-		// run that raised the floor, never reviewed the head with that seat.
-		const below = accepting
-			.map((session) => session.rounds.at(-1)!)
-			.find((round) => round.alone !== true && SIZES.indexOf(round.level) < SIZES.indexOf(level));
-		if (below !== undefined)
-			throw new ReviewRefusal(`a head at level ${level} was last reviewed at level ${below.level}; ${retry}`);
-		const missing = EXTRA_SEATS.slice(0, required - 1).find(
-			(seat) => seat !== unneeded?.seat && !last.some((round) => round.seat === seat),
-		);
-		if (missing !== undefined)
-			throw new ReviewRefusal(
-				`a head at level ${level} needs its ${missing} reviewer's round before its findings are accepted; ${retry}`,
-			);
-		if (required > 1 && !accepting.some((session) => session.seat === undefined && !session.rounds.at(-1)!.alone))
-			throw new ReviewRefusal("the level's first reviewer must review this head without --harness before acceptance");
+		requireAcceptanceSeats(accepting, level, required, unneeded, retry);
 		const outstanding = accepting.flatMap((session) =>
 			session.last.findings.map((finding, index) => ({
 				finding,
@@ -591,28 +507,25 @@ export async function runReviewEngine(
 			throw new ReviewRefusal(`no finding is open on ${head}, so there is nothing to accept`);
 		if (acceptedBy === "orchestrator" && outstanding.some(({ finding }) => securityFinding(finding.title)))
 			throw new ReviewRefusal("--orchestrator cannot accept open Security pass findings");
-		// An accepted security failure stays out of the history later reviewers are told to skip, so a new review of
-		// the same head reports it again rather than attesting a clear pass.
-		const accepted = outstanding
-			.filter(({ finding }) => !securityFinding(finding.title))
-			.map(({ finding }) => ({
-				...finding,
-				disposition: "accepted" as const,
-				reason: options.accept!,
-			}));
-		const once = accepted.filter((each, i) => accepted.findIndex(same(each)) === i);
-		const kept = [...past, ...once.filter((each) => !past.some(same(each)))];
-		// Until a post carries them, each posted copy's own deferral waits for the next run's.
-		const unsent = mergeOutcomes(
-			carried,
-			outstanding.flatMap(({ copy }) =>
-				copy === null ? [] : [{ ...copy, outcome: "deferred" as const, reason: options.accept! }],
-			),
-		);
+		const state = reduceRounds([
+			...(prior?.records ?? []),
+			{
+				kind: "accept",
+				at: Date.now(),
+				head,
+				mergeBase,
+				level,
+				pull,
+				reason: options.accept,
+				acceptedBy,
+				moved: original,
+				seats: accepting.map(({ reviewer, seat }) => ({ reviewer, seat })),
+			},
+		]);
 		return {
 			rounds: last.map((round) => ({ ...round, usage: [], unchanged: true })),
 			...(unneeded && { unneeded }),
-			tallies,
+			tallies: state.tallies,
 			level,
 			skipped: [],
 			branch,
@@ -624,19 +537,13 @@ export async function runReviewEngine(
 			acceptedBy,
 			...(orchestrator && { orchestratorDecisions: true }),
 			...(decided.length > 0 && { decisions: decided }),
-			...attestedGates(last),
+			...attestedGates(last, state),
 			...(original && { moved: original }),
 			...(prior?.runSeat && { runSeat: prior.runSeat }),
 			...(contributor && { body: contributor.body }),
-			outcomes: carried,
+			outcomes: prior?.pending ?? [],
 			deferred: outstanding.map(({ round, index, copy }) => ({ finding: findingRef(round, index + 1), copy })),
-			state: state(sessions, tallies, kept, unsent, Date.now(), {
-				decisions: decided,
-				askFirst: tripped,
-				runSeat: prior?.runSeat,
-				failedAt: [],
-			}),
-			posts: accepting.map((session) => session.session),
+			state,
 		};
 	}
 
@@ -675,8 +582,7 @@ export async function runReviewEngine(
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
 		}),
 	});
-	const planned = plan(seat());
-	const { seats } = planned;
+	const seats = plan(seat());
 	const [pick, second] = seats as [Seat, Seat?];
 	// The second seat this run can do without, held by whoever last filled it, a backup included.
 	const spare =
@@ -688,8 +594,8 @@ export async function runReviewEngine(
 			: undefined;
 	// It stays seated, so no backup for the pick doubles its model.
 	if (spare) seats[1] = spare;
-	// When the changed files need both seats, keep a backup that already owns the second-seat session. A recovered
-	// higher-ranked reviewer must not displace an incremental backup with a fresh full audit of the PR.
+	// Keep a continuing Seat-2 backup when the preferred reviewer has recovered. A fresh reviewer must not displace
+	// the reviewer that already owns the incremental Seat-2 session.
 	if (
 		spare === undefined &&
 		second !== undefined &&
@@ -711,33 +617,33 @@ export async function runReviewEngine(
 	const running = spare && !repeats(shared, spare) ? [pick] : seats;
 	let done: Seated[];
 	// A replay has one source diff, which every seat read but one spared.
-	const source = pick.session?.rounds.at(-1);
+	const source = pick.session;
 	const replayable = (each: Seat) => {
-		const previous = each.session?.rounds.at(-1);
+		const previous = each.session;
 		return (
-			previous?.head === source!.head &&
+			previous?.last.head === source!.last.head &&
 			previous.mergeBase === source!.mergeBase &&
-			previous.findings.length === 0 &&
-			each.session!.given.body === given.body &&
-			each.session!.last.findings.length === 0 &&
+			previous.given.body === given.body &&
+			previous.last.findings.length === 0 &&
 			matchesSeat(shared, each)
 		);
 	};
 	if (
 		source &&
-		source.head !== head &&
+		source.last.head !== head &&
 		seats.length === required &&
 		opens.length === 0 &&
 		(pull === undefined || writerPR) &&
-		tallies.every((tally) => openCount(tally) === 0) &&
+		recounted(prior?.tallies ?? [], elsewhere).every((tally) => openCount(tally) === 0) &&
 		replayable(pick) &&
 		seats.every((each) => replayable(each) || each === spare) &&
 		present(root, source.mergeBase) &&
-		rawDiff(root, source.mergeBase, source.head) === rawDiff(root, mergeBase, head)
+		rawDiff(root, source.mergeBase, source.last.head) === rawDiff(root, mergeBase, head)
 	) {
-		replay = { head: source.head, mergeBase: source.mergeBase };
+		replay = { head: source.last.head, mergeBase: source.mergeBase };
 		done = seats.filter(replayable).map(({ session }) => ({
-			session: session!,
+			at: session!.at,
+			started: session!.at,
 			round: { ...session!.last, size: sized.size, sizeFrom: sized.from, usage: [], unchanged: true },
 		}));
 	} else {
@@ -787,38 +693,42 @@ export async function runReviewEngine(
 	}
 	const spared = done.length < seats.length ? spare : undefined;
 	const unneeded: Unneeded | undefined = spared && { ...spared.reviewer, seat: spared.seat! };
-	const kept = spared ? [relieved(spared.session!)] : planned.kept;
-	const { unneeded: _, ...first } = done[0]!.session;
-	done[0] = { ...done[0]!, session: { ...first, ...(unneeded && { unneeded }) } };
-	const rounds = done.map((each) => each.round);
-	const after = tallied(tallies, rounds);
-	// Replays still report the original findings, but only fresh rounds add findings to settle.
-	const fresh = rounds.filter((round) => !round.unchanged);
-	const history = remembered(
-		past,
-		fresh.flatMap((round) => round.earlier?.findings ?? []),
-	);
-	const settled = done.map((each) => settledOutcomes(opens, each.round));
-	const outcomes = mergeOutcomes(carried, reset?.outcomes ?? settled.flatMap((each) => each.settled));
-	// A carried finding's posted copy is superseded only by the post that stores its replacement, so a run that posts
-	// nothing keeps it, held, for the round that settles it.
-	const posting = mergeOutcomes(
-		outcomes,
-		settled.flatMap((each) => each.superseded),
-	);
-	const decisions = flaggedUnion(decided, rounds);
-	const askFirst = trippedGates(tripped, rounds);
-	const answered = Math.max(prior?.acceptedAt ?? -Infinity, ...shared.writers.map(({ at }) => Date.parse(at)));
+	// Append only after every required seat finished. All seats share the same pre-run finding numbers.
+	const records: RoundRecord[] = [...(prior?.records ?? [])];
+	const at = Date.now();
+	const inherited = !prior && saved?.pending.length ? saved.pending : undefined;
+	if (options.fresh || inherited)
+		records.push({ kind: "reset", at, droppedTurns: options.fresh ? recordedTurns(progress) : [], inherited });
+	if (elsewhere.settled.length || elsewhere.added.length)
+		records.push({
+			kind: "externalSettled",
+			at,
+			settled: elsewhere.settled.map(({ number }) => number),
+			added: elsewhere.added.map(({ holder, finding, copy }) => ({ holder, finding, copy: copy! })),
+		});
+	for (const { round, started, at: finished } of done) {
+		const seat = { level, pull, alone: !auto, ...(!round.seat && unneeded && { unneeded }) };
+		if (round.unchanged) {
+			const { reviewer, seat: role, head, base, size, sizeFrom } = round;
+			records.push({
+				kind: "stamp",
+				...seat,
+				at,
+				replay: replay !== undefined,
+				round: { reviewer, seat: role, head, base, size, sizeFrom },
+			});
+		} else records.push({ kind: "round", ...seat, at: finished, started, round, given, mergeBase });
+	}
+	const state = reduceRounds(records);
+	const { tallies, decisions, runSeat } = state;
+	const rounds = done.map(({ round }) => round);
+	// Review attempts on the forge are the cross-host source of truth. Link this run's carried findings before counting,
+	// while the append-only reducer remains the source of local state and recovery.
 	const currentFailed = rounds.some(({ findings }) => findings.length > 0);
-	const priorFailedAt = (prior?.failedAt ?? []).filter((at) => at > answered);
-	const partial = !unneeded && rounds.length < required;
-	const failedAt = currentFailed ? [...priorFailedAt, Date.now()] : partial ? priorFailedAt : [];
 	const currentAttempt = localAttempt(done);
 	const knownTurns = new Set(recordedTurns(progress));
 	const localAttempts = currentAttempt.seats.some(({ id }) => !knownTurns.has(id)) ? [currentAttempt] : [];
 	const allAttempts = linkCarried([...(progress?.attempts ?? []), ...localAttempts], done, opens);
-	// The forge boundary is only needed for a run that is already locally stalled. A transient forge outage must not
-	// discard a completed review, so keep the local streak when the optional status read fails.
 	let remoteFailures: number | null = null;
 	if (
 		checked !== undefined &&
@@ -833,20 +743,20 @@ export async function runReviewEngine(
 			remoteFailures = null;
 		}
 	}
+	const answered = Math.max(state.acceptedAt ?? -Infinity, ...shared.writers.map(({ at }) => Date.parse(at)));
 	const latest =
 		remoteFailures === null
 			? answered === -Infinity
 				? allAttempts.length
-				: Math.max(1, failedAt.length)
+				: Math.max(1, state.failedAt.filter((at) => at > answered).length)
 			: remoteFailures + (currentFailed ? 1 : 0);
-	const recordedReason = progress === null ? null : attemptStall(allAttempts, latest);
-	const persistedReason = progress === null ? streakStall(failedAt.length) : null;
-	const stallReason = recordedReason ?? persistedReason ?? sessionStall(done, opens, answered);
-	const runSeat = fresh.length > 0 ? fresh[0]!.seat : prior?.runSeat;
+	const recordedReason = progress !== null && progress.attempts.length > 0 ? attemptStall(allAttempts, latest) : null;
+	const localReason = progress === null || progress.attempts.length === 0 ? reducedStall(state, answered) : null;
+	const stallReason = recordedReason ?? localReason;
 	return {
 		rounds,
 		...(unneeded ? { unneeded } : rounds.length < required && { partial: true }),
-		tallies: after,
+		tallies,
 		level,
 		skipped,
 		branch,
@@ -857,18 +767,34 @@ export async function runReviewEngine(
 		...(replay && { moved: replay }),
 		...(stallReason !== null && { stallReason }),
 		...(decisions.length > 0 && { decisions }),
-		...attestedGates(rounds),
+		...attestedGates(rounds, state),
 		...(pull && { pull }),
 		...(orchestrator && { orchestratorDecisions: true }),
 		...(contributor && { body: contributor.body }),
-		outcomes: posting,
-		// Until a post carries them, the branch keeps the outcomes, for the next run to post.
-		state: state([...done.map(({ session }) => session), ...kept], after, history, outcomes, prior?.acceptedAt, {
-			decisions,
-			askFirst,
-			runSeat,
-			failedAt,
-		}),
-		posts: done.map(({ session }) => session.session),
+		outcomes: mergeOutcomes(state.pending, state.superseded),
+		state,
 	};
+}
+
+/** A resized or lone review cannot supply an absent seat, even if another track still holds its old round. */
+export function requireAcceptanceSeats(
+	accepting: readonly Session[],
+	level: Size,
+	required: number,
+	unneeded: Unneeded | undefined,
+	retry: string,
+): void {
+	// Two levels may seat the same number of reviewers. Check their actual levels before counting seats.
+	const below = accepting.find((session) => !session.alone && SIZES.indexOf(session.level) < SIZES.indexOf(level));
+	if (below !== undefined)
+		throw new ReviewRefusal(`a head at level ${level} was last reviewed at level ${below.level}; ${retry}`);
+	const missing = EXTRA_SEATS.slice(0, required - 1).find(
+		(seat) => seat !== unneeded?.seat && !accepting.some((round) => round.seat === seat),
+	);
+	if (missing !== undefined)
+		throw new ReviewRefusal(
+			`a head at level ${level} needs its ${missing} reviewer's round before its findings are accepted; ${retry}`,
+		);
+	if (required > 1 && !accepting.some((session) => session.seat === undefined && !session.alone))
+		throw new ReviewRefusal("the level's first reviewer must review this head without --harness before acceptance");
 }

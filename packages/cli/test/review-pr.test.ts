@@ -102,7 +102,7 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 	const counts = {
 		head,
 		author: { login: "stranger", access: "read" },
-		reviewRecord: { state: "current", head, localReview: true, askFirst: null },
+		reviewRecord: { state: "current", head, askFirst: null },
 		securityPass: "clear",
 		securityPassExempt: false,
 		landingStopped: null,
@@ -142,7 +142,6 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 	for (const change of [
 		{ head: "b".repeat(40) },
 		{ reviewRecord: null },
-		{ reviewRecord: { ...counts.reviewRecord, localReview: false } },
 		{ ...writer, reviewRecord: counts.reviewRecord },
 		{ ...writer, reviewRecord: { ...counts.reviewRecord, state: "diff-identical", askFirst: null } },
 		{ decisions: "pending" },

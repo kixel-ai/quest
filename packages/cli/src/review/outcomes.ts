@@ -2,8 +2,8 @@
 
 import type { FindingOutcome, FindingRef } from "@kixel-ai/quest-core/reviews";
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
+import type { Session } from "./reducer";
 import type { Open } from "./seats";
-import type { Session, State } from "./state";
 import {
 	type Finding,
 	type Past,
@@ -12,7 +12,6 @@ import {
 	type Round,
 	type Settled,
 	samePull,
-	sameSeat,
 	seatKey,
 	type Tally,
 } from "./types";
@@ -123,25 +122,6 @@ export function remembered(past: Past[], settled: Settled[]): Past[] {
 		if (disposition === "refuted" && !securityFinding(finding.title) && !all.some(same(finding)))
 			all.push({ ...finding, disposition });
 	return all;
-}
-
-/**
- * Remove the findings `--new` drops from the tallies and settle their posted copies, including any seats the
- * new run does not fill.
- */
-export function dropped(saved: State | undefined): { tallies: Tally[]; outcomes: FindingOutcome[] } {
-	const tallies = (saved?.tallies ?? []).map((tally) => ({ ...tally, findings: { ...tally.findings } }));
-	const outcomes: FindingOutcome[] = [];
-	for (const session of saved?.sessions ?? []) {
-		for (const [index, finding] of session.rounds.at(-1)!.findings.entries()) {
-			const tally = tallies.find((each) => sameSeat(each, finding.raised ?? session));
-			if (tally !== undefined) tally.findings[finding.severity]--;
-			const copy = copyOf(session, index);
-			if (copy !== null)
-				outcomes.push({ ...copy, outcome: "superseded", reason: "A new review session dropped this finding." });
-		}
-	}
-	return { tallies, outcomes };
 }
 
 /**

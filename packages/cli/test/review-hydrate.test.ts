@@ -1,12 +1,17 @@
 // A round on one host settling the findings another host's review left open, as Kixel Quest records them.
 
 import { afterEach, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { SIZES } from "@kixel-ai/quest-core/doc";
 import type { ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import type { ReviewAttempt, ReviewedFinding } from "@kixel-ai/quest-protocol/pr-state";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
-import { type Merged, merged } from "../src/review/hydrate";
-import type { Open } from "../src/review/seats";
+import * as fc from "fast-check";
+import { type Merged, merged, openHydrated } from "../src/review/hydrate";
+import { type Open, soleSettler } from "../src/review/seats";
+import { postedLevel } from "../src/review/size";
+import { sessionFile } from "../src/review/state";
 import { FINDING, fakes, git, quest, reviewed, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 
@@ -323,4 +328,48 @@ fakes("unrelated pre-PR state cannot hide the PR's own foreign security finding"
 	expect(blocked.code, blocked.stderr).toBe(3);
 	expect(blocked.stderr).toContain("Security pass:");
 	expect(writes.statuses).toBeEmpty();
+});
+
+fakes("resetting unreadable local state still enforces the foreign floor and contributor findings", async () => {
+	const s = host([], contributor);
+	const args = ["--root", s.repo, "review"];
+	stubEnv("FAKE_REPLY", PASSING);
+	expect((await quest(...args)).code).toBe(0);
+	const file = sessionFile(join(s.repo, ".git"), "feature");
+	const legacy = JSON.stringify({ branch: "feature", sessions: [], tallies: [] });
+	writeFileSync(file, legacy);
+	s.writes.attempts = [{ ...attempt("codex:foreign:1", { ...security, outcome: "fixed" }), level: "XL" }];
+	const calls = s.calls().length;
+	stubEnv("CODEX_THREAD_ID", "agent");
+	stubEnv("QUEST_USER_ASKED", undefined);
+	const refused = await quest(...args, "--new");
+	expect(refused.code, refused.stderr).toBe(3);
+	expect(refused.stderr).toContain("QUEST_USER_ASKED=1");
+	expect(s.calls()).toHaveLength(calls);
+	stubEnv("QUEST_USER_ASKED", "1");
+	expect((await quest(...args)).stderr).toContain("--new");
+	expect((await quest(...args, "--new", "--size", "XS")).stderr).toContain("review floor XL");
+	expect((await quest(...args, "--new")).stderr).toContain("Security pass:");
+	expect(s.calls()).toHaveLength(calls);
+	expect(readFileSync(file, "utf8")).toBe(legacy);
+});
+
+test("foreign security findings retain their sole settler and the highest recorded level across outcomes", () => {
+	fc.assert(
+		fc.property(
+			fc.array(fc.constantFrom(...SIZES), { minLength: 1 }),
+			fc.constantFrom("codex", "agy", "claude"),
+			fc.constantFrom("fixed", "refuted", "deferred", "superseded", null),
+			(levels, reviewer, outcome) => {
+				const attempts = levels.map((level, i) => ({
+					...attempt(`${reviewer}:turn-${i}:1`, { ...security, outcome }),
+					level,
+				}));
+				const progress = { attempts, skipped: false };
+				const { opens } = openHydrated(progress, PULL, [], new Set(), true);
+				expect(opens.map(soleSettler)).toEqual([reviewer]);
+				expect(postedLevel(progress)).toBe(SIZES[Math.max(...levels.map((size) => SIZES.indexOf(size)))]!);
+			},
+		),
+	);
 });

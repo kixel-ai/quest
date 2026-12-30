@@ -81,7 +81,7 @@ takes none of the other host's findings.
 ### Resetting a review
 
 `--new` starts over and discards open findings, including those from other hosts.
-In an agent session this exits 3 if any findings are open. Fix or refute them with
+In an agent session this exits 3 if any findings are open or the saved log cannot be read. Fix or refute them with
 `--responses`. Only when the user explicitly asks to discard them may the agent run
 `QUEST_USER_ASKED=1 quest review --new`. A person running the command directly in a shell
 needs no prefix. A clean review or an unrelated pre-PR branch review needs none either.
@@ -128,9 +128,11 @@ round's findings, and the reply settles each by its number as fixed, refuted,
 or still open, with a one-sentence reason; a reply that skips or repeats one,
 or keeps more open than it reports, fails like any malformed reply. A first
 round's schema has no such list. A seat that settles findings gets
-`--responses`; one that settles none is never shown them. Each reviewer's state is kept per PR in the
-clone's common Git directory, so a checkout of the same PR continues the
-rounds of a review that named it. A takeover replacement starts its own writer review. Before a PR opens, checkout reviews use the branch name.
+`--responses`; one that settles none is never shown them. The clone keeps a log of completed runs per PR in its common Git directory.
+A checkout of that PR continues the rounds of a review that named it. If a run stops
+before every required reviewer finishes, the completed seats wait in a separate
+checkpoint. The previous findings stay open, even during a `--new` run.
+An acceptance enters the log only after GitHub attests it. A takeover replacement starts its own writer review. Before a PR opens, checkout reviews use the branch name.
 A review given its PR never inherits a same-named local branch's state.
 `--new` starts new review sessions, but continues each reviewer's tally of its findings
 on the branch, less those it drops unsettled, unless the saved state is one this

@@ -120,7 +120,7 @@ export function roundLines({
 	unneeded,
 	decisions = [],
 	askFirst,
-}: ReviewResult): string[] {
+}: Omit<ReviewResult, "state">): string[] {
 	const lines = [
 		`size ${sized.size} ${sized.from}`,
 		`base ${base.sha} ${base.ref}`,

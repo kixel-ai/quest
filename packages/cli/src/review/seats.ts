@@ -25,9 +25,10 @@ import type { ReviewModel } from "./models";
 import { type Copy, remembered } from "./outcomes";
 import { diffDirectory, type Transport } from "./process";
 import { laterPrompt, systemPrompt } from "./prompt";
+import type { Session } from "./reducer";
 import { type Fresh, freshRound, type Opening, type RetryBudget } from "./round";
 import { prepare, saveSchema } from "./runner";
-import type { Checkpoints, Session } from "./state";
+import type { Checkpoints } from "./state";
 import {
 	type Change,
 	type Contributor,
@@ -84,15 +85,12 @@ export const sessionIn = (
 ): Session | undefined => sessions.find((each) => sameSeat(each, { reviewer: reviewer.harness, seat }));
 
 /**
- * The seats a run of `seated` fills, the saved sessions it keeps without a round, and the refusals that stop it
+ * The seats a run of `seated` fills, and the refusals that stop it
  * before any reviewer runs: a session whose findings no seat settles, or responses missing or given for nothing. The
  * level's first seat settles every open finding, whoever raised it, but a contributor's `Security pass:` finding, which
  * only the reviewer that raised it settles, in whichever seat, so no reviewer dismisses a threat another found.
  */
-export function seatsFor({ seated, auto, contributor, sessions, opens, responses }: Seating): {
-	seats: Seat[];
-	kept: Session[];
-} {
+export function seatsFor({ seated, auto, contributor, sessions, opens, responses }: Seating): Seat[] {
 	const settler = (open: Open): number => {
 		const reviewer = contributor ? soleSettler(open) : undefined;
 		if (reviewer === undefined) return 0;
@@ -114,7 +112,6 @@ export function seatsFor({ seated, auto, contributor, sessions, opens, responses
 	});
 	// A run of --harness's reviewer alone keeps the others' sessions for the level's next run, and refuses to pass a head
 	// while one of them has findings it cannot settle.
-	const kept = auto ? [] : sessions.filter((each) => each !== seats[0]!.session);
 	const unsettled = auto ? [] : opens.filter((each) => !seats[0]!.settles.includes(each));
 	const held = [...new Map(unsettled.map(({ holder }) => [seatKey(holder), holder])).values()];
 	if (held.length > 0) {
@@ -135,7 +132,7 @@ export function seatsFor({ seated, auto, contributor, sessions, opens, responses
 			`the last round reported ${opens.length} finding(s); pass --responses with a fix or refutation for each`,
 		);
 	}
-	return { seats, kept };
+	return seats;
 }
 
 /**
@@ -330,10 +327,11 @@ export interface Seat {
 	settles: Open[];
 }
 
-/** A reviewer's finished round and its session as saved. */
+/** One completed seat, small enough to checkpoint before the other seats finish. */
 export interface Seated {
 	round: Round;
-	session: Session;
+	started: number;
+	at: number;
 }
 
 type Settings = Pick<Shared, "root" | "given" | "base" | "change" | "requireAttestation">;
@@ -341,10 +339,8 @@ type Settings = Pick<Shared, "root" | "given" | "base" | "change" | "requireAtte
 export function matchesSeat(shared: Omit<Settings, "change">, seat: Seat): boolean {
 	const { reviewer: picked, session: stored, seat: role } = seat;
 	const { root, given } = shared;
-	const previous = stored?.rounds.at(-1);
 	const last = stored?.last;
 	return (
-		previous !== undefined &&
 		last !== undefined &&
 		!unread(last) &&
 		(!shared.requireAttestation || last.askFirst !== undefined) &&
@@ -354,7 +350,7 @@ export function matchesSeat(shared: Omit<Settings, "change">, seat: Seat): boole
 		sameModel(last.model, picked.model) &&
 		last.effort === picked.effort &&
 		last.base.ref === shared.base.ref &&
-		present(root, previous.head)
+		present(root, last.head)
 	);
 }
 
@@ -364,7 +360,7 @@ export function matchesSeat(shared: Omit<Settings, "change">, seat: Seat): boole
  * starts a new review session that audits the whole change under the new rules, model, or base.
  */
 export const continues = (shared: Settings, seat: Seat): boolean =>
-	matchesSeat(shared, seat) && covers(shared.root, seat.session!.rounds.at(-1)!.mergeBase, shared.change.mergeBase);
+	matchesSeat(shared, seat) && covers(shared.root, seat.session!.mergeBase, shared.change.mergeBase);
 
 /**
  * Whether the run can do without `seat`, a second one: its session still holds, and the change touches no file outside
@@ -372,28 +368,20 @@ export const continues = (shared: Settings, seat: Seat): boolean =>
  * whatever either seat left open.
  */
 export function sparable(shared: Settings, seat: Seat): boolean {
-	const previous = seat.session?.rounds.at(-1);
+	const previous = seat.session?.last;
 	if (previous === undefined || !continues(shared, seat)) return false;
 	const { root, change } = shared;
-	const read = new Set(changedPaths(root, previous.mergeBase, previous.head));
+	const read = new Set(changedPaths(root, seat.session!.mergeBase, previous.head));
 	return changedPaths(root, change.mergeBase, change.head).every((path) => read.has(path));
-}
-
-/** A spared `session` once the first seat's round settled or carried its open findings, which now holds them. */
-export function relieved(session: Session): Session {
-	const { held: _, ...rest } = session;
-	return { ...rest, rounds: [...session.rounds.slice(0, -1), { ...session.rounds.at(-1)!, findings: [] }] };
 }
 
 /** Whether `seat`'s last round of this very change left nothing open, so it stands as this one. */
 export function repeats(shared: Settings, seat: Seat): boolean {
-	const previous = seat.session?.rounds.at(-1);
+	const previous = seat.session?.last;
 	return (
 		previous?.head === shared.change.head &&
-		previous.mergeBase === shared.change.mergeBase &&
+		seat.session!.mergeBase === shared.change.mergeBase &&
 		previous.findings.length === 0 &&
-		// A round whose findings another seat has since settled still reports them.
-		seat.session!.last.findings.length === 0 &&
 		seat.session!.given.body === shared.given.body &&
 		continues(shared, seat)
 	);
@@ -413,37 +401,25 @@ async function reviewWith(
 	const { root, change, given, files } = shared;
 	const { reviewer: picked, session: stored, settles, seat: role } = seat;
 	const harness = picked.harness;
-	const previous = stored?.rounds.at(-1);
+	const previous = stored?.last;
 	const earlier = settles.map((each) => each.finding);
 	// Responses answer the findings the round settles. A reviewer settling none never sees them, since they may quote
 	// another's findings.
 	const answered = earlier.length > 0 ? responses : undefined;
-	const last = stored?.last;
 	const same = continues(shared, seat);
 	if (earlier.length === 0 && repeats(shared, seat)) {
 		// Another seat waits for this one before its round.
 		shared.ready().catch(() => {});
 		const { size, from: sizeFrom } = shared.sized;
-		// The same model and effort reviewed this head, so the repeat covers it at this run's level, which a resize
-		// may have raised; an acceptance checks each round's level.
-		const { alone: _, ...kept } = stored!.rounds.at(-1)!;
-		const stamped = {
-			...kept,
-			level: shared.level,
-			...(shared.alone && { alone: true as const }),
-		};
 		const replayed: Round = {
-			...last!,
+			...previous!,
 			base: shared.base,
 			size,
 			sizeFrom,
 			usage: [],
 			unchanged: true,
 		};
-		return {
-			round: replayed,
-			session: { ...stored!, given, last: replayed, rounds: [...stored!.rounds.slice(0, -1), stamped] },
-		};
+		return { round: replayed, at: stored!.at, started: stored!.at };
 	}
 
 	// What this round depends on: a run stopped by another seat already paid for the same one.
@@ -457,7 +433,7 @@ async function reviewWith(
 			given,
 			shared.quest,
 			shared.writers,
-			previous === undefined ? null : [stored!.session, previous.head],
+			previous === undefined ? null : [previous.session, previous.head],
 			settles.map(({ number, finding, holder, copy }) => [number, finding, holder, copy]),
 			answered ?? null,
 			own,
@@ -519,9 +495,9 @@ async function reviewWith(
 		let opening: Opening = { full };
 		if (same) {
 			const since = `${previous!.head} ${change.head}`;
-			// Collect earlier low-severity notes from prior rounds (falling back to `last.notes` for older state files).
+			// A note repeated over multiple rounds is shown once.
 			const seen = new Set<string>();
-			const noted = [...stored!.rounds.flatMap((r) => r.notes ?? []), ...stored!.last.notes].filter((note) => {
+			const noted = stored!.notes.filter((note) => {
 				const key = `${located(note)}\0${note.title}`;
 				if (seen.has(key)) return false;
 				seen.add(key);
@@ -532,7 +508,7 @@ async function reviewWith(
 					...full,
 					previous: previous!.head,
 					since: roundDiff(context, change.empty, "since.patch", since),
-					round: stored!.rounds.length + 1,
+					round: previous!.round + 1,
 					noted,
 				}),
 			};
@@ -585,22 +561,6 @@ async function reviewWith(
 		return { ...finding, ...credit(open), carries: open.number };
 	});
 	const notes = all.filter((finding) => finding.severity === "low");
-	// Each carried finding stands for the posted copy of the one it carries until a post stores it.
-	const held = above.map(({ carries }) => (carries === undefined ? null : settles[carries - 1]!.copy));
-
-	const rounds: Session["rounds"] = [
-		...(same ? stored!.rounds : []),
-		{
-			head: change.head,
-			mergeBase: change.mergeBase,
-			level: shared.level,
-			score,
-			at: Date.now(),
-			...(shared.alone && { alone: true }),
-			findings: found,
-			...(notes.length > 0 && { notes }),
-		},
-	];
 	const earlierHead = previous?.head ?? settles[0]?.head;
 	const round: Round = {
 		reviewer: harness,
@@ -611,7 +571,7 @@ async function reviewWith(
 		size: shared.sized.size,
 		sizeFrom: shared.sized.from,
 		session: sessionId,
-		round: rounds.length,
+		round: same ? previous!.round + 1 : 1,
 		base: shared.base,
 		head: change.head,
 		usage,
@@ -638,19 +598,7 @@ async function reviewWith(
 					},
 		unchanged: false,
 	};
-	const seated: Seated = {
-		round,
-		session: {
-			reviewer: harness,
-			...(role && { seat: role }),
-			session: sessionId,
-			started,
-			rounds,
-			last: round,
-			...(held.some((each) => each !== null) && { held }),
-			given,
-		},
-	};
+	const seated: Seated = { round, started, at: Date.now() };
 	shared.checkpoints?.keep(key, seated);
 	return seated;
 }

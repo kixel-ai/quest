@@ -424,7 +424,7 @@ export function questDropReason(
 
 /** Whether a local review counts for the head. */
 export const reviewCounts = ({ reviewRecord }: Pick<Status, "reviewRecord">): boolean =>
-	reviewRecord?.localReview === true && (reviewRecord.state === "current" || reviewRecord.state === "diff-identical");
+	reviewRecord?.state === "current" || reviewRecord?.state === "diff-identical";
 
 /** A review stop needs a new pass unless GitHub proves the head changed. */
 export function needsFreshReview({ head, landingStopped: stop }: Pick<Status, "head" | "landingStopped">): boolean {
@@ -635,8 +635,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const reviewOrch = orchestratorSettlesReview(orchestrator, record?.askFirst);
 	const flagged = !parks && (facts.decisions !== "clear" || listsReview(body));
 	const unattested = (): PrBlocker | false => {
-		if (record?.state !== "current" || !record.localReview)
-			return blocker("missing_review", "no passing quest review is on its exact head");
+		if (record?.state !== "current") return blocker("missing_review", "no passing quest review is on its exact head");
 		if (record.askFirst === null) return blocker("ask_first", UNATTESTED);
 		const tripped = humanGates(record.askFirst, orchestrator);
 		return tripped.length > 0 && askFirst(tripped);
@@ -842,7 +841,7 @@ function triage(facts: TriageFacts): Triage {
 			: { ...review(blocker("missing_review")), judge: [] };
 	}
 	if (unread !== null && !exempt) return { action: "wait", blockers: [blocker("review_unverified", unread)] };
-	const edits = record?.localReview === true && record.state === "stale" && !exempt;
+	const edits = record?.state === "stale" && !exempt;
 	if (!counted && facts.draft && LAND_GATES.maintainer_wait(facts))
 		return iterate(blocker("cleared_wait", "quest pr ready drops the settled ## Waiting"));
 	if (!counted && !edits && !exempt) return review(blocker("missing_review"));

@@ -4,7 +4,7 @@ import { afterEach, expect } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
-import { sessionFile } from "../src/review/state";
+import { parseState, sessionFile } from "../src/review/state";
 import { accept, FINDING, fakes, git, quest, questFrom, reviewed, setup, UNRECORDED, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
@@ -137,7 +137,7 @@ fakes("a round is saved before GitHub hears of it, so a run that fails to record
 	const saved = () =>
 		readdirSync(dir)
 			.filter((name) => /^[0-9a-f]+\.json$/.test(name))
-			.map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
+			.map((name) => parseState(JSON.parse(readFileSync(join(dir, name), "utf8"))));
 	const github = globalThis.fetch;
 	let before: ReturnType<typeof saved> = [];
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
@@ -162,9 +162,9 @@ fakes("a round is saved before GitHub hears of it, so a run that fails to record
 		},
 	});
 	expect(before).toMatchObject([
-		{ sessions: [{ reviewer: "claude", rounds: [{ head: git(s.repo, "rev-parse", "HEAD") }] }, { reviewer: "codex" }] },
+		{ sessions: [{ reviewer: "claude", last: { head: git(s.repo, "rev-parse", "HEAD") } }, { reviewer: "codex" }] },
 	]);
-	expect(before[0].sessions[0]).not.toHaveProperty("posted");
+	expect(before[0]!.sessions[0]).not.toHaveProperty("posted");
 
 	stubGlobal("fetch", github);
 	const calls = s.calls().length;

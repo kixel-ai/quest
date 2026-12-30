@@ -13,7 +13,6 @@ import {
 	page,
 	pr,
 	pull,
-	RISK_ID,
 	reviewStatus,
 	setup,
 	URL_,
@@ -52,7 +51,7 @@ describe("the review record", () => {
 		for (const login of ["maintainer", "writer"]) {
 			const found = await read({ statuses: { [A]: passed(A, login) } });
 			expect(found).toMatchObject({
-				record: `review-record current ${A} local-review`,
+				record: `review-record current ${A}`,
 				warnings: [],
 			});
 			expect(found.fixture.permissionRequests).toEqual([login]);
@@ -67,7 +66,7 @@ describe("the review record", () => {
 		});
 		for (const body of ["", "Fixes it.\n\n## Models\n\nSize: S", `## Review\n\nSkipped at ${A}.`])
 			expect(await read({ statuses: { [A]: passed(A) } }, { body })).toMatchObject({
-				record: `review-record current ${A} local-review`,
+				record: `review-record current ${A}`,
 			});
 	});
 
@@ -75,25 +74,25 @@ describe("the review record", () => {
 		const statuses = { [B]: passed(B) };
 		const carried = await read({ statuses, diffs: { [A]: "same", [B]: "same" } });
 		expect(carried).toMatchObject({
-			record: `review-record diff-identical ${B} local-review`,
+			record: `review-record diff-identical ${B}`,
 			warnings: [],
 		});
 		expect(await read({ statuses, diffs: { [A]: "new", [B]: "old" } })).toMatchObject({
-			record: `review-record stale ${B} local-review`,
+			record: `review-record stale ${B}`,
 		});
 		// A diff GitHub cannot render is not known to be the same.
 		for (const status of [406, 422])
 			expect(await read({ statuses, diffs: { [A]: status } })).toMatchObject({
-				record: `review-record unknown ${B} local-review`,
+				record: `review-record unknown ${B}`,
 			});
 		expect(await read({ statuses, diffs: { [A]: "same", [B]: 406 } })).toMatchObject({
-			record: `review-record unknown ${B} local-review`,
+			record: `review-record unknown ${B}`,
 		});
 	});
 
 	test("reads a refused diff as unknown, with a warning, and still prints the PR", async () => {
 		const found = await read({ statuses: { [B]: passed(B) }, diffs: { [A]: 403 } });
-		expect(found.record).toBe(`review-record unknown ${B} local-review`);
+		expect(found.record).toBe(`review-record unknown ${B}`);
 		expect(found.warnings).toHaveLength(1);
 		expect(found.warnings[0]).toContain(`a quest review status does not count: GitHub cannot compare ${A} with main`);
 		expect(found.status.head).toBe(A);
@@ -102,7 +101,7 @@ describe("the review record", () => {
 	test("binds no merge base once the PR is merged, whose own moved with the landing", async () => {
 		const moved = { ...passed(A), targetUrl: `https://github.com/example/project/compare/${C}...${A}` };
 		expect(await read({ statuses: { [A]: moved } }, { state: "MERGED" })).toMatchObject({
-			record: `review-record current ${A} local-review`,
+			record: `review-record current ${A}`,
 			warnings: [],
 		});
 		// An open PR, or one closed without merging, still holds it to the merge base the status names.
@@ -110,28 +109,28 @@ describe("the review record", () => {
 			expect((await read({ statuses: { [A]: moved } }, { state })).record).toBe("review-record -");
 		// Merged by a merge commit, an earlier commit's diff against the base is empty too, so it covers nothing known.
 		expect(await read({ statuses: { [B]: passed(B) } }, { state: "MERGED" })).toMatchObject({
-			record: `review-record unknown ${B} local-review`,
+			record: `review-record unknown ${B}`,
 		});
 	});
 
 	test("does not call a pass current when a newer status cannot be compared with the head", async () => {
-		const failed = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings open`, B);
+		const failed = reviewStatus("FAILURE", `Review: findings open`, B);
 		expect(await read({ statuses: { [A]: passed(A), [B]: failed }, diffs: { [A]: 403 } })).toMatchObject({
-			record: `review-record unknown ${A} local-review`,
+			record: `review-record unknown ${A}`,
 		});
 		// Anyone else's newer status could never supersede it, whatever its diff.
-		const bot = reviewStatus("FAILURE", "Risk low: findings open", B, "github-actions", "Bot");
+		const bot = reviewStatus("FAILURE", "Review: findings open", B, "github-actions", "Bot");
 		expect(await read({ statuses: { [A]: passed(A), [B]: bot }, diffs: { [A]: 403 } })).toMatchObject({
-			record: `review-record current ${A} local-review`,
+			record: `review-record current ${A}`,
 		});
 		// An account whose permission cannot be read may be a writer, so the pass is in doubt, with a warning.
-		const unread = reviewStatus("FAILURE", "Risk low: findings open", B, "carol");
+		const unread = reviewStatus("FAILURE", "Review: findings open", B, "carol");
 		const doubted = await read({
 			statuses: { [A]: passed(A), [B]: unread },
 			permissions: { ...permissions, carol: 403 },
 			diffs: { [A]: 403 },
 		});
-		expect(doubted.record).toBe(`review-record unknown ${A} local-review`);
+		expect(doubted.record).toBe(`review-record unknown ${A}`);
 		expect(doubted.warnings.join("\n")).toContain("cannot read the permission of carol");
 		// Comparable, it is the same diff, and the failure outweighs the pass.
 		expect(
@@ -140,7 +139,7 @@ describe("the review record", () => {
 	});
 
 	test("lets the newest status bound to the head's diff decide, and falls back to a stale pass only without one", async () => {
-		const failed = (sha: string) => reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings open`, sha);
+		const failed = (sha: string) => reviewStatus("FAILURE", `Review: findings open`, sha);
 		const same = { diffs: { [A]: "same", [B]: "same" } };
 		// A round that failed after a pass of the same diff outweighs it, and a pass after a failure restores it.
 		expect(await read({ statuses: { [B]: passed(B), [A]: failed(A) }, ...same })).toMatchObject({
@@ -148,7 +147,7 @@ describe("the review record", () => {
 			warnings: [`example/project#1: the newest quest review status on the head's diff, on ${A}, did not pass`],
 		});
 		expect(await read({ statuses: { [A]: failed(A), [B]: passed(B) }, ...same })).toMatchObject({
-			record: `review-record diff-identical ${B} local-review`,
+			record: `review-record diff-identical ${B}`,
 		});
 		// A failed round of the head alone counts for none, and a failed one of an older diff does not hide a pass of
 		// an older one.
@@ -158,11 +157,11 @@ describe("the review record", () => {
 				statuses: { [C]: passed(C), [B]: failed(B) },
 				diffs: { [A]: "new", [B]: "old", [C]: "older" },
 			}),
-		).toMatchObject({ record: `review-record stale ${C} local-review` });
+		).toMatchObject({ record: `review-record stale ${C}` });
 		// A newer status that counts for none, as a non-writer's, does not outweigh a writer's.
 		const outsider = { [B]: passed(B), [A]: passed(A, "alice") };
 		const outvoted = await read({ statuses: outsider, ...same });
-		expect(outvoted).toMatchObject({ record: `review-record diff-identical ${B} local-review` });
+		expect(outvoted).toMatchObject({ record: `review-record diff-identical ${B}` });
 		expect(outvoted.warnings).toEqual([
 			`example/project#1: a quest review status does not count: alice, who set the quest review status on ${A}, has read access to example/project, not write`,
 		]);
@@ -172,11 +171,6 @@ describe("the review record", () => {
 		const unknown = reviewStatus("FAILURE", "Review: findings open, someday", A);
 		const same = { diffs: { [A]: "same", [B]: "same" } };
 		expect((await read({ statuses: { [B]: passed(B), [A]: unknown }, ...same })).record).toBe("review-record -");
-	});
-
-	test("reads an older quest's locked failure as a failure that locks nothing", async () => {
-		const statuses = { [A]: reviewStatus("FAILURE", "Review: findings open, locked", A) };
-		expect((await read({ statuses })).status).toMatchObject({ idleReason: "actionable", locked: false });
 	});
 
 	test("counts no status from a non-writer or bound to another base, and says why", async () => {
@@ -199,7 +193,7 @@ describe("the review record", () => {
 				`stranger, who set the quest review status on ${A}, has no access to example/project, not write`,
 			],
 			[
-				{ [A]: reviewStatus("SUCCESS", "Risk low: passed", A, "github-actions", "Bot") },
+				{ [A]: reviewStatus("SUCCESS", "Review: passed", A, "github-actions", "Bot") },
 				`github-actions, who set the quest review status on ${A}, is a Bot, not a user`,
 			],
 			[
@@ -212,8 +206,8 @@ describe("the review record", () => {
 			],
 			// An advisor's acceptance is no outcome, so a status claiming one passes no head.
 			[
-				{ [A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: findings accepted by advisor`, A) },
-				`the quest review status on ${A} attests no review quest reads: Risk low, risk file ${RISK_ID}: findings accepted by advisor`,
+				{ [A]: reviewStatus("SUCCESS", `Review: findings accepted by advisor`, A) },
+				`the quest review status on ${A} attests no review quest reads: Review: findings accepted by advisor`,
 			],
 		];
 		for (const [statuses, why] of cases)
@@ -233,35 +227,22 @@ describe("the review record", () => {
 		}
 	});
 
-	test("an unrecorded status supersedes an older pass without counting as a pass itself", async () => {
-		const description = `Risk low, risk file ${RISK_ID}: passed, unrecorded`;
-		for (const state of ["FAILURE", "SUCCESS"] as const) {
-			const unrecorded = reviewStatus(state, description, A);
-			expect(
-				await read({ statuses: { [B]: passed(B), [A]: unrecorded }, diffs: { [A]: "same", [B]: "same" } }),
-			).toMatchObject({
-				record: "review-record -",
-			});
+	test("reads the decisions marker from the counted status, in plain lines and JSON", async () => {
+		for (const [description, decisions] of [
+			["Review: passed, decisions", "pending"],
+			[`Review: findings accepted, decisions`, "pending"],
+			["Review: passed", "clear"],
+		] as const) {
+			const found = await read({ statuses: { [A]: reviewStatus("SUCCESS", description, A) } });
+			expect(found.status.decisions, description).toBe(decisions);
+			const lines = statusLines(found.status);
+			expect(lines[lines.indexOf(found.record!) + 1], description).toBe(`decisions ${decisions}`);
+			expect(JSON.parse(JSON.stringify(found.status)).decisions, description).toBe(decisions);
 		}
-		const unrecorded = reviewStatus("SUCCESS", description, B);
-		expect(await read({ statuses: { [B]: unrecorded }, diffs: { [A]: "new", [B]: "old" } })).toMatchObject({
-			record: "review-record -",
-		});
-	});
-
-	test("reads whether a local reviewer ran from the status", async () => {
-		for (const [outcome, review] of [
-			["passed", "local-review"],
-			["findings accepted", "local-review"],
-			["passed with no local reviewer", "no-local-review"],
-		] as const)
-			expect(
-				await read({
-					statuses: {
-						[A]: reviewStatus("SUCCESS", attestation(outcome), A),
-					},
-				}),
-			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
+		// With no review that counts, the field is absent and no line prints, which reads as unknown.
+		const unreviewed = await read();
+		expect(unreviewed.status).not.toHaveProperty("decisions");
+		expect(statusLines(unreviewed.status).some((line) => line.startsWith("decisions "))).toBe(false);
 	});
 
 	test("a writer's Review section can flag decisions even when the attestation asks none", async () => {
@@ -288,29 +269,11 @@ describe("the review record", () => {
 		}
 	});
 
-	test("reads the decisions marker from the counted status, in plain lines and JSON", async () => {
-		for (const [description, decisions] of [
-			["Review: passed, decisions", "pending"],
-			[`Review: findings accepted, carried from ${B.slice(0, 12)}, decisions`, "pending"],
-			["Review: passed", "clear"],
-		] as const) {
-			const found = await read({ statuses: { [A]: reviewStatus("SUCCESS", description, A) } });
-			expect(found.status.decisions, description).toBe(decisions);
-			const lines = statusLines(found.status);
-			expect(lines[lines.indexOf(found.record!) + 1], description).toBe(`decisions ${decisions}`);
-			expect(JSON.parse(JSON.stringify(found.status)).decisions, description).toBe(decisions);
-		}
-		// With no review that counts, the field is absent and no line prints, which reads as unknown.
-		const unreviewed = await read();
-		expect(unreviewed.status).not.toHaveProperty("decisions");
-		expect(statusLines(unreviewed.status).some((line) => line.startsWith("decisions "))).toBe(false);
-	});
-
 	test("reads the Ask first gates a passing review attests, null when it attests none of them", async () => {
 		for (const [description, askFirst, decisions] of [
 			["Review: passed, asks none", [], "clear"],
 			["Review: passed, decisions, asks pivot+irreversible", ["pivot", "irreversible"], "pending"],
-			[`Review: findings accepted, carried from ${B.slice(0, 12)}, asks none`, [], "clear"],
+			[`Review: findings accepted, asks none`, [], "clear"],
 			["Review: passed", null, "clear"],
 			// A newer quest's gate, which this one cannot judge.
 			["Review: passed, asks pivot+unheard_of", null, "clear"],
@@ -360,7 +323,7 @@ describe("the review record", () => {
 			return { record, warnings, unread: status.reviewUnread };
 		};
 		const carried = {
-			record: `review-record diff-identical ${reviewed} local-review`,
+			record: `review-record diff-identical ${reviewed}`,
 			warnings: [],
 			unread: undefined,
 		};
@@ -373,7 +336,7 @@ describe("the review record", () => {
 		// A check the clone fails leaves the review unknown, with a warning, never carried or stale.
 		const failed = await at(twice, "clone");
 		expect(failed.unread).toBe("no remote names it");
-		expect(failed.record).toBe(`review-record unknown ${reviewed} local-review`);
+		expect(failed.record).toBe(`review-record unknown ${reviewed}`);
 		expect(failed.warnings.join("\n")).toContain(
 			`cannot check whether ${twice} only merged the base since ${reviewed}`,
 		);
@@ -386,11 +349,11 @@ describe("the review record", () => {
 		statuses[reviewed] = { ...passed(reviewed), targetUrl: reviewTarget(pr, from, reviewed) };
 		const pushed = commit(dir, { "b.txt": "b\n" });
 		expect(await at(pushed)).toEqual({
-			record: `review-record stale ${reviewed} local-review`,
+			record: `review-record stale ${reviewed}`,
 			warnings: [],
 			unread: undefined,
 		});
-		expect((await at(pushed, "diff")).record).toBe(`review-record unknown ${reviewed} local-review`);
+		expect((await at(pushed, "diff")).record).toBe(`review-record unknown ${reviewed}`);
 	});
 });
 
@@ -519,8 +482,8 @@ describe("security pass", () => {
 		);
 	});
 
-	test("a status from before passes were attested, or one on another commit with the head's diff, is missing", async () => {
-		const old = reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: passed`, A);
+	test("a status with no security pass, or one on another commit with the head's diff, is missing", async () => {
+		const old = reviewStatus("SUCCESS", `Review: passed`, A);
 		expect((await read({ ...stranger }, { [A]: old })).line).toBe("security-pass missing");
 		const carried = reviewStatus("SUCCESS", await attested("clear", "Summary.", "passed"), B);
 		const found = await read({ ...stranger }, { [B]: carried }, { [A]: "same", [B]: "same" });
@@ -599,10 +562,10 @@ describe("security pass", () => {
 	test("the longest description stays within GitHub's 140 characters with a decision marker", async () => {
 		const gates = { decisions: true, askFirst: ASK_FIRST_GATES };
 		const bound = { body: await bodyDigest("x"), pass: "failed" } as const;
-		const contributor = attestation("passed with no local reviewer", bound, gates);
+		const contributor = attestation("findings accepted", bound, gates);
 		expect(contributor.length).toBeLessThanOrEqual(140);
-		expect(contributor).toEndWith(": passed with no local reviewer, decisions");
-		const writer = attestation("passed with no local reviewer", undefined, gates);
+		expect(contributor).toEndWith(": findings accepted, decisions");
+		const writer = attestation("findings accepted", undefined, gates);
 		expect(writer.length).toBeLessThanOrEqual(140);
 		expect(writer).toEndWith(", decisions, asks plan_override+pivot+trust_boundary+irreversible");
 		expect(await bodyDigest("x")).toMatch(/^[A-Za-z0-9_-]{22}$/);

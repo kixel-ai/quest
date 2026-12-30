@@ -24,6 +24,7 @@
 		"./*": "./src/*.ts"
 	},
 	"devDependencies": {
-		"@kixel-ai/quest-test-support": "workspace:*"
+		"@kixel-ai/quest-test-support": "workspace:*",
+		"fast-check": "5.0.1"
 	}
 }

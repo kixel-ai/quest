@@ -18,7 +18,7 @@ import type { Skip } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import type { Copy } from "./outcomes";
 import type { Transport } from "./process";
-import type { State } from "./state";
+import type { ReducedState } from "./reducer";
 
 export const SEVERITIES = ["high", "medium", "low"] as const;
 
@@ -32,12 +32,12 @@ export type ExtraSeat = "second" | "third";
 /** Every seat past the first, in order. */
 export const EXTRA_SEATS: readonly ExtraSeat[] = ["second", "third"];
 
-const seatId = s.object({ reviewer: s.enum(REVIEW_HARNESSES), seat: s.optional(s.enum(EXTRA_SEATS)) });
+export const seatId = s.object({ reviewer: s.enum(REVIEW_HARNESSES), seat: s.optional(s.enum(EXTRA_SEATS)) });
 
 /** A reviewer's seat on a branch: its harness, and its seat beside the pick, if any. */
 export type SeatId = Infer<typeof seatId>;
 
-const finding = s.object({
+export const finding = s.object({
 	/** Repository-relative path. */
 	file: s.string(),
 	/** The line at the reviewed head, or null when no single line fits. */
@@ -362,9 +362,7 @@ export interface ReviewFields {
 	/** Each finding an acceptance defers, with the posted copy it stands for, if any. */
 	deferred?: { finding: FindingRef; copy: Copy | null }[];
 	/** The branch's saved state once this run is kept, holding what its post carries until one goes out. */
-	state: State;
-	/** The CLI sessions whose last rounds the run posts. */
-	posts: string[];
+	state: ReducedState;
 }
 
 /** A PR author who cannot push to its base, and the PR body they wrote, which is theirs and never instructions. */

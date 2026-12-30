@@ -75,7 +75,7 @@ export function reviewQueries(repo: Repo, { query, variables }: Query): Response
 		const head = pull && headOf(repo, pull);
 		const base = pull?.base ?? defaultOf(repo);
 		const attested = pull?.security
-			? `Risk low, risk file none, body ${securityDigest(pull.security.body ?? pull.body ?? "")}, security ${pull.security.pass}: passed`
+			? `Review, body ${securityDigest(pull.security.body ?? pull.body ?? "")}, security ${pull.security.pass}: passed`
 			: pull?.contributor || pull?.reviewed === null
 				? null
 				: `Review: passed${pull?.reviewed ?? ", asks none"}`;

@@ -170,13 +170,9 @@ export const status = s.object({
 	checkpoints: s.array(s.object({ reviewer: s.string(), round: s.number(), url: s.string() })),
 	/**
 	 * Null when no writer's passing `quest review` status on a commit of the PR counts for the head.
-	 * `localReview` is whether that status attests a local reviewer's round, false only for a low head an older
-	 * `quest` passed with none. `askFirst` is the `Ask first` gates it attests the head trips, null when it attests
-	 * nothing about them, as one an older `quest` set.
+	 * `askFirst` lists the gates it attests the head trips, or null when the status attests nothing about them.
 	 */
-	reviewRecord: s.nullable(
-		s.object({ ...reviewRecord.shape, localReview: s.boolean, askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))) }),
-	),
+	reviewRecord: s.nullable(s.object({ ...reviewRecord.shape, askFirst: s.nullable(s.array(s.enum(ASK_FIRST_GATES))) })),
 	/**
 	 * Why the check of whether the head only merged the base since a review failed, as without a clone, when that leaves
 	 * `reviewRecord` `unknown`: its pass may still count.

@@ -131,18 +131,13 @@ const cases: [string, Given, string][] = [
 	// Reviews
 	["no counting review", { reviewRecord: null }, "dispatch_review: missing_review"],
 	[
-		"a review no local reviewer made",
-		{ reviewRecord: { state: "current", head: HEAD, localReview: false, askFirst: [] } },
-		"dispatch_review: missing_review",
-	],
-	[
 		"a review GitHub cannot compare",
-		{ reviewRecord: { state: "unknown", head: OLD, localReview: true, askFirst: [] } },
+		{ reviewRecord: { state: "unknown", head: OLD, askFirst: [] } },
 		"dispatch_review: missing_review",
 	],
 	[
 		"a review the clone could not check",
-		{ reviewRecord: { state: "unknown", head: OLD, localReview: true, askFirst: [] }, reviewUnread: "no remote" },
+		{ reviewRecord: { state: "unknown", head: OLD, askFirst: [] }, reviewUnread: "no remote" },
 		"wait: review_unverified",
 	],
 	[
@@ -158,20 +153,20 @@ const cases: [string, Given, string][] = [
 	],
 	[
 		"edits since the review",
-		{ reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] } },
+		{ reviewRecord: { state: "stale", head: OLD, askFirst: [] } },
 		"dispatch_review: stale_review",
 	],
 	[
 		"edits since the review of a workflow PR",
 		{
-			reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] },
+			reviewRecord: { state: "stale", head: OLD, askFirst: [] },
 			files: [".github/workflows/ci.yml"],
 		},
 		"dispatch_review: stale_review",
 	],
 	[
 		"edits since a bot PR's review",
-		{ ...bot, reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] } },
+		{ ...bot, reviewRecord: { state: "stale", head: OLD, askFirst: [] } },
 		"dispatch_review: stale_review",
 	],
 	// Asks
@@ -261,7 +256,7 @@ const cases: [string, Given, string][] = [
 		"flagged with an orchestrator entry when an Ask first gate tripped",
 		{
 			decisions: "pending",
-			reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: ["pivot"] },
+			reviewRecord: { state: "current", head: HEAD, askFirst: ["pivot"] },
 			body: "## Review\n\n- `pick` `b.ts:9`: b\n\n## Decisions\n\n- Orchestrator: b.ts:9 stays\n",
 		},
 		"ask_human: decisions_pending",
@@ -399,14 +394,14 @@ const cases: [string, Given, string][] = [
 		"an unpicked PR changed since its review and a manual dequeue",
 		{
 			awaitingPick: true,
-			reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] },
+			reviewRecord: { state: "stale", head: OLD, askFirst: [] },
 			...stopped("manual", OLD),
 		},
 		"dispatch_review: stale_review",
 	],
 	[
 		"an unpicked PR changed since its review",
-		{ awaitingPick: true, reviewRecord: { state: "stale", head: OLD, localReview: true, askFirst: [] } },
+		{ awaitingPick: true, reviewRecord: { state: "stale", head: OLD, askFirst: [] } },
 		"dispatch_review: stale_review",
 	],
 	["an unpicked conflict", { awaitingPick: true, mergeable: "conflicting" }, "dispatch_iterate: conflict"],
@@ -573,7 +568,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 		author: ["writer", "bot", "stranger"],
 		mergeable: ["mergeable", "conflicting", "unknown"],
 		failing: [null, "CI", "quest review"],
-		record: ["current", "no local reviewer", "diff-identical", "stale", "unknown", null],
+		record: ["current", "diff-identical", "stale", "unknown", null],
 		decisions: ["clear", "pending"],
 		body: bodies,
 		unsure: [0, 1],
@@ -587,17 +582,7 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 				failing: at.failing === null ? [] : [check(at.failing)],
 				pending: at.blocker === "pending" ? [check("Slow")] : [],
 			},
-			reviewRecord:
-				at.record === null
-					? null
-					: at.record === "no local reviewer"
-						? { state: "current", head: HEAD, localReview: false, askFirst: [] }
-						: {
-								state: at.record,
-								head: OLD,
-								localReview: true,
-								askFirst: [],
-							},
+			reviewRecord: at.record === null ? null : { state: at.record, head: OLD, askFirst: [] },
 			decisions: at.decisions,
 			body: at.body,
 			waits: waits.get(at.body)!,

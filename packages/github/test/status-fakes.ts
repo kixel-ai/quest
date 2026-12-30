@@ -6,8 +6,6 @@ import { reviewTarget } from "../src/review-trust";
 
 export const A = "a".repeat(40);
 export const B = "b".repeat(40);
-/** The risk file an older quest's review status names. */
-export const RISK_ID = "d".repeat(12);
 /** Where every head branched from `main`. */
 export const MERGE_BASE = "e".repeat(40);
 export const pr = { owner: "example", repo: "project", number: 1 };

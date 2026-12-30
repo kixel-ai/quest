@@ -3,7 +3,7 @@
 
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { changesCodeowners } from "@kixel-ai/quest-core/paths";
-import type { ReviewedRun, ReviewUpload, RunOutcome } from "@kixel-ai/quest-core/reviews";
+import type { ReviewedRun, ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-github/claims";
 import {
 	CLOCK_SKEW,
@@ -710,7 +710,7 @@ export async function securityOf(
 }
 
 /** How a run left its head, as its status and post name it. */
-function runOutcome(reviewed: ReviewResult): RunOutcome {
+function runOutcome(reviewed: ReviewResult) {
 	if (!passed(reviewed)) return "findings open";
 	if (reviewed.accepted !== undefined) return "findings accepted";
 	return "passed";

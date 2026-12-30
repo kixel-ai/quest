@@ -49,7 +49,7 @@ const clean = {
 	threads: [],
 	resolvesThreads: false,
 	signals: [],
-	reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: [] },
+	reviewRecord: { state: "current", head: HEAD, askFirst: [] },
 	securityPass: null,
 	securityPassExempt: false,
 	decisions: "clear",
@@ -802,7 +802,7 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 		enqueue(
 			{
 				...orch,
-				reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: ["pivot", "plan_override"] },
+				reviewRecord: { state: "current", head: HEAD, askFirst: ["pivot", "plan_override"] },
 			},
 			["src/app.ts"],
 			"feat!: drop legacy",
@@ -812,7 +812,7 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 		codes(
 			enqueue({
 				...orch,
-				reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: ["irreversible"] },
+				reviewRecord: { state: "current", head: HEAD, askFirst: ["irreversible"] },
 			}),
 		),
 	).toEqual(["ask_first"]);
@@ -836,7 +836,7 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 		codes(
 			enqueue({
 				...orch,
-				reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: ["trust_boundary"] },
+				reviewRecord: { state: "current", head: HEAD, askFirst: ["trust_boundary"] },
 			}),
 		),
 	).toEqual(["ask_first"]);

@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import type { HoldEnds } from "@kixel-ai/quest-core/hold";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
-import { A, page, pr, pull, RISK_ID, reviewStatus, setup, URL_ } from "@kixel-ai/quest-github/test/status-fakes";
+import { A, page, pr, pull, reviewStatus, setup, URL_ } from "@kixel-ai/quest-github/test/status-fakes";
 import { statusLines } from "../src/pr/status";
 import { pullRequestStatus } from "./status-fixture";
 
@@ -192,7 +192,7 @@ describe("batched statuses", () => {
 			() =>
 				setup([pull({ checks: null, reviews: page([]), threads: page([]) })], {
 					statuses: {
-						[A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: passed`, A),
+						[A]: reviewStatus("SUCCESS", "Review: passed", A),
 					},
 				}),
 		],

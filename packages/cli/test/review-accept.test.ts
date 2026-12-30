@@ -275,7 +275,7 @@ for (const scenario of ["instructions", "Waiting edit", "missing author", "contr
 			const posts = writes.posts.length;
 			const accepted = await accept(s.repo, "Fine.");
 			expect(s.calls()).toHaveLength(calls);
-			const state = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8"));
+			const state = parseState(JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")));
 			const head = git(s.repo, "rev-parse", "HEAD");
 			if (scenario === "Waiting edit") {
 				expect(accepted.code, accepted.stderr).toBe(0);
@@ -695,83 +695,18 @@ fakes("a lone run is refused while another reviewer's findings are open, which t
 	});
 });
 
-test("saved sessions are read only in the current format, or refused naming --new", async () => {
-	const finding = { severity: "low", file: "a.ts", line: 1, title: "t", body: "b" };
-	const session = {
-		reviewer: "codex",
-		session: "thread-1",
-		started: 1_000,
-		rounds: [{ head: "a", mergeBase: "m", findings: [finding] }],
-		last: { notes: [] },
-		given: { instructions: "i", rules: null, body: null },
-	};
-	const tally = {
-		reviewer: "codex",
-		model: "m",
-		effort: "e",
-		rounds: 1,
-		findings: { high: 0, medium: 0, low: 1 },
-		fixed: 0,
-		refuted: 0,
-	};
-	const floor = { level: "S", head: "a" };
-	const current = { branch: "feature", sessions: [session], tallies: [tally], floor };
-	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
-	expect(parseState({ ...current, history })).toEqual({ ...current, history });
-	// Another version of quest sharing the clone may have added fields. An outcome drops one, since it is posted.
-	const outcome = {
-		repository: "o/r",
-		number: 1,
-		harness: "codex",
-		session: "thread-1",
-		round: 1,
-		finding: 1,
-		outcome: "fixed",
-		reason: "r",
-	};
-	const newer = { ...current, floor: { ...floor, pull: { repository: "o/r", number: 1, later: 1 } }, later: 1 };
-	expect(parseState({ ...newer, pending: [{ ...outcome, later: 1 }] })).toEqual({ ...newer, pending: [outcome] });
-	// State saved at the retired XXS and XXL levels reads them as XS and XL, keeping its floor and rounds.
-	const retiredRound = { ...session, rounds: session.rounds.map((round) => ({ ...round, level: "XXS" })) };
-	expect(parseState({ ...current, sessions: [retiredRound], floor: { ...floor, level: "XXL" } })).toEqual({
-		...current,
-		sessions: [{ ...session, rounds: session.rounds.map((round) => ({ ...round, level: "XS" })) }],
-		floor: { ...floor, level: "XL" },
-	});
+test("routing still reads retired levels independently of the clone's review log", () => {
 	const routing = { picked: { harness: "codex", model: "m", effort: "e" }, arm: null, cohort: null, passed: [] };
 	expect(parseRouting({ ...routing, size: "XXS" }).size).toBe("XS");
 	expect(() => parseRouting({ ...routing, size: "XXXL" })).toThrow("size is not one of");
-	const { floor: __, ...floorless } = current;
-	const { started: _, ...unstarted } = session;
-	const retired = { ...session, reviewer: "opencode", session: "ses_1" };
-	for (const older of [
-		null,
-		floorless,
-		{ ...current, sessions: [unstarted] },
-		{ ...current, sessions: [session, retired], tallies: [tally, { ...tally, reviewer: "opencode" }] },
-		// One reviewer's session alone, outside a sessions list.
-		{ branch: "feature", ...session },
-		{ sessions: [{ ...session, rounds: [{ head: "a", findings: 1 }] }] },
-		{ sessions: [{ ...session, rounds: [] }] },
-		{ sessions: [{ ...session, last: undefined }] },
-		{ branch: "feature", floor, sessions: [{ ...session, last: {} }], tallies: [tally] },
-		{ branch: "feature", floor, sessions: [session], tallies: [tally], history: [{ ...finding, reason: 1 }] },
-		{ sessions: [{ ...session, given: undefined }] },
-		{ sessions: [{ ...session, session: undefined }] },
-		// Saved before tallies, or with a session no tally counts.
-		{ branch: "feature", floor, sessions: [session] },
-		{ branch: "feature", floor, sessions: [session], tallies: [] },
-		{ branch: "feature", floor, sessions: [session], tallies: [{ ...tally, findings: { high: 0, low: 1 } }] },
-	])
-		expect(() => parseState(older)).toThrow(/--new/);
 });
 
 fakes("a session saved by an older quest is refused before the reviewer runs", async () => {
 	const s = setup();
 	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
 	const path = sessionFile(join(s.repo, ".git"), "feature");
-	const saved = JSON.parse(readFileSync(path, "utf8"));
-	writeFileSync(path, JSON.stringify({ branch: saved.branch, ...saved.sessions[0] }));
+	const { sessions, tallies, floor } = parseState(JSON.parse(readFileSync(path, "utf8")));
+	writeFileSync(path, JSON.stringify({ branch: "feature", sessions, tallies, floor }));
 	const calls = s.calls().length;
 	const refused = await quest("--root", s.repo, "review", "--responses", path);
 	expect(refused.code).not.toBe(0);

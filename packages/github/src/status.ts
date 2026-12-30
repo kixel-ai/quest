@@ -279,7 +279,6 @@ export async function pullRequestStatus(
 		status.reviewRecord = {
 			state: counted.state,
 			head: counted.oid,
-			localReview: counted.attested.outcome !== "passed with no local reviewer",
 			askFirst: counted.attested.askFirst,
 		};
 		// Without a pass the check could decide, only a new review can cover the head.

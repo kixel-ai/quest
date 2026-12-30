@@ -2,6 +2,7 @@
 // clone keeps, and `quest next` from the attempts Kixel Quest recorded. Nothing locks; another round can still run.
 
 import type { ReviewAttempt, ReviewedFinding } from "@kixel-ai/quest-protocol/pr-state";
+import type { ReducedState } from "./reducer";
 import type { Open, Seated } from "./seats";
 
 /** Consecutive rounds with open findings that stall a review, by maintainer decision (2026-12-25). */
@@ -13,25 +14,13 @@ function reason(rounds: number, carried: boolean): string | null {
 	return carried ? "a finding stayed open through 2 more rounds" : null;
 }
 
-/**
- * Why the run that finished `done` stalled, or null, counting only rounds finished after `since`, the epoch ms of the
- * maintainer's last answer: a comment by an account with write access, or an acceptance. `opens` are the findings the run
- * set out to settle; one another host's run left open has no local time to count.
- */
-export function sessionStall(done: readonly Seated[], opens: readonly Open[], since: number): string | null {
-	const streaks = done.map(({ session }) => {
-		const latest = [...session.rounds].reverse();
-		const broken = latest.findIndex(({ findings, at }) => findings.length === 0 || !(at > since));
-		return broken === -1 ? latest.length : broken;
-	});
-	const carried = done.some(({ round }) =>
-		round.findings.some(({ carries }) => {
-			if (carries === undefined) return false;
-			const { finding, at } = opens[carries - 1]!;
-			return finding.carries !== undefined && at !== undefined && at > since;
-		}),
+/** Only consecutive open rounds after a writer's last answer or acceptance count toward a stall. */
+export function reducedStall(state: ReducedState, answered = -Infinity): string | null {
+	const since = Math.max(state.acceptedAt ?? -Infinity, answered);
+	return reason(
+		state.failedAt.filter((at) => at > since).length,
+		state.carriedAt !== undefined && state.carriedAt > since,
 	);
-	return reason(Math.max(0, ...streaks), carried);
 }
 
 /** Whether an attempt is an acceptance, which repeats findings as open that no seat holds, and sorts last whenever it ran. */
@@ -39,10 +28,32 @@ const acceptance = ({ seats, handBack }: ReviewAttempt) =>
 	!handBack && !seats.some(({ open }) => open) && seats.some(({ findings }) => findings.some(({ open }) => open));
 
 /** Convert a finished local run to the wire-shaped attempt used for PR-level stall counting. */
-export function streakStall(rounds: number): string | null {
-	return reason(rounds, false);
+export function localAttempt(done: readonly Seated[]): ReviewAttempt {
+	return {
+		level: done[0]?.round.size ?? null,
+		handBack: false,
+		ordered: true,
+		seats: done.map(({ round }) => {
+			const id = `${round.reviewer}:${round.session}:${round.round}`;
+			const findings: ReviewedFinding[] = round.findings.map((finding, index) => ({
+				turn: id,
+				finding: index + 1,
+				severity: finding.severity,
+				file: finding.file,
+				line: finding.line,
+				title: finding.title,
+				body: finding.body,
+				open: true,
+				outcome: null,
+				reason: null,
+				carriedTo: null,
+			}));
+			return { id, seat: round.seat ?? "pick", score: round.score, open: findings.length > 0, findings };
+		}),
+	};
 }
 
+/** Link a carried finding in the local run to its predecessor in the forge attempts. */
 export function linkCarried(
 	recorded: readonly ReviewAttempt[],
 	done: readonly Seated[],
@@ -72,34 +83,9 @@ export function linkCarried(
 	}));
 }
 
-export function localAttempt(done: readonly Seated[]): ReviewAttempt {
-	return {
-		level: done[0]?.round.size ?? null,
-		handBack: false,
-		ordered: true,
-		seats: done.map(({ round }) => {
-			const id = `${round.reviewer}:${round.session}:${round.round}`;
-			const findings: ReviewedFinding[] = round.findings.map((finding, index) => ({
-				turn: id,
-				finding: index + 1,
-				severity: finding.severity,
-				file: finding.file,
-				line: finding.line,
-				title: finding.title,
-				body: finding.body,
-				open: true,
-				outcome: null,
-				reason: null,
-				carriedTo: null,
-			}));
-			return { id, seat: round.seat ?? "pick", score: round.score, open: findings.length > 0, findings };
-		}),
-	};
-}
 /** Why a PR's `recorded` attempts, oldest first, stalled, or null, counting only the `latest` rounds. */
 export function attemptStall(recorded: readonly ReviewAttempt[], latest = recorded.length): string | null {
-	// Unordered rows are replayed or still waiting for their status. They cannot establish either a pass or a failure.
-	// A status retry can upload the same run twice, so collapse rows by the set of turns they contain first.
+	// Unordered rows are replayed or still waiting for their status. Collapse duplicate uploads by their turn set.
 	const unique = new Map<string, ReviewAttempt>();
 	for (const each of recorded) {
 		if (each.ordered === false) continue;
@@ -113,10 +99,10 @@ export function attemptStall(recorded: readonly ReviewAttempt[], latest = record
 		if (!each.seats.some(({ open }) => open)) break;
 		rounds++;
 	}
+	const seats = counted.at(-1)?.seats ?? [];
 	const findingsOf = (from: readonly ReviewAttempt[]) => from.flatMap((each) => each.seats.flatMap((s) => s.findings));
 	const carriedInto = (from: readonly ReviewAttempt[], { turn, finding }: { turn: string; finding: number }) =>
 		findingsOf(from).find(({ carriedTo }) => carriedTo === `${turn}#${finding}`);
-	const seats = counted.at(-1)?.seats ?? [];
 	const carried = seats
 		.flatMap(({ findings }) => findings)
 		.some((finding) => {

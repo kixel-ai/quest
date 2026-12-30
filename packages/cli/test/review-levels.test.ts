@@ -9,6 +9,7 @@ import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/
 import { passed } from "../src/review/record";
 import type { Round, Started } from "../src/review/types";
 import { enableExperiments } from "./fixture";
+import { configureIngest } from "./kixel-fakes";
 import { accept, FINDING, fakes, git, quest, questFrom, review, setup, UNRECORDED, write } from "./review-fakes";
 import { onGitHub, reviewersOf } from "./review-shared";
 
@@ -471,6 +472,30 @@ fakes("open findings escalate once they stall, with no lock, until a writer comm
 		);
 		expect(after.code, after.stderr).toBe(0);
 		expect(JSON.parse(after.stdout)).toMatchObject({ stalled: false, rounds: [{ findings: [{}, {}] }] });
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("open findings escalate without an ingest token", async () => {
+	const { repo } = setup();
+	onGitHub(repo, [{ number: 11, body: "" }]);
+	configureIngest(process.env);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n2. The fix is in src/lib.ts.\n");
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs work.", findings: [FINDING] }));
+		const first = await quest("--root", repo, "review", "--json");
+		expect(first.code, first.stderr).toBe(0);
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs work.", findings: [FINDING] }));
+		const second = await quest("--root", repo, "review", "--json", "--responses", responses);
+		expect(second.code, second.stderr).toBe(0);
+		const third = await quest("--root", repo, "review", "--json", "--responses", responses);
+		expect(third.code, third.stderr).toBe(0);
+		expect(JSON.parse(third.stdout)).toMatchObject({
+			stalled: true,
+			stallReason: "findings stayed open for 3 rounds in a row",
+		});
 	} finally {
 		unstubAllGlobals();
 	}

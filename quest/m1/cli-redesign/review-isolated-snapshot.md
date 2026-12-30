@@ -27,5 +27,4 @@ Tests: unit tests for `isolatedSnapshot` (object format, shallow boundary, zero 
 
 ## Related
 
-- [Replace mutable review state with append-only RoundRecord reducer](/quest/m1/cli-redesign/review-round-reducer.md) - companion `#2902` Slice 2 state-machine refactor
 - [Stateless RoundRecord reducer and structured PR state spike](/docs/spikes/review-reducer-and-state.md) - Slice 3 confinement benchmarks and mandatory conditions

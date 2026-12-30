@@ -104,7 +104,7 @@ export function pull(given: Given = {}, number = 1): PullState {
 			landingStopped: null,
 			reviews: [],
 			checkpoints: [],
-			reviewRecord: { state: "current", head: HEAD, localReview: true, askFirst: [] },
+			reviewRecord: { state: "current", head: HEAD, askFirst: [] },
 			securityPass: null,
 			securityPassExempt: false,
 			decisions: "clear",

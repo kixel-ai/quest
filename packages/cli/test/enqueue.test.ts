@@ -14,7 +14,7 @@ const file = (path: string, added: string | null = "", previous: string | null =
 	change: previous === null ? "modified" : "renamed",
 	added,
 });
-const REVIEW = { state: "current", head: HEAD, localReview: true, askFirst: [] } as const;
+const REVIEW = { state: "current", head: HEAD, askFirst: [] } as const;
 
 type Given = Partial<Omit<EnqueueFacts, keyof Status>> & {
 	status?: Partial<Omit<Status, "checks">>;

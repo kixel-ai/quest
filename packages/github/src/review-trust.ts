@@ -24,11 +24,7 @@ import { pullAuthor, verifiedWriterComments, writersOf } from "./signals";
 
 export { REVIEW_CONTEXT };
 
-/**
- * A run's outcome as its status names it, including whether a local reviewer ran, which a standing pick needs, and
- * whether the maintainer accepted its open findings.
- */
-type Outcome = "passed" | "passed with no local reviewer" | "findings accepted" | "findings open";
+type Outcome = "passed" | "findings accepted" | "findings open";
 
 /** A contributor PR's security pass as its review status attests it: the PR body the pass read, and its verdict. */
 export interface Security {
@@ -78,10 +74,7 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 }
 
 const ATTESTED =
-	// An older `quest` named the head's risk tier, its classifier's class, and the base's risk file first, which count
-	// for nothing now, so a review it attested still counts once a host upgrades. A trailing `, locked` counts for nothing
-	// either.
-	/^(?:Review|Risk (?:low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file (?:[0-9a-f]{12}|none))?)(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from [0-9a-f]{12})?(, unrecorded)?(, decisions)?(?:, asks ([a-z_+]+))?|findings open(?:, locked)?)$/;
+	/^Review(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(?:passed|findings accepted)(, decisions)?(?:, asks ([a-z_+]+))?|findings open)$/;
 
 /** The gates a status's `asks` names, or null when it names none this quest knows, which attests nothing. */
 function attestedGates(named: string | undefined): AskFirst[] | null {
@@ -423,7 +416,7 @@ export async function countedReview(
 			counted: {
 				oid: each.oid,
 				state,
-				passed: each.status.state === "SUCCESS" && !bound.interim,
+				passed: each.status.state === "SUCCESS",
 				attested: bound,
 				status: each.status,
 			},
@@ -436,7 +429,7 @@ export async function countedReview(
 			if (each.status.state !== "SUCCESS") continue;
 			const bound = await boundStatus(github, pr, each.oid, each.status, { bind: !merged, report });
 			if (typeof bound === "string") skipped.push(bound);
-			else if (!bound.interim)
+			else
 				return {
 					counted: {
 						oid: each.oid,
@@ -491,7 +484,7 @@ export async function reviewAttestation(
 	for (const { oid, status } of statuses) {
 		if (status.state !== "SUCCESS") continue;
 		const bound = await boundStatus(github, pr, oid, status, { bind: true, report: false });
-		if (typeof bound !== "string" && !bound.interim) return { ...read(bound), askFirst: null };
+		if (typeof bound !== "string") return { ...read(bound), askFirst: null };
 	}
 	return null;
 }
@@ -588,13 +581,8 @@ export async function pathProtected(
 	);
 }
 
-/**
- * What a `quest review` status attests: the run's outcome, whether its record is still unconfirmed, and a contributor
- * PR's security pass, absent from a writer's PR's status and from one set before statuses named it.
- */
+/** The gates, decisions and optional security pass attested by a writer's review. */
 interface Attested {
-	outcome: Outcome;
-	interim: boolean;
 	/** The status ends in `, decisions`: the branch's reviewers flagged decisions no one has settled. */
 	decisions?: true;
 	/** The `Ask first` gates its reviewers found the head trips; null when it attests nothing about them. */
@@ -679,15 +667,12 @@ async function boundStatus(
 	}
 	const attested = ATTESTED.exec(typeof description === "string" ? description : "");
 	// A writer's failure holds whatever its text, so wording this quest predates never revives an earlier pass.
-	if (attested === null && status.state === "FAILURE")
-		return { outcome: "findings open", interim: false, askFirst: null };
+	if (attested === null && status.state === "FAILURE") return { askFirst: null };
 	if (attested === null)
 		return `the ${REVIEW_CONTEXT} status on ${sha} attests no review quest reads: ${String(description)}`;
 	return {
-		outcome: (attested[3] ?? "findings open") as Outcome,
-		interim: attested[4] !== undefined,
-		askFirst: attestedGates(attested[6]),
-		...(attested[5] !== undefined && { decisions: true as const }),
+		askFirst: attestedGates(attested[4]),
+		...(attested[3] !== undefined && { decisions: true as const }),
 		...(attested[1] !== undefined && {
 			security: { body: attested[1], pass: attested[2] as Security["pass"] },
 		}),

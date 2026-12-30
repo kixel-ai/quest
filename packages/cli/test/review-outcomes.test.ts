@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { flushReviews } from "../src/review/queue";
-import { sessionFile } from "../src/review/state";
+import { parseState, sessionFile } from "../src/review/state";
 import { configureIngest } from "./kixel-fakes";
 import {
 	accept,
@@ -240,10 +240,8 @@ fakes("a deferral an acceptance could not post goes upstream with the round that
 		expect(writes.posts).toHaveLength(1);
 		expect(writes.statuses.at(-1)).toMatchObject({ state: "success" });
 		// The branch keeps the deferral the acceptance could not send, for the PR that holds the finding.
-		const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
-			pending?: unknown[];
-		};
-		expect(codex(saved.pending as { harness?: string }[])).toEqual([
+		const saved = parseState(JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")));
+		expect(codex(saved.pending)).toEqual([
 			expect.objectContaining({
 				repository: "upstream/widget",
 				number: 11,
@@ -300,11 +298,8 @@ fakes("a carry on a fork's unposted PR holds the posted copy until an upstream a
 		expect(carried.code, carried.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(1);
 		// Nothing replaced the posted copy, so no supersession waits for it.
-		const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
-			pending?: unknown[];
-			sessions: { held?: unknown[] }[];
-		};
-		expect(saved.pending).toBeUndefined();
+		const saved = parseState(JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")));
+		expect(saved.pending).toEqual([]);
 		expect(saved.sessions[0]!.held).toEqual([
 			expect.objectContaining({ repository: "upstream/widget", number: 11, harness: "claude", round: 1, finding: 1 }),
 			expect.objectContaining({ repository: "upstream/widget", number: 11, harness: "codex", round: 1, finding: 1 }),
@@ -337,9 +332,7 @@ fakes("a carry on a fork's unposted PR holds the posted copy until an upstream a
 				];
 			}),
 		);
-		const after = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
-			sessions: { held?: unknown[]; posted?: unknown }[];
-		};
+		const after = parseState(JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")));
 		expect(after.sessions[0]).toMatchObject({ posted: { repository: "upstream/widget", number: 11 } });
 		expect(after.sessions[0]!.held).toBeUndefined();
 	} finally {
