@@ -278,14 +278,22 @@ export function fixEdits(root: string, docs: Source[], present: (path: string) =
 		}
 		return checked.get(path)!;
 	};
-	// Promote before removing links. Otherwise unlink() turns a deleted link in
-	// an off-level list into plain text, and the promoted second pass can no
-	// longer see the target to drop the item.
-	const headings = promote(docs);
-	const staged = docs.map(({ path, text }) => ({ path, text: headings.get(path) ?? text }));
-	const edited = new Map(headings);
-	for (const [path, text] of remove(staged, gone)) edited.set(path, text);
-	return edited;
+	// Promote first so list links stay links while they are removed. Removing a
+	// now-empty correctly-levelled section can expose another off-level heading,
+	// so promote and remove once more for an idempotent result.
+	const firstPromotion = promote(docs);
+	const firstStaged = docs.map(({ path, text }) => ({ path, text: firstPromotion.get(path) ?? text }));
+	const firstRemoval = remove(firstStaged, gone);
+	const afterFirst = new Map(firstStaged.map(({ path, text }) => [path, firstRemoval.get(path) ?? text]));
+	const promoted = promote([...afterFirst].map(([path, text]) => ({ path, text })));
+	const afterPromotion = new Map(afterFirst);
+	for (const [path, text] of promoted) afterPromotion.set(path, text);
+	const second = remove(
+		[...afterPromotion].map(([path, text]) => ({ path, text })),
+		gone,
+	);
+	for (const [path, text] of second) afterPromotion.set(path, text);
+	return new Map([...afterPromotion].filter(([path, text]) => text !== docs.find((doc) => doc.path === path)?.text));
 }
 
 /** Whether `ref` names a commit, which an unborn `HEAD` or a missing `MERGE_HEAD` does not. */

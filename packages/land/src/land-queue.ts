@@ -56,7 +56,7 @@ import { type HeadGates, headGates, unpicked } from "./land-gates";
 import { git, pinBase, tryGit } from "./land-git";
 import { deleteRef, push, pushForbidden, remoteHead } from "./land-head";
 import { carriedBy, post, quoted } from "./land-publish";
-import { type QueueKernelPick, queueKernelInitial, queueKernelStep } from "./land-queue-kernel";
+import { queueKernelFailure } from "./land-queue-kernel";
 import {
 	advanceRemovals,
 	announceDrop,
@@ -1001,16 +1001,7 @@ class Queue {
 		const infrastructure =
 			reason === "failed_checks" &&
 			(runnerFailure(jobs) || runnerShutdown(jobs) || transientInfraFailure(jobs)) !== undefined;
-		const kernel = queueKernelStep(
-			{
-				...queueKernelInitial(active.members.map(({ entry }) => ({ number: entry.number, gate: "pass" as const }))),
-				phase: "building",
-				active: active.members.map(({ entry }) => entry.number),
-			},
-			{ type: "fail_candidate", infrastructure, retried: !!active.infraRetried },
-		);
-		if (kernel === null) throw new Error("queue failure was not a valid building transition");
-		const decision = kernel.requeued.length > 0 ? "retry" : active.members.length <= 1 ? "drop" : "bisect";
+		const decision = queueKernelFailure(active.members.length, infrastructure, !!active.infraRetried);
 		if (decision === "drop") {
 			await this.clear(candidateBranch(this.base));
 			this.data.active = undefined;
@@ -1034,8 +1025,6 @@ class Queue {
 	 */
 	async land(resolvesThreads: boolean): Promise<void> {
 		const active = this.data.active!;
-		const gateResults: QueueKernelPick[] = [];
-		let refusedMember: Member | undefined;
 		// Actions may wait for quota. Revalidate the picks after that wait, before moving any head, their reviews included:
 		// the commit a head moves to has none, so the verdict on the tested head carries to it.
 		for (const member of active.members) {
@@ -1043,29 +1032,8 @@ class Queue {
 				this.standsAt(member, member.entry.approved, resolvesThreads, true),
 				this.unreviewed(member.entry, active.base, true),
 			]);
-			gateResults.push({ number: member.entry.number, gate: stands && unreviewed === null ? "pass" : "fail" });
-			if (!stands || unreviewed !== null) refusedMember ??= member;
+			if (!stands || unreviewed !== null) return this.giveUp(member.entry);
 		}
-		// Keep the pure transition kernel on the production fast-forward path. The
-		// asynchronous checks above establish the pass gates, and the kernel makes
-		// the all-or-none transition explicit for the BFS model checker.
-		const kernel = queueKernelStep(
-			{
-				phase: "building",
-				picks: gateResults,
-				active: active.members.map(({ entry }) => entry.number),
-				landed: [],
-				dropped: [],
-				restoreRefused: [],
-				requeued: [],
-				movedHeads: [],
-				faults: [],
-				pausedUntil: null,
-				now: 0,
-			},
-			{ type: "fast_forward" },
-		);
-		if (kernel === null) return refusedMember === undefined ? undefined : this.giveUp(refusedMember.entry);
 		active.landing = { settled: [], heads: [] };
 		this.save();
 		// At once, so a writer has the least time to push under the landing. One that throws leaves the landing recorded,
@@ -1306,17 +1274,6 @@ class Queue {
 	private async quarantine(head: Head, refusal: string): Promise<void> {
 		const { number, ref, from, to } = head;
 		const { entry } = this.data.active!.members.find((member) => member.entry.number === number)!;
-		const members = this.data.active!.members.map(({ entry }) => entry.number);
-		const kernel = queueKernelStep(
-			{
-				...queueKernelInitial(members.map((member) => ({ number: member, gate: "pass" as const }))),
-				phase: "landing",
-				active: members,
-			},
-			{ type: "restore_refused", number },
-		);
-		if (kernel === null) throw new Error(`restore refusal for #${number} was not a valid landing transition`);
-		const remaining = members.filter((member) => !kernel.dropped.includes(member));
 		const detail = `the queue moved \`${ref}\` to its unlanded commit ${to} ahead of a landing that did not happen, and GitHub refused ${RESTORE_ATTEMPTS} times to let it put the branch back at the tested head ${from}`;
 		const text = `quest land watch: removed this pull request from the queue: ${detail}. Restore the branch with \`git push --force-with-lease=${ref}:${to} origin ${from}:refs/heads/${ref}\`, let the App push to it, then land it again.\n\n${quoted(refusal)}`;
 		// An ejection ends a paused pick, which any arm would otherwise continue.
@@ -1371,7 +1328,7 @@ class Queue {
 		const landing = this.data.active!.landing!;
 		landing.heads = landing.heads.filter((other) => other !== head);
 		this.save();
-		this.lines.push(`ejected ${number} restore_refused; rebuilding ${remaining.join(",")}`);
+		this.lines.push(`ejected ${number} restore_refused`);
 	}
 
 	/** Whether the base holds the active candidate's tip, as after a fast-forward whose answer was lost. */

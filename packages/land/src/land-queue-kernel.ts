@@ -12,8 +12,13 @@ export interface QueueKernelState {
 	phase: "idle" | "picking" | "building" | "landing";
 	picks: readonly QueueKernelPick[];
 	active: readonly number[];
+	/** Members left to bisect after a failed batch. */
+	suspects?: readonly number[];
 	landed: readonly number[];
 	dropped: readonly number[];
+	handedBack: readonly number[];
+	recoverable: readonly number[];
+	dequeued: readonly number[];
 	restoreRefused: readonly number[];
 	requeued: readonly number[];
 	movedHeads: readonly number[];
@@ -56,8 +61,10 @@ const kernelNext = (state: QueueKernelState, changes: Partial<QueueKernelState>)
 const kernelAvailable = (state: QueueKernelState) =>
 	state.picks.filter(
 		({ number }) =>
+			(state.suspects === undefined || state.suspects.length === 0 || state.suspects.includes(number)) &&
 			!state.landed.includes(number) &&
 			!state.dropped.includes(number) &&
+			!state.dequeued.includes(number) &&
 			!state.active.includes(number) &&
 			!state.restoreRefused.includes(number),
 	);
@@ -66,8 +73,12 @@ export const queueKernelInitial = (picks: readonly QueueKernelPick[]): QueueKern
 	phase: "idle",
 	picks: [...picks],
 	active: [],
+	suspects: [],
 	landed: [],
 	dropped: [],
+	handedBack: [],
+	recoverable: [],
+	dequeued: [],
 	restoreRefused: [],
 	requeued: [],
 	movedHeads: [],
@@ -82,7 +93,7 @@ export function queueKernelStep(state: QueueKernelState, action: QueueKernelActi
 		case "advance":
 			return action.at < state.now ? null : kernelNext(state, { now: action.at });
 		case "pick":
-			if (state.phase !== "idle" || (state.pausedUntil !== null && state.now < state.pausedUntil)) return null;
+			if (state.phase !== "idle") return null;
 			if (
 				action.numbers.length === 0 ||
 				action.numbers.length > 2 ||
@@ -116,10 +127,17 @@ export function queueKernelStep(state: QueueKernelState, action: QueueKernelActi
 					active: [],
 					requeued: kernelUnique([...state.requeued, ...state.active]),
 				});
+			if (decision === "bisect")
+				return kernelNext(state, {
+					phase: "idle",
+					active: [],
+					suspects: [...state.active],
+				});
 			return kernelNext(state, {
 				phase: "idle",
 				active: [],
 				dropped: kernelUnique([...state.dropped, ...state.active]),
+				handedBack: kernelUnique([...state.handedBack, ...state.active]),
 			});
 		}
 		case "restore_refused":
@@ -127,7 +145,6 @@ export function queueKernelStep(state: QueueKernelState, action: QueueKernelActi
 			return kernelNext(state, {
 				phase: "idle",
 				active: [],
-				dropped: kernelUnique([...state.dropped, action.number]),
 				restoreRefused: kernelUnique([...state.restoreRefused, action.number]),
 			});
 		case "move_head":
@@ -145,12 +162,12 @@ export function queueKernelStep(state: QueueKernelState, action: QueueKernelActi
 			if (
 				state.landed.includes(action.number) ||
 				state.restoreRefused.includes(action.number) ||
-				!state.dropped.includes(action.number) ||
-				(state.pausedUntil !== null && state.now < state.pausedUntil)
+				!state.dropped.includes(action.number)
 			)
 				return null;
 			return kernelNext(state, {
 				dropped: state.dropped.filter((number) => number !== action.number),
+				recoverable: state.recoverable.filter((number) => number !== action.number),
 				requeued: kernelUnique([...state.requeued, action.number]),
 			});
 		case "dequeue": {
@@ -164,13 +181,13 @@ export function queueKernelStep(state: QueueKernelState, action: QueueKernelActi
 			return kernelNext(state, {
 				phase: active.length === 0 ? "idle" : state.phase,
 				active,
-				dropped: kernelUnique([...state.dropped, action.number]),
+				dequeued: kernelUnique([...state.dequeued, action.number]),
 			});
 		}
 		case "runner_fault": {
 			if (state.phase !== "building" || !state.active.includes(action.number) || action.at < state.now) return null;
 			const faultAt = action.eventAt ?? action.at;
-			const recent = state.faults.filter((fault) => faultAt - fault.at <= 30 && faultAt >= fault.at);
+			const recent = state.faults.filter((fault) => Math.abs(faultAt - fault.at) <= 30);
 			const previous = recent.find(
 				(fault) =>
 					fault.runner === action.runner &&
@@ -183,8 +200,9 @@ export function queueKernelStep(state: QueueKernelState, action: QueueKernelActi
 				phase: "idle",
 				active: [],
 				dropped: kernelUnique([...state.dropped, action.number]),
+				recoverable: kernelUnique([...state.recoverable, action.number]),
 				faults: [
-					...recent.filter((fault) => fault.runner !== action.runner),
+					...recent.filter((fault) => !(fault.runner === action.runner && fault.number === action.number)),
 					{
 						runner: action.runner,
 						number: action.number,

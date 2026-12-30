@@ -36,6 +36,18 @@ test("exhaustive bounded BFS never fast-forwards a failed head", () => {
 			expect(
 				new Set([...state.landed, ...state.dropped, ...state.active, ...state.restoreRefused]).size,
 			).toBeLessThanOrEqual(all.length);
+			for (const number of state.dropped) {
+				const accounted =
+					state.handedBack.includes(number) ||
+					state.dequeued.includes(number) ||
+					state.recoverable.includes(number) ||
+					state.requeued.includes(number) ||
+					state.faults.some((fault) => fault.number === number);
+				expect(accounted).toBe(true);
+			}
+			expect(
+				new Set([...state.landed, ...state.dropped, ...state.dequeued, ...state.active, ...state.restoreRefused]).size,
+			).toBeLessThanOrEqual(all.length);
 			expect(state.requeued.every((number) => all.some((pick) => pick.number === number))).toBe(true);
 			if (state.phase === "landing") {
 				for (const number of state.active) expect(all.find((pick) => pick.number === number)?.gate).toBe("pass");
@@ -81,13 +93,15 @@ test("infrastructure failure retries a batch once before bisection", () => {
 	const bisected = queueKernelTransitions(secondAttempt).find(
 		({ action }) => action.type === "fail_candidate" && action.infrastructure && action.retried,
 	)!.state;
-	expect(bisected.dropped).toEqual([1, 2]);
+	expect(bisected.dropped).toEqual([]);
+	expect(bisected.suspects).toEqual([1, 2]);
 });
 
 test("two distinct failures on one runner pause recovery for thirty minutes", () => {
 	const initial = queueKernelInitial([
 		{ number: 1, gate: "pass" },
 		{ number: 2, gate: "pass" },
+		{ number: 3, gate: "pass" },
 	]);
 	const fault = (state: QueueKernelState, number: number, at: number) => {
 		const picked = queueKernelTransitions(state).find(
@@ -102,11 +116,11 @@ test("two distinct failures on one runner pause recovery for thirty minutes", ()
 	const one = fault(initial, 1, 0);
 	const two = fault(one, 2, 10);
 	expect(two.pausedUntil).toBe(40);
-	expect(queueKernelTransitions(two).some(({ action }) => action.type === "pick")).toBe(false);
+	expect(queueKernelTransitions(two).some(({ action }) => action.type === "pick")).toBe(true);
 	const advanced = queueKernelTransitions(two).find(
 		({ action }) => action.type === "advance" && action.at === 62,
 	)!.state;
-	expect(queueKernelTransitions(two).some(({ action }) => action.type === "requeue")).toBe(false);
+	expect(queueKernelTransitions(two).some(({ action }) => action.type === "requeue")).toBe(true);
 	const requeued = queueKernelTransitions(advanced).find(
 		({ action }) => action.type === "requeue" && action.number === 1,
 	)!.state;

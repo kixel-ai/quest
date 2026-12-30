@@ -4,7 +4,6 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "@kixel-ai/quest-core/doc";
 import { check } from "@kixel-ai/quest-core/rules";
-import * as fc from "fast-check";
 import { fixEdits } from "../src/quest/move";
 import { initRepository, tempDir } from "./fixture";
 
@@ -33,38 +32,34 @@ function makeRepository(section: (typeof sections)[number], links: number, depth
 }
 
 test("quest check --fix removes deleted links on a real git history and is byte-idempotent", () => {
-	fc.assert(
-		fc.property(
-			fc.constantFrom(...sections),
-			fc.integer({ min: 1, max: 3 }),
-			fc.integer({ min: 2, max: 4 }),
-			(section, links, depth) => {
-				const root = makeRepository(section, links, depth);
-				const sources = Array.from({ length: links + 2 }, (_, index) => {
-					const path =
-						index < 2 ? `quest/${index === 0 ? "README.md" : "m0/README.md"}` : `quest/m0/link-${index - 2}.md`;
-					return { path, text: readFileSync(join(root, path), "utf8") };
-				});
-				const before = new Set(
-					check(
-						sources.map(({ path, text }) => parse(path, text)),
-						() => true,
-					).map(({ path, line, message }) => `${path}:${line ?? ""}:${message}`),
-				);
-				const edited = fixEdits(root, sources, (path) => path !== "quest/m0/deleted.md");
-				const after = sources.map(({ path, text }) => ({ path, text: edited.get(path) ?? text }));
-				const afterKeys = new Set(
-					check(
-						after.map(({ path, text }) => parse(path, text)),
-						() => true,
-					).map(({ path, line, message }) => `${path}:${line ?? ""}:${message}`),
-				);
-				for (const key of afterKeys) expect(before.has(key)).toBe(true);
-				const twice = fixEdits(root, after, (path) => path !== "quest/m0/deleted.md");
-				expect(twice).toEqual(new Map());
-				for (const source of after) expect(source.text).not.toContain("/quest/m0/deleted.md");
-			},
+	const cases = sections.flatMap((section) =>
+		Array.from({ length: 3 }, (_, offset) => offset + 1).flatMap((links) =>
+			Array.from({ length: 3 }, (_, offset) => offset + 2).map((depth) => ({ section, links, depth })),
 		),
-		{ seed: 5, numRuns: 30 },
 	);
+	for (const { section, links, depth } of cases) {
+		const root = makeRepository(section, links, depth);
+		const sources = Array.from({ length: links + 2 }, (_, index) => {
+			const path = index < 2 ? `quest/${index === 0 ? "README.md" : "m0/README.md"}` : `quest/m0/link-${index - 2}.md`;
+			return { path, text: readFileSync(join(root, path), "utf8") };
+		});
+		const before = new Set(
+			check(
+				sources.map(({ path, text }) => parse(path, text)),
+				() => true,
+			).map(({ path, line, message }) => `${path}:${line ?? ""}:${message}`),
+		);
+		const edited = fixEdits(root, sources, (path) => path !== "quest/m0/deleted.md");
+		const after = sources.map(({ path, text }) => ({ path, text: edited.get(path) ?? text }));
+		const afterKeys = new Set(
+			check(
+				after.map(({ path, text }) => parse(path, text)),
+				() => true,
+			).map(({ path, line, message }) => `${path}:${line ?? ""}:${message}`),
+		);
+		for (const key of afterKeys) expect(before.has(key)).toBe(true);
+		const twice = fixEdits(root, after, (path) => path !== "quest/m0/deleted.md");
+		expect(twice).toEqual(new Map());
+		for (const source of after) expect(source.text).not.toContain("/quest/m0/deleted.md");
+	}
 });

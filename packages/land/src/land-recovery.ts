@@ -140,7 +140,7 @@ function noteRunner(state: string, removal: Removal, now: number): RunnerHealth[
 			fault.runner === name &&
 			fault.number !== removal.number &&
 			fault.event !== removal.event &&
-			Date.parse(removal.at) / 60_000 - fault.at <= RUNNER_PAUSE / 60_000 &&
+			Math.abs(Date.parse(removal.at) / 60_000 - fault.at) <= RUNNER_PAUSE / 60_000 &&
 			(previousPause === null || Date.parse(removal.at) / 60_000 > previousPause - RUNNER_PAUSE / 60_000),
 	);
 	const numbers = [...new Set([...faults.map((fault) => fault.number), removal.number])];
@@ -162,7 +162,7 @@ function noteRunner(state: string, removal: Removal, now: number): RunnerHealth[
 		},
 	);
 	if (kernel === null) throw new Error(`runner fault for #${removal.number} was not a valid building transition`);
-	health.seen = Object.fromEntries(
+	const nextSeen = Object.fromEntries(
 		kernel.faults.map((fault) => [
 			fault.runner,
 			{
@@ -175,6 +175,11 @@ function noteRunner(state: string, removal: Removal, now: number): RunnerHealth[
 			},
 		]),
 	);
+	// A late recovery file must not replace a newer fault already recorded for the same runner.
+	for (const [runner, seenFault] of Object.entries(seen)) {
+		if (runner === name && Date.parse(seenFault.at) > Date.parse(removal.at)) nextSeen[runner] = seenFault;
+	}
+	health.seen = nextSeen;
 	const paused = kernel.pausedUntil !== previousPause && kernel.pausedUntil !== null;
 	if (paused) {
 		const until = kernel.pausedUntil;
@@ -408,11 +413,16 @@ export async function advanceRemovals(
 		const latest = readRemoval(state, job.number);
 		if (latest?.event !== job.event || latest.taken) context.running = undefined;
 	}
-	for (const file of readdirSync(state)) {
-		const match = /^recovery-(\d+)\.json$/.exec(file);
-		if (!match) continue;
-		const number = Number(match[1]);
-		const removal = readRemoval(state, number)!;
+	const removals = readdirSync(state)
+		.flatMap((file) => {
+			const match = /^recovery-(\d+)\.json$/.exec(file);
+			if (!match) return [];
+			const number = Number(match[1]);
+			const removal = readRemoval(state, number);
+			return removal === undefined ? [] : [{ file, number, removal }];
+		})
+		.sort((a, b) => Date.parse(a.removal.at) - Date.parse(b.removal.at));
+	for (const { file, number, removal } of removals) {
 		if (!removal.failure || (removal.taken && !removal.announcement)) continue;
 		const { failed } = removal;
 		const elapsed = failed && deps.now() - failed.at;

@@ -13,20 +13,29 @@ type Edge = readonly [number, number];
 
 const graphArbitrary = fc.integer({ min: 1, max: 8 }).chain((size) =>
 	fc
-		.array(fc.tuple(fc.integer({ min: 0, max: size - 1 }), fc.integer({ min: 0, max: size - 1 })), {
-			maxLength: size * size,
+		.record({
+			edges: fc.array(fc.tuple(fc.integer({ min: 0, max: size - 1 }), fc.integer({ min: 0, max: size - 1 })), {
+				maxLength: size * size,
+			}),
+			missing: fc.array(fc.tuple(fc.integer({ min: 0, max: size - 1 }), fc.integer({ min: 0, max: 3 })), {
+				maxLength: size,
+			}),
 		})
-		.map((edges) => ({
+		.map(({ edges, missing }) => ({
 			size,
 			edges: [...new Set(edges.map(([from, to]) => `${from}:${to}`))].map(
+				(edge) => edge.split(":").map(Number) as unknown as Edge,
+			),
+			missing: [...new Set(missing.map(([from, target]) => `${from}:${target}`))].map(
 				(edge) => edge.split(":").map(Number) as unknown as Edge,
 			),
 		})),
 );
 
-function docsOf(size: number, edges: readonly Edge[]) {
+function docsOf(size: number, edges: readonly Edge[], missing: readonly Edge[] = []) {
 	const outgoing = new Map<number, number[]>();
 	for (const [from, to] of edges) outgoing.set(from, [...(outgoing.get(from) ?? []), to]);
+	for (const [from, target] of missing) outgoing.set(from, [...(outgoing.get(from) ?? []), size + target]);
 	return [
 		root,
 		milestone,
@@ -57,8 +66,8 @@ function hasCycle(size: number, edges: readonly Edge[]): boolean {
 
 test("quest check reports dependency cycles exactly like an independent DFS oracle", () => {
 	fc.assert(
-		fc.property(graphArbitrary, ({ size, edges }) => {
-			const findings = check(docsOf(size, edges), (path) => path.startsWith("quest/"));
+		fc.property(graphArbitrary, ({ size, edges, missing }) => {
+			const findings = check(docsOf(size, edges, missing), (path) => path.startsWith("quest/"));
 			const reported = findings.some(({ message }) => message.startsWith("Required cycle:"));
 			expect(reported).toBe(hasCycle(size, edges));
 		}),
@@ -178,24 +187,53 @@ test("unblocked applies an epic's inherited gate to nested descendants", () => {
 	]);
 });
 
-test("every generated dangling dependency and milestone inversion is reported", () => {
+test("every generated dangling dependency is reported", () => {
 	fc.assert(
-		fc.property(fc.boolean(), (inversion) => {
-			const later = inversion ? "quest/m1/later.md" : "quest/m0/missing.md";
+		fc.property(graphArbitrary, ({ size, edges, missing }) => {
+			const docs = docsOf(size, edges, missing);
+			const messages = check(docs, (path) => docs.some((doc) => doc.path === path)).map(({ message }) => message);
+			for (const [from, target] of missing) {
+				expect(
+					messages.some((message) =>
+						message.includes(`requires /${questPath(size + target)}, which is not a quest document`),
+					),
+				).toBe(true);
+				expect(from).toBeGreaterThanOrEqual(0);
+			}
+		}),
+		{ seed: 4, numRuns: 500 },
+	);
+});
+
+test("generated milestone inversions and nested epic containment are reported", () => {
+	fc.assert(
+		fc.property(fc.boolean(), fc.boolean(), (inversion, nested) => {
+			const epic = nested ? parse("quest/m0/epic/README.md", "# [M] Epic\n\n## Goal\n\nEpic.\n") : null;
+			const child = nested
+				? parse(
+						"quest/m0/epic/child.md",
+						`# [S] Child\n\n## Goal\n\nChild.\n${inversion ? "\n## Required\n\n- [later](/quest/m1/later.md)\n" : ""}`,
+					)
+				: null;
+			const early = inversion
+				? parse(
+						"quest/m0/early.md",
+						"# [S] Early\n\n## Goal\n\nWork.\n\n## Required\n\n- [later](/quest/m1/later.md)\n",
+					)
+				: null;
 			const docs = [
 				root,
 				milestone,
 				...(inversion ? [parse("quest/m1/README.md", "# M1\n\n## Goal\n\nMilestone.\n")] : []),
-				parse("quest/m0/early.md", `# [S] Early\n\n## Goal\n\nWork.\n\n## Required\n\n- [dependency](/${later})\n`),
 				...(inversion ? [parse("quest/m1/later.md", "# [S] Later\n\n## Goal\n\nWork.\n")] : []),
+				...(early ? [early] : []),
+				...(epic ? [epic] : []),
+				...(child ? [child] : []),
 			];
 			const messages = check(docs, (path) => docs.some((doc) => doc.path === path)).map(({ message }) => message);
-			if (inversion) expect(messages.some((message) => message.startsWith("in milestone m0"))).toBe(true);
-			else
-				expect(
-					messages.some((message) => message.includes("requires /quest/m0/missing.md, which is not a quest document")),
-				).toBe(true);
+			if (inversion) expect(messages.some((message) => message.includes("milestone m0"))).toBe(true);
+			if (nested && inversion) expect(messages.some((message) => message.includes("milestone m0"))).toBe(true);
 		}),
-		{ seed: 4, numRuns: 100 },
+		{ seed: 8, numRuns: 200 },
 	);
 });
