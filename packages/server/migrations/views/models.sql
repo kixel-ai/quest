@@ -225,14 +225,17 @@ SELECT size, role, model, effort, sessions, cost AS spend_usd,
 FROM v_model_cells
 COMMENT 'Dashboard: lifetime API list-price and $200 subscription-effective cost and quality by size, role, model, and effort';
 
--- The model each PR's writing sessions spent most on, a routed model with no spend on record ranking last.
+-- Rank implementing spend first. Keep iterates separate even for the same model and effort,
+-- so iterate-only sessions can choose the writer only when the PR has no recorded implementation.
+-- v_sessions folds resumes into one cumulative session. If it spans both roles, its full spend
+-- counts as implementing, including any rework within that session.
 CREATE OR REPLACE VIEW v_pr_writers AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 spend AS (
-	SELECT id, unresolved, number, harness, ifNull(tupleElement(s, 1), 'unknown') AS model,
+	SELECT id, unresolved, number, implementing, harness, ifNull(tupleElement(s, 1), 'unknown') AS model,
 		ifNull(tupleElement(s, 2), 'unknown') AS effort, sum(tupleElement(s, 3) / length(pulls)) AS cost
 	FROM (
-		SELECT harness, pulls,
+		SELECT harness, pulls, has(roles, 'implementing') AS implementing,
 			if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 			if(id = 0, repository, '') AS unresolved,
 			arrayFilter(m -> tupleElement(m, 1) IS NOT NULL,
@@ -241,15 +244,16 @@ spend AS (
 		FROM v_sessions
 		WHERE hasAny(roles, ['implementing', 'iterating']) AND notEmpty(pulls)
 	) ARRAY JOIN pulls AS number ARRAY JOIN spent AS s
-	GROUP BY id, unresolved, number, harness, model, effort
+	GROUP BY id, unresolved, number, implementing, harness, model, effort
 )
 SELECT id, unresolved, number, tupleElement(writer, 1) AS harness, tupleElement(writer, 2) AS model,
 	tupleElement(writer, 3) AS effort
 FROM (
-	SELECT id, unresolved, number, argMax((harness, model, effort), (model != 'unknown', cost, harness, model, effort)) AS writer
+	SELECT id, unresolved, number,
+		argMax((harness, model, effort), (implementing, model != 'unknown', cost, harness, model, effort)) AS writer
 	FROM spend GROUP BY id, unresolved, number
 )
-COMMENT 'Each written PR''s one writer: the harness, model and effort its implementing and iterating sessions spent most on (`unknown` when none was recorded), by resolved repository ID (`id`, else its name as `unresolved`)';
+COMMENT 'Each written PR''s one writer: the harness, model and effort with the most implementing spend, using iterates only when no implementing session exists (`unknown` when none was recorded), by resolved repository ID (`id`, else its name as `unresolved`)';
 
 -- Each written PR's writer (v_pr_writers) and when its first writing session started; whether any of its writing
 -- sessions fell past a routed entry; and its lifetime cost, reviews, and escapes. A PR is mature for a window once it
@@ -316,4 +320,4 @@ LEFT JOIN pulls AS p ON (p.id, p.unresolved, p.number) = (w.id, w.unresolved, w.
 LEFT JOIN landed AS l ON (l.id, l.unresolved, l.number) = (w.id, w.unresolved, w.number)
 LEFT JOIN escapes AS e ON (e.id, e.number) = (w.id, w.number)
 LEFT JOIN costs AS c ON (c.id, c.unresolved, c.number) = (w.id, w.unresolved, w.number)
-COMMENT 'Dashboard: each written PR''s writer that ran (most writing spend), first arm, fall-through, lifetime cost with later fixes, review rounds, first-round findings, and mature 7- and 28-day escapes';
+COMMENT 'Dashboard: each written PR''s writer that ran (most implementing spend, else iterate spend), first arm, fall-through, lifetime cost with later fixes, review rounds, first-round findings, and mature 7- and 28-day escapes';

@@ -5,6 +5,7 @@
 import { type Doc, type QuestRole, questRole, SIZES, type Size, size } from "@kixel-ai/quest-core/doc";
 import { drawExperiment, type Experiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
+import { ingestTarget } from "../telemetry/tokens";
 import type { ReviewHarness } from "./harness";
 import { type ModelsConfig, modelsFile, readModelsConfig } from "./models-config";
 import type { Model } from "./roles";
@@ -92,9 +93,14 @@ export interface Ladders {
 
 /**
  * The built-in ladders with each size `config` names replaced. A surface with any ladder of its own draws no built-in
- * A/B, at any size, so the configured ladder always wins; nor does either with `experiments` false.
+ * A/B at any size. Otherwise the host opts in or out explicitly, defaulting to whether it reports telemetry.
  */
-export function resolveLadders({ writers = {}, advice = {}, reviews = {}, experiments = true }: ModelsConfig): Ladders {
+export function resolveLadders({
+	writers = {},
+	advice = {},
+	reviews = {},
+	experiments = ingestTarget(process.env) !== null,
+}: ModelsConfig): Ladders {
 	const draws = (own: object) => experiments && Object.keys(own).length === 0;
 	return {
 		writers: { ...WRITERS, ...writers },
@@ -107,8 +113,7 @@ export function resolveLadders({ writers = {}, advice = {}, reviews = {}, experi
 const resolved = new Map<string, Ladders>();
 
 /**
- * This host's ladders: the built-in ones under its models.json. A process reads the file once, so an edit during a long
- * review cannot seat its rounds from two ladders.
+ * Resolve this host's models.json and telemetry default once per process so all rounds of a review agree.
  */
 export function ladders(): Ladders {
 	const file = modelsFile(process.env);
@@ -145,7 +150,7 @@ export function reviewLadder(
 export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boolean): T[] =>
 	ladder.models.filter(runs).slice(0, ladder.seats);
 
-/** One side of the writer A/B: A runs the size's own first writer, B the alternative. */
+/** One side of the writer A/B: A starts on Astra high, B on the size's first writer (Opus). */
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 

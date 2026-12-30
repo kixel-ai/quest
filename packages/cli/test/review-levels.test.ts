@@ -8,6 +8,7 @@ import { EXCLUDED, REVIEW_OPUS_MEDIUM } from "@kixel-ai/quest-core/experiments";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { passed } from "../src/review/record";
 import type { Round, Started } from "../src/review/types";
+import { enableExperiments } from "./fixture";
 import { accept, FINDING, fakes, git, quest, questFrom, review, setup, UNRECORDED, write } from "./review-fakes";
 import { onGitHub, reviewersOf } from "./review-shared";
 
@@ -523,6 +524,7 @@ fakes("an acceptance needs the user's attestation", async () => {
 fakes(
 	"review-opus-medium runs Opus at medium on 25% of unguarded M-XL writer code PRs and excludes the rest",
 	async () => {
+		enableExperiments();
 		const s = setup();
 		stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: true, score: 10, rationale: "Ready.", findings: [] }));
 		const run = async (size: Size, number: number, writer = true) => {

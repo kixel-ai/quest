@@ -18,7 +18,14 @@ import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
 import type { RemoteRead } from "../src/pr/land";
 import { checkout, load } from "../src/quest/tree";
+import { modelsFile } from "../src/review/models-config";
 import { git } from "../src/sys/git";
+import { writeObject } from "../src/sys/user-config";
+
+/** Opt this test's isolated host into the built-in draws without configuring uploads. */
+export function enableExperiments(): void {
+	writeObject(modelsFile(process.env).path, { experiments: true });
+}
 
 export const ROOT_README = `# Quests
 

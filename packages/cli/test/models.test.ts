@@ -7,7 +7,7 @@ import * as models from "../src/review/models";
 import { ADVICE, REVIEWS, WRITERS } from "../src/review/models";
 import * as prState from "../src/telemetry/pr-state";
 import { cli as run2 } from "./claim-fakes";
-import { run, Tree } from "./fixture";
+import { enableExperiments, run, Tree } from "./fixture";
 
 afterEach(() => {
 	mock.restore();
@@ -50,6 +50,7 @@ test("models --route prints each entry's routing command, dropping and naming th
 });
 
 test("models --pr ranks the size's writers for an iterate, keeping a running cohort's arm for attribution", async () => {
+	enableExperiments();
 	const url = "https://github.com/o/r/pull/7";
 	stubEnv("GH_TOKEN", "token");
 	spyOn(claims, "currentRepository").mockImplementation(async (_client, repository) => ({ repository, id: 9 }));

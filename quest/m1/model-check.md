@@ -17,7 +17,7 @@ Last run: **2026-12-28** ([#2928](https://github.com/kixel-ai/quest/pull/2928)).
 
 Check-first notes for **2027-01-28**:
 
-- Verify `mypriors.com/subsidies` post-Jan-3 (after Anthropic's 2× promo expires) to confirm steady-state Claude Ultra multipliers (`57.32x` Opus 5.6, `42.70x` Sonnet 5.6, and whether Sonnet 5.6 / Haiku 5.5 estimates matured).
+- Verify `mypriors.com/subsidies` post-Jan-3 (after Anthropic's 2× promo expires) to confirm steady-state Claude Ultra multipliers (`57.32x` Opus 5.6, `42.70x` Sonnet 5.6, and whether Sonnet 5.6 / Haiku 5.5 estimates matured). Check whether the `claude-fable-5-2` multiplier in `packages/server/migrations/views/spend.sql` was halved twice (`24.60x ÷ 2 = 12.30x`).
 - Read out mature 7- and 28-day outcomes for `s-astra-high-opus-base` .. `xl-astra-high-opus-base` (after `#2890` + `#2892` Opus-first iterates roll out) and `review-opus-medium`, and cross-check the [2027-01-08 `review-m-single-opus` readout](/quest/m1/experiments/m-single-opus-readout.md).
 - Re-check `claude` pool `subscription-weights.ts` fit once zero-priced (`monthly_usd = 0`) seats and post-promo steady-state quota burn settle, and re-check `gemini` pool NNLS `R²` with a full month of samples.
 - Evaluate whether `gemini-helium` warrants an XS/speed fallback test if Neon/Claude/Codex quota pressure justifies it.

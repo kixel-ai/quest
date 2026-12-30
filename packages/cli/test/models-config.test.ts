@@ -26,7 +26,23 @@ function configure(config: unknown): string {
 const quest = (size: Size, i = 0) => questWriters(parse(`quest/m1/q-${i}.md`, `# [${size}] Test\n`));
 const thinking = parse("quest/m1/think.md", "# [M] Test\n\n## Role\n\n- advice\n");
 
-test("without a config, the built-in ladders run and every built-in A/B draws", () => {
+test("a host without ingest uses the built-in ladders unless it opts in", () => {
+	expect(ladders().draws).toEqual({ writer: false, reviewer: false });
+	for (const size of SIZES)
+		expect(quest(size)).toEqual({ role: "code", arm: null, cohort: null, models: WRITERS[size] });
+	configure({ experiments: true });
+	expect(ladders().draws).toEqual({ writer: true, reviewer: true });
+});
+
+test("a query-only host stays out of both experiments", () => {
+	stubEnv("QUEST_INGEST_URL", "https://example.org");
+	stubEnv("QUEST_QUERY_TOKEN", "query");
+	expect(ladders().draws).toEqual({ writer: false, reviewer: false });
+});
+
+test("with ingest configured, the built-in ladders draw both A/Bs unless disabled", () => {
+	stubEnv("QUEST_INGEST_URL", "https://example.org");
+	stubEnv("QUEST_INGEST_TOKEN", "ingest");
 	expect(ladders()).toEqual({
 		writers: WRITERS,
 		advice: ADVICE,
@@ -36,6 +52,8 @@ test("without a config, the built-in ladders run and every built-in A/B draws", 
 	const arms = new Set(Array.from({ length: 64 }, (_, i) => quest("M", i).arm));
 	expect(arms).toEqual(new Set(["A", "B"]));
 	expect(iterateWriters("M", { arm: "B", cohort: "m-astra-high-opus-base" }).arm).toBe("B");
+	configure({ experiments: false });
+	expect(ladders().draws).toEqual({ writer: false, reviewer: false });
 	// Codex/Astra never runs advice unless a host's own config names it.
 	for (const { harness, model } of Object.values(ADVICE).flat()) {
 		expect(harness).not.toBe("codex");
@@ -53,7 +71,7 @@ test("the default file is quest/models.json under XDG_CONFIG_HOME, which QUEST_M
 });
 
 test("a config replaces each size it names, and its writers stop the writer A/Bs at every size", () => {
-	configure({ writers: { M: [fable, sol] } });
+	configure({ experiments: true, writers: { M: [fable, sol] } });
 	expect(ladders()).toEqual({
 		writers: { ...WRITERS, M: [fable, sol] },
 		advice: ADVICE,
@@ -72,7 +90,7 @@ test("a config replaces each size it names, and its writers stop the writer A/Bs
 });
 
 test("an explicit config may run any writer on advice, which stops no A/B", () => {
-	configure({ advice: { M: [sol] } });
+	configure({ experiments: true, advice: { M: [sol] } });
 	expect(questWriters(thinking).models).toEqual([sol]);
 	expect(iterateWriters("M", null, "advice").models).toEqual([sol]);
 	expect(iterateWriters("S", null, "advice").models).toEqual(ADVICE.S);
@@ -95,6 +113,7 @@ test("experiments false stops every A/B and keeps the built-in ladders", () => {
 
 test("a contributor's PR seats two whatever a config's seats, and says when the ladder lists one", () => {
 	configure({
+		experiments: true,
 		reviews: { S: { seats: 1, models: [fable] }, M: { seats: 1, models: [fable, { ...sol, effort: "high" }] } },
 	});
 	expect(ladders().draws).toEqual({ writer: true, reviewer: false });

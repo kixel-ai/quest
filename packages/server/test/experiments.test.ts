@@ -27,8 +27,8 @@ const astra = "gpt-6.3-astra";
 /** The API dollars one subscription dollar buys on each model. */
 const perSub = { [opus]: 58.6, [astra]: 52.4 } as const;
 /** A session that spent `sub` subscription dollars on `model`. */
-const spent = (model: keyof typeof perSub, sub: number) => {
-	const cost = sub * perSub[model];
+const spent = (model: keyof typeof perSub, sub: number) => priced(model, sub * perSub[model]);
+const priced = (model: string, cost: number) => {
 	const tokens = { input: 1, cache_write: 0, cache_read: 0, output: 1 };
 	return { model, cost, models: [{ model, effort: "high", ...tokens, cost, complete: true }] };
 };
@@ -85,6 +85,43 @@ test("a writer PR stays in the arm it drew when a backup model runs, and a start
 	expect(
 		await rows(db, `SELECT model, fell_through FROM ui_writer_pulls WHERE repository = '${repository}' AND number = 1`),
 	).toEqual([{ model: astra, fell_through: true }]);
+});
+
+test("writer attribution ranks implementation spend alone and falls back to iterates only for missing starts", async () => {
+	const repository = "arms/rework";
+	await admit(db, repository);
+	const iterateModel = "claude-opus-5-6";
+	const write = (number: number, role: string, model: string, cost: number, days: number) =>
+		session({
+			repository,
+			session: `rework-${number}-${days}`,
+			harness: model === astra ? "codex" : "claude",
+			pulls: [number],
+			role,
+			arm: "A",
+			cohort: "m-try",
+			experiments: { "m-try": "A" },
+			...priced(model, cost),
+			...at(days),
+		});
+	await insert(db, "sessions", [
+		write(1, "implementing", astra, 2, 3),
+		write(2, "implementing", astra, 2, 3),
+		// Pooling by model before ranking would credit Opus with $8.10 of implementation.
+		write(2, "implementing", iterateModel, 0.1, 2),
+		...[1, 2, 3].map((number) => write(number, "iterating", iterateModel, 8, 1)),
+	]);
+	expect(
+		await rows(
+			db,
+			`SELECT number, ran_writer, total_cost FROM (${queries.assigned(`repository = '${repository}'`)})
+			WHERE cell = 'arm:m-try:A' ORDER BY number`,
+		),
+	).toEqual([
+		{ number: 1, ran_writer: `${astra} high`, total_cost: 10 },
+		{ number: 2, ran_writer: `${astra} high`, total_cost: 10.1 },
+		{ number: 3, ran_writer: `${iterateModel} high`, total_cost: 8 },
+	]);
 });
 
 test("an arm's subscription cost counts its open PRs, and is complete only once every one is priced", async () => {

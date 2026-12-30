@@ -24,7 +24,7 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-The `s-astra-high-opus-base` through `xl-astra-high-opus-base` writer split starts three quarters of
+On hosts with writer experiments enabled, the `s-astra-high-opus-base` through `xl-astra-high-opus-base` writer split starts three quarters of
 `S`–`XL` code quests on Astra `high` (`A`) and one quarter on Claude
 Opus 5.6 (`B`: `S`/`M` `medium`, `L`/`XL` `high`), ahead of the size's list above; iterates run the
 size's own writer ladder (Opus 5.6 first) while keeping the drawn arm for attribution. PRs in ended cohorts,
@@ -68,7 +68,7 @@ change; every size you leave out keeps its built-in ladder:
 | `writers` | By size (`XS` to `XL`), the models that write code, best first |
 | `advice` | By size, the models that run `advice` quests and second opinions, best first; unlike the built-in ladder, it may name Codex |
 | `reviews` | By size, how many `seats` (1 or 2) review at once, and the `models` that fill them in order: at least one per seat, and at most one per harness, never the same model twice, since two seats take two of different families |
-| `experiments` | `false` keeps this host out of every built-in A/B (both writer and reviewer experiments); `true` by default |
+| `experiments` | Enable (`true`) or disable (`false`) built-in writer and reviewer experiments. Defaults to enabled only when telemetry ingest is configured with a URL and token in `ingest.json` or both `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` |
 
 - `harness` is `claude`, `codex`, or `agy`. `effort` is `low`,
   `medium`, `high`, or `xhigh`, never `max`.
@@ -85,7 +85,10 @@ change; every size you leave out keeps its built-in ladder:
 
 A file that is malformed, holds an unknown field, or breaks a rule above fails
 every command that reads the ladders, naming the field, as does a
-`QUEST_MODELS_FILE` that does not exist. Without the default file, the built-in ladders run. Check a change with
+`QUEST_MODELS_FILE` that does not exist. Without the default file, the built-in ladders run.
+When `experiments` is omitted, invalid ingest settings also fail ladder resolution.
+For example, `QUEST_INGEST_TOKEN` requires `QUEST_INGEST_URL`, and on Unix
+`ingest.json` must be private to its owner. Check a change with
 `quest models <size> --role code`, `review`, or `advice`.
 
 ### Size an iterate

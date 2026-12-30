@@ -13,6 +13,7 @@ import {
 import { parseRouting } from "@kixel-ai/quest-core/record";
 import { HARNESSES } from "../src/review/harness";
 import { questWriters, WRITER_MODELS, WRITERS } from "../src/review/models";
+import { enableExperiments } from "./fixture";
 
 test("routing accepts independent assignments and rejects malformed maps", () => {
 	const routing = {
@@ -40,6 +41,7 @@ test("routing accepts independent assignments and rejects malformed maps", () =>
 });
 
 test("every first byte of its own prefixed hash decides each active draw", () => {
+	enableExperiments();
 	const byte = (key: string) => createHash("sha256").update(key).digest()[0]!;
 	const seen = new Map(EXPERIMENTS.map(({ id }) => [id, new Set<number>()]));
 	for (let i = 0; [...seen.values()].some((s) => s.size < 256); i++) {
@@ -97,6 +99,7 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 });
 
 test("astra-high-opus-base enrolls S-XL in a 75/25 Astra high/Opus split at WRITERS Opus efforts and leaves XS and advice out", () => {
+	enableExperiments();
 	expect(WRITER_EXPERIMENTS.map(({ id }) => id)).toEqual([
 		"s-astra-high-opus-base",
 		"m-astra-high-opus-base",

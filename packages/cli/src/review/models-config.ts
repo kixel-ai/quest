@@ -55,7 +55,7 @@ const modelsConfig = s.object({
 	advice: s.optional(bySize(ranked)),
 	/** The reviewers, in the order they fill the seats. */
 	reviews: s.optional(reviewLadders),
-	/** False keeps this host out of every built-in A/B. */
+	/** Enable built-in A/Bs on unmodified ladders. Defaults to whether telemetry ingest is configured. */
 	experiments: s.optional(s.boolean),
 });
 export type ModelsConfig = Infer<typeof modelsConfig>;

@@ -1471,7 +1471,9 @@ test.if(process.platform === "win32")(
 			},
 		);
 		expect(result.status, result.stderr).toBe(0);
-		expect(readdirSync(join(state, "quest", "gate"))).toEqual([expect.stringMatching(/^gate-v1-.*\.sqlite$/)]);
+		expect(readdirSync(join(state, "quest", "gate")).filter((file) => file.endsWith(".sqlite"))).toEqual([
+			expect.stringMatching(/^gate-v1-.*\.sqlite$/),
+		]);
 		const posted: unknown[] = [];
 		await hostLogsPass({
 			env: {
@@ -1522,7 +1524,9 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 	);
 	expect(result.status, result.stderr).toBe(0);
 	// The task's gate queued in the run's own ledger, not the host's.
-	expect(readdirSync(join(state, "quest", "gate"))).toEqual([expect.stringMatching(/^gate-v1-.*\.sqlite$/)]);
+	expect(readdirSync(join(state, "quest", "gate")).filter((file) => file.endsWith(".sqlite"))).toEqual([
+		expect.stringMatching(/^gate-v1-.*\.sqlite$/),
+	]);
 	const logs = join(state, "quest", "host-runs");
 	const records = readdirSync(logs).flatMap((file) => readFileSync(join(logs, file), "utf8").trim().split("\n"));
 	expect(records.map((line) => JSON.parse(line))).toEqual([

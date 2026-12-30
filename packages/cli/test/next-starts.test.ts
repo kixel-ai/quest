@@ -5,6 +5,7 @@ import type { Size } from "@kixel-ai/quest-core/doc";
 import * as experiments from "@kixel-ai/quest-core/experiments";
 import * as models from "../src/review/models";
 import { routeCommand, routeLine, routeOptions } from "../src/telemetry/route-command";
+import { enableExperiments } from "./fixture";
 import {
 	check,
 	DECISION,
@@ -169,6 +170,7 @@ test("an iterate is sized by the work left on its PR, never above L", () => {
 });
 
 test("an iterate lists its size's models while keeping a running cohort's arm for attribution", () => {
+	enableExperiments();
 	const conflict = { mergeable: "conflicting" as const };
 	const plain = iterate({ ...conflict, recorded: recorded([], "B") });
 	// An ended cohort's arm runs the size's own list without an arm.

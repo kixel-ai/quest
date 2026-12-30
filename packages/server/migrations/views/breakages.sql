@@ -182,7 +182,7 @@ FROM (
 ) ARRAY JOIN [1, 7, 30] AS days
 WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, repository, model
-COMMENT 'Dashboard: landed and culprit PRs per window, repository, and the model that wrote most of each PR';
+COMMENT 'Dashboard: landed and culprit PRs per window, repository, and the model with the most implementing spend, using iterates only if no implementation was recorded';
 
 -- Escaped bugs with their culprit's writers and reviewers (as its PR body recorded them and as sessions and review
 -- rounds observed them), their finder, and their fix, which may be in another repository, each joined by repository ID.

@@ -33,11 +33,15 @@ escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health` (hourly gate runs and admission waits with cache savings), `v_sessions` (each session once: a resumed Claude Code session keeps
 its latest snapshot, with the routing, experiments, and PRs of the earlier ones, whose
 IDs and roles it lists in `snapshots` and `roles`), `v_pr_writers` (the one harness,
-model, and effort that wrote most of each PR), `v_pr_rounds` (each PR's gating rounds and
+model, and effort with the most implementing spend on each PR, using iterates
+only if no implementing session was recorded), `v_pr_rounds` (each PR's gating rounds and
 first-round findings), `v_priced_sessions` (sessions with whether
 their price is complete), `v_sized_sessions` (priced sessions with their routed
 size, else their quest's size when they started, else their only PR's size),
-and `v_session_pulls`. The Spend & Quality A/B experiments view (`#models/health`)
+and `v_session_pulls`. When a resumed session spans both roles, `v_pr_writers`
+counts its full spend toward implementation.
+
+The Spend & Quality A/B experiments view (`#models/health`)
 and the server's `/reports/*` named reports read one row per PR from `ui_writer_pulls`
 (the writer that ran, its A/B assignments, lifetime cost with later fixes, and
 mature 7- and 28-day escapes), `ui_reviewer_pulls` (each reviewer seat's cost,

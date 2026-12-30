@@ -2,7 +2,7 @@
 
 import { expect, setSystemTime, test } from "bun:test";
 import { ADVICE, armEntry, WRITERS } from "../src/review/models";
-import { ONE, Tree } from "./fixture";
+import { enableExperiments, ONE, Tree } from "./fixture";
 
 // Blocked or not, unblocked <path> exits 0: the blocker list on stdout is the result.
 test("unblocked with a path prints blockers on stdout and explains on stderr", async () => {
@@ -109,13 +109,12 @@ test("a wait that alone stalls a quest is named on unblocked's stderr and counte
 test("unblocked prints ranked counts and paths, with deterministic JSON and a limit", async () => {
 	const tree = Tree.baseline();
 	expect(await tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
-	const astraHigh = '{"harness":"codex","model":"gpt-6.3-astra","effort":"high"}';
 	const opusMedium = '{"harness":"claude","model":"claude-opus-5-6","effort":"medium"}';
 	const astraMedium = '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}';
 	const neonMedium = '{"harness":"agy","model":"gemini-4-neon","effort":"medium"}';
 	expect(await tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":"A","cohort":"s-astra-high-opus-base","models":[${astraHigh},${opusMedium},${astraMedium},${neonMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${astraMedium},${neonMedium}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -141,9 +140,9 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(JSON.parse((await tree.run("unblocked", "--json")).stdout)[0]).toMatchObject({
 		path: "quest/m0/epic/one.md",
 		size: "S",
-		arm: "A",
-		cohort: "s-astra-high-opus-base",
-		models: [armEntry("A", "s-astra-high-opus-base"), ...WRITERS.S],
+		arm: null,
+		cohort: null,
+		models: WRITERS.S,
 	});
 	tree.append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release.\n");
 	expect(await paths(tree)).toEqual([]);
@@ -164,6 +163,7 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 });
 
 test("unblocked starts advice quests on the advice ladder and code quests on writers", async () => {
+	enableExperiments();
 	const tree = Tree.baseline()
 		.write("quest/m0/epic/think.md", "# [S] Think\n\n## Goal\n\nWork.\n\n## Role\n\n- advice - planning\n")
 		.write("quest/m0/epic/pilot.md", "# [S] Pilot\n\n## Goal\n\nWork.\n");

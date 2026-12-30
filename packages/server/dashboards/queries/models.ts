@@ -12,7 +12,7 @@ export const models = {
 	},
 	writers: {
 		title: "Writer frontier",
-		description: `Lifetime, by the writer that ran each PR (the model with most of its implementing and iterating spend). Cost is API list price per merged PR with its later fixes, with a 95% normal interval and median; rates carry 95% Wilson intervals. Escape rates count only PRs landed at least 7 or 28 days ago. Fall-throughs are PRs any writing session passed over a routed entry on. First-round findings take each seat's first review. Thin cells have under ${routing.THIN} PRs; cellPulls lists a cell's PRs.`,
+		description: `Lifetime, by the writer that ran each PR (the model with the most implementing spend, using iterates only if no implementation was recorded). Cost is API list price per merged PR with its later fixes, with a 95% normal interval and median; rates carry 95% Wilson intervals. Escape rates count only PRs landed at least 7 or 28 days ago. Fall-throughs are PRs any writing session passed over a routed entry on. First-round findings take each seat's first review. Thin cells have under ${routing.THIN} PRs; cellPulls lists a cell's PRs.`,
 		sql: routing.writers(REPO),
 	},
 	reviewers: {
