@@ -758,7 +758,7 @@ describe("merge --land of what only a person may land", () => {
 				repo,
 				Object.fromEntries(Array.from({ length: count }, (_, i) => [`quest/m1/q${i}.md`, `# ${i}\n`])),
 			);
-			git(repo, "checkout", "-qB", "head");
+			git(repo, "checkout", "-qB", "drop");
 			git(repo, "rm", "-qr", "quest");
 			git(repo, "commit", "-qm", "drop");
 			const head = git(repo, "rev-parse", "HEAD").trim();
