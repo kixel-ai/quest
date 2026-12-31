@@ -2,7 +2,7 @@
 // online reviewer the base requires, and a maintainer decision recorded in a comment after the head was committed that
 // nothing has answered. An optional reviewer's findings, such as CodeRabbit's on a base that requires none of its
 // checks, are suggestions and hold nothing.
-import type { PullRequest, Repository, Signal } from "@kixel-ai/quest-core/forge";
+import type { Repository, Signal } from "@kixel-ai/quest-core/forge";
 import { holdClaimNonce } from "@kixel-ai/quest-core/hold";
 import { DECISION, LAND_PICK } from "@kixel-ai/quest-core/land-pick";
 import { ACTIONS_APP } from "./checks";
@@ -13,12 +13,13 @@ import {
 	type ObjectValue,
 	object,
 	type Requirements,
-	repositoryPath,
 	requirements,
 	string,
 } from "./client";
 import { type Activity, bodyFindings, isBot, login, readActivity, reviewerOf } from "./online-review";
-import { permission } from "./permission";
+import { canPush, type UnreadableAccess, writersOf } from "./signal-gates";
+
+export { canPush, landPicked, landUnreviewed, tookOver, type UnreadableAccess, writersOf } from "./signal-gates";
 
 /** The picked heads whose signals a later commit carries unread, and when the pick was made. */
 export interface Carried {
@@ -161,59 +162,12 @@ export function signals(pull: Activity, writers: ReadonlySet<string>, carried?: 
 	return found;
 }
 
-/** An account whose push access is in question: its login, whether it is a bot, and its association with the repository. */
-interface Account {
-	login: string;
-	bot: boolean;
-	association: unknown;
-}
-
-/**
- * How {@link canPush} handles an unreadable collaborator lookup (such as HTTP 403 from a token without push access):
- * `"throw"` (the default, used by landing gates) always throws; `"contributor"` fails closed to false for associations
- * other than MEMBER and COLLABORATOR so read-only contributor commands keep working, while still throwing for MEMBER
- * and COLLABORATOR; `"unverified"` fails closed to false for every association, for labels that claim only verified
- * access.
- */
-type UnreadableAccess = "throw" | "contributor" | "unverified";
-
-/**
- * Whether `account` can push to `repository`. Bots and deleted (`ghost`) accounts never can; an author association of
- * OWNER always can. Every other association — including MEMBER, COLLABORATOR, CONTRIBUTOR, and NONE — queries
- * {@link permission}, because repo-scoped GitHub App tokens without org `members: read` mask org owners and team
- * members as CONTRIBUTOR or NONE on repositories where they are not direct collaborators, while MEMBER and
- * COLLABORATOR may only hold read access. Server and transport errors always throw; unreadable lookups follow
- * `unreadable`, defaulting to `"throw"` so no failure silently drops a writer on landing gates.
- */
-export async function canPush(
-	client: GitHubReader,
-	repository: Repository,
-	account: Account,
-	unreadable: UnreadableAccess = "throw",
-): Promise<boolean> {
-	if (account.bot || !account.login || account.login.toLowerCase() === "ghost") return false;
-	if (account.association === "OWNER") return true;
-	const result = await permission(client, repository, account.login);
-	if ("unreadable" in result) {
-		if (unreadable === "unverified") return false;
-		if (unreadable === "contributor" && account.association !== "MEMBER" && account.association !== "COLLABORATOR")
-			return false;
-		throw new Error(`cannot read the permission of ${account.login}: ${result.unreadable}`);
-	}
-	return result.kind === "write";
-}
-
-/** A PR author's login and whether they can push to the PR's base repository. */
+/** A PR author's login and whether they can push to its base repository. */
 export interface Author {
 	login: string;
 	access: "write" | "read";
 }
 
-/**
- * The access of a PR's GraphQL `author`, or null when GitHub shows none, as for a deleted account. Defaults to
- * `unreadable = "contributor"` so contributor-facing reads fail closed to `"read"` for non-MEMBER/COLLABORATOR authors
- * when the token cannot read collaborators.
- */
 export async function authorAccess(
 	client: GitHubReader,
 	repository: Repository,
@@ -225,51 +179,6 @@ export async function authorAccess(
 	if (name === null) return null;
 	const writer = await canPush(client, repository, { login: name, bot: isBot(author), association }, unreadable);
 	return { login: name, access: writer ? "write" : "read" };
-}
-
-const associationRank = (association: unknown): number => {
-	if (association === "OWNER") return 2;
-	if (association === "MEMBER" || association === "COLLABORATOR") return 1;
-	return 0;
-};
-
-/**
- * Which of `actors` can push to `repository`. Bots never can; human logins are deduplicated case-insensitively,
- * keeping the strongest association seen (`OWNER` > `MEMBER`/`COLLABORATOR` > other) so a weaker entry never hides an
- * OWNER short-circuit or a MEMBER/COLLABORATOR unreadable-permission failure.
- */
-export async function writersOf(
-	client: GitHubReader,
-	repository: Repository,
-	actors: { actor: unknown; association: unknown }[],
-	unreadable: UnreadableAccess = "throw",
-): Promise<Set<string>> {
-	const writers = new Set<string>();
-	const byLogin = new Map<string, { names: Set<string>; association: unknown; rank: number }>();
-	for (const { actor, association } of actors) {
-		const name = login(actor);
-		if (name === null || isBot(actor)) continue;
-		const key = name.toLowerCase();
-		const rank = associationRank(association);
-		const prior = byLogin.get(key);
-		if (!prior) {
-			byLogin.set(key, { names: new Set([name]), association, rank });
-		} else {
-			prior.names.add(name);
-			if (rank > prior.rank) {
-				prior.association = association;
-				prior.rank = rank;
-			}
-		}
-	}
-	await Promise.all(
-		[...byLogin.values()].map(async ({ names, association }) => {
-			const canonical = names.values().next().value!;
-			if (await canPush(client, repository, { login: canonical, bot: false, association }, unreadable))
-				for (const name of names) writers.add(name);
-		}),
-	);
-	return writers;
 }
 
 /** The head's check contexts, each with whether the PR's base requires it and the account that posts it. */
@@ -499,86 +408,6 @@ export async function readSignals(
 /** Signals as one line each, for a refusal or a comment. */
 export function describe(found: Signal[]): string {
 	return found.map((signal) => `${signal.kind} by ${signal.author}: ${signal.text} (${signal.url})`).join("; ");
-}
-
-/**
- * The first line of a writer's comment that picks a takeover of a contributor's PR, after the markup a decision's
- * opening allows, with nothing else on it: `Maintainer decision: takeover`. Any explanation goes on the lines after.
- */
-const TAKEOVER = /^ {0,3}(?![ \t])[^A-Za-z>`~\n]*Maintainer decision\b[*_ \t]*:?[*_ \t]*take ?over[*_ \t]*(?:\r?\n|$)/i;
-
-/** Whether an account that can push to `repository` recorded a takeover of PR `number` in a comment. */
-export const tookOver = (client: GitHubReader, repository: Repository, number: number): Promise<boolean> =>
-	writerSaid(client, repository, number, (body) => TAKEOVER.test(body));
-
-/**
- * Whether an account that can push to `repository` picked one of `heads` of PR `number` to land in a comment: the head
- * itself, or one the caller proved it only regenerates.
- */
-export const landPicked = (
-	client: GitHubReader,
-	repository: Repository,
-	number: number,
-	heads: readonly string[],
-): Promise<boolean> => {
-	const picked = new Set(heads.map((head) => head.toLowerCase()));
-	return writerSaid(client, repository, number, (body) => {
-		const [, unreviewed, sha] = LAND_PICK.exec(body) ?? [];
-		return sha !== undefined && unreviewed === undefined && picked.has(sha.toLowerCase());
-	});
-};
-
-/** Whether a writer's comment approves an unreviewed landing of one of the named heads. */
-export const landUnreviewed = (
-	client: GitHubReader,
-	pr: PullRequest,
-	sha: string,
-	carried: readonly string[] = [],
-	fallback = false,
-): Promise<boolean> => {
-	const wanted = new Set([sha, ...carried].map((head) => head.toLowerCase()));
-	return writerSaid(
-		client,
-		pr,
-		pr.number,
-		(body) => {
-			const [, unreviewed, sha] = LAND_PICK.exec(body) ?? [];
-			return unreviewed !== undefined && sha !== undefined && wanted.has(sha.toLowerCase());
-		},
-		fallback,
-	);
-};
-
-/** Whether a comment on PR `number` that `says` accepts is by an account that can push to `repository`, never a bot. */
-async function writerSaid(
-	client: GitHubReader,
-	repository: Repository,
-	number: number,
-	says: (body: string) => boolean,
-	fallback = false,
-): Promise<boolean> {
-	const pull = (await readActivity(client, repository, [number])).get(number)!;
-	let picks = pull.comments.filter((comment) => says(String(comment.body ?? "")));
-	if (fallback && picks.length === 0) {
-		// Activity can lag a freshly posted comment. The REST fallback keeps the account type so a bot cannot impersonate a
-		// person's pick while the GraphQL connection catches up.
-		picks = (await client.all(`${repositoryPath(repository)}/issues/${number}/comments?per_page=100`))
-			.map((row) => {
-				const author = row.user == null ? null : object(row.user);
-				return {
-					author: author === null ? null : { ...author, __typename: author.type === "Bot" ? "Bot" : "User" },
-					authorAssociation: row.author_association,
-					body: row.body,
-				};
-			})
-			.filter((comment) => says(String(comment.body ?? "")));
-	}
-	const writers = await writersOf(
-		client,
-		repository,
-		picks.map((comment) => ({ actor: comment.author, association: comment.authorAssociation })),
-	);
-	return picks.some((comment) => !isBot(comment.author) && writers.has(login(comment.author) ?? ""));
 }
 
 /**

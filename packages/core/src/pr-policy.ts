@@ -71,6 +71,7 @@ export const TRIAGE_BLOCKERS = [
 	"outside_wait",
 	"parking",
 	"quest_drop",
+	"repo_decisions",
 	"queued",
 	"release",
 	"review_lock",
@@ -182,6 +183,8 @@ export interface LandFacts extends IdleFacts {
 	destructiveMigration?: string | null;
 	/** Whether the active queue request pins this exact head with a manual `quest pr land` marker. */
 	manualPick?: boolean;
+	/** Why changing `[repo] decisions` in quest.toml needs a person's pick, or null. */
+	repoDecisions?: string | null;
 	/** Whether the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
 	orchestratorDecisions?: boolean;
 }
@@ -238,6 +241,8 @@ export interface EnqueueFacts extends Omit<PrFacts, "checks" | "waits" | "picked
 	files: ChangedFile[] | null;
 	/** Why an unlisted migration may destroy stored data, or null when it is safe. */
 	destructiveMigration?: string | null;
+	/** Why the root manifest's repository decision owner changed, or null. */
+	repoDecisions?: string | null;
 	/** The base has a required check or a merge queue, so landing waits for what still runs. */
 	gated: boolean;
 	/** The base has a merge queue or `quest land`, which tests the head again before it lands. */
@@ -506,6 +511,10 @@ const LAND_GATES = {
 		orchestratorDecisions === false && !landPick && BREAKING.test(title)
 			? blocker("breaking", "its title marks a breaking change")
 			: null,
+	repo_decisions: ({ repoDecisions = null, manualPick = false, head, picked }) =>
+		repoDecisions === null || (manualPick && head !== undefined && picked !== undefined && head === picked)
+			? null
+			: blocker("repo_decisions", repoDecisions),
 	agent_rules: ({ agentRules = null, manualPick = false, head, picked }) =>
 		agentRules === null || (manualPick && head !== undefined && picked !== undefined && head === picked)
 			? null
@@ -546,6 +555,7 @@ const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (k
 		"awaiting_pick",
 		...PICK_GATES.slice(2),
 		...PICK_CLEARS,
+		"repo_decisions",
 		"agent_rules",
 		"quest_drop",
 		"destructive_migration",
@@ -561,6 +571,7 @@ const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (k
 		"unreviewed",
 		"security_pass",
 		...PICK_CLEARS,
+		"repo_decisions",
 		"agent_rules",
 		"quest_drop",
 		"destructive_migration",
@@ -626,11 +637,11 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const drop = files === null ? null : questDropReason(files, facts.branch);
 	const guarded =
 		protectedReason(paths) ??
-		paths
-			.filter((path) => changesCodeowners([path]) || /(?:^|\/)quest\.toml$/.test(path))
-			.map((path) => `it changes ${path}`)[0];
+		paths.filter((path) => changesCodeowners([path])).map((path) => `it changes ${path}`)[0] ??
+		paths.filter((path) => /(?:^|\/)quest\.toml$/.test(path)).map((path) => `it changes ${path}`)[0];
 	const destructiveMigration =
 		facts.destructiveMigration ?? (files === null ? null : destructiveMigrationReason(files));
+	const repoDecisions = facts.repoDecisions ?? null;
 	const orchestrator = facts.orchestratorDecisions === true;
 	const reviewOrch = orchestratorSettlesReview(orchestrator, record?.askFirst);
 	const flagged = !parks && (facts.decisions !== "clear" || listsReview(body));
@@ -698,8 +709,9 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		files === null && blocker("unlisted_files", "it changes more files than GitHub lists"),
 		rules !== null && blocker("agent_rules", rules),
 		drop !== null && blocker("quest_drop", drop),
-		guarded !== undefined && blocker("protected_path", guarded),
+		guarded !== null && guarded !== undefined && blocker("protected_path", guarded),
 		destructiveMigration !== null && blocker("destructive_migration", destructiveMigration),
+		repoDecisions !== null && blocker("repo_decisions", repoDecisions),
 	];
 	return gates.filter((gate) => gate !== false);
 }
@@ -901,6 +913,7 @@ function triage(facts: TriageFacts): Triage {
 	const rules = facts.agentRules ?? instructionReason(facts.files);
 	const questDrop = exempt ? null : (facts.questDrop ?? null);
 	const destructiveMigration = facts.destructiveMigration ?? null;
+	const repoDecisions = facts.repoDecisions ?? null;
 	const breaking = LAND_GATES.breaking(gates);
 	const picks = [
 		...(manual ? [blocker("manual_dequeue", detail)] : []),
@@ -911,6 +924,7 @@ function triage(facts: TriageFacts): Triage {
 		...(rules === null ? [] : [blocker("agent_rules", rules)]),
 		...(questDrop === null ? [] : [blocker("quest_drop", questDrop)]),
 		...(destructiveMigration === null ? [] : [blocker("destructive_migration", destructiveMigration)]),
+		...(repoDecisions === null ? [] : [blocker("repo_decisions", repoDecisions)]),
 	];
 	return {
 		action: picks.length > 0 ? "ask_human" : "merge_candidate",

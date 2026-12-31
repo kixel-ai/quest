@@ -3,6 +3,12 @@
 
 import type { FileChange, OpenPull, PullFiles, PullTriage, Repository } from "@kixel-ai/quest-core/forge";
 import { type HoldEnds, isHoldLabel } from "@kixel-ai/quest-core/hold";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import {
+	repoDecisionsChanged,
+	repoDecisionsUnavailable,
+	unreadableManifest,
+} from "@kixel-ai/quest-core/manifest-decisions";
 import { afkUnsure, handBackWaits, handedBack } from "@kixel-ai/quest-core/pr-body";
 import type { ChangedFile } from "@kixel-ai/quest-core/pr-policy";
 import { type IdleFacts, idleReason } from "@kixel-ai/quest-core/pr-policy";
@@ -219,6 +225,16 @@ const MAX_PATHS = 100_000;
 
 class DiffLimitError extends Error {}
 
+/** The unique merge base of a PR head and its target branch, or null when GitHub cannot establish one. */
+export async function mergeBase(
+	github: GitHubReader,
+	repository: Repository,
+	base: string,
+	head: string,
+): Promise<string | null> {
+	return history(github, repository).mergeBase(base, head);
+}
+
 async function diff(
 	github: GitHubReader,
 	repository: Repository,
@@ -433,6 +449,31 @@ export async function fileTexts(
 		}
 	}
 	return texts;
+}
+
+/** The PR's repository-decision change against its merge base, failing closed when GitHub cannot provide the manifest. */
+export async function repoDecisionChange(
+	github: GitHubReader,
+	repository: Repository,
+	base: string,
+	head: string,
+): Promise<string | null> {
+	const ancestor = await mergeBase(github, repository, base, head);
+	if (ancestor === null) return repoDecisionsUnavailable;
+	try {
+		const [baseText, headText] = await Promise.all([
+			fileTexts(github, repository, ancestor, [MANIFEST_FILE]),
+			fileTexts(github, repository, head, [MANIFEST_FILE]),
+		]);
+		const source = (text: string | null) => (text === null ? null : { kind: "file" as const, text });
+		return repoDecisionsChanged(
+			source(baseText.get(MANIFEST_FILE) ?? null),
+			source(headText.get(MANIFEST_FILE) ?? null),
+		);
+	} catch (error) {
+		if (unreadableManifest(error)) return repoDecisionsUnavailable;
+		throw error;
+	}
 }
 
 /** The PRs `numbers` name in `repository` that are open, with their triage state and changed files, by number. */

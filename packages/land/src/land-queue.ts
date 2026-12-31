@@ -157,7 +157,13 @@ export interface OwnQueue extends Recovery {
 	/** Agent-rule and quest-drop checks cached for each exact queued head and base. */
 	agentRules?: Record<
 		string,
-		{ key: string; reason: string | null; questDrop: string | null; destructiveMigration?: string | null }
+		{
+			key: string;
+			reason: string | null;
+			questDrop: string | null;
+			repoDecisions?: string | null;
+			destructiveMigration?: string | null;
+		}
 	>;
 }
 

@@ -15,6 +15,3 @@ Decided 2026-12-30 (maintainer, `/quest-plan` after 24h PR audit of `#2990` and 
 - Close the concrete `#2990` bypass in `apiRestMutation(..., "body")` (`packages/cli/src/quest/rules.ts:735-739`): match both `/repos/<owner>/<repo>/pulls/<number>` and `/repos/<owner>/<repo>/issues/<number>` on `PATCH`, since GitHub's REST API edits pull request bodies through the issues endpoint as well.
 - Add regression tests in `packages/cli/test/rules.test.ts` and `packages/cli/test/hooks-rules.test.ts` covering `gh api -X PATCH repos/o/r/issues/123 -f body=...`, bundled short flags (`-iX PUT`, `-iX PATCH`, `-sF`), and parity between `ghPrEdit`, `ghLandPick`, and `externalGhWrite`.
 
-## Related
-
-- [Protect orchestrator decision and hook gate modules under agent_rules](/quest/m0/protect-gate-and-hook-policy-modules.md) - protects `github-writes.ts` and `command.ts` under `INSTRUCTIONS`

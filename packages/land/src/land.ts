@@ -10,7 +10,6 @@ import { isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
-import { instructionReason } from "@kixel-ai/quest-core/paths";
 import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
 import {
 	destructiveMigrationReason,
@@ -18,7 +17,6 @@ import {
 	type LandFacts,
 	MIGRATION,
 	type PrBlocker,
-	questDropReason,
 } from "@kixel-ai/quest-core/pr-policy";
 import {
 	type CheckSpec,
@@ -48,11 +46,12 @@ import {
 	string,
 	unanswered,
 } from "@kixel-ai/quest-github/client";
-import { changedFile, headChanges, headFiles, headTreePaths } from "@kixel-ai/quest-github/files";
+import { changedFile, headChanges, headFiles, headTreePaths, repoDecisionChange } from "@kixel-ai/quest-github/files";
 import { LAND_CHECK, manualPicked, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance, REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
+import { policyReasons } from "./land-gates";
 import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
@@ -405,7 +404,13 @@ interface QueueOptions {
 	/** Cached agent-rule and quest-drop checks, keyed by PR number and the exact head/base pair. */
 	agentRules?: Record<
 		string,
-		{ key: string; reason: string | null; questDrop: string | null; destructiveMigration?: string | null }
+		{
+			key: string;
+			reason: string | null;
+			questDrop: string | null;
+			repoDecisions?: string | null;
+			destructiveMigration?: string | null;
+		}
 	>;
 	/** Whether no review judges `entry` on commit `base`, as `quest pr land` exempts it, asked only of one that drops quests. */
 	exempt?(entry: Entry, base: string): Promise<Exemption>;
@@ -538,18 +543,34 @@ export async function resolveQueue(
 		const signals = held.get(entry.number)?.head === head ? held.get(entry.number)!.signals : [];
 		const ruleKey = `${head} ${sha} ${approved ?? ""} ${manualPick}`;
 		const cached = agentRules?.[String(entry.number)];
-		const cachedForHead = cached?.key === ruleKey && cached.destructiveMigration !== undefined;
+		const cachedForHead =
+			cached?.key === ruleKey && cached.repoDecisions !== undefined && cached.destructiveMigration !== undefined;
 		let rules = cachedForHead ? cached.reason : null;
 		let drop = cachedForHead ? cached.questDrop : null;
+		let repoDecisions = cachedForHead ? (cached.repoDecisions ?? null) : null;
 		let destructiveMigration = cachedForHead ? cached.destructiveMigration : null;
 		let activity: Exemption | undefined;
 		if (!cachedForHead) {
 			if (approved !== null && approved === head && !manualPick) {
 				const files = await headFiles(github, repository, ref, approved);
 				const changed = await headChanges(github, repository, ref, sha!, approved, files);
-				rules = changed === null ? "it changes more files than GitHub lists" : instructionReason(changed.paths);
-				drop = changed === null ? null : questDropReason(changed.changes, entry.branch);
-				destructiveMigration = destructiveMigrationReason(files?.map(changedFile) ?? null);
+				const reasons =
+					changed === null
+						? {
+								agentRules: "it changes more files than GitHub lists",
+								questDrop: null,
+								repoDecisions: null,
+								destructiveMigration: destructiveMigrationReason(files?.map(changedFile) ?? null),
+							}
+						: policyReasons(files, entry.branch, changed.changes);
+				if (changed?.changes.some(({ path, previous }) => path === "quest.toml" || previous === "quest.toml")) {
+					reasons.repoDecisions = await repoDecisionChange(github, repository, ref, approved);
+				}
+
+				rules = reasons.agentRules;
+				drop = reasons.questDrop;
+				repoDecisions = reasons.repoDecisions;
+				destructiveMigration = reasons.destructiveMigration;
 				if (files === null) {
 					const paths = await headTreePaths(github, repository, ref, approved);
 					if (paths !== null && !paths.some((path) => MIGRATION.test(path))) destructiveMigration = null;
@@ -561,13 +582,20 @@ export async function resolveQueue(
 			if (activity === "exempt") drop = null;
 		}
 		if (agentRules && activity !== "unlisted" && !cachedForHead)
-			agentRules[String(entry.number)] = { key: ruleKey, reason: rules, questDrop: drop, destructiveMigration };
+			agentRules[String(entry.number)] = {
+				key: ruleKey,
+				reason: rules,
+				questDrop: drop,
+				repoDecisions,
+				destructiveMigration,
+			};
 		const { blockers } = evaluatePr(
 			{
 				reviewDecision: decisionOf(node),
 				signals,
 				agentRules: rules,
 				questDrop: drop,
+				repoDecisions,
 				destructiveMigration,
 				manualPick,
 				head,
@@ -614,6 +642,11 @@ export async function resolveQueue(
 			eject(
 				"destructive_migration",
 				`${destructiveMigration}; this head was not picked with the manual marker; a maintainer must pick it with quest pr land --pick`,
+			);
+		} else if (blocked("repo_decisions")) {
+			eject(
+				"repo_decisions",
+				`${repoDecisions}; this head was not picked with the manual marker; a maintainer must pick it with quest pr land --pick`,
 			);
 		} else {
 			let unmet: { failing: string[]; pending: string[] } = { failing: [], pending: [] };

@@ -768,15 +768,7 @@ export function autoMergeOptOut(readFile: ReadFile): string | null {
 	return parsed.manifest.repo.autoMerge ? null : `the base's ${MANIFEST_FILE} sets [repo] auto_merge = false`;
 }
 
-/**
- * Whether the base whose tree `readFile` reads delegates open quest and PR decisions to the orchestrator
- * (`[repo] decisions = "orchestrator"`). A missing or invalid `quest.toml` fails closed to false.
- */
-export function orchestratorDecisions(readFile: ReadFile): boolean {
-	if (readFile(MANIFEST_FILE) === null) return false;
-	const parsed = loadQuestManifest(readFile);
-	return parsed.ok && parsed.manifest.repo.decisions === "orchestrator";
-}
+export { orchestratorDecisions } from "./manifest-decisions";
 
 /** The branch PRs merge into, and the one it promotes into. */
 export interface RepoBranches {

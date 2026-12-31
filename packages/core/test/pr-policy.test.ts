@@ -481,8 +481,9 @@ test("only a review of its own diff or an unpicked landing guards a protected pa
 		expect(codes(land(mode, { unreviewed: "needs a review" }))).toEqual(["unreviewed"]);
 		expect(codes(land(mode, { uncleared: "has no pass" }))).toEqual(["security_pass"]);
 	}
-	for (const path of [...workflow, ".github/actions/a/action.yml", "CODEOWNERS", "app/quest.toml"])
+	for (const path of [...workflow, ".github/actions/a/action.yml", "CODEOWNERS"])
 		expect(codes(enqueue({}, [path]))).toEqual(["protected_path"]);
+	expect(codes(enqueue({}, ["app/quest.toml"]))).toEqual(["protected_path"]);
 	expect(codes(enqueue({}, ["src/a.ts"], "feat(api)!: x"))).toEqual(["breaking"]);
 });
 
@@ -1067,4 +1068,15 @@ test("a pick clears only what a person decides by making it", () => {
 		"agent_rules",
 	]);
 	expect(pickNeeded({ ...clean, ...given, trusted: true })).toEqual([]);
+});
+
+test("only a quest.toml [repo] decisions edit needs a manual pick", () => {
+	for (const mode of ["auto_land", "queue_tick"] as const) {
+		expect(codes(land(mode, { repoDecisions: "it changes [repo] decisions in quest.toml" }))).toEqual([
+			"repo_decisions",
+		]);
+		expect(land(mode, { repoDecisions: "it changes [repo] decisions in quest.toml", manualPick: true }).action).toBe(
+			"land",
+		);
+	}
 });

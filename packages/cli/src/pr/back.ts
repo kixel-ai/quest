@@ -52,6 +52,7 @@ export function back(
 				"agent_rules",
 				"quest_drop",
 				"destructive_migration",
+				"repo_decisions",
 			));
 	return {
 		afkUnsure: actions.filter(unsure),

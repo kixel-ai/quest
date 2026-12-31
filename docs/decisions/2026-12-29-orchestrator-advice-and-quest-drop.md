@@ -14,6 +14,6 @@ The maintainer still decides irreversible operations (releases, destructive prod
 
 ✅ Enforce the quest part mechanically as `quest_drop`, in `quest next`, `quest pr ready`, `quest pr land`, `quest-land`, and `quest review accept --orchestrator`, on every base. [Dropped quests](/docs/pull-requests/own.md#dropped-quests) gives the rule. It narrows the 2026-12-18 clause that auto-merged clean writer PRs, so no agent drops a quest unasked. It judges paths alone, so it fails closed: a claim that only deletes its quest counts as abandoned, even when the work turned out to be done already, and costs one pick.
 
-✅ Keep `kixel-ai/quest` on `decisions = "maintainer"` until the files that define these gates (`rules.ts`, `docs/context.md`, `pr-policy.ts`, `context.ts`) are themselves `agent_rules`, since an orchestrator could otherwise loosen its own limits unasked.
+✅ Keep `kixel-ai/quest` on `decisions = "maintainer"` until the files that define these gates are themselves `agent_rules`, since an orchestrator could otherwise loosen its own limits unasked. This prerequisite is met by this quest, which protects the extracted gate and hook policy modules and mechanically holds `[repo] decisions` edits. PR #3001 can therefore switch `kixel-ai/quest` to `decisions = "orchestrator"` once it lands.
 
 Rejected: enabling orchestrator decisions here at once; exempting every `quest/*` claim from `quest_drop`, since abandoning a claim reuses its open PR; letting any added quest excuse every drop beside it; leaving drops to prose rules alone.

@@ -77,6 +77,30 @@ describe("quest land", () => {
 		expect(plan.queue.map(({ number }) => number)).toEqual([pull.number]);
 	});
 
+	test("repository decision changes require a head-bound manual pick", async () => {
+		const forge = new Forge();
+		forge.advance({ "quest.toml": '[repo]\ndecisions = "maintainer"\n' });
+		const pull = forge.pull("Enable orchestrator", { "quest.toml": '[repo]\ndecisions = "orchestrator"\n' });
+		let plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
+		expect(plan.eject).toMatchObject([{ number: pull.number, reason: "repo_decisions" }]);
+		expect(plan.eject[0]!.detail).toContain("quest pr land --pick");
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true) };
+		plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
+		expect(plan.queue.map(({ number }) => number)).toEqual([pull.number]);
+	});
+
+	test("ignores a base decision change after an unrelated quest.toml edit branched", async () => {
+		const forge = new Forge();
+		forge.advance({ "quest.toml": '[repo]\ndecisions = "maintainer"\n' });
+		const pull = forge.pull("Add a test", {
+			"quest.toml": '[repo]\ndecisions = "maintainer"\n\n[tests.example]\nrun = "true"\n',
+		});
+		forge.advance({ "quest.toml": '[repo]\ndecisions = "orchestrator"\n' });
+		const plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
+		expect(plan.eject).toEqual([]);
+		expect(plan.queue.map(({ number }) => number)).toEqual([pull.number]);
+	});
+
 	test("does not reuse an unpinned agent-rule result after the same head is picked", async () => {
 		const forge = new Forge();
 		const pull = forge.pull("Rules", { "AGENTS.md": "new rules\n" });

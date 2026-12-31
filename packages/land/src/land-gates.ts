@@ -3,11 +3,13 @@
 import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { type Gates, readGates } from "@kixel-ai/quest-cli/pr/landing-gates";
 import type { PullRequest } from "@kixel-ai/quest-core/forge";
+import { instructionReason } from "@kixel-ai/quest-core/paths";
 import {
 	destructiveMigrationReason,
 	MIGRATION,
 	type PrBlocker,
 	pickNeeded,
+	questDropReason,
 	UNATTESTED,
 } from "@kixel-ai/quest-core/pr-policy";
 import type { GitHub, ObjectValue } from "@kixel-ai/quest-github/client";
@@ -22,6 +24,35 @@ import { carriedBy, quoted } from "./land-publish";
 import { regeneratedFrom } from "./land-regenerate";
 import { readLanding } from "./land-watch-landing";
 import { readRed } from "./land-watch-red";
+
+/** Policy findings derived from a PR's listed files. The watcher and CLI use this single protected policy surface. */
+export function policyReasons(
+	files: readonly ObjectValue[] | null,
+	branch: string,
+	changes?: readonly { path: string; previous: string | null; change: "added" | "modified" | "removed" | "renamed" }[],
+): {
+	agentRules: string | null;
+	questDrop: string | null;
+	repoDecisions: string | null;
+	destructiveMigration: string | null;
+} {
+	if (files === null && changes === undefined)
+		return {
+			agentRules: "it changes more files than GitHub lists",
+			questDrop: null,
+			repoDecisions: null,
+			destructiveMigration: destructiveMigrationReason(null),
+		};
+	const rows = files?.map(changedFile) ?? [];
+	return {
+		agentRules: instructionReason(
+			(changes ?? rows).flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous])),
+		),
+		questDrop: questDropReason(changes ?? rows, branch),
+		repoDecisions: null,
+		destructiveMigration: destructiveMigrationReason(files === null ? null : rows),
+	};
+}
 
 /** What {@link headGates} reads of a head, which only its base and its reviews change. */
 export interface HeadGates extends Gates {

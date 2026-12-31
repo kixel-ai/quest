@@ -54,6 +54,7 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 				pull.branch,
 			),
 			destructiveMigration: state.destructiveMigration,
+			repoDecisions: state.repoDecisions,
 			waits,
 			checks: {
 				...status.checks,

@@ -428,16 +428,19 @@ export class Forge {
 		init: RequestInit | undefined,
 		response: Response,
 	): Promise<Response> {
-		const [, from, head] = /\/compare\/([^/]+)\.\.\.([0-9a-f]{40})/.exec(String(input)) ?? [];
+		const [, from, head] = /\/compare\/([^/]+)\.\.\.([^/?]+)/.exec(String(input)) ?? [];
 		if (!from || !head) return response;
 		const range = `${decodeURIComponent(from)}...${head}`;
 		if (new Headers(init?.headers).get("Accept")?.includes("diff"))
 			return new Response(git(this.origin, "diff", range));
 		// The world lacks a head pushed since its last read, and compares a base named by commit another way.
 		const known = response.ok && !/^[0-9a-f]{40}$/.test(from);
+		const base = decodeURIComponent(from);
 		const compared = {
 			...(known && ((await response.json()) as object)),
-			merge_base_commit: { sha: git(this.origin, "merge-base", decodeURIComponent(from), head) },
+			merge_base_commit: { sha: git(this.origin, "merge-base", base, head) },
+			ahead_by: Number(git(this.origin, "rev-list", "--count", `${base}..${head}`)),
+			behind_by: Number(git(this.origin, "rev-list", "--count", `${head}..${base}`)),
 		};
 		const statuses: Record<string, string> = { A: "added", D: "removed", M: "modified" };
 		const files = git(this.origin, "diff", "--no-renames", "--name-status", range)

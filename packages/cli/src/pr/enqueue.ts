@@ -17,7 +17,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { changedFile, fileTexts, headFiles } from "@kixel-ai/quest-github/files";
+import { changedFile, fileTexts, headFiles, repoDecisionChange } from "@kixel-ai/quest-github/files";
 import { pullRequestStatus } from "@kixel-ai/quest-github/status";
 import { OWN_MERGE } from "../ci/own-build";
 import type { RepositoryReader } from "./hold";
@@ -99,6 +99,9 @@ async function enqueueFacts(
 		return text === null ? null : { kind: "file" as const, text };
 	};
 	const orchestrator = orchestratorDecisions(readManifest);
+	const repoDecisions = files?.some(({ path, previous }) => path === MANIFEST_FILE || previous === MANIFEST_FILE)
+		? await repoDecisionChange(reader, pr, target, sha)
+		: null;
 	return {
 		...status,
 		title: string(pull.title),
@@ -111,6 +114,7 @@ async function enqueueFacts(
 		routine: files === null ? null : await readRoutine(reader, pr, pull, files, prefix, orchestrator),
 		files,
 		destructiveMigration,
+		repoDecisions,
 		resolvesThreads: needs.resolvesThreads,
 		gated: queue || needs.checks.length > 0 || needs.workflows.length > 0,
 		queued: queue || landed,

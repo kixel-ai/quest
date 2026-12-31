@@ -27,6 +27,7 @@ import {
 } from "@kixel-ai/quest-core/hold";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
 import { landPickComment } from "@kixel-ai/quest-core/land-pick";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import { instructionReason } from "@kixel-ai/quest-core/paths";
 import {
 	afkUnsure,
@@ -62,7 +63,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { headChanges, headFiles } from "@kixel-ai/quest-github/files";
+import { headChanges, headFiles, repoDecisionChange } from "@kixel-ai/quest-github/files";
 import {
 	ago,
 	type LabelEvent,
@@ -608,9 +609,14 @@ export async function land(
 		const changed = await headChanges(labels.reader, pr, snapshot.base, snapshot.baseSha, sha, compared);
 		const agentRules = changed === null ? "it changes more files than GitHub lists" : instructionReason(changed.paths);
 		const questDrop = changed === null ? null : questDropReason(changed.changes, snapshot.branch);
+		let repoDecisions: string | null = null;
+		if (changed?.changes.some(({ path, previous }) => path === MANIFEST_FILE || previous === MANIFEST_FILE)) {
+			repoDecisions = await repoDecisionChange(labels.reader, pr, snapshot.base, sha);
+		}
+
 		const picked = needed(snapshot).length > 0 && (await landPicked(labels.reader, pr, pr.number, [sha]));
 		try {
-			permit(snapshot, { ...gates, agentRules, questDrop, landPick: picked });
+			permit(snapshot, { ...gates, agentRules, questDrop, repoDecisions, landPick: picked });
 		} catch (error) {
 			const [blocker] = evaluatePr({ ...landFacts(snapshot, holds(snapshot)), ...facts }, "auto_land").blockers;
 			const activityGate =
@@ -870,6 +876,7 @@ function refusal(
 		case "agent_rules":
 		case "quest_drop":
 		case "destructive_migration":
+		case "repo_decisions":
 			return new Refusal(
 				`${url} cannot land automatically because ${detail}; a person picks it with quest pr land --pick`,
 			);

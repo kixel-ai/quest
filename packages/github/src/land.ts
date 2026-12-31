@@ -23,6 +23,8 @@ export type Reason =
 	| "agent_rules"
 	| "quest_drop"
 	| "destructive_migration"
+	| "protected_path"
+	| "repo_decisions"
 	| "caused_by"
 	// What a person decides by picking the head: a `## Review` item nobody settled, an `Ask first` gate, a breaking title.
 	| "decisions_pending"

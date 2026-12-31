@@ -121,7 +121,7 @@ describe("the own queue's picks only a person may land", () => {
 		// The PR's own setting decides nothing.
 		forge.pull("Own", ORCHESTRATOR, { pull: { reviewed: ", asks pivot" } });
 		expect(await pass()).toEqual(["ejected 1"]);
-		expect(forge.comment(1)).toContain("<!-- quest land: ask_first -->");
+		expect(forge.comment(1)).toContain("<!-- quest land: repo_decisions -->");
 		forge.advance(ORCHESTRATOR);
 		forge.pull("Boundary", { "a.txt": "a\n" }, { pull: { reviewed: ", asks trust_boundary" } });
 		forge.pull("Unattested", { "b.txt": "b\n" }, { pull: { reviewed: "" } });

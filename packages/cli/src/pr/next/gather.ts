@@ -31,6 +31,7 @@ import {
 	headFiles,
 	namedPullFiles,
 	openPullFilesAndPulls,
+	repoDecisionChange,
 } from "@kixel-ai/quest-github/files";
 import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
@@ -86,6 +87,8 @@ export interface PullState {
 	stall: string | null;
 	/** Why its migration changes may destroy stored data, or null when they are safe. */
 	destructiveMigration?: string | null;
+	/** Why the root manifest's repository decision owner changed, or null. */
+	repoDecisions?: string | null;
 }
 
 /** Everything `plan` decides from. */
@@ -305,6 +308,16 @@ export async function gather(
 			}),
 		),
 	);
+	const repoDecisions = new Map(
+		await Promise.all(
+			unsettled.map(async (sweep) => {
+				const head = status.get(sweep.number)?.head ?? sweep.headSha;
+				if (head === undefined || !sweep.files.includes(MANIFEST_FILE)) return [sweep.number, null] as const;
+				return [sweep.number, await repoDecisionChange(reader, repository, sweep.base!, head)] as const;
+			}),
+		),
+	);
+
 	const defaultOrchestrator =
 		required.get(defaultBranch)?.orchestrator ?? orchestratorDecisions(commitReader((args) => git(root, args), base));
 	const facts: NextFacts = {
@@ -336,6 +349,7 @@ export async function gather(
 				recorded: records.get(sweep.number) ?? null,
 				stall: stalls.get(sweep.number) ?? null,
 				destructiveMigration: destructive.get(sweep.number) ?? null,
+				repoDecisions: repoDecisions.get(sweep.number) ?? null,
 			};
 		}),
 		waiting: waiting.filter(({ pr }) => pr === null),
