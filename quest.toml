@@ -8,6 +8,7 @@
 # branches on CI, so none gets it, which would key their passes apart.
 task_cache = "public"
 ci = false
+decisions = "orchestrator"
 # What every test reads without a path of its own: the runtime's config. A change to this table runs every test too, and
 # one to a task's own table runs that task and those after it.
 # The root package.json and bun.lock are each root-level task's inputs, so test-packages caches each package
