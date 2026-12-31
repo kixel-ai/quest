@@ -10,6 +10,8 @@ Non-goals: executing real `git`, `gh`, `pkill`, or package managers (all guarded
 
 Decided 2026-12-29 (maintainer, `/quest-plan` after `VISION.md`/`AGENTS.md` audit):
 
+- The inert-data literal-output checks are covered by PR #2999. Keep this quest open for the remaining differential work below.
+
 - ✅ Pair `quest hook`'s 927-LOC `PreToolUse` enforcer (`packages/cli/src/quest/rules.ts`) and custom shell lexer (`packages/core/src/command.ts`) with a differential grammar fuzzer against real `bash`/`pwsh` so parsing quirks (quoting, ANSI-C `$'...'`, heredocs, wrappers, `cd`/`git -C`, command substitutions, PowerShell assignments) cannot silently create security bypasses.
 
 ### 1. Sandboxed stub-oracle harness (`packages/cli/test/rules-fuzz.test.ts`)
