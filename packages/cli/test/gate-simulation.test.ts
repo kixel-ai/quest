@@ -130,7 +130,7 @@ function wave(
 	const host = { ...testHost(), cpuBudget };
 	const leases = [...others];
 	const ready = requests.map((cpus, i) => ({
-		task: { cpus, workspace: null },
+		task: { cpus, run: "", workspace: null },
 		cpus: Math.min(cpus ?? COMMAND_CPUS, cpuBudget),
 		weight: cpus ?? (i % 2 ? 20 : 4),
 	}));

@@ -9,7 +9,16 @@ import {
 } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { accessSync, closeSync, constants as modes, openSync, readdirSync, readFileSync, writeSync } from "node:fs";
+import {
+	accessSync,
+	closeSync,
+	existsSync,
+	constants as modes,
+	openSync,
+	readdirSync,
+	readFileSync,
+	writeSync,
+} from "node:fs";
 import { constants, hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -71,6 +80,9 @@ const STOP_TIMEOUT = 10_000;
 
 /** How often a running systemd scope is sampled for its cgroup resource counters. */
 const CGROUP_POLL_MS = 1_000;
+
+/** How long a scope may be discovered at the drain interval before a missing scope backs off. */
+const CGROUP_DISCOVERY_MS = 1_000;
 
 /** How often the memory it holds is reported, for the gates that wait beside it. */
 const USAGE_MS = 5_000;
@@ -248,14 +260,17 @@ export function scopeMemory(unit: string): number | undefined {
 }
 
 /** Poll a systemd scope and nested scope siblings while preserving counters from scopes that exit between polls. */
-class CgroupMonitor {
+export class CgroupMonitor {
 	private readonly cpu = new Map<string, number>();
 	private readonly memory = new Map<string, number>();
 	private memoryMax = 0;
 	private memorySeen = false;
-	private parentSeen = false;
+	private parentCpuSeen = false;
+	private parentMemorySeen = false;
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private interval = DRAIN_MS;
+	private readonly started = performance.now();
+	private polling = true;
 
 	private reported = -Infinity;
 
@@ -265,18 +280,28 @@ class CgroupMonitor {
 	) {}
 
 	private poll(): void {
+		if (!this.polling) return;
 		try {
 			const slice = dirname(this.unit);
 			const parent = basename(this.unit);
 			const prefix = `${basename(this.unit, ".scope")}-`;
+			if (!existsSync(this.unit)) {
+				if (performance.now() - this.started >= CGROUP_DISCOVERY_MS) this.interval = CGROUP_POLL_MS;
+				return;
+			}
 			const names = new Set([parent]);
 			for (const name of readdirSync(slice)) if (name.startsWith(prefix)) names.add(name);
 			const present = new Set<string>();
+			let parentCounters = false;
 			for (const name of names) {
 				const sample = cgroupSample(join(slice, name));
 				if (sample === undefined) continue;
 				present.add(name);
-				if (name === parent) this.parentSeen = true;
+				if (name === parent) {
+					if (sample.cpuUsec !== undefined) this.parentCpuSeen = true;
+					if (sample.peakMemBytes !== undefined) this.parentMemorySeen = true;
+					parentCounters = sample.cpuUsec !== undefined || sample.peakMemBytes !== undefined;
+				}
 				if (sample.cpuUsec !== undefined) this.cpu.set(name, Math.max(this.cpu.get(name) ?? 0, sample.cpuUsec));
 				if (sample.peakMemBytes !== undefined) {
 					this.memorySeen = true;
@@ -288,6 +313,12 @@ class CgroupMonitor {
 				this.memoryMax,
 				[...this.memory.values()].reduce((sum, value) => sum + value, 0),
 			);
+			if (parentCounters) this.interval = CGROUP_POLL_MS;
+			else if (performance.now() - this.started >= CGROUP_DISCOVERY_MS) {
+				this.polling = false;
+				if (this.timer !== undefined) clearInterval(this.timer);
+				this.timer = undefined;
+			}
 			if (this.onUsage && performance.now() - this.reported >= USAGE_MS) {
 				const bytes = scopeMemory(this.unit);
 				if (bytes === undefined) return;
@@ -302,18 +333,19 @@ class CgroupMonitor {
 
 	private schedule(): void {
 		if (this.timer !== undefined) clearInterval(this.timer);
+		if (!this.polling) {
+			this.timer = undefined;
+			return;
+		}
+		const interval = this.interval;
 		this.timer = setInterval(() => {
 			this.poll();
-			if (this.parentSeen && this.interval !== CGROUP_POLL_MS) {
-				this.interval = CGROUP_POLL_MS;
-				this.schedule();
-			}
+			if (this.polling && this.timer !== undefined && this.interval !== interval) this.schedule();
 		}, this.interval);
 	}
 
 	start(): void {
 		this.poll();
-		if (this.parentSeen) this.interval = CGROUP_POLL_MS;
 		this.schedule();
 	}
 
@@ -321,12 +353,13 @@ class CgroupMonitor {
 		if (this.timer !== undefined) clearInterval(this.timer);
 		this.timer = undefined;
 		this.poll();
+		this.polling = false;
 		return {
 			cpuMs:
-				this.parentSeen && this.cpu.size > 0
+				this.parentCpuSeen && this.cpu.size > 0
 					? Math.round([...this.cpu.values()].reduce((sum, value) => sum + value, 0) / 1000)
 					: null,
-			peakMemBytes: this.parentSeen && this.memorySeen ? this.memoryMax : null,
+			peakMemBytes: this.parentMemorySeen && this.memorySeen ? this.memoryMax : null,
 		};
 	}
 }
@@ -467,7 +500,10 @@ export async function supervise(
 		stdio: outputFile === undefined ? placed(placement).stdio : ["inherit", outputFile, outputFile],
 		detached: true,
 	});
-	const monitor = process.platform === "linux" && unit !== undefined ? new CgroupMonitor(unit, onUsage) : undefined;
+	const monitor =
+		process.platform === "linux" && unit !== undefined && (onUsage !== undefined || onMetrics !== undefined)
+			? new CgroupMonitor(unit, onUsage)
+			: undefined;
 	const read = reading(child, placement);
 	let ended = "never reported a status";
 	const exit = new Promise<number>((resolve, reject) => {

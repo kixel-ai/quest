@@ -88,9 +88,9 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   previously classified as active or idle. Lifetime PR totals sum those stored
   values alongside newer measurements.
 - `gated` lists each outermost `quest gate` run: its `command`, when it
-	asked to start, when it was `admitted` (null when it ended queued), when it
-	ended, and `cpu`, a lower-bound CPU measurement from Linux cgroup v2 scopes,
-	null where the host could not read a scope. The gate logs
+  asked to start, when it was `admitted` (null when it ended queued), when it
+  ended, and `cpu`, a lower-bound CPU measurement from Linux cgroup v2 scopes,
+  null where the host could not read a scope. The gate logs
   each run as one line among the waits, and the record takes its
   `gate-queue` and `gate-run` waits from it.
 - `shell` is null, as Quest samples no shell calls; records from an older

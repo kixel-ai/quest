@@ -1679,7 +1679,7 @@ const OUTCOMES = ["passed", "failed", "cancelled", "skipped"] as const;
 type Outcome = (typeof OUTCOMES)[number];
 
 interface WorkerBatch {
-	task: Pick<ManifestTask, "cpus" | "workspace">;
+	task: Pick<ManifestTask, "cpus" | "run" | "workspace">;
 	/** Requested while waiting, then the actual grant. */
 	cpus: number;
 	/** Declared CPUs, else test files or the default for this kind of command. */
@@ -1753,7 +1753,12 @@ export function leasedWorkers(
 	}
 	// The just-admitted batch contributes its weight, even when it gets only its reservation.
 	const extra = Math.floor((Math.max(0, surplus) * own.weight) / weight);
-	return Math.min(own.cpus + extra, callerCpus, own.task.workspace === "js" ? JS_WORKER_CAP : Infinity);
+	const bun = /\bbun(?:\s|$)/.test(own.task.run);
+	return Math.min(
+		own.cpus + extra,
+		callerCpus,
+		process.platform === "linux" && (own.task.workspace === "js" || bun) ? JS_WORKER_CAP : Infinity,
+	);
 }
 
 /** The workers `own` starts with, from one to `limit`: its weighted share beside every batch in `active`. */

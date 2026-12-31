@@ -155,7 +155,8 @@ export function linuxMemory(meminfo: string): number {
 		read("SwapTotal"),
 		read("SwapFree"),
 	];
-	return swap > 0 && swapFree <= 0.2 * swap && available <= 0.2 * total ? 0 : available;
+	const oomdFloor = 0.1 * total + 8 * 2 ** 30;
+	return swap > 0 && swapFree <= 0.2 * swap && available <= Math.min(0.2 * total, oomdFloor) ? 0 : available;
 }
 
 /** Linux's stalls for the resource `file` names, its CPUs' by default, or null where the kernel keeps none. */
@@ -538,6 +539,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	const started = Date.now();
 	const consent = nested ? undefined : hostMetricsConsent(env);
 	const waits = !nested && envSessions(env).length > 0;
+	const measure = !nested && (consent !== undefined || waits);
 	// Read now: the command may remove its own directory.
 	const directory = options.run?.cwd ?? process.cwd();
 	let source: ReturnType<typeof gateSource> | undefined;
@@ -552,7 +554,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	let status = 1; // What the CLI exits with for a gate's own failure.
 	let failure: unknown;
 	try {
-		status = await gated(command, options, { env, ledger, enclosing, cancel, observed, say });
+		status = await gated(command, options, { env, ledger, enclosing, cancel, observed, say, measure });
 	} catch (error) {
 		failure = error;
 	} finally {
@@ -619,13 +621,15 @@ interface Gated extends Pick<GateRun, "env" | "cancel" | "say"> {
 	/** The lease of the gate around this one, if any, which already logs, prioritizes, and bounds the command. */
 	enclosing: string | undefined;
 	observed: Observed;
+	/** Whether the caller consumes cgroup CPU and peak-memory metrics after the command exits. */
+	measure: boolean;
 }
 
 /** Admit the command, then run it under its deadline, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
 	{ host = thisHost, timeout, tail, cpus, memory, run }: GateOptions,
-	{ env, ledger, enclosing, cancel, observed, say }: Gated,
+	{ env, ledger, enclosing, cancel, observed, say, measure }: Gated,
 ): Promise<number> {
 	const nested = enclosing !== undefined;
 	const priority = env[PRIORITY] === "1";
@@ -644,6 +648,7 @@ async function gated(
 	const unit = scopeUnit(env);
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let lease: string | undefined;
+	let inheritsParent = false;
 	try {
 		const reservation = sized(host, { cpus, memory }, say);
 		lease = await admit(ledger, host, cancel.signal, {
@@ -656,6 +661,7 @@ async function gated(
 			notice: notices(observed, say),
 		});
 		const id = lease;
+		inheritsParent = ledger.running(id)?.inheritsParent ?? false;
 		observed.admitted = Date.now();
 		if (!nested) timeout ??= DEFAULT_TIMEOUT;
 		// CI runs each command once, with nobody to advise, and an enclosing gate tracks a `quest gate` nested in it.
@@ -684,11 +690,13 @@ async function gated(
 				nested,
 				unit,
 				timeout,
-				onUsage: (bytes) => ledger.measure(id, bytes),
-				onMetrics: (metrics) => {
-					observed.cpuMs = metrics.cpuMs;
-					observed.peakMemBytes = metrics.peakMemBytes;
-				},
+				onUsage: inheritsParent ? undefined : (bytes) => ledger.measure(id, bytes),
+				onMetrics: measure
+					? (metrics) => {
+							observed.cpuMs = metrics.cpuMs;
+							observed.peakMemBytes = metrics.peakMemBytes;
+						}
+					: undefined,
 			}),
 		);
 		if (!cancel.signal.aborted) return status;

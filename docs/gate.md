@@ -59,8 +59,9 @@ one uses:
 
 In [`quest test`](ci.md), a task's `cpus` and `memory` do the same.
 Declared `cpus` also sets its automatic `QUEST_WORKERS`, even above the JS
-cap of 24. This count respects host and caller CPU limits and scales down
-proportionally on overcommit. A
+cap of 24. On Linux, automatic Bun commands use that cap, including
+non-workspace script tasks. This count respects host and caller CPU limits and
+scales down proportionally on overcommit. A
 `phase = "fast"` test, or a small JavaScript suite with at most 16 test files, is
 light without declaring anything, unless it is a Cargo workspace task or uses the
 `mbx` cache.
@@ -107,8 +108,8 @@ reports. On Linux it is also bounded by the memory caps on the user manager's
 `background.slice`, where gated commands run, or in a container without a user
 manager, on the caller's own cgroup, and on every cgroup above either. What those
 hold in swap counts as used. While at least 80% of the host's swap is used and at
-most 20% of its memory is available, near where systemd-oomd kills, none counts
-as available.
+most the smaller of 20% of memory or 10% plus 8 GiB is available, near where
+systemd-oomd kills, none counts as available.
 
 A waiting gate prints why and its place, then backs off from 250 milliseconds at
 the head of the line to at most 2 seconds deeper in the queue, with jitter. It

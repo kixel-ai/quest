@@ -415,7 +415,7 @@ test.if(posix)("the JS suite cap applies only to an automatic worker budget", as
 		...jsFiles({ "packages/a": { name: "a" } }, {}),
 		"quest.toml": task("unit", "echo $QUEST_WORKERS", 'workspace = "js"'),
 	});
-	expect((await run(dir)).stdout).toBe("unit | 24\n");
+	expect((await run(dir)).stdout).toBe(`unit | ${process.platform === "linux" ? 24 : thisHost.cpuBudget}\n`);
 	expect((await run(dir, { QUEST_WORKERS: "40" })).stdout).toBe("unit | 40\n");
 	const declared = repository({
 		...jsFiles({ "packages/a": { name: "a" } }, {}),

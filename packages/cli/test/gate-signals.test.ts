@@ -4,7 +4,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,10 +12,10 @@ import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import * as interrupt from "../src/sys/interrupt";
 import {
+	CgroupMonitor,
 	parseCpuUsage,
 	parseMemoryPeak,
 	reap,
-	type SuperviseMetrics,
 	type SuperviseOptions,
 	scopeUnit,
 	supervise,
@@ -45,7 +45,7 @@ test("parses cgroup v2 CPU and peak memory counters", () => {
 	expect(parseMemoryPeak("not-a-counter\n")).toBeUndefined();
 });
 
-test.if(process.platform === "linux")("aggregates a parent scope and nested sibling scope", async () => {
+test("aggregates a parent scope and nested sibling scope", () => {
 	const slice = tempDir();
 	const unit = join(slice, `quest-gate-${randomUUID()}.scope`);
 	const nested = join(slice, `${unit.slice(0, -".scope".length).split("/").at(-1)}-nested.scope`);
@@ -56,19 +56,39 @@ test.if(process.platform === "linux")("aggregates a parent scope and nested sibl
 		mkdirSync(group);
 		writeFileSync(join(group, "cpu.stat"), `usage_usec ${cpu}\n`);
 		writeFileSync(join(group, "memory.peak"), `${memory}\n`);
-		writeFileSync(join(group, "cgroup.kill"), "");
-		writeFileSync(join(group, "cgroup.events"), "populated 0\n");
 	}
-	let metrics: SuperviseMetrics | undefined;
-	expect(
-		await supervise(["/bin/sh", "-c", "sleep 1.2"], process.env, cancellation().cancel, {
-			unit,
-			onMetrics: (value) => {
-				metrics = value;
-			},
-		}),
-	).toBe(0);
-	expect(metrics).toEqual({ cpuMs: 4, peakMemBytes: 150 });
+	const monitor = new CgroupMonitor(unit);
+	monitor.start();
+	expect(monitor.finish()).toEqual({ cpuMs: 4, peakMemBytes: 150 });
+});
+
+test("keeps peak counters after a nested scope vanishes", () => {
+	const slice = tempDir();
+	const unit = join(slice, `quest-gate-${randomUUID()}.scope`);
+	const nested = join(slice, `${basename(unit, ".scope")}-nested.scope`);
+	for (const [group, cpu, memory] of [
+		[unit, 2_500, 100],
+		[nested, 1_250, 50],
+	] as const) {
+		mkdirSync(group);
+		writeFileSync(join(group, "cpu.stat"), `usage_usec ${cpu}\n`);
+		writeFileSync(join(group, "memory.peak"), `${memory}\n`);
+	}
+	const monitor = new CgroupMonitor(unit);
+	monitor.start();
+	writeFileSync(join(unit, "cpu.stat"), "usage_usec 3_000\n");
+	writeFileSync(join(unit, "memory.peak"), "120\n");
+	rmSync(nested, { recursive: true });
+	expect(monitor.finish()).toEqual({ cpuMs: 4, peakMemBytes: 150 });
+});
+
+test("does not retain a poller for a scope without delegated controllers", () => {
+	const unit = join(tempDir(), `quest-gate-${randomUUID()}.scope`);
+	mkdirSync(unit);
+	const monitor = new CgroupMonitor(unit);
+	monitor.start();
+	monitor.finish();
+	expect(monitor.finish()).toEqual({ cpuMs: null, peakMemBytes: null });
 });
 
 const supervised =

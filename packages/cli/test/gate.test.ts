@@ -10,7 +10,7 @@ import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
 import { GATE_OPTIONS } from "@kixel-ai/quest-core/wrappers";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { repeated, worktree } from "../src/ci/failures";
-import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_CPUS, LIGHT_MEMORY } from "../src/ci/gate";
+import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_CPUS, LIGHT_MEMORY, linuxMemory } from "../src/ci/gate";
 import type { Lease } from "../src/ci/lease-ledger";
 import { argumentBoundary } from "../src/commands/arguments";
 import { createCli } from "../src/commands/cli";
@@ -50,6 +50,20 @@ afterEach(() => {
 });
 
 const HOUR = 3_600_000;
+
+const meminfo = (totalGiB: number, availableGiB: number, swapGiB: number, swapFreeGiB: number) =>
+	[
+		`MemTotal: ${totalGiB * 2 ** 20} kB`,
+		`MemAvailable: ${availableGiB * 2 ** 20} kB`,
+		`SwapTotal: ${swapGiB * 2 ** 20} kB`,
+		`SwapFree: ${swapFreeGiB * 2 ** 20} kB`,
+	].join("\n");
+
+test("Linux's swap clamp leaves headroom on high-RAM hosts", () => {
+	expect(linuxMemory(meminfo(256, 50, 4, 0))).toBe(50 * 2 ** 30);
+	expect(linuxMemory(meminfo(32, 6, 4, 0))).toBe(0);
+	expect(linuxMemory(meminfo(256, 50, 4, 2))).toBe(50 * 2 ** 30);
+});
 
 /** Keeps timers of these delays from firing on their own, so the test fires them in the order it checks. */
 function holdTimers(...delays: number[]) {
