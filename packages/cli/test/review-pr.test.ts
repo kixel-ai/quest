@@ -440,16 +440,21 @@ fakes("a named PR never records from a build containing the head in another chec
 	expect(writes.statuses).toEqual([]);
 });
 
-fakes("a named PR keeps seat records in the caller's checkout", async () => {
+fakes("a named PR keeps forge lookups and seat records in the caller's checkout", async () => {
 	const { repo, head } = fixture();
 	const sessions: Started[] = [];
 	await review(
 		{ root: repo, selected: { ref: "upstream/main", branch: "main", head, number: 7 } },
 		{
 			env: process.env,
-			models: async ({ root }) => {
-				expect(root).not.toBe(repo);
-				expect(git(root, "rev-parse", "HEAD")).toBe(head);
+			author: async ({ root, remoteNames }) => {
+				expect(root).toBe(repo);
+				expect(remoteNames).toContain("upstream");
+				return null;
+			},
+			models: async ({ root, remoteNames }) => {
+				expect(root).toBe(repo);
+				expect(remoteNames).toContain("upstream");
 				return null;
 			},
 			identify: async () => ({ repository: "upstream/widget", repositoryId: 3002, number: 7 }),

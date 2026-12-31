@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { nativeRealpath } from "../../sys/path";
 import { system32 } from "../../sys/program";
 import {
-	assertHomeOutside,
+	assertConfinable,
 	type ConfinementPaths,
 	confinementDeniedRead,
 	confinementPaths,
@@ -325,7 +325,8 @@ export async function codexSandbox(
 			);
 		const unavailable = (reason: string) =>
 			new ReviewerUnavailableError("codex", "not supported", `Codex's ${windows ? "MXC " : ""}sandbox ${reason}`);
-		const started = await sandboxed("exit 0");
+		// A Windows session with no desktop starts `cmd.exe`, but Git and `where.exe` die loading their DLLs.
+		const started = await sandboxed(windows ? `${system32(env, "where.exe")} /? >NUL` : "exit 0");
 		if (started.code !== 0) {
 			const code = (started.code ?? 1) >>> 0;
 			const shown = code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code);
@@ -378,15 +379,15 @@ export async function codexSandbox(
 }
 
 /** The same native confinement settings for a review turn and the real CLI sandbox test. */
-export function codexPermissions(root: string, env: NodeJS.ProcessEnv, readable?: string): string[] {
-	const paths = confinementPaths(root, env, readable);
-	assertHomeOutside(paths, "codex");
+export function codexPermissions(root: string, env: NodeJS.ProcessEnv, readable?: string, parent?: string[]): string[] {
+	const paths = confinementPaths(root, env, readable, parent);
+	assertConfinable(paths, "codex");
 	return profile(paths, env);
 }
 
 export function codexFlags(context: Context): string[] {
 	return [
-		...codexPermissions(context.root, context.sandboxEnv ?? context.env, context.readable),
+		...codexPermissions(context.root, context.sandboxEnv ?? context.env, context.readable, context.parent),
 		"-c",
 		'approval_policy="never"',
 		"--ignore-rules",

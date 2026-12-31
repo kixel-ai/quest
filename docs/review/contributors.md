@@ -8,12 +8,12 @@ quest --root /path/to/base review 42
 quest --root /path/to/base review https://github.com/owner/repo/pull/42
 ```
 
-Given a PR, `quest review` reads any open GitHub one in a private detached worktree. It leaves your
+Given a PR, `quest review` reads any open GitHub one in a private snapshot. It leaves your
 branch, index and files alone, even with uncommitted changes. A number uses the
 upstream of `origin` or of the remote in `--base <remote>/<branch>`. The PR's
 base repository must have a matching fetch remote, and an explicit base must
 match its branch too. Quest pins the verified head at `refs/quest/pr/<number>`
-and removes the worktree after review. Use Git object reads such as
+and removes the snapshot after review. Use Git object reads such as
 `git show <sha>:<path>` for feedback. On takeover, check out only the SHA that
 live `quest pr status <pr>` shows as `security-pass clear` or
 `exempt`. A new head or body needs a fresh check. Open a writer-owned replacement
@@ -23,4 +23,4 @@ line, and link it from the original. Leave the contributor's branch untouched.
 [`quest takeover`](../pull-requests.md#take-over-a-contributors-pr) does all of it but the flagged decisions.
 
 It takes no `--branch`. `quest review accept <pr>` verifies the PR
-and uses its saved rounds without creating a worktree.
+and uses its saved rounds without creating a snapshot.

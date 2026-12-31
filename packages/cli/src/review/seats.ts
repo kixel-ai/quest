@@ -6,14 +6,12 @@ import type { Routing } from "@kixel-ai/quest-core/record";
 import { securityFinding, type WriterComment } from "@kixel-ai/quest-github/review-trust";
 import { version } from "../sys/version";
 import { sameModel } from "../telemetry/models-record";
-import { embeddedGitCredential } from "./claude-sandbox";
 import {
 	ProviderRefusal,
 	ReviewDeclinedError,
 	ReviewerUnavailableError,
 	ReviewFailure,
 	ReviewInputError,
-	ReviewRefusal,
 	TransientReviewFailure,
 	UnreviewedError,
 } from "./errors";
@@ -48,6 +46,7 @@ import {
 } from "./types";
 import { digest } from "./values";
 import { schema } from "./verdict";
+import type { Snapshot } from "./worktree";
 
 /** An open finding the last run left, by the number its report gave it. */
 export interface Open {
@@ -163,9 +162,6 @@ export async function runSeats(
 	stop: AbortSignal | undefined,
 	replace: (seat: Seat, error: ReviewerUnavailableError) => Seat,
 ): Promise<Seated[]> {
-	const embeddedCredential = embeddedGitCredential(shared.root);
-	if (embeddedCredential !== undefined)
-		throw new ReviewRefusal(`${embeddedCredential}; remove it before running reviewers`);
 	const [pick, second] = seats as [Seat, Seat?];
 	if (second === undefined || pick.settles.length === 0) return seatTogether(shared, seats, responses, stop, replace);
 	const [first] = (await seatTogether(shared, [pick], responses, stop, replace)) as [Seated];
@@ -270,8 +266,7 @@ async function seatTogether(
 }
 
 /** What every reviewer of a run shares: the branch, its base, its change, and what a session is given. */
-interface Shared {
-	root: string;
+interface Shared extends Snapshot {
 	branch: string;
 	/** The level the run seats from, which an acceptance later checks each round against. */
 	level: Size;
@@ -456,6 +451,7 @@ async function reviewWith(
 	const context: Context = {
 		mergeBase: change.mergeBase,
 		root,
+		parent: shared.parent,
 		instructions: systemPrompt(files, shared.rules),
 		model: picked.model,
 		effort: picked.effort,

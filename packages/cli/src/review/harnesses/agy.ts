@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../../sys/git";
 import { nativeRealpath } from "../../sys/path";
-import { assertHomeOutside, confinable, confinementDeniedRead, confinementPaths, inside } from "../claude-sandbox";
+import { assertConfinable, confinable, confinementDeniedRead, confinementPaths, inside } from "../claude-sandbox";
 import { ReviewerUnavailableError } from "../errors";
 import { LOGINS } from "../harness";
 import { AGY_LIMIT, agyReset, agyRetry } from "../limit";
@@ -49,13 +49,14 @@ async function supported(transport: Transport, dir: string, env: NodeJS.ProcessE
  */
 export function agySettings(context: Context): string {
 	const env = context.sandboxEnv ?? context.env;
-	const paths = confinementPaths(context.root, env, context.readable);
-	assertHomeOutside(paths, "agy");
+	const paths = confinementPaths(context.root, env, context.readable, context.parent);
+	assertConfinable(paths, "agy");
 	const spelled = (path: string) => [...new Set([path, existsSync(path) ? nativeRealpath(path) : path])];
 	const read = [context.root, ...(context.readable === undefined ? [] : [context.readable])].flatMap(spelled);
 	const denied = [...confinementDeniedRead(paths, env), ...paths.sources, "/nix/store", "/usr"]
 		.flatMap(spelled)
-		.filter((dir) => !read.some((path) => inside(path, dir)));
+		// agy matches a rule by where its path leads, so macOS's `/tmp` link hides what `/private/tmp` holds.
+		.filter((dir) => !spelled(dir).some((place) => read.some((path) => inside(path, place))));
 	return JSON.stringify({
 		agentMode: "",
 		toolPermission: "request-review",

@@ -2,7 +2,7 @@
 
 import { afterEach, expect } from "bun:test";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { createReadStream, existsSync, mkdirSync, readdirSync, renameSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
@@ -180,7 +180,7 @@ async function hanging(s: Setup) {
 	const restore = intercept(
 		s,
 		"codex",
-		`export FAKE_LOG="${process.env.FAKE_LOG}" FAKE_HANG="${pid}" FAKE_HANG_READY="${fifo}"`,
+		`pwd -P >"${pid}.cwd"; export FAKE_LOG="${process.env.FAKE_LOG}" FAKE_HANG="${pid}" FAKE_HANG_READY="${fifo}"`,
 		true,
 	);
 	const { repo } = s;
@@ -202,7 +202,7 @@ async function hanging(s: Setup) {
 	const codex = await new Promise<number>((resolve) => {
 		createReadStream(fifo, "utf8").once("data", (text) => resolve(Number(text)));
 	});
-	return { cli, codex, exited: exited.finally(restore) };
+	return { cli, codex, dir: readFileSync(`${pid}.cwd`, "utf8").trim(), exited: exited.finally(restore) };
 }
 
 const worktrees = (repo: string) =>
@@ -214,28 +214,28 @@ const worktrees = (repo: string) =>
 
 fakes("SIGTERM stops the reviewer and removes the private checkout before the command exits", async () => {
 	const s = spawned(setup());
-	const { cli, codex, exited } = await hanging(s);
-	const [dir] = worktrees(s.repo);
-	expect(existsSync(dir!)).toBe(true);
+	const { cli, codex, dir, exited } = await hanging(s);
+	expect(worktrees(s.repo)).toEqual([]);
+	expect(existsSync(dir)).toBe(true);
 	cli.kill("SIGTERM");
 	const { code, stderr } = await exited;
 	expect(code, stderr).toBe(143);
 	expect(stderr).toContain("review stopped by SIGTERM");
 	expect(alive(codex)).toBe(false);
 	expect(worktrees(s.repo)).toEqual([]);
-	expect(existsSync(dir!)).toBe(false);
+	expect(existsSync(dir)).toBe(false);
 	expect(readdirSync(store(s)).filter((name) => name.includes(".lock"))).toEqual([]);
 });
 
 fakes("a killed review's checkout, refs, and lock are reaped by the next one, and a live one's are not", async () => {
 	const s = spawned(setup());
 	const { repo } = s;
-	const { cli, codex, exited } = await hanging(s);
+	const { cli, codex, dir, exited } = await hanging(s);
 	cli.kill("SIGKILL");
 	await exited;
 	process.kill(codex, "SIGKILL");
-	const [dir] = worktrees(repo);
-	expect(existsSync(dir!)).toBe(true);
+	expect(worktrees(repo)).toEqual([]);
+	expect(existsSync(dir)).toBe(true);
 	for (const name of ["base", "fetch"])
 		for (const ref of [cli.pid, process.pid]) git(repo, "update-ref", `refs/quest/${name}/${ref}-1`, "main");
 	git(repo, "update-ref", `refs/quest/base/${cli.pid}`, "main");
@@ -247,7 +247,7 @@ fakes("a killed review's checkout, refs, and lock are reaped by the next one, an
 	const audit = ["review", "range", "--base", "main", "--head", "feature", "--seat", "codex/gpt-6.3-astra/low"];
 	const next = await quest("--root", repo, ...audit);
 	expect(next.code, next.stderr).toBe(0);
-	expect(existsSync(dir!)).toBe(false);
+	expect(existsSync(dir)).toBe(false);
 	expect(worktrees(repo)).toEqual([own]);
 	expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/quest").split("\n")).toEqual([
 		`refs/quest/base/${process.pid}-1`,

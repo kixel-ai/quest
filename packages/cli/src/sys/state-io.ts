@@ -159,7 +159,7 @@ function code(error: unknown): string | undefined {
 }
 
 /** The owner `text` names, or undefined when it is not one Quest wrote whole. */
-function parseOwner(text: string): Owner | undefined {
+export function parseOwner(text: string): Owner | undefined {
 	try {
 		const owner = JSON.parse(text) as Partial<Owner> | null;
 		// `alive()` calls a PID below 1 live, so such an owner would hold its lock forever.

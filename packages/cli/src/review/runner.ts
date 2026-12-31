@@ -78,7 +78,14 @@ export async function prepare(
 		signal,
 		transport = run,
 		contributor = false,
-	}: { signal?: AbortSignal; transport?: Transport; contributor?: boolean | object | null } = {},
+		parent = [],
+	}: {
+		signal?: AbortSignal;
+		transport?: Transport;
+		contributor?: boolean | object | null;
+		/** The caller's checkout and Git directory, which hold the change under review as `cwd` does. */
+		parent?: readonly string[];
+	} = {},
 ): Promise<Cli> {
 	userEnv = withoutHooks(userEnv);
 	const reviewer = REVIEWERS[harness];
@@ -90,7 +97,7 @@ export async function prepare(
 	const env = managed ? strippedEnvironment(userEnv) : userEnv;
 	const bare = reviewer.bareGateway?.(env);
 	if (bare) throw new ReviewerUnavailableError(harness, "gateway without credential", bare);
-	const codexRoute = reviewer.codexRoute?.(env, cwd);
+	const codexRoute = reviewer.codexRoute?.(env, [cwd, ...parent]);
 	const { gateway, provider } = codexRoute ?? {};
 	const routes = gateway ? [gateway.name] : (reviewer.routes?.(env) ?? []);
 	if (provider?.key !== undefined && !set(env[provider.key]))

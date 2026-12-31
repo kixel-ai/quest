@@ -267,6 +267,7 @@ export function claudeFlags(context: Context): string[] {
 			...(confined &&
 				claudeSandbox({
 					root: context.root,
+					parent: context.parent,
 					env: context.sandboxEnv ?? context.env,
 					credentials: [
 						...CREDENTIALS,

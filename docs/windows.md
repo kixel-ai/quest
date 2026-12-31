@@ -107,9 +107,9 @@ contributor PRs and `quest triage` require a native sandbox, Claude Code fails
 closed for both on native Windows.
 
 Quest runs Codex reviewers in Codex's MXC sandbox, read-only and offline with
-user configuration disabled. Before a review, it checks that the sandbox starts
-a command and denies it a write. Where it cannot, as in a non-interactive
-session such as one over SSH, the review passes over Codex. It always passes over
+user configuration disabled. Before a review, it checks that a sandboxed command
+can start another program and is denied a write. Where it cannot, as in a
+non-interactive session such as one over SSH, the review passes over Codex. It always passes over
 Antigravity on Windows, where nobody has tested its rules. A review reports
 an outage if the remaining models cannot fill its required seats. The merge
 queue's land daemon still runs on Linux or macOS.

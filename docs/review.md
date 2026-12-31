@@ -27,7 +27,8 @@ with code 3 before any reviewer runs. Merge the named base, resolve the conflict
 This check skips named PR reviews and `quest review accept`. If a shallow clone lacks a common ancestor,
 review warns that it cannot check for conflicts. Deepen the clone so Git can compute the review diff.
 The check runs offline. If a partial clone lacks objects needed for the merge, fetch those objects
-or use a full clone before reviewing.
+or use a full clone before reviewing. Review itself fetches the head, base and merge-base contents a
+partial clone lacks, and refuses if it cannot.
 
 ### Claude Code's sandbox
 

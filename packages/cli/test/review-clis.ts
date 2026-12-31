@@ -306,7 +306,7 @@ async function codex(call: Invocation): Promise<void> {
 		if (env.FAKE_SANDBOX === "broken") exit(3);
 		if (env.FAKE_SANDBOX === "open") exit(spawnSync(file!, args, { cwd, env, stdio: "ignore" }).status!);
 		const command = args.at(-1);
-		if (command === "exit 0") exit(0);
+		if (command === "exit 0" || command?.endsWith("where.exe /? >NUL")) exit(0);
 		if (env.FAKE_SANDBOX === "incomplete") exit(0);
 		if (env.FAKE_SANDBOX === "readable") exit(20);
 		if (env.FAKE_SANDBOX === "runtime") exit(23);

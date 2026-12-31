@@ -3,12 +3,14 @@ import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync
 import { delimiter, dirname, join } from "node:path";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { worktreeEnvironment } from "../src/review/base";
-import { claudeSandbox, confinementPaths, embeddedGitCredential, inside } from "../src/review/claude-sandbox";
+import { claudeSandbox, confinementPaths, inside } from "../src/review/claude-sandbox";
 import { ReviewerUnavailableError } from "../src/review/errors";
+import { agySettings } from "../src/review/harnesses/agy";
 import { claude, claudeFlags } from "../src/review/harnesses/claude";
 import { codexPermissions } from "../src/review/harnesses/codex";
 import { cachedReadiness } from "../src/review/host";
 import { diffDirectory, workspace } from "../src/review/process";
+import { gitSettings } from "../src/review/sandbox-env";
 import { onTestEnd, tempDir } from "./fixture";
 import { fakes, git, inProcess, quest, setup } from "./review-fakes";
 
@@ -221,7 +223,7 @@ test.skipIf(process.platform === "win32")("commands keep the Git settings quest 
 		confine(root, env)
 			.sandbox.credentials.envVars.map(({ name }) => name)
 			.filter((name) => name.startsWith("GIT_"));
-	expect(withheld(worktreeEnvironment(root, { HOME: home, PATH: process.env.PATH }))).toEqual([]);
+	expect(withheld(worktreeEnvironment({ HOME: home, PATH: process.env.PATH }))).toEqual([]);
 	const user = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.extraHeader", GIT_CONFIG_VALUE_0: "Authorization: x" };
 	expect(withheld({ HOME: home, ...user })).toEqual(Object.keys(user));
 });
@@ -356,56 +358,27 @@ test.skipIf(process.platform !== "darwin")("keeps CODEX_HOME denied around its c
 		expect(profile).toContain(`${JSON.stringify(path)}="read"`);
 });
 
-test("Git credential inspection leaves .git/config readable and catches URL userinfo and extraHeader", () => {
-	const { main, root } = layout();
-	git(main, "config", "core.extraHeader", "unrelated");
-	expect(embeddedGitCredential(root)).toBeUndefined();
-	expect(git(root, "show", "HEAD:a.ts")).toBe("export const a = 1;");
-	writeFileSync(join(main, ".git", "config"), '[remote "origin"]\n\turl = https://user:secret@example.com/repo.git\n');
-	expect(embeddedGitCredential(root)).toContain("URL with embedded credentials");
-	writeFileSync(join(main, ".git", "config"), '[remote "origin"]\n\turl = https://ghp_token@example.com/repo.git\n');
-	expect(embeddedGitCredential(root)).toContain("URL with embedded credentials");
-	writeFileSync(
-		join(main, ".git", "config"),
-		'[http "https://example.com"]\n\textraHeader = Authorization: Bearer secret\n',
-	);
-	expect(embeddedGitCredential(root)).toContain("http.*.extraHeader");
-	// The audit only reads the file. Git still resolves the worktree afterward.
-	expect(realpathSync(git(root, "rev-parse", "--show-toplevel"))).toBe(realpathSync(root));
+test("a reviewer's commands keep every Git setting its snapshot was checked out with", () => {
+	const env = worktreeEnvironment(process.env);
+	expect(Object.values(env)).toContain("core.longpaths");
+	expect(gitSettings(env)).toHaveLength(2 * Number(env.GIT_CONFIG_COUNT) + 1);
 });
 
-test("Git inspection rejects legacy HTTP sections, inline credential commands and credentials in fetch metadata", () => {
-	const { main, root } = layout();
-	const file = join(main, ".git", "config");
-	for (const [setting, reason] of [
-		["[http.example.com]\nextraHeader = auth", "extraHeader"],
-		['[credential "https://example.com"]\nhelper = !echo password=supersecret', "credential.helper"],
-		["[core]\nsshCommand = sshpass -p supersecret ssh", "core.sshCommand"],
-	] as const) {
-		writeFileSync(file, setting);
-		const refusal = embeddedGitCredential(root);
-		expect(refusal).toContain(reason);
-		expect(refusal).not.toContain("supersecret");
+test("no reviewer runs on a clone inside a directory its rules let it read", () => {
+	const { home, main, root } = layout();
+	const cargo = join(home, "cargo");
+	const clone = join(cargo, "git", "clone");
+	mkdirSync(clone, { recursive: true });
+	const env = { HOME: home, CARGO_HOME: cargo, PATH: process.env.PATH };
+	const context = { mergeBase: "", root, instructions: "", model: "", effort: "", schema: {}, schemaFile: "", env };
+	for (const run of [
+		(parent: string[]) => claudeSandbox({ root, parent, env, temporary: "/turn", credentials: [], trusted: true }),
+		(parent: string[]) => codexPermissions(root, env, undefined, parent),
+		(parent: string[]) => agySettings({ ...context, parent }),
+	]) {
+		expect(() => run([main, clone])).toThrow("cannot be kept out of");
+		expect(() => run([main, join(main, ".git")])).not.toThrow();
 	}
-	writeFileSync(file, "[credential]\nhelper = manager\n");
-	writeFileSync(join(main, ".git", "FETCH_HEAD"), "abc\t\tbranch 'main' of https://private@example.com/repo");
-	expect(embeddedGitCredential(root)).toContain("FETCH_HEAD");
-});
-
-test("Git inspection permits ordinary SSH and credential-helper options", () => {
-	const { main, root } = layout();
-	writeFileSync(
-		join(main, ".git", "config"),
-		"[core]\n\tsshCommand = ssh -i ~/.ssh/id_work -o IdentitiesOnly=yes\n[credential]\n\thelper = cache --timeout=3600\n",
-	);
-	expect(embeddedGitCredential(root)).toBeUndefined();
-});
-
-test("the entire shared store is checked for per-worktree credentials", () => {
-	const { main, root } = layout();
-	git(main, "config", "extensions.worktreeConfig", "true");
-	git(root, "config", "--worktree", "http.extraHeader", "private");
-	for (const dir of [main, root]) expect(embeddedGitCredential(dir)).toContain("config.worktree");
 });
 
 test("a home alias resolving inside the checkout is refused by both profiles", () => {
@@ -424,5 +397,5 @@ test.if(process.platform === "win32")("MXC hides native Windows profile, app and
 	const flags = codexPermissions(root, env).join("\n");
 	for (const path of Object.values(windows)) expect(flags).toContain(`${JSON.stringify(path)}="deny"`);
 	expect(flags).toContain('"GIT_CONFIG_GLOBAL"="NUL"');
-	expect(worktreeEnvironment(root, env).GIT_CONFIG_GLOBAL).toBe("NUL");
+	expect(worktreeEnvironment(env).GIT_CONFIG_GLOBAL).toBe("NUL");
 });

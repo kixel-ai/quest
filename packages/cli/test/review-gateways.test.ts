@@ -214,6 +214,21 @@ fakes("a carried Codex provider whose key variable is unset fails its seat befor
 	expect(s.calls().filter((call) => call.argv[0] === "exec")).toEqual([]);
 });
 
+fakes("a local review refuses a Codex auth command its own branch could change", async () => {
+	const s = setup();
+	write(
+		dirname(s.repo),
+		".codex/config.toml",
+		'model_provider = "gateway"\n[model_providers.gateway]\nname = "Gateway"\nbase_url = "http://127.0.0.1:8317/v1"\n' +
+			`[model_providers.gateway.auth]\ncommand = ${JSON.stringify(process.execPath)}\n` +
+			`args = [${JSON.stringify(join(s.repo, "token.sh"))}]\n`,
+	);
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.stderr).toContain("inside the checkout under review");
+	expect(result.code).toBe(3);
+	expect(s.calls().filter((call) => call.argv[0] === "exec")).toEqual([]);
+});
+
 /** The checkout a unit test's provider is read for. */
 const CHECKOUT = tempDir();
 
@@ -221,11 +236,11 @@ const CHECKOUT = tempDir();
 function routeOf(config: string, env: NodeJS.ProcessEnv = {}) {
 	const home = tempDir();
 	write(home, "config.toml", config);
-	return codexRoute({ CODEX_HOME: home, PATH: process.env.PATH, ...env }, CHECKOUT);
+	return codexRoute({ CODEX_HOME: home, PATH: process.env.PATH, ...env }, [CHECKOUT]);
 }
 
 test("a Codex config selecting a built-in provider, or none, leaves the review on its default", () => {
-	expect(codexRoute({ CODEX_HOME: tempDir() }, CHECKOUT)).toBeUndefined();
+	expect(codexRoute({ CODEX_HOME: tempDir() }, [CHECKOUT])).toBeUndefined();
 	expect(routeOf('model = "gpt-user"\n')).toBeUndefined();
 	expect(routeOf(GATEWAY_CONFIG.replace('model_provider = "gateway"', 'model_provider = "openai"'))).toBeUndefined();
 	expect(routeOf(`${BASE_URL_CONFIG}model_provider = "ollama"\n`)).toBeUndefined();
@@ -240,7 +255,7 @@ test("a Codex config's gateway URL is its profile's, else the top level's", () =
 	const url = (config: string) => {
 		const home = tempDir();
 		write(home, "config.toml", config);
-		return codexRoute({ CODEX_HOME: home, CODEX_API_KEY: "gateway-key" }, CHECKOUT)?.gateway?.url;
+		return codexRoute({ CODEX_HOME: home, CODEX_API_KEY: "gateway-key" }, [CHECKOUT])?.gateway?.url;
 	};
 	expect(url(BASE_URL_CONFIG)).toBe(CONFIG_GATEWAY);
 	expect(url(PROFILE_CONFIG)).toBe("https://profile.invalid/v1");
@@ -248,7 +263,7 @@ test("a Codex config's gateway URL is its profile's, else the top level's", () =
 });
 
 test("Codex serializes and reloads validated gateway and provider routes", () => {
-	const gateway = codexRoute({ OPENAI_BASE_URL: "https://gateway.invalid/v1", CODEX_API_KEY: "key" }, CHECKOUT)!;
+	const gateway = codexRoute({ OPENAI_BASE_URL: "https://gateway.invalid/v1", CODEX_API_KEY: "key" }, [CHECKOUT])!;
 	const gatewayToml = codexRouteToml(gateway);
 	expect(parseToml(gatewayToml)).toEqual({ openai_base_url: "https://gateway.invalid/v1" });
 	expect(codexRouteToml(routeOf(gatewayToml, { CODEX_API_KEY: "key" })!)).toBe(gatewayToml);
@@ -277,7 +292,7 @@ test.each([
 ])("OPENAI_BASE_URL rejects %s before carrying a route", (_case, url, message) => {
 	let error: unknown;
 	try {
-		codexRoute({ OPENAI_BASE_URL: url, CODEX_API_KEY: "key" }, CHECKOUT);
+		codexRoute({ OPENAI_BASE_URL: url, CODEX_API_KEY: "key" }, [CHECKOUT]);
 	} catch (thrown) {
 		error = thrown;
 	}
@@ -314,7 +329,7 @@ test("a carried auth command runs where the user's own Codex runs it, the config
 		["~", user],
 	]) {
 		write(home, "config.toml", table(`auth = { command = "./token.sh", args = ["key"], cwd = "${cwd}" }`));
-		const provider = codexRoute({ CODEX_HOME: home, HOME: user }, CHECKOUT)?.provider;
+		const provider = codexRoute({ CODEX_HOME: home, HOME: user }, [CHECKOUT])?.provider;
 		expect(parseToml(provider?.flags[3] ?? "")).toEqual({
 			model_providers: { x: { name: "X", auth: { command: "./token.sh", args: ["key"], cwd: expanded } } },
 		});

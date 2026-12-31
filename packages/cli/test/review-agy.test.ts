@@ -1,14 +1,14 @@
 // Antigravity's CLI as the reviewer that backs up the other two.
 
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { inside } from "../src/review/claude-sandbox";
 import { agy, agySettings, agyTurn } from "../src/review/harnesses/agy";
 import type { Context } from "../src/review/harnesses/types";
 import type { Round } from "../src/review/types";
-import { onTestEnd } from "./fixture";
+import { onTestEnd, tempDir } from "./fixture";
 import { fakes, git, quest, reviewed, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
@@ -62,6 +62,14 @@ fakes("a turn may read only the checkout and its diffs, and runs, writes, and fe
 	for (const denied of paths(deny))
 		for (const read of paths(allow)) expect(inside(read, denied), `${denied} hides ${read}`).toBe(false);
 	expect(paths(deny)).toContain("/usr");
+});
+
+fakes("a temporary directory's link is not denied where it leads to what the turn reads", () => {
+	const given = context();
+	const link = join(realpathSync(tempDir()), "tmp");
+	symlinkSync(given.home, link);
+	const { deny } = JSON.parse(agySettings({ ...given, env: { ...process.env, TMPDIR: link } })).permissions;
+	expect(paths(deny)).not.toContain(link);
 });
 
 fakes("a turn runs quest's own agent in a workspace of its own, and a resumed one keeps its conversation", () => {

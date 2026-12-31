@@ -1,62 +1,135 @@
-// The private checkouts a review reads a commit from, and what an interrupted review leaves behind.
+// A reviewer borrows Git objects from the caller, never its repository configuration or working files.
 
-import { rmSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { git } from "../sys/git";
+import { nativeRealpath } from "../sys/path";
 import { alive as running } from "../sys/program";
-import { alive, currentOwner, type Owner } from "../sys/supervise";
-import { worktreeEnvironment } from "./base";
+import { parseOwner, save } from "../sys/state-io";
+import { alive, currentOwner } from "../sys/supervise";
+import { remoteGit, worktreeEnvironment } from "./base";
+import { ReviewRefusal } from "./errors";
 import { emptyTree } from "./history";
-import { workspace } from "./process";
+import { reviewDirectory, workspace } from "./process";
 
-/** Marks a review's checkout in `git worktree list`, before the {@link Owner} that removes it. */
-const OWNED = "quest review ";
+/** The remotes a partial clone fetches its missing objects from. */
+const promisors = (root: string) =>
+	[
+		...git(root, ["config", "--type=bool", "--get-regexp", "^remote\\..*\\.promisor$"]).matchAll(
+			/^remote\.(.*)\.promisor true$/gm,
+		),
+	].map((match) => match[1]!);
 
-/** Unregister and delete the checkout at `dir`, which its lock keeps from `git worktree prune`. */
-function remove(root: string, dir: string, env?: NodeJS.ProcessEnv): void {
-	const local = (...args: string[]) =>
-		git(root, args, { hooks: false, allowFailure: true, ...(env && { base: env }) }).status === 0;
-	// Forced twice, since it is locked.
-	if (local("worktree", "remove", "--force", "--force", dir)) return;
-	rmSync(dir, { recursive: true, force: true });
-	local("worktree", "unlock", dir);
-	local("worktree", "prune");
-}
+export const partialClone = (root: string) => promisors(root).length > 0;
 
-/** Populate only a detached, private checkout, without applying attributes from the reviewed tree. */
-export async function detachedReview<T>(
-	root: string,
-	head: string,
-	env: NodeJS.ProcessEnv,
-	run: (dir: string, env: NodeJS.ProcessEnv) => Promise<T>,
-): Promise<T> {
-	const isolated = worktreeEnvironment(root, env);
-	const local = (cwd: string, ...args: string[]) => git(cwd, args, { base: isolated });
-	const dir = workspace({}, env);
-	const reason = `${OWNED}${JSON.stringify(currentOwner())}`;
-	try {
-		local(root, "worktree", "add", "--detach", "--no-checkout", "--lock", "--reason", reason, dir, head);
-		local(dir, `--attr-source=${emptyTree(root)}`, "reset", "--hard", head);
-		return await run(dir, isolated);
-	} finally {
-		remove(root, dir, isolated);
+/** Fetch what the checkout, instructions and diff need, since the snapshot has no remote to fetch it from later. */
+async function requireObjects(root: string, head: string, base: string, signal?: AbortSignal) {
+	const remotes = promisors(root);
+	if (remotes.length === 0) return;
+	const shared = git(root, ["merge-base", head, base], { allowFailure: true });
+	const commits = [head, base, ...(shared.status === 0 ? [shared.stdout.trim()] : [])];
+	const missing = () =>
+		git(root, ["rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", ...commits], {
+			env: { GIT_NO_LAZY_FETCH: "1" },
+		})
+			.split("\n")
+			.filter((line) => line.startsWith("?"))
+			.map((line) => line.slice(1));
+	// A fetched tree can name objects that are missing in turn, so continue while a fetch brings what it asked for.
+	for (let wanted = missing(), asked = ""; wanted.length > 0; wanted = missing()) {
+		const input = `${wanted.join("\n")}\n`;
+		let failure = "";
+		if (input !== asked)
+			for (const remote of remotes)
+				try {
+					// The flags of Git's own lazy fetch.
+					await remoteGit(
+						root,
+						[
+							"-c",
+							"fetch.negotiationAlgorithm=noop",
+							"fetch",
+							remote,
+							"--quiet",
+							"--no-tags",
+							"--no-write-fetch-head",
+							"--recurse-submodules=no",
+							"--filter=blob:none",
+							"--stdin",
+						],
+						signal,
+						input,
+					);
+					failure = "";
+					break;
+				} catch (error) {
+					if (signal?.aborted) throw error;
+					failure = `\n${(error as Error).message}`;
+				}
+		if (input === asked || failure)
+			throw new ReviewRefusal(
+				`cannot fetch the objects this partial clone lacks for the head, base and merge base. Fetch them or review from a full clone.${failure}`,
+			);
+		asked = input;
 	}
 }
 
-/** Remove the checkouts and private refs that reviews killed before their own cleanup left in this clone. */
-export function reapAbandoned(root: string): void {
-	// NUL-separated, since Git quotes a reason holding quotes otherwise.
-	for (const entry of git(root, ["worktree", "list", "--porcelain", "-z"]).split("\0\0")) {
-		const fields = entry.split("\0");
-		const dir = fields.find((each) => each.startsWith("worktree "))?.slice("worktree ".length);
-		const reason = fields.find((each) => each.startsWith("locked "))?.slice("locked ".length);
-		if (dir === undefined || !reason?.startsWith(OWNED)) continue;
-		let owner: Owner;
+export interface Snapshot {
+	root: string;
+	/** The real checkout and Git common directory to hide, even outside HOME. */
+	parent: [checkout: string, common: string];
+}
+
+/** Populate a private, remote-free repository without applying attributes from the reviewed tree. */
+export async function isolatedSnapshot<T>(
+	checkout: string,
+	head: string,
+	base: string,
+	env: NodeJS.ProcessEnv,
+	run: (snapshot: Snapshot, env: NodeJS.ProcessEnv) => Promise<T>,
+	signal?: AbortSignal,
+): Promise<T> {
+	await requireObjects(checkout, head, base, signal);
+	const common = nativeRealpath(git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+	const objects = join(common, "objects");
+	if (/[\r\n]/.test(objects)) throw new ReviewRefusal("Git object directory cannot contain a newline");
+	const format = git(checkout, ["rev-parse", "--show-object-format"]);
+	const isolated = worktreeEnvironment(env);
+	const root = workspace({}, env);
+	const local = (...args: string[]) => git(root, args, { base: isolated });
+	try {
+		save(`${root}.owner`, currentOwner());
+		local("init", "--template=", `--object-format=${format}`);
+		const store = join(root, ".git");
+		writeFileSync(join(store, "objects/info/alternates"), `${objects}\n`);
+		const shallow = join(common, "shallow");
+		if (existsSync(shallow)) copyFileSync(shallow, join(store, "shallow"));
+		local("update-ref", "--no-deref", "HEAD", head);
+		local(`--attr-source=${emptyTree(root)}`, "reset", "--hard", head);
+		return await run({ root, parent: [nativeRealpath(checkout), common] }, isolated);
+	} finally {
+		remove(root);
+	}
+}
+
+function remove(root: string) {
+	rmSync(root, { recursive: true, force: true });
+	rmSync(`${root}.owner`, { force: true });
+}
+
+/** Reap dead owners' snapshots in the private review directory and private refs in this clone. */
+export function reapAbandoned(root: string, env: NodeJS.ProcessEnv): void {
+	const dir = reviewDirectory(env);
+	for (const name of readdirSync(dir)) {
+		if (!/^review-[a-zA-Z0-9]+\.owner$/.test(name)) continue;
+		const file = join(dir, name);
 		try {
-			owner = JSON.parse(reason.slice(OWNED.length)) as Owner;
-		} catch {
-			continue; // Not one this quest wrote.
+			const owner = parseOwner(readFileSync(file, "utf8"));
+			if (owner && !alive(owner)) remove(file.slice(0, -".owner".length));
+		} catch (error) {
+			// Another review may have finished or reaped it since the directory listing.
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 		}
-		if (!alive(owner)) remove(root, dir);
 	}
 	const refs = git(root, ["for-each-ref", "--format=%(refname)", "refs/quest/base", "refs/quest/fetch"]);
 	for (const ref of refs.split("\n")) {

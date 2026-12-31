@@ -80,13 +80,11 @@ import {
 	unread,
 } from "./types";
 import { digest } from "./values";
-import { detachedReview, reapAbandoned } from "./worktree";
+import { isolatedSnapshot, partialClone, reapAbandoned, type Snapshot } from "./worktree";
 
 /** What a run reviews and where its state lives, resolved before its engine starts. */
-export interface ReviewTarget {
-	/** The caller's checkout, whose sessions the run's are recorded under. */
-	checkout: string;
-	/** The tree the reviewers read, the checkout itself or a private one at the head. */
+export interface ReviewTarget extends Snapshot {
+	/** The caller's repository, for forge lookups and session records. */
 	context: GitContext;
 	branch: string;
 	base: { ref: string; sha: string };
@@ -113,9 +111,7 @@ function localConflicts(checkout: string, head: string, base: string) {
 	try {
 		return mergeConflicts(checkout, head, base);
 	} catch (error) {
-		if (!(error instanceof GitError)) throw error;
-		const remotes = git(checkout, ["config", "--type=bool", "--get-regexp", "^remote\\..*\\.promisor$"]);
-		if (!/ true$/m.test(remotes)) throw error;
+		if (!(error instanceof GitError) || !partialClone(checkout)) throw error;
 		throw new ReviewRefusal(
 			`cannot check for conflicts offline in this partial clone. Fetch the missing objects or review from a full clone.\n${error.message}`,
 		);
@@ -146,7 +142,7 @@ export async function review(
 
 	// A moved acceptance checks the Git version below, once the reviewed head is known.
 	if (accept === undefined) requireAttrSource();
-	reapAbandoned(checkout);
+	reapAbandoned(checkout, deps.env);
 
 	// The reviewer's sandbox has no network, so the base is fetched first, and the size is read from it.
 	// A fetched base's commit is the one the fetch returned; a caller's own fetch left only the tracking ref.
@@ -188,12 +184,12 @@ export async function review(
 			);
 		if (accept === undefined) await selected?.verify?.(undefined);
 		const { saved, prefix, checkpoints } = store;
-		const run = (context: GitContext, env = deps.env) =>
+		const run = (snapshot: Snapshot, env = deps.env) =>
 			runReviewEngine(
 				{
 					...options,
 					target: {
-						checkout,
+						...snapshot,
 						context,
 						branch,
 						base,
@@ -206,9 +202,9 @@ export async function review(
 				{ ...deps, env, checkpoints },
 			);
 		const result =
-			selected && accept === undefined
-				? await detachedReview(checkout, selected.head, deps.env, (dir, env) => run(resolveGitContext(dir), env))
-				: await run(context);
+			accept === undefined
+				? await isolatedSnapshot(checkout, selected?.head ?? checkoutHead!, base.sha, deps.env, run, signal)
+				: await run({ root: checkout, parent: [checkout, common] });
 		store.savePending(result);
 		return await commit(result, store);
 	} finally {
@@ -228,8 +224,18 @@ export async function runReviewEngine(
 	options: ReviewOptions & { target: ReviewTarget },
 	deps: EngineDependencies,
 ): Promise<ReviewResult> {
-	const { checkout, context, branch, base, pull: checked, saved, unreadable: savedUnreadable, prefix } = options.target;
-	const { root } = context;
+	const {
+		root,
+		parent,
+		context,
+		branch,
+		base,
+		pull: checked,
+		saved,
+		unreadable: savedUnreadable,
+		prefix,
+	} = options.target;
+	const checkout = context.root;
 	const { ref: baseRef, sha: baseSha } = base;
 	const pull: PostedOn | undefined =
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
@@ -399,6 +405,7 @@ export async function runReviewEngine(
 		rounds.length > 0 && rounds.every((round) => round.askFirst !== undefined) ? { askFirst: state.askFirst } : {};
 	const shared = {
 		root,
+		parent,
 		branch,
 		alone: !auto,
 		base,

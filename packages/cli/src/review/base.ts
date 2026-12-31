@@ -26,14 +26,14 @@ export function parseBase(context: GitContext, base: string): { remote: string; 
 }
 
 /** `git` without blocking the event loop, for the calls that reach a remote. */
-async function remoteGit(root: string, args: string[], signal?: AbortSignal): Promise<string> {
+export async function remoteGit(root: string, args: string[], signal?: AbortSignal, input?: string): Promise<string> {
 	// A cancellable call runs in its own process group and stops the whole group, since Git leaves its transport,
 	// such as ssh, running when only Git is killed. Without a signal it stays in ours, so an interrupt reaches it.
 	const windows = process.platform === "win32";
 	// On macOS a fast Git can exit inside node:child_process.spawn(), before a close listener can be attached.
 	const child = spawnPiped(["git", "-C", root, ...args], {
 		env: { ...withoutHooks(discoveryEnv()), GIT_TERMINAL_PROMPT: "0" },
-		stdin: "ignore",
+		stdin: input === undefined ? "ignore" : new Blob([input]),
 		detached: !windows && signal !== undefined,
 	});
 	const signalGroup = (name: NodeJS.Signals) => {
@@ -164,10 +164,8 @@ export async function fetchPull(
 	}
 }
 
-/** A linked worktree still reads local config and info/attributes even with an empty attribute source.
- * Disable those filters for both the export and Git commands a reviewer launches. */
-export function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
-	// Git reads no configuration or attributes but the repository's own, nor any the caller's variables carry.
+/** The snapshot and its commands inherit no Git configuration or shell hooks from the caller. */
+export function worktreeEnvironment(env: NodeJS.ProcessEnv) {
 	const clean: NodeJS.ProcessEnv = {
 		...Object.fromEntries(Object.entries(withoutHooks(env)).filter(([key]) => !/^GIT_/i.test(key))),
 		GIT_CONFIG_NOSYSTEM: "1",
@@ -175,19 +173,15 @@ export function worktreeEnvironment(root: string, env: NodeJS.ProcessEnv) {
 		GIT_ATTR_NOSYSTEM: "1",
 		GIT_TERMINAL_PROMPT: "0",
 	};
-	const keys = git(
-		root,
-		["config", "-z", "--name-only", "--get-regexp", "^filter\\..*\\.(clean|smudge|process|required)$"],
-		{ base: clean },
-	);
 	const settings: Record<string, string> = {
 		...NO_HOOKS,
 		"core.symlinks": "false",
 		"core.attributesFile": gitNull,
 		"core.sparseCheckout": "false",
 		"core.autocrlf": "false",
+		// The snapshot's path may be longer than the caller's, and Git for Windows otherwise stops at 260 characters.
+		"core.longpaths": "true",
 	};
-	for (const key of keys.split("\0")) if (key) settings[key] = key.endsWith(".required") ? "false" : "";
 	const entries = Object.entries(settings);
 	clean.GIT_CONFIG_COUNT = String(entries.length);
 	for (const [i, [key, value]] of entries.entries()) {

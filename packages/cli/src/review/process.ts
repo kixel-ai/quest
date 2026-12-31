@@ -10,7 +10,7 @@ import { agentDirectory, boundedLines, LINE_LIMIT, linuxReviewDirectory, type Re
 import type { Reader } from "./harnesses/types";
 import { digest } from "./values";
 
-function reviewDirectory(env: NodeJS.ProcessEnv): string {
+export function reviewDirectory(env: NodeJS.ProcessEnv): string {
 	return nativeRealpath(privateDirectory(linuxReviewDirectory ?? agentDirectory(env)));
 }
 

@@ -12,7 +12,7 @@ import { runSeats, SeatFailure } from "./seats";
 import { lockScratch } from "./state";
 import { decision, type ReviewDependencies, round } from "./types";
 import { digest } from "./values";
-import { detachedReview, reapAbandoned } from "./worktree";
+import { isolatedSnapshot, reapAbandoned } from "./worktree";
 
 const { reviewer, model, effort, session, usage, score, rationale, recommendation, findings, notes } = round.shape;
 
@@ -59,7 +59,7 @@ export async function auditRange(
 ): Promise<Audit> {
 	const checkout = git(at, ["rev-parse", "--show-toplevel"]);
 	requireAttrSource();
-	reapAbandoned(checkout);
+	reapAbandoned(checkout, env);
 	const commit = (flag: string, value: string) => {
 		const found = git(checkout, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${value}^{commit}`], {
 			allowFailure: true,
@@ -78,62 +78,70 @@ export async function auditRange(
 	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const scratch = await lockScratch(common, JSON.stringify(["range", base, head, seat]), { signal, warn });
 	try {
-		return await detachedReview(checkout, head, env, async (root, isolated) => {
-			const { files, rules } = baseRules(root, base, mergeBase, head);
-			const [done] = await runSeats(
-				{
-					root,
-					// No branch can take a commit's name, so no PR is ever credited with the session.
-					branch: head,
-					level: DEFAULT_SIZE,
-					alone: true,
-					base: { ref: base, sha: base },
-					sized: { size: DEFAULT_SIZE, from: "default" },
-					change: { base, mergeBase, head, empty: emptyTree(root) },
-					files,
-					rules,
-					given: { instructions: digest(JSON.stringify(files)), rules: digest(DIFF_FLAGS.join(" ")), body: null },
-					contributor: null,
-					// Nobody looked up who wrote the range.
-					trusted: false,
-					past: [],
-					decided: [],
-					quest: null,
-					writers: [],
-					dir: dirname(scratch.prefix),
-					diffs: scratch.prefix,
-					env: isolated,
-					transport,
-					queued: (spent) => queue({ ...spent, branch: head, cwd: checkout }),
-					fresh: true,
-				},
-				[{ reviewer: seat, settles: [] }],
-				undefined,
-				signal,
-				// The caller named the reviewer, so no other stands in for it.
-				(_, error) => {
-					throw error;
-				},
-			);
-			const { decisions = [], askFirst = null, ...read } = done!.round;
-			return {
-				base,
-				mergeBase,
-				head,
-				reviewer: read.reviewer,
-				model: read.model,
-				effort: read.effort,
-				session: read.session,
-				usage: read.usage,
-				score: read.score,
-				rationale: read.rationale,
-				recommendation: read.recommendation,
-				findings: read.findings,
-				notes: read.notes,
-				decisions,
-				askFirst,
-			};
-		});
+		return await isolatedSnapshot(
+			checkout,
+			head,
+			base,
+			env,
+			async ({ root, parent }, isolated) => {
+				const { files, rules } = baseRules(root, base, mergeBase, head);
+				const [done] = await runSeats(
+					{
+						root,
+						parent,
+						// No branch can take a commit's name, so no PR is ever credited with the session.
+						branch: head,
+						level: DEFAULT_SIZE,
+						alone: true,
+						base: { ref: base, sha: base },
+						sized: { size: DEFAULT_SIZE, from: "default" },
+						change: { base, mergeBase, head, empty: emptyTree(root) },
+						files,
+						rules,
+						given: { instructions: digest(JSON.stringify(files)), rules: digest(DIFF_FLAGS.join(" ")), body: null },
+						contributor: null,
+						// Nobody looked up who wrote the range.
+						trusted: false,
+						past: [],
+						decided: [],
+						quest: null,
+						writers: [],
+						dir: dirname(scratch.prefix),
+						diffs: scratch.prefix,
+						env: isolated,
+						transport,
+						queued: (spent) => queue({ ...spent, branch: head, cwd: checkout }),
+						fresh: true,
+					},
+					[{ reviewer: seat, settles: [] }],
+					undefined,
+					signal,
+					// The caller named the reviewer, so no other stands in for it.
+					(_, error) => {
+						throw error;
+					},
+				);
+				const { decisions = [], askFirst = null, ...read } = done!.round;
+				return {
+					base,
+					mergeBase,
+					head,
+					reviewer: read.reviewer,
+					model: read.model,
+					effort: read.effort,
+					session: read.session,
+					usage: read.usage,
+					score: read.score,
+					rationale: read.rationale,
+					recommendation: read.recommendation,
+					findings: read.findings,
+					notes: read.notes,
+					decisions,
+					askFirst,
+				};
+			},
+			signal,
+		);
 	} catch (error) {
 		throw error instanceof SeatFailure ? error.failure : error;
 	} finally {

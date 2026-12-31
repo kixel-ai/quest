@@ -14,6 +14,8 @@ export interface Context {
 	mergeBase: string;
 	/** The checkout at the reviewed head. */
 	root: string;
+	/** Checkout and Git common directory hidden from this snapshot. */
+	parent?: string[];
 	/** The review rules and the base's agent instructions, given in place of the checkout's. */
 	instructions: string;
 	model: string;
@@ -115,7 +117,7 @@ export interface Asker {
 	/**
 	 * Codex's route from the environment or user config, which its turns carry past `--ignore-user-config`.
 	 */
-	codexRoute?(env: NodeJS.ProcessEnv, root: string): CodexRoute | undefined;
+	codexRoute?(env: NodeJS.ProcessEnv, roots: readonly string[]): CodexRoute | undefined;
 	/** Whether the host session manages the CLI's provider, so the routes and credentials in `env` are the host's. */
 	managed?(env: NodeJS.ProcessEnv): boolean;
 	/** The error for a gateway in `env` with no credential of its own, to which the CLI would send its stored login. */

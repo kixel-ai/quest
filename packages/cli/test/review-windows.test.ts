@@ -127,7 +127,7 @@ windows("cmd can read every probe file before MXC restricts it", async () => {
 		async (argv, cwd, env) => {
 			const [cmd, ...args] = argv.slice(argv.indexOf("--") + 1);
 			const command = args.pop();
-			const start = command === "exit 0";
+			const start = command!.endsWith("where.exe /? >NUL");
 			if (!start) {
 				// The two allowed reads and five private reads must be valid cmd paths. Quoting these
 				// generated relative paths would make cmd.exe pass a literal quote to `type`.
@@ -150,7 +150,10 @@ windows("review runs Codex in its MXC sandbox once the sandbox starts and denies
 	const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(UNRECORDED);
 	const probes = s.probes();
-	expect(probes.map((call) => call.argv.at(-1))).toEqual(["exit 0", expect.stringContaining("echo written>probe")]);
+	expect(probes.map((call) => call.argv.at(-1))).toEqual([
+		expect.stringMatching(/where\.exe \/\? >NUL$/),
+		expect.stringContaining("echo written>probe"),
+	]);
 	for (const probe of probes) {
 		expect(probe.argv).toContain('windows.sandbox="mxc"');
 		expect(probe.cwd).not.toBe(s.repo);

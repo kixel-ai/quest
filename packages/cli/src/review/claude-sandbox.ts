@@ -1,7 +1,7 @@
 // The settings that confine a Claude reviewer: Claude Code's own sandbox around every Bash command, which unlike a
 // wrapper around the whole CLI keeps the CLI's network and login out of the commands' reach.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { readTokenCacheDirectory } from "../pr/read-token";
@@ -51,6 +51,7 @@ export interface ConfinementPaths {
 	/** Executable files that must remain launchable even when their install directory is a login root. */
 	executables: string[];
 	alternates: string[];
+	parent?: string[];
 }
 
 /** Files outside the home directory that a reviewer's file tools may read, besides the checkout. */
@@ -79,6 +80,7 @@ export const nameable = (name: string) => /^\w+$/.test(name);
 interface Confinement {
 	/** The checkout under review. */
 	root: string;
+	parent?: string[];
 	/** A directory outside it that the reviewer also reads. */
 	readable?: string;
 	/** The turn's own temporary directory, which its commands read and write. */
@@ -114,7 +116,12 @@ const resolved = (paths: (string | undefined)[]) => [
 ];
 
 /** Resolve the checkout, shared Git store, dependency sources, and executable directories once. */
-export function confinementPaths(root: string, env: NodeJS.ProcessEnv, readable?: string): ConfinementPaths {
+export function confinementPaths(
+	root: string,
+	env: NodeJS.ProcessEnv,
+	readable?: string,
+	parent: string[] = [],
+): ConfinementPaths {
 	const configuredHome = env.HOME || env.USERPROFILE || homedir();
 	const home = nativeRealpath(
 		process.platform === "win32" && configuredHome.startsWith("/")
@@ -181,6 +188,7 @@ export function confinementPaths(root: string, env: NodeJS.ProcessEnv, readable?
 		programs,
 		// bwrap cannot bind over a symlink in an already-mounted PATH directory.
 		executables: tools.flatMap(({ file, real }) => (programs.some((dir) => inside(file, dir)) ? [real] : [file, real])),
+		parent,
 		alternates: present(alternates(join(common, "objects"))),
 	};
 }
@@ -189,6 +197,7 @@ export function confinementDeniedRead(paths: ConfinementPaths, env: NodeJS.Proce
 	return [
 		linuxReviewDirectory,
 		paths.home,
+		...(paths.parent ?? []),
 		...(process.platform === "win32" ? [] : [env.HOME]),
 		env.CODEX_HOME || join(paths.home, ".codex"),
 		env.USERPROFILE,
@@ -209,7 +218,8 @@ export function confinementDeniedRead(paths: ConfinementPaths, env: NodeJS.Proce
 	].filter((path): path is string => path !== undefined && path !== "" && isAbsolute(path));
 }
 
-export function assertHomeOutside(paths: ConfinementPaths, harness: ReviewHarness): void {
+/** Refuse a layout whose private files no rule can hide: some of what the reviewer reads would hold them. */
+export function assertConfinable(paths: ConfinementPaths, harness: ReviewHarness): void {
 	const home = present([paths.home]).find((dir) => paths.own.some((path) => inside(dir, path)));
 	if (home !== undefined)
 		throw new ReviewerUnavailableError(
@@ -217,48 +227,16 @@ export function assertHomeOutside(paths: ConfinementPaths, harness: ReviewHarnes
 			"not supported",
 			`${harness} cannot be confined in ${paths.checkout}, which holds the home directory ${home}`,
 		);
-}
-
-/** The shared store is readable, including metadata of the main checkout and every linked worktree. */
-export function embeddedGitCredential(root: string): string | undefined {
-	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	const worktrees = join(common, "worktrees");
-	const dirs = [common];
-	if (existsSync(worktrees))
-		for (const entry of readdirSync(worktrees, { withFileTypes: true }))
-			if (entry.isDirectory()) dirs.push(join(worktrees, entry.name));
-	for (const dir of dirs) {
-		for (const name of dir === common
-			? ["config", "config.worktree", "FETCH_HEAD"]
-			: ["config.worktree", "FETCH_HEAD"]) {
-			const file = join(dir, name);
-			if (!existsSync(file)) continue;
-			const text = readFileSync(file, "utf8");
-			if (/https?:\/\/[^\s/@]+@/i.test(text)) return `${file} contains a URL with embedded credentials`;
-			if (name === "FETCH_HEAD") continue;
-			// Git handles quoted and legacy dot subsections, inline keys, escapes and line continuations.
-			// Never run helpers or include other files. Diagnostics must not echo the value.
-			const entries = git(root, ["config", "--file", file, "--no-includes", "--null", "--list"]);
-			for (const entry of entries.split("\0")) {
-				const at = entry.indexOf("\n");
-				if (at < 0) continue;
-				const key = entry.slice(0, at);
-				const value = entry.slice(at + 1).trim();
-				if (/^http(?:\..*)?\.extraheader$/i.test(key)) return `${file} contains http.*.extraHeader`;
-				if (
-					/^credential(?:\..*)?\.helper$/i.test(key) &&
-					(value.startsWith("!") || /(?:password|passphrase|token|secret|authorization|bearer)\s*=/i.test(value))
-				)
-					return `${file} contains an inline credential.helper command`;
-				if (
-					key === "core.sshcommand" &&
-					/(?:sshpass\b.*(?:^|\s)-[pef](?:\s|=)|(?:password|passphrase|token|secret)\s*[=:])/i.test(value)
-				)
-					return `${file} contains an inline core.sshCommand`;
-			}
-		}
+	const readable = present([...SYSTEM, ...paths.sources, ...paths.programs]);
+	for (const path of present(paths.parent ?? [])) {
+		const dir = readable.find((each) => inside(path, each));
+		if (dir !== undefined)
+			throw new ReviewerUnavailableError(
+				harness,
+				"not supported",
+				`${harness} cannot be kept out of ${path}, since reviewers read ${dir}; review from a clone elsewhere`,
+			);
 	}
-	return undefined;
 }
 
 /** The object stores the store at `objects` borrows from, themselves borrowing or not, as a scratch checkout's does. */
@@ -281,10 +259,10 @@ function alternates(objects: string, found = new Set<string>()): string[] {
  * repository, installed programs, and dependencies' sources. File tools, which run outside the sandbox, read only the
  * checkout and those sources, by Claude Code's own rules, which resolve symlinks first.
  */
-export function claudeSandbox({ root, readable, temporary, env, credentials, trusted }: Confinement) {
-	const paths = confinementPaths(root, env, readable);
+export function claudeSandbox({ root, parent, readable, temporary, env, credentials, trusted }: Confinement) {
+	const paths = confinementPaths(root, env, readable, parent);
 	const { home, common, own, sources, programs, alternates } = paths;
-	assertHomeOutside(paths, "claude");
+	assertConfinable(paths, "claude");
 	const homes = present([home]);
 	// On macOS a command's shell keeps its own files in this one fixed directory, beside other sessions' output, each in
 	// a directory named for its working directory's path, which starts with the `-` its leading slash becomes.

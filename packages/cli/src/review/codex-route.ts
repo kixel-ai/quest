@@ -125,7 +125,7 @@ function inside(path: string, root: string): boolean {
 }
 
 /** The gateway or custom provider Codex will use for a review of `root`, resolved before any turn. */
-export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | undefined {
+export function codexRoute(env: NodeJS.ProcessEnv, roots: readonly string[]): CodexRoute | undefined {
 	if (env.OPENAI_BASE_URL) return { gateway: codexGateway(env, env.OPENAI_BASE_URL) };
 	const home = env.HOME || homedir();
 	const file = codexConfigFile(env);
@@ -194,7 +194,7 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 			}
 		const args = Array.isArray(auth.args) ? auth.args : [];
 		for (const path of [cwd, program, ...args.map((arg) => (typeof arg === "string" ? resolve(cwd, arg) : undefined))])
-			if (path !== undefined && inside(path, root))
+			if (path !== undefined && roots.some((root) => inside(path, root)))
 				throw unsupported(`${at}.auth runs or reads ${path}, inside the checkout under review`);
 	}
 	const inline = inlineToml(carried);

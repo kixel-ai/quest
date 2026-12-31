@@ -1,11 +1,14 @@
 # Reviewer sandbox
 
-Git needs the common `.git/config` to read the checkout. Before starting any reviewer,
-Quest checks that file and each worktree's `config.worktree` for HTTP(S) URL
-userinfo (even a username alone, which could be a token), HTTP `extraHeader`,
-shell credential helpers and inline secrets in helper or SSH commands. It also
-checks each `FETCH_HEAD` for HTTP(S) URL userinfo. Remove any such entries
-and use a named credential helper. The check skips includes and submodule configs.
+Branch reviews, PR reviews, range reviews and triage run in a temporary Git
+repository at the selected commit. The snapshot borrows the caller's Git objects
+and copies any shallow boundary. It has no remotes, caller hooks or fetch log.
+The sandbox hides the original checkout and Git common directory even outside
+the home directory, allowing Git to read the object store.
+
+A token in the clone's `.git/config` or `FETCH_HEAD` is therefore never in the snapshot. A review refuses a
+clone inside a directory reviewers may read, such as `/usr`. Claude Code has no sandbox on native
+Windows, so there only its own permission rules keep it from the original clone.
 
 Codex uses a native permission profile with read-only access to selected paths,
 `network.enabled = false`, and an explicit shell environment allowlist. It ignores
@@ -64,8 +67,8 @@ precedence where they conflict.
 Every Bash command a Claude reviewer or its subagents run is confined by Claude Code's own sandbox (`bwrap` on
 Linux, Seatbelt on macOS), while the CLI itself still reaches its model. A command:
 
-- writes nothing but the session's temporary directory: the checkout, its shared
-  Git directory, and the diff files are read-only
+- writes nothing but the session's temporary directory: the snapshot, its Git
+  directory, and the diff files are read-only
 - reaches no network and no Unix socket
 - finds the home, runtime, and temporary directories hidden but for the checkout, its Git directory,
   the patch directory, selected program directories on `PATH` (such as those for Git and ripgrep),

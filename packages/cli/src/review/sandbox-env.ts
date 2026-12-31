@@ -28,7 +28,7 @@ export const gitSettings = (env: NodeJS.ProcessEnv): string[] => {
 	const names = Object.keys(env).filter((name) => /^GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+)$/.test(name));
 	const keys = names.filter((name) => name.startsWith("GIT_CONFIG_KEY_"));
 	return keys.every((name) =>
-		/^(?:filter\..+|submodule\.recurse|core\.(?:hooksPath|fsmonitor|symlinks|attributesFile|sparseCheckout|autocrlf))$/i.test(
+		/^(?:filter\..+|submodule\.recurse|core\.(?:hooksPath|fsmonitor|symlinks|attributesFile|sparseCheckout|autocrlf|longpaths))$/i.test(
 			env[name] ?? "",
 		),
 	)
