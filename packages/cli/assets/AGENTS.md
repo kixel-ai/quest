@@ -48,7 +48,7 @@ Settled decisions and guidance.
 
 ## Workspace checkpoint
 
-When a decision or blocker stops you with unfinished or unpushed work, run `quest pr hold <pr> --checkpoint "<what blocks it, what remains, check status>"` before asking or handing back (`--takeover=starter` on your own starter-held draft). `git add` new files first, and put a question's choices below it as `- label (Recommended) - why` bullets. It drafts, pushes, records, and releases. Never push `--no-verify`. With nothing unfinished, leave a ready PR ready and release your hold.
+When a decision or blocker stops you with unfinished or unpushed work, run `quest pr hold <pr> --checkpoint "<what blocks it, what remains, check status>"` before asking or handing back (`--takeover=starter` on your own starter-held draft). `git add` new files first, and put a question's choices below it as `- label (Recommended) - why` bullets. It drafts, pushes, records, and releases. With nothing unfinished, leave a ready PR ready and release your hold.
 
 ## PR hygiene
 
@@ -56,7 +56,6 @@ When a decision or blocker stops you with unfinished or unpushed work, run `ques
 - Before marking ready, exercise the change on its real surface, run `/quest-review`, and fill in `## Validation`: checks and verification run and, for nontrivial or contract changes, the assumption that makes it safe and how far you proved it. State public API and wire impact, marking breaking titles `!`. Keep `Size:` in `## Models`, and add no `Implementer:` line.
 - Fix a review finding when someone will hit it or it improves the direction; decline the rest in one line each. Findings that keep coming argue for another approach. Online AI reviews are suggestions: fix real ones, reply and resolve, never wait for them.
 - Fixes and redos name the culprit PR with `quest pr caused-by`, verified by blame (`--replaces` only when redoing a closed fix; same-PR findings are no culprits), or say in one line why none caused it. Severity is who it reached: `high` users, production, releases, data, or every agent session; `medium` other developers; `low` later work in its own repository.
-- Workflows that run on PRs or branches stay read-only.
 
 ## Deletion
 

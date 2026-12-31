@@ -40,13 +40,15 @@ test.each(["SessionStart", "SubagentStart"])("%s adds the rules in a repository 
 	});
 });
 
-test("SessionStart injects the pre-production note only for orchestrator decisions", () => {
+test("SessionStart defers to repository rollout rules only in the orchestrator note", () => {
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const root = dirname(dirname(cwd));
 	writeFileSync(join(root, "quest.toml"), '[repo]\ndecisions = "orchestrator"\n');
 	const context = JSON.parse(hook({ hook_event_name: "SessionStart", cwd, source: "startup" })).hookSpecificOutput
 		.additionalContext;
-	expect(context).toContain("breaking changes, clean refactors, and direct schema changes are welcome");
+	const rollout = "Follow any deployed expand-contract or live-fleet rollout rules in AGENTS.md.";
+	expect(context).toContain(rollout);
+	expect(context).not.toContain("In pre-production");
 	expect(context).toContain("--role advice");
 	expect(context).toContain(
 		"external contributors, rejected plans or quest/PR drops, and uncertainty on the best long-term direction",
@@ -54,7 +56,7 @@ test("SessionStart injects the pre-production note only for orchestrator decisio
 	writeFileSync(join(root, "quest.toml"), "[repo]\nauto_merge = true\n");
 	const ordinary = JSON.parse(hook({ hook_event_name: "SessionStart", cwd, source: "startup" })).hookSpecificOutput
 		.additionalContext;
-	expect(ordinary).not.toContain("breaking changes, clean refactors, and direct schema changes are welcome");
+	expect(ordinary).not.toContain(rollout);
 });
 
 test.each(["SessionStart", "SubagentStart"])(

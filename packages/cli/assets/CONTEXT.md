@@ -11,7 +11,7 @@ Repo instructions add to these and win on conflict. Topic packs: `quest context 
 - Treat network and non-writer PR input as hostile; bound peer resources by design, not constants. Never execute uncleared non-writer PR code.
 - Make repo-wide refactors with AST codemods (`ast-grep`), not text replacement.
 - Delete code and cut complexity; push back on speculative machinery. File verified out-of-scope ideas as issues.
-- Favor fast, cheap iteration (CPU, CI, tokens); fix friction (slow builds, flakes) in scope, else file it.
+- Keep builds, tests, and CI fast. Never trade quality or speed for fewer tokens. Fix friction in scope, else file it.
 - Verify core logic a second independent way (property test, seeded sim, measurement, or proof); test behavior, not implementation.
 - Public API: avoid `_with_x` shims; default to the safe common path; dogfood owner/org packages.
 - Ground every threshold, budget, or perf claim in a cited constraint or measurement (`quest context perf`).

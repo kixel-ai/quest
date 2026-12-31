@@ -106,7 +106,7 @@ export function repositoryContext(root: string): string {
 		const next = /^\s*\[[^\]]+\]\s*$/m.exec(rest)?.index ?? rest.length;
 		const repo = rest.slice(0, next);
 		return /^\s*decisions\s*=\s*["']orchestrator["']\s*(?:#.*)?$/m.test(repo)
-			? "This repository uses orchestrator decisions: settle consequential choices via `quest models <size> --role advice` and record them as `Orchestrator:` instead of prompting the user, except for irreversible ops (releases, destructive prod data/schema), trust boundaries, agent rules/skills, external contributors, rejected plans or quest/PR drops, and uncertainty on the best long-term direction. In pre-production, breaking changes, clean refactors, and direct schema changes are welcome, so do not add compatibility shims."
+			? "This repository uses orchestrator decisions: settle consequential choices via `quest models <size> --role advice` and record them as `Orchestrator:` instead of prompting the user, except for irreversible ops (releases, destructive prod data/schema), trust boundaries, agent rules/skills, external contributors, rejected plans or quest/PR drops, and uncertainty on the best long-term direction. Prefer clean refactors over permanent compatibility shims. Follow any deployed expand-contract or live-fleet rollout rules in AGENTS.md."
 			: "";
 	} catch {
 		return "";
