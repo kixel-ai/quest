@@ -149,4 +149,11 @@ as the next release.
 `dev`. `just compile` builds a binary for this machine; the Bun in the Nix
 shell is the version releases use.
 
+To contain a broken published release, dispatch
+`.github/workflows/rollback-release.yml` with its `bad_tag`. It marks that
+release `[yanked]` with `Rolled-back: true` and, when needed, restores the
+latest pointer to a validated earlier release. Scheduled release runs pause
+until a fixed release is published. Dispatch `release.yml` manually from
+`main` to publish the fix and resume the schedule.
+
 Do not push release tags or publish GitHub releases by hand.

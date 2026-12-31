@@ -2,13 +2,13 @@
 
 import { beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { scratchDir } from "../../packages/test-support/src/state";
-import { run } from "../shell";
-import { type Bump, next, redSuites, ships } from "./release-plan";
+import { mock, run } from "../shell";
+import { type Bump, next, type ReleaseInfo, redSuites, rollback, scheduledReleasePaused, ships } from "./release-plan";
 
 test("ships what a release builds, checks, or publishes", () => {
 	for (const path of [
@@ -25,6 +25,7 @@ test("ships what a release builds, checks, or publishes", () => {
 		"flake.nix",
 		"flake.lock",
 		".github/workflows/release.yml",
+		".github/workflows/rollback-release.yml",
 		".github/workflows/install-check.yml",
 		".github/workflows/gate-macos.yml",
 		".github/workflows/platform.yml",
@@ -48,6 +49,138 @@ test("ships what a release builds, checks, or publishes", () => {
 	])
 		expect([path, ships([path])]).toEqual([path, false]);
 	expect(ships(["README.md", "packages/cli/src/main.ts"])).toBe(true);
+});
+
+const assets = [
+	"quest-aarch64-apple-darwin.tar.gz",
+	"quest-aarch64-unknown-linux-gnu.tar.gz",
+	"quest-x86_64-unknown-linux-gnu.tar.gz",
+	"quest-x86_64-pc-windows-msvc.zip",
+	"quest-aarch64-pc-windows-msvc.zip",
+	"quest-installer.sh",
+	"SHA256SUMS",
+].map((name) => ({ name, state: "uploaded" }));
+
+function release(tag_name: string, extra: Partial<ReleaseInfo> = {}): ReleaseInfo {
+	return { tag_name, name: tag_name, body: null, draft: false, prerelease: false, assets, ...extra };
+}
+
+test("rollback selects the greatest earlier stable release and preserves existing notes", () => {
+	const latest = "v1.11.0";
+	const notes = "Rolled-back: true\nOriginal notes\n";
+	const releases = [
+		release("v1.10.0"),
+		release("v1.10.1", { prerelease: true }),
+		release("v1.10.2", { draft: true }),
+		release("v1.10.3", { name: "[yanked] v1.10.3" }),
+		release("v1.10.4", { body: "notes\r\nRolled-back: true\r\n" }),
+		release(latest, { body: "Original notes\n" }),
+		release("v1.9.9"),
+		release("v1.12.0"),
+		release("vNext"),
+	];
+	expect(rollback(latest, latest, "", releases)).toEqual({ target: "v1.10.0", notes });
+	expect(rollback("v1.12.0", latest, "", [release(latest, { body: notes })])).toEqual({ target: "", notes });
+	expect(rollback("v1.12.0", latest, "v1.9.9", releases)).toEqual({ target: "v1.9.9", notes });
+});
+
+test("rejects invalid tags, drafts, yanks, self-promotion, and incomplete uploads", () => {
+	const bad = release("v2.0.0");
+	const plan = (prior: ReleaseInfo, requested = "v1.0.0") =>
+		rollback(bad.tag_name, bad.tag_name, requested, [prior, bad]);
+	for (const tag of ["v2.0.0", "v7.0.0", "--latest", "v1.0.0-rc", "v1.0.0\n"])
+		expect(() => plan(release("v1.0.0"), tag)).toThrow();
+	for (const extra of [{ draft: true }, { name: "[yanked] v1.0.0" }, { body: "Rolled-back: true" }]) {
+		expect(() => plan(release("v1.0.0", extra))).toThrow("eligible");
+	}
+	for (const asset of assets) {
+		const incomplete = assets.map((a) => (a === asset ? { ...a, state: "starter" } : a));
+		expect(() => plan(release("v1.0.0", { assets: incomplete }), "")).toThrow(asset.name);
+	}
+	expect(() => rollback("v2.0.0", "bad", "", [])).toThrow("vX.Y.Z");
+	expect(() => rollback("v2.0.0", "v2.0.0", "", [bad])).toThrow("eligible");
+});
+
+test("either marker above latest pauses the schedule until a higher fix ships", () => {
+	for (const marker of [{ name: "[yanked] v1.10.0" }, { body: "Notes\r\nRolled-back: true\r\n" }]) {
+		const releases = [release("v1.10.0", { ...marker, prerelease: true })];
+		for (const tag of ["", "v1.9.99"]) expect(scheduledReleasePaused(tag, releases)).toBe(true);
+		for (const tag of ["v1.10.0", "v1.10.1", "v2.0.0"]) expect(scheduledReleasePaused(tag, releases)).toBe(false);
+	}
+	expect(
+		scheduledReleasePaused("v1.0.0", [
+			release("v2.0.0", { body: "Not Rolled-back: true" }),
+			release("v3.0.0", { draft: true, body: "Rolled-back: true" }),
+		]),
+	).toBe(false);
+	expect(() => scheduledReleasePaused("latest", [])).toThrow();
+});
+
+test("workflow rechecks after build, skips a paused publish and allows the manual fix", () => {
+	const { YAML } = (globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }).Bun;
+	function step(workflow: string, job: string, name: string) {
+		const text = readFileSync(new URL(`../../.github/workflows/${workflow}.yml`, import.meta.url), "utf8");
+		const { jobs } = YAML.parse(text) as { jobs: Record<string, { steps: { name: string; run: string }[] }> };
+		return jobs[job]!.steps.find((s) => s.name === name)!.run;
+	}
+	const dir = scratchDir("release-steps-");
+	mkdirSync(join(dir, "release"));
+	symlinkSync(fileURLToPath(new URL("../", import.meta.url)), join(dir, "scripts"), "junction");
+	const log = join(dir, "log");
+	const output = join(dir, "output");
+	const pages = join(dir, "pages");
+	mock(
+		dir,
+		"gh",
+		`#!/usr/bin/env bash
+case "$*" in
+  "api repos/example/project/releases/latest --jq .tag_name") echo "$LATEST" ;;
+  "api --paginate --slurp repos/example/project/releases?per_page=100") cat "$RUNNER_TEMP/pages" ;;
+  "api --paginate repos/example/project/releases --jq "*) ;;
+  "release "*) echo "$*" >>"$RUNNER_TEMP/log" ;;
+  *) exit 2 ;;
+esac`,
+	);
+	const env = {
+		PATH: `${dir}:${process.env.PATH}`,
+		GH_REPO: "example/project",
+		RUNNER_TEMP: dir,
+		GITHUB_OUTPUT: output,
+		LATEST: "v1.1.0",
+		BAD_TAG: "v1.1.0",
+		REQUESTED_TARGET: "",
+		RELEASED: "v1.0.0",
+		TAG: "v1.2.0",
+		EVENT: "schedule",
+	};
+	const execute = (script: string) => run("bash", ["-eo", "pipefail", "-c", script], env, { cwd: dir });
+	const yank = step("rollback-release", "rollback", "Validate and roll back the release");
+	const publish = step("release", "publish", "Publish the GitHub release");
+	const good = release("v1.0.0");
+	const bad = release(env.BAD_TAG, { body: "Release notes\n" });
+	writeFileSync(pages, JSON.stringify([[bad], [{ ...good, assets: [] }]]));
+	expect(execute(yank).status).not.toBe(0);
+	expect(existsSync(log)).toBe(false);
+	writeFileSync(pages, JSON.stringify([[bad], [good]]));
+	expect(execute(yank)).toMatchObject({ status: 0 });
+	expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+		`release edit v1.1.0 --prerelease --title [yanked] v1.1.0 --notes-file ${dir}/notes`,
+		"release edit v1.0.0 --prerelease=false --latest",
+	]);
+	expect(readFileSync(join(dir, "notes"), "utf8")).toBe("Rolled-back: true\nRelease notes\n");
+	env.LATEST = env.RELEASED;
+	writeFileSync(pages, JSON.stringify([[good], [{ ...bad, prerelease: true, name: "[yanked] v1.1.0" }]]));
+	expect(execute(step("release", "build", "Plan the release")).status).toBe(0);
+	expect(readFileSync(output, "utf8")).toBe("build=false\nrelease=false\n");
+	expect(execute(publish).status).toBe(0);
+	expect(readFileSync(log, "utf8")).not.toContain("release create");
+	expect(readFileSync(output, "utf8")).not.toContain("published=true");
+	writeFileSync(pages, "invalid");
+	expect(execute(publish).status).not.toBe(0);
+	env.EVENT = "workflow_dispatch";
+	expect(execute(publish).status).toBe(0);
+	expect(readFileSync(log, "utf8")).toContain("release create v1.2.0");
+	expect(readFileSync(output, "utf8")).toContain("published=true");
 });
 
 describe("next", () => {
