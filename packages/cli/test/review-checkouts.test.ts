@@ -181,6 +181,8 @@ fakes("codex reviews read-only with the base's instructions and reports in the s
 	expect(call.argv).toContain("project_doc_max_bytes=0");
 	expect(call.argv).toContain("--ignore-rules");
 	expect(call.argv).toContain("--ignore-user-config");
+	expect(call.argv).toContain("background_terminal_max_timeout=300000");
+	expect(call.argv).toContain("features.code_mode.default_exec_yield_time_ms=300000");
 	expect(call.argv).toContain("skills.include_instructions=false");
 	expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.3-astra");
 	expect(call.argv).toContain('model_reasoning_effort="medium"');

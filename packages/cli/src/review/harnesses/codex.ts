@@ -408,6 +408,8 @@ export function codexFlags(context: Context): string[] {
 		// Allow long blocking waits inside Codex unified exec instead of short empty-stdin polling loops.
 		"-c",
 		"background_terminal_max_timeout=300000",
+		"-c",
+		"features.code_mode.default_exec_yield_time_ms=300000",
 		...(process.platform === "win32" ? CODEX_WINDOWS_SANDBOX : []),
 		"-m",
 		context.model,

@@ -38,7 +38,7 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 
 /** Codex-only exec guidance keeping long builds/tests from burning model turns on 1s empty write_stdin polls. */
 export const CODEX_POLL_RULE =
-	"Codex shell waits: for long-running commands (`quest gate`, builds, tests, `quest review`, `quest wait`), pass a long `yield_time_ms` (e.g. `60000`–`300000`) to `exec_command` and `write_stdin`, or loop `write_stdin` inside one `exec` script until the command outputs or exits; never burn separate model turns polling with `yield_time_ms: 1000`.";
+	"Codex shell waits: for long-running commands (`quest gate`, builds, tests, `quest review`, `quest wait`), pass a long `yield_time_ms` (`60000`–`300000`) to `write_stdin` inside an `exec` script whose outer yield is at least as long (and loop `write_stdin` inside one `exec` script until the command outputs or exits); never burn separate model turns polling with `yield_time_ms: 1000`.";
 
 /** The session making a tool call. Codex sends a native child's calls with its parent's `session_id` and its own `agent_id`. */
 export const codexCaller = (value: Partial<HookInput>): string | undefined => value.agent_id || value.session_id;

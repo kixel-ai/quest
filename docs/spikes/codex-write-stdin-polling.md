@@ -4,17 +4,47 @@ Codex 0.179.0 rollouts show model-authored JS in `response_item.payload.input`
 explicitly passing `yield_time_ms: 1000` to `tools.write_stdin`. The same schema
 also produced 30-second calls. During a queued test here, repeated 1000 ms
 empty requests actually waited five seconds each. A model request followed
-each return even while the process had nothing to report.
+each return even while the process had nothing to report. The 4,613 30-second
+outer yields observed on `azure-x64` in 24 hours are the resulting waste signal.
 
 [Unified exec](https://github.com/openai/codex/blob/main/codex-rs/core/src/unified_exec/mod.rs)
 sets a 5000 ms floor for empty writes. The [configuration schema](https://github.com/openai/codex/blob/main/codex-rs/core/config.schema.json)
-exposes a maximum via `background_terminal_max_timeout`. Changing
-`code_mode.default_exec_yield_time_ms` affects the outer script, which
-finishes as soon as its nested call returns. Quest's Bash hook sees the
-command, and the gate already waits for the process. Neither controls the
-subsequent stdin calls. The [fleet rollout](https://github.com/kixel-ai/dotfiles/issues/1265)
-needs a Codex change that coalesces idle waits while preserving exit, input
-and cancellation. Check for a shift to outer `wait` calls as well.
+exposes a maximum via `background_terminal_max_timeout`. The
+`code_mode.default_exec_yield_time_ms` setting controls the outer unified-exec
+call, including the time spent in a nested `write_stdin`. It does not rewrite
+the nested call's requested duration, so a short `write_stdin` still returns
+early. The old conclusion that the setting could not affect nested waits was
+therefore wrong. Put the long wait in one outer `exec` script and loop there
+until output or exit.
+
+## Live matrix
+
+A live Codex 0.180.0 run on `mini` used `bash -c 'sleep 55; printf marker'`
+with `yield_time_ms=1000`. Each setting ran in a fresh session. The command
+completed with marker output and exit status 0 for every setting. The measured
+wall time includes model startup and was 61.7 to 62.8 seconds.
+
+| Outer `features.code_mode.default_exec_yield_time_ms` | Active child | Completed child | Fresh or resumed session |
+| --- | --- | --- | --- |
+| default | marker and exit status 0 after the 55-second command | immediate marker and exit status 0 | fresh |
+| 30,000 ms | marker and exit status 0 after the 55-second command | immediate marker and exit status 0 | fresh |
+| 60,000 ms | marker and exit status 0 after the 55-second command | immediate marker and exit status 0 | fresh |
+| 300,000 ms | marker and exit status 0 after the 55-second command | immediate marker and exit status 0 | fresh |
+
+The same 300,000 ms setting was then exercised in one resumed session. The
+fresh turn returned `fresh-marker` with exit status 0. The resumed turn
+returned `resumed-marker` with exit status 0.
+
+For process-group cancellation, the run used
+`bash -c 'printf before | tee /tmp/codex-child-output; sleep 30; printf after | tee -a /tmp/codex-child-output'`.
+The outer invocation was
+`codex exec --ignore-user-config -c features.code_mode.default_exec_yield_time_ms=300000`.
+The Codex process ran in its own process group. SIGTERM produced exit code 1,
+terminated Codex and the sleeping child, left no matching processes, and left
+`/tmp/codex-child-output` containing `before`. The post-sleep `after` write was
+absent. This verifies group termination and that output written before
+cancellation remains available. Completed commands preserve their marker and
+exit status as shown above.
 
 ## Historical measurement
 
