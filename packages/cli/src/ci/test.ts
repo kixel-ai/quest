@@ -15,7 +15,6 @@ import {
 } from "node:fs";
 import { availableParallelism } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
-import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import {
@@ -46,20 +45,17 @@ import {
 import { SHIM_FIRST } from "@kixel-ai/quest-core/wrappers";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { type TaskResult, type TaskUnit, taskNamesFit } from "@kixel-ai/quest-protocol/task-cache";
-import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { GitError, git } from "../sys/git";
 import { type Canceller, cancelled, canceller, follow, interrupts, requested } from "../sys/interrupt";
 import { requireProgram, resolveBash, which } from "../sys/program";
 import { CANCEL_GRACE } from "../sys/supervise";
 import { gateContext } from "../telemetry/host-runs";
-import { decode, junitReport, reportProblem } from "../telemetry/reports";
 import { hostMetricsConsent } from "../telemetry/telemetry-config";
 import { changes, resolveBase } from "./changed";
 import { hostCpuFeatures } from "./cpu-features";
 import { worktree } from "./failures";
-import { COMMAND_CPUS, type GateGrant, gate, LIGHT_CPUS, LIGHT_MEMORY } from "./gate";
+import { COMMAND_CPUS, gate, LIGHT_CPUS, LIGHT_MEMORY } from "./gate";
 import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
-import { commands, occupies, reservations } from "./lease-ledger";
 import { nativeOs, parseRoot, readManifest, toolchainProblem, workingTree } from "./manifest";
 import { miseEnvironment } from "./mise";
 import {
@@ -104,9 +100,18 @@ import {
 	type WorkspaceUnit,
 } from "./task-cache";
 import { remoteTaskCache, taskCacheEnvironment } from "./task-cache-remote";
-import { explicitWorkers, JS_WORKER_CAP } from "./workers";
+import { attribute, collect, declared, reportDir, validLocalJunit, validRemoteHit, writeReports } from "./test-reports";
+import { leasedWorkers, type WorkerBatch, workerShare } from "./test-workers";
+import { explicitWorkers } from "./workers";
 
 export { manifestProblems, nativeOs } from "./manifest";
+export { leasedWorkers, workerShare } from "./test-workers";
+
+/** Whether anything under `top` matches `output`, a path pattern. */
+const present = (top: string, output: string) =>
+	!/[*?]/.test(output)
+		? existsSync(join(top, output))
+		: new Bun.Glob(output.replace(/\/$/, "")).scanSync({ cwd: top, dot: true, onlyFiles: false }).next().done !== true;
 
 /** A root file's text, symlink marker, or absence. */
 export type RootFile = { kind: "file"; text: string } | { kind: "link" } | null;
@@ -443,13 +448,6 @@ export const testOutput = s.object({
 	),
 });
 
-/** Whether anything under `top` matches `output`, a path pattern. */
-function present(top: string, output: string): boolean {
-	if (!/[*?]/.test(output)) return existsSync(join(top, output));
-	const found = new Bun.Glob(output.replace(/\/$/, "")).scanSync({ cwd: top, dot: true, onlyFiles: false });
-	return found.next().done !== true;
-}
-
 /** Run, or with `json` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
 export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const explained = options.explainKey;
@@ -604,6 +602,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			);
 		if (missing.length > 0) throw new Error([...new Set(missing)].join("\n"));
 	};
+	// Fail before dev-shell capture or Cargo metadata when a producer on another platform must hand over an output.
 	requireOutputs((task) => new Set(task.after));
 	const local = options.cache && options.localCache !== false;
 	const remote = options.cache && options.remoteCache !== false && manifest.repo.taskCache !== null;
@@ -1280,13 +1279,16 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					failFastKill = setTimeout(() => signalAll("SIGTERM"), options.grace ?? CANCEL_GRACE);
 				}
 			};
+			const removeReports = (task: ManifestTask) => {
+				for (const { path } of declared(task)) rmSync(join(top, path), { force: true });
+			};
 			/**
 			 * Remove a workspace task's declared reports before any of its units replays or runs, so they hold only
 			 * the batch that runs, never an earlier run's, failing its units when it cannot.
 			 */
 			const clearReports = (unit: Unit): boolean => {
 				try {
-					for (const { path } of declared(unit.task)) rmSync(join(top, path), { force: true });
+					removeReports(unit.task);
 					return true;
 				} catch (error) {
 					for (const each of units)
@@ -1311,11 +1313,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							mkdirSync(dirname(file), { recursive: true });
 							writeFileSync(file, Buffer.from(recorded.base64, "base64"));
 						}
-					if (destination !== null) {
-						mkdirSync(destination, { recursive: true });
-						for (const { name, base64 } of hit.result.reports)
-							writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
-					}
+					writeReports(destination, hit.result.reports);
 				} catch (error) {
 					finish(unit, "failed", `: cannot copy its cached reports: ${(error as Error).message}`);
 					return;
@@ -1409,7 +1407,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const { task } = first;
 				if (task.workspace === null)
 					try {
-						for (const { path } of declared(task)) rmSync(join(top, path), { force: true });
+						removeReports(task);
 					} catch (error) {
 						finish(first, "failed", `: cannot remove an earlier report: ${(error as Error).message}`);
 						return;
@@ -1417,7 +1415,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const cancel = canceller();
 				for (const unit of units) running.set(unit, cancel);
 				const files = task.workspace === "js" ? testFiles(units, listed!) : null;
-				const quick = isLight(task) || (files !== null && files <= SMALL_SUITE && !task.caches.includes("mbx"));
+				const quick =
+					(task.phase === "fast" && task.workspace !== "cargo" && !task.caches.includes("mbx")) ||
+					(files !== null && files <= SMALL_SUITE && !task.caches.includes("mbx"));
 				const base = quick ? LIGHT_CPUS : COMMAND_CPUS;
 				ready.push({
 					units,
@@ -1519,13 +1519,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				/** Each unit's reports: the task's own, or for a workspace task, the share of the batch's that names it. */
 				let reports = new Map<Unit, TaskResult["reports"]>();
 				try {
-					const collected = collect(top, outputs, status === null, workspaceTask ? null : reportDir(report, first));
+					const collected = collect(top, outputs, status === null);
 					({ problems, refused: malformed } = collected);
-					if (!workspaceTask)
-						reports.set(
-							first,
-							collected.valid.map(({ name, bytes }) => ({ name, base64: bytes.toString("base64") })),
-						);
+					if (!workspaceTask) {
+						const result = collected.valid.map(({ name, bytes }) => ({ name, base64: bytes.toString("base64") }));
+						reports.set(first, result);
+						const destination = reportDir(report, first);
+						writeReports(destination, result);
+					}
 					// A failed run's report goes to --report too, so its failed tests reach Kixel Quest.
 					else if (
 						malformed.length === 0 &&
@@ -1537,10 +1538,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							reports = attributed.units;
 							for (const [unit, each] of reports) {
 								const destination = reportDir(report, unit);
-								if (destination === null) continue;
-								mkdirSync(destination, { recursive: true });
-								for (const { name, base64 } of each)
-									writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
+								writeReports(destination, each);
 							}
 							if (report !== null && attributed.batch !== null) {
 								const destination = join(report, task.name);
@@ -1697,93 +1695,24 @@ const CHANGED = "changed";
 const OUTCOMES = ["passed", "failed", "cancelled", "skipped"] as const;
 type Outcome = (typeof OUTCOMES)[number];
 
-interface WorkerBatch {
-	task: Pick<ManifestTask, "cpus" | "run" | "workspace">;
-	/** Requested while waiting, then the actual grant. */
-	cpus: number;
-	/** Declared CPUs, else test files or the default for this kind of command. */
-	weight: number;
-}
-
-/** One task's units, run as one process. */
-interface Batch extends WorkerBatch {
+type Batch = Omit<WorkerBatch, "task"> & {
 	task: ManifestTask;
 	units: Unit[];
 	cancel: Canceller;
 	/** Sort order, independent of worker weight for JS suites with explicit CPU reservations. */
 	order: number;
-	/** Whether it goes ahead, since it ends in seconds, while a longer one may hold the room others need. */
+	/** Whether it goes ahead, since it ends in seconds, while a longer one holds the room others need. */
 	quick: boolean;
-}
+};
 
 /** The most test files of a suite that goes first: this repository's of 15 takes under a second. */
 const SMALL_SUITE = 16;
-
-/** Whether `task` declares itself a quick check, less a compile, which grows into a build's memory. */
-const isLight = (task: ManifestTask) =>
-	task.phase === "fast" && task.workspace !== "cargo" && !task.caches.includes("mbx");
 
 /** How many of the `listed` files are tests of the JS packages `units` name. */
 function testFiles(units: Unit[], listed: string[]): number | null {
 	const dirs = units.map((unit) => `${(unit.member as JsPackage).dir}/`);
 	const count = listed.filter((path) => isTestEntry(path) && dirs.some((dir) => path.startsWith(dir))).length;
 	return count === 0 ? null : count;
-}
-
-/** Workers at launch. Only a priority or inherited lease can push the host past its CPU budget. */
-export function leasedWorkers(
-	own: WorkerBatch,
-	admitted: Iterable<WorkerBatch>,
-	ready: WorkerBatch[],
-	callerCpus: number,
-	grant?: GateGrant,
-	parent?: string,
-): number {
-	const cpuBudget = grant?.cpuBudget ?? Math.max(COMMAND_CPUS, callerCpus);
-	const leases = grant?.leases ?? [];
-	const running = commands(leases).filter(occupies);
-	const reserved = ({ cpus }: { cpus: number }) => Math.min(cpus, cpuBudget);
-	const total = running.reduce((sum, lease) => sum + reserved(lease), 0);
-	if (total > cpuBudget) return Math.min(callerCpus, Math.max(1, Math.floor((own.cpus * cpuBudget) / total)));
-	if (own.task.cpus !== null) return Math.min(own.cpus, callerCpus);
-
-	// Our own commands share the allocation below, including the enclosing reservation they run on.
-	const enclosing = parent && reservations(leases)(parent)?.id;
-	const owners = new Set<string>();
-	let available = cpuBudget;
-	for (const lease of running) {
-		if (lease.pid === process.pid || lease.id === enclosing) continue;
-		available -= reserved(lease);
-		if (!lease.light) owners.add(`${lease.host}:${lease.pid}`);
-	}
-	let surplus = Math.min(available, Math.floor(cpuBudget / (owners.size + 1)));
-	let weight = 0;
-	const include = (batch: WorkerBatch) => {
-		surplus -= reserved(batch);
-		if (batch.task.cpus === null) weight += batch.weight;
-	};
-	for (const batch of admitted) include(batch);
-	// ask() queues one at a time. Nobody behind the first batch that cannot fit starts in this wave.
-	let free = cpuBudget - total;
-	for (const batch of ready) {
-		free -= reserved(batch);
-		if (free < 0) break;
-		include(batch);
-	}
-	// The just-admitted batch contributes its weight, even when it gets only its reservation.
-	const extra = Math.floor((Math.max(0, surplus) * own.weight) / weight);
-	const bun = /\bbun(?:\s|$)/.test(own.task.run);
-	return Math.min(
-		own.cpus + extra,
-		callerCpus,
-		process.platform === "linux" && (own.task.workspace === "js" || bun) ? JS_WORKER_CAP : Infinity,
-	);
-}
-
-/** The workers `own` starts with, from one to `limit`: its weighted share beside every batch in `active`. */
-export function workerShare(limit: number, own: { weight: number }, active: { weight: number }[]): number {
-	const total = active.reduce((sum, { weight }) => sum + weight, 0);
-	return Math.min(limit, Math.max(1, Math.floor((limit * own.weight) / total)));
 }
 
 /** What a task is cached and reported by: the task itself, or one crate or package of a workspace task. */
@@ -1801,147 +1730,6 @@ const taskKey = (unit: Unit, digest: string): TaskUnit => ({
 	crate: unit.member?.name ?? null,
 	digest,
 });
-
-function validLocalJunit(hit: TaskResult): boolean {
-	const junit = hit.reports.find((each) => each.name === "junit.xml");
-	if (junit === undefined) return true;
-	const checked = junitReport(Buffer.from(junit.base64, "base64"));
-	return checked.problem === null && checked.failedTests.length === 0;
-}
-
-/** A remote pass must carry every valid report the task declares, with no failed testcases. */
-function validRemoteHit(task: ManifestTask, hit: TaskResult): boolean {
-	const outputs = declared(task);
-	return (
-		hit.reports.length === outputs.length &&
-		outputs.every(({ name }) => {
-			const report = hit.reports.find((each) => each.name === name);
-			if (report === undefined) return false;
-			const bytes = Buffer.from(report.base64, "base64");
-			if (name === "junit.xml") {
-				const checked = junitReport(bytes);
-				return checked.problem === null && checked.failedTests.length === 0;
-			}
-			return reportProblem(name, bytes) === null;
-		})
-	);
-}
-
-/** Where `--report` copies reports: `<dir>/<task>` with one more segment for a package unit. */
-function reportDir(report: string | null, unit: Unit): string | null {
-	if (report === null) return null;
-	return unit.member === null
-		? join(report, unit.task.name)
-		: join(report, unit.task.name, unitNameSegment(unit.member.name));
-}
-
-/** The reports `task` declares, each with the name `--report` gives its copy. */
-function declared(task: ManifestTask): { path: string; name: "junit.xml" | "metrics.json" }[] {
-	return [
-		...(task.junit === null ? [] : [{ path: task.junit, name: "junit.xml" as const }]),
-		...(task.metrics === null ? [] : [{ path: task.metrics, name: "metrics.json" as const }]),
-	];
-}
-
-/** Nextest's JUnit suite prefix for workspace setup scripts, which belong to the Cargo batch rather than a crate. */
-const CARGO_SETUP_SCRIPT_PREFIX = "@setup-script:";
-/** Collision-free splitJunit key for Cargo nextest setup-script suites. */
-const CARGO_SETUP_SCRIPT = Symbol("cargo-setup-script");
-
-const isCargoSetupScript = (suite: string) =>
-	suite.startsWith(CARGO_SETUP_SCRIPT_PREFIX) && suite.length > CARGO_SETUP_SCRIPT_PREFIX.length;
-
-/**
- * Each unit's share of a workspace batch's reports, as a report of its own, empty where it has none: the testsuites of
- * its JUnit report whose test binary, as nextest names it (`crate` or `crate::target`), is the unit's crate, or, for a
- * JS package, whose test file, by its path from the repository root as Bun and Vitest run there name it, lies in the
- * package's directory; plus any Cargo nextest `@setup-script:<id>` suites as a batch-level report excluded from
- * per-crate caches; or why the report names a unit the batch did not run, such as a command that ignored the
- * selection.
- */
-function attribute(
-	batch: Unit[],
-	valid: Collected["valid"],
-	packages: readonly JsPackage[],
-): { units: Map<Unit, TaskResult["reports"]>; batch: string | null } | { problem: string } {
-	const junit = valid.find((each) => each.name === "junit.xml");
-	if (junit === undefined) return { units: new Map(batch.map((unit) => [unit, []])), batch: null };
-	const js = batch[0]!.task.workspace === "js";
-	// Every package of the workspace, so a nested package's suites never pass for the package holding it.
-	const dirs = packages.map(({ dir, name }) => [dir, name] as const);
-	const owner = (suite: string): string | typeof CARGO_SETUP_SCRIPT => {
-		if (!js) return isCargoSetupScript(suite) ? CARGO_SETUP_SCRIPT : suite.split("::")[0]!;
-		// Windows runners name test files with backslashes, which elsewhere may be part of a name.
-		const path = (process.platform === "win32" ? suite.replaceAll("\\", "/") : suite).replace(/^\.\//, "");
-		let found: (typeof dirs)[number] | undefined;
-		for (const each of dirs)
-			if (path.startsWith(`${each[0]}/`) && (found === undefined || each[0].length > found[0].length)) found = each;
-		return found?.[1] ?? suite;
-	};
-	const groups = splitJunit(decode(junit.bytes)!, owner);
-	const names = new Set(batch.map((unit) => unit.member!.name));
-	const strangers = [...groups.keys()].filter((name): name is string => typeof name === "string" && !names.has(name));
-	if (strangers.length > 0)
-		return {
-			problem: js
-				? `its JUnit report has tests of ${strangers.map((name) => JSON.stringify(name)).join(", ")}, outside the packages it was asked to run; a workspace command runs only the packages QUEST_BUN_FILTERS names, from the repository root`
-				: `its JUnit report has tests of ${strangers.map((name) => JSON.stringify(name)).join(", ")}, which it was not asked to run; a workspace command runs only the crates QUEST_CARGO_PACKAGES names`,
-		};
-	return {
-		units: new Map(
-			batch.map((unit) => {
-				const xml =
-					groups.get(unit.member!.name) ?? '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites></testsuites>\n';
-				return [unit, [{ name: "junit.xml", base64: Buffer.from(xml).toString("base64") }]];
-			}),
-		),
-		batch: groups.get(CARGO_SETUP_SCRIPT) ?? null,
-	};
-}
-
-/** What `collect` found wrong with a task's reports. */
-interface Collected {
-	/** What fails an exit-zero task: missing reports or failed testcases in its JUnit report. */
-	problems: string[];
-	/** Each report Kixel Quest would refuse, and why, which is left out of `--report`'s directory and fails the run. */
-	refused: string[];
-	/** The bytes of each valid report as checked, which `--report` and the cache both take, so neither gets others. */
-	valid: { name: "junit.xml" | "metrics.json"; bytes: Buffer }[];
-}
-
-/** Check the reports a task wrote and copy the valid ones under `destination`. */
-function collect(
-	top: string,
-	outputs: { path: string; name: "junit.xml" | "metrics.json" }[],
-	exitZero: boolean,
-	destination: string | null,
-): Collected {
-	const collected: Collected = { problems: [], refused: [], valid: [] };
-	for (const { path, name } of outputs) {
-		const file = join(top, path);
-		if (!existsSync(file)) {
-			if (exitZero) collected.problems.push(`it did not write ${path}`);
-			continue;
-		}
-		const bytes = readFileSync(file);
-		const junit = exitZero && name === "junit.xml" ? junitReport(bytes) : null;
-		const problem = junit === null ? reportProblem(name, bytes) : junit.problem;
-		if (problem !== null) {
-			collected.refused.push(`${path} is malformed: ${problem}`);
-			continue;
-		}
-		if (junit?.problem === null && junit.failedTests.length > 0) {
-			const names = junit.failedTests.map((test) => JSON.stringify(test)).join(", ");
-			collected.problems.push(`${path} records failed testcases: ${names}`);
-		}
-		collected.valid.push({ name, bytes });
-		if (destination !== null) {
-			mkdirSync(destination, { recursive: true });
-			writeFileSync(join(destination, name), bytes);
-		}
-	}
-	return collected;
-}
 
 /** Keep the last part of a task's output for the failure digest without retaining an entire CI log. */
 function boundedTail(maxLines = 40, maxBytes = 8 * 1024): { push(line: string): void; text(): string } {

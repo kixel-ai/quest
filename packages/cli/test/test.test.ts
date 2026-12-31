@@ -681,14 +681,17 @@ test.if(posix)("a task after another platform's needs that one's outputs in plac
 		"flake.nix": "{}",
 		"quest.toml": [
 			task("build", "touch built", 'platforms = ["windows/x86_64"]\noutputs = ["out/bin", "out/*.txt"]'),
-			'[tests.use]\ntier = "pr"\nrun = "cat out/bin"\nafter = ["build"]\ncache = true\n',
+			'[tests.use]\ntier = "pr"\ntoolchain = "nix"\nrun = "cat out/bin"\nafter = ["build"]\ncache = true\n',
 		].join(""),
 	});
-	await expect(runIn(dir, { all: true })).rejects.toThrow(
+	writeFileSync(join(dir, ".git", "stub-hook"), `touch ${join(dir, "shell-entered")}\n`);
+	const env = { XDG_CACHE_HOME: tempDir() };
+	await expect(runIn(dir, { all: true, cache: true }, env)).rejects.toThrow(
 		"use runs after build, which runs only on windows/x86_64: copy its output out/bin here from there first\nuse runs",
 	);
+	// The cross-platform output check must run before dev-shell capture or Cargo metadata.
+	expect(existsSync(join(dir, "shell-entered"))).toBe(false);
 	write(dir, { "out/bin": "made there", "out/a.txt": "" });
-	const env = { XDG_CACHE_HOME: tempDir() };
 	for (const _ of [1, 2]) {
 		const run = await runIn(dir, { all: true, cache: true }, env);
 		expect(run.code, run.stderr).toBe(0);

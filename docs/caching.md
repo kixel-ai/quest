@@ -2,6 +2,17 @@
 
 How `quest test` reuses passes, and how a repository publishes its Nix outputs.
 
+## Toolchain boundary
+
+Quest fingerprints the native metadata that determines a task's inputs. Cargo
+configuration includes are followed because Cargo's own resolution can change a
+pass without changing a manifest, and the traversal is bounded and fail-closed.
+Quest does not emulate further build-system or toolchain internals. An exotic
+toolchain behavior that cannot be represented by native metadata runs uncached
+until a measured product-repository CPU payoff justifies a focused addition.
+This keeps the cache useful without cloning Cargo, Nix, mise, or another build
+system inside the test runner.
+
 ## GitHub response cache
 
 Quest keeps eligible GitHub GET responses by ETag in the private SQLite database
