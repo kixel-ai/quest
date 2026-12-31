@@ -13,13 +13,16 @@ import {
 	accessSync,
 	closeSync,
 	existsSync,
+	mkdtempSync,
 	constants as modes,
 	openSync,
 	readdirSync,
 	readFileSync,
+	rmSync,
+	writeFileSync,
 	writeSync,
 } from "node:fs";
-import { constants, hostname } from "node:os";
+import { constants, hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { stubbed } from "../ci/job";
@@ -181,6 +184,9 @@ function backgroundSlice(env: NodeJS.ProcessEnv): string | undefined {
 	}
 }
 
+/** Gives the gates a command runs the file its Windows job reports its peak to, which a nested one claims. */
+const PEAK = "QUEST_GATE_PEAK";
+
 /** Gives the gates a command runs the cgroup directory of the scope that holds it. */
 const SCOPE = "QUEST_GATE_SCOPE";
 
@@ -224,6 +230,11 @@ export function parseMemoryPeak(text: string): number | undefined {
 export interface SuperviseMetrics {
 	cpuMs: number | null;
 	peakMemBytes: number | null;
+	/**
+	 * Local admission only. On Linux this excludes reclaimable file cache and includes swap. Null when a nested gate ran:
+	 * its command may hold a reservation of its own, which one learned from the whole tree would count again.
+	 */
+	peakRssBytes: number | null;
 }
 
 interface CgroupSample {
@@ -243,7 +254,7 @@ function cgroupSample(group: string): CgroupSample | undefined {
  * The bytes the scope with cgroup directory `unit` and those nested in it hold now, less file cache, which the kernel
  * reclaims first, plus what they have in swap; undefined once `unit` is gone, or where the kernel does not count it.
  */
-export function scopeMemory(unit: string): number | undefined {
+export function scopeMemory(unit: string, names?: Iterable<string>): number | undefined {
 	const held = (group: string) =>
 		unlessRemoved(() => {
 			const read = (name: string) => readFileSync(join(group, name), "utf8");
@@ -255,7 +266,7 @@ export function scopeMemory(unit: string): number | undefined {
 	if (own === undefined) return undefined;
 	const slice = dirname(unit);
 	const prefix = `${basename(unit, ".scope")}-`;
-	const nested = readdirSync(slice).filter((name) => name.startsWith(prefix));
+	const nested = [...(names ?? readdirSync(slice))].filter((name) => name.startsWith(prefix));
 	return nested.reduce((sum, name) => sum + (held(join(slice, name)) ?? 0), own);
 }
 
@@ -265,6 +276,9 @@ export class CgroupMonitor {
 	private readonly memory = new Map<string, number>();
 	private memoryMax = 0;
 	private memorySeen = false;
+	private peakRssBytes: number | null = null;
+	/** Whether another gate's scope ever ran inside this one. */
+	private nested = false;
 	private parentCpuSeen = false;
 	private parentMemorySeen = false;
 	private timer: ReturnType<typeof setInterval> | undefined;
@@ -319,9 +333,12 @@ export class CgroupMonitor {
 				if (this.timer !== undefined) clearInterval(this.timer);
 				this.timer = undefined;
 			}
+			// The same names decide both what is summed and whether it counts, so no nested scope's memory slips in.
+			this.nested ||= names.size > 1;
+			const bytes = scopeMemory(this.unit, names);
+			if (bytes === undefined || !Number.isSafeInteger(bytes)) return;
+			this.peakRssBytes = Math.max(this.peakRssBytes ?? 0, bytes);
 			if (this.onUsage && performance.now() - this.reported >= USAGE_MS) {
-				const bytes = scopeMemory(this.unit);
-				if (bytes === undefined) return;
 				this.reported = performance.now();
 				this.onUsage(bytes);
 			}
@@ -360,6 +377,7 @@ export class CgroupMonitor {
 					? Math.round([...this.cpu.values()].reduce((sum, value) => sum + value, 0) / 1000)
 					: null,
 			peakMemBytes: this.parentMemorySeen && this.memorySeen ? this.memoryMax : null,
+			peakRssBytes: this.nested ? null : this.peakRssBytes,
 		};
 	}
 }
@@ -449,7 +467,7 @@ export interface SuperviseOptions extends Placement {
 	childEnv?: Record<string, string>;
 	/** Receives, every few seconds while the command runs, the bytes its Linux cgroup and those nested in it hold. */
 	onUsage?(bytes: number): void;
-	/** Receives Linux cgroup counters after the command exits and before its scope is stopped. */
+	/** Receives tree-wide counters after the command exits, with null for unavailable measurements. */
 	onMetrics?(metrics: SuperviseMetrics): void;
 }
 
@@ -482,7 +500,7 @@ export async function supervise(
 		...placement
 	}: SuperviseOptions = {},
 ): Promise<number> {
-	if (process.platform === "win32") return job(command, env, cancel, placement, outputFile, childEnv);
+	if (process.platform === "win32") return job(command, env, cancel, placement, outputFile, childEnv, onMetrics);
 	if (childEnv !== undefined) throw new Error("childEnv is only for Windows; run the command through env instead");
 	const enclosing = env[SCOPE] && basename(env[SCOPE]);
 	const scope = ["systemd-run", "--user", "--scope", "--quiet", "--collect", `--unit=${basename(unit ?? "")}`].concat(
@@ -541,7 +559,7 @@ export async function supervise(
 	} finally {
 		unfollow();
 		const metrics = monitor?.finish();
-		if (metrics !== undefined) onMetrics?.(metrics);
+		onMetrics?.(metrics ?? { cpuMs: null, peakMemBytes: null, peakRssBytes: null });
 		try {
 			if (unit) stopScope(unit);
 			else {
@@ -572,8 +590,49 @@ export async function job(
 	placement: Placement = {},
 	outputFile?: number,
 	childEnv?: Record<string, string>,
+	onMetrics?: SuperviseOptions["onMetrics"],
 ): Promise<number> {
-	const [[file, ...args], stub] = stubbed(command, env, childEnv);
+	let directory: string | undefined;
+	if (onMetrics) {
+		try {
+			directory = mkdtempSync(join(tmpdir(), "quest-job-"));
+		} catch {
+			// No writable temp directory. The job still owns the command.
+		}
+	}
+	const metrics = directory && join(directory, "peak");
+	try {
+		// The enclosing stub only creates its file, so this leaves that job, which also holds this one, unmeasured.
+		if (env[PEAK]) writeFileSync(env[PEAK], "nested");
+	} catch {
+		// The enclosing gate already ended.
+	}
+	try {
+		const inner = metrics ? { ...env, [PEAK]: metrics } : env;
+		const status = await runJob(stubbed(command, inner, childEnv, metrics), cancel, placement, outputFile);
+		let peakRssBytes: number | null = null;
+		try {
+			if (metrics) peakRssBytes = parseMemoryPeak(readFileSync(metrics, "utf8")) ?? null;
+		} catch {
+			// The stub may have been killed or unable to query the job.
+		}
+		onMetrics?.({ cpuMs: null, peakMemBytes: null, peakRssBytes });
+		return status;
+	} finally {
+		try {
+			if (directory) rmSync(directory, { recursive: true, force: true });
+		} catch {
+			// Profiling never changes the exit status.
+		}
+	}
+}
+
+async function runJob(
+	[[file, ...args], stub]: ReturnType<typeof stubbed>,
+	cancel: Cancellation,
+	placement: Placement,
+	outputFile?: number,
+): Promise<number> {
 	const child = spawn(file!, args, {
 		...placed(placement),
 		env: stub,

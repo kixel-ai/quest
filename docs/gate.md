@@ -47,9 +47,9 @@ remote command.
 
 ## Reservations
 
-Each command reserves CPUs and memory from its start to its end: 4 CPUs, and 4
-GiB or a quarter of a smaller host's memory. Declare what a heavier or lighter
-one uses:
+Each command reserves CPUs and memory from its start to its end. The defaults
+are 4 CPUs and the smaller of 4 GiB or a quarter of the host's memory. A learned
+peak can raise the memory reservation. Use these options to set either reservation explicitly.
 
 - `--cpus <count>` sets the CPUs. It does not limit what the command may use.
 - `--memory <size>` sets the most memory it will use, with a unit: `K`, `M`, `G`,
@@ -67,6 +67,38 @@ light without declaring anything, unless it is a Cargo workspace task or uses th
 `mbx` cache.
 
 A command that declares more than the host has says so and reserves all of it.
+
+### Local peak memory
+
+An explicit `--memory` or `quest.toml` `memory` always wins. Otherwise Quest
+reserves at least the default above (1 GiB for a light task) or the 90th
+percentile of the last 20 measured peaks plus 10%, whichever is greater. It
+rounds up to whole bytes and caps the reservation at the host's usable memory,
+including Linux cgroup limits. Even one sample counts. Learning never reduces
+CPU reservations or qualifies a command to pass others in line. A light task
+whose prediction grows past 1 GiB loses that privilege.
+
+On Linux, Quest samples the command's systemd scope. It keeps the most memory in
+use minus active and inactive file cache, plus swap. Short spikes between samples can be missed. On Windows the Job
+Object supplies the peak committed memory of the whole job. On macOS and Linux
+without scopes, Quest uses declarations and defaults. A single process's peak
+would miss parallel workers.
+
+Successful runs, exit 137 and other failures above the default memory
+reservation contribute samples. External cancellations and nested standalone
+gates contribute none. Neither does a run in which a nested gate ran, such as
+`git push` with a gated hook or `just test`: the nested commands may hold
+reservations of their own, which a peak learned from the whole tree would count
+twice. Such a wrapper keeps its default or declared reservation.
+
+Profiles stay on this host in
+`$XDG_STATE_HOME/quest/gate/profiles-v1-<host>.sqlite`, separate from leases.
+They work without telemetry consent and are never uploaded. Sibling worktrees
+and PID namespaces sharing that directory reuse the same profiles. Quest
+identifies a repository by its origin's `owner/repo`, then by its common Git
+directory, or by the working directory outside Git. It keys a test by task and,
+for a single workspace unit, member name. A standalone gate stores only a
+SHA-256 digest of the command arguments after removing wrappers.
 
 ## Admission
 

@@ -24,9 +24,10 @@
  */
 const STUB = [
 	"const { spawn } = require('node:child_process');",
-	"const { keep: original, childEnv, command: [file, ...args] } = JSON.parse(process.env.QUEST_GATE_JOB);",
+	"const { keep: original, childEnv, metrics, command: [file, ...args] } = JSON.parse(process.env.QUEST_GATE_JOB);",
 	"delete process.env.QUEST_GATE_JOB;",
 	"if (original === null) delete process.env.BUN_BE_BUN; else process.env.BUN_BE_BUN = original;",
+	"let report;",
 	"if (process.platform === 'win32') {",
 	"  const os = require('node:os');",
 	"  os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL);",
@@ -48,6 +49,15 @@ const STUB = [
 	"    const job = kernel.CreateJobObjectW(null, null);",
 	"    if (!job || !kernel.SetInformationJobObject(job, 9, ptr(limits), 144) || !kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess()))",
 	"      throw new Error('Windows error ' + kernel.GetLastError());",
+	// PeakJobMemoryUsed is the last SIZE_T at offset 136. Keep measurement separate from job setup:
+	// even a failure to bind the query must leave the command's status alone.
+	"    if (metrics) report = () => {",
+	"      const { symbols } = dlopen('kernel32.dll', {",
+	"        QueryInformationJobObject: { args: [handle, FFIType.i32, FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.i32 },",
+	"      });",
+	"      if (symbols.QueryInformationJobObject(job, 9, ptr(limits), 144, null))",
+	"        require('node:fs').writeFileSync(metrics, String(limits[17]), { flag: 'wx' });",
+	"    };",
 	"  } catch (error) {",
 	"    process.stderr.write('quest gate: cannot own descendants of the command: ' + error.message + String.fromCharCode(10));",
 	"    process.exit(1);",
@@ -61,6 +71,7 @@ const STUB = [
 	"  process.exit(127);",
 	"});",
 	"child.once('exit', (code, signal) => {",
+	"  try { report?.(); } catch {}",
 	"  process.exit(code ?? 128 + require('node:os').constants.signals[signal]);",
 	"});",
 ]
@@ -75,9 +86,14 @@ export function stubbed(
 	command: string[],
 	env: NodeJS.ProcessEnv,
 	childEnv: Record<string, string> = {},
+	metrics?: string,
 ): [string[], NodeJS.ProcessEnv] {
 	return [
 		[process.execPath, "--no-env-file", "-e", STUB],
-		{ ...env, BUN_BE_BUN: "1", QUEST_GATE_JOB: JSON.stringify({ keep: env.BUN_BE_BUN ?? null, childEnv, command }) },
+		{
+			...env,
+			BUN_BE_BUN: "1",
+			QUEST_GATE_JOB: JSON.stringify({ keep: env.BUN_BE_BUN ?? null, childEnv, command, metrics }),
+		},
 	];
 }

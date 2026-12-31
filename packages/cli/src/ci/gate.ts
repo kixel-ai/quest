@@ -12,11 +12,12 @@ import { programName, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { logWait } from "../pr/waits";
 import { type Canceller, cancelled, interrupts } from "../sys/interrupt";
 import { envSessions } from "../sys/session";
-import { CANCEL_GRACE, type Placement, scopeUnit, supervise } from "../sys/supervise";
+import { CANCEL_GRACE, type Placement, type SuperviseMetrics, scopeUnit, supervise } from "../sys/supervise";
 import { gateContext, gateSource, isoTime, logHostRun } from "../telemetry/host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
 import { repeated, worktree } from "./failures";
 import { commands, type Decide, type Lease, LeaseLedger, type LeaseRequest, occupies } from "./lease-ledger";
+import { MemoryProfile } from "./memory-profile";
 
 /** How often a gate checks whether its parent still runs. */
 const POLL_MS = 250;
@@ -444,31 +445,44 @@ export async function admit(
 }
 
 /**
- * What a command reserves on `host`: what it declares, else a light one's or an ordinary one's share. More than the
+ * What a command reserves on `host`: what it declares, else at least its default share. More than the
  * host has is cut to all of it, which nothing then runs beside.
  */
 function sized(
-	host: Host,
-	{ cpus, memory }: Pick<GateOptions, "cpus" | "memory">,
-	say: (text: string) => void,
-): Pick<Lease, "cpus" | "predictedBytes" | "light"> {
+	{ host = thisHost, cpus, memory, quick }: GateOptions,
+	profile: MemoryProfile | undefined,
+	say: GateRun["say"],
+) {
 	const { total } = host.memory();
-	const light = memory !== undefined && memory <= LIGHT_MEMORY;
-	cpus ??= light ? LIGHT_CPUS : COMMAND_CPUS;
-	memory ??= commandMemory(total);
+	const declaredLight = quick || (memory !== undefined && memory <= LIGHT_MEMORY);
+	const baseline = declaredLight ? LIGHT_MEMORY : commandMemory(total);
+	cpus ??= declaredLight ? LIGHT_CPUS : COMMAND_CPUS;
+	if (memory === undefined) memory = Math.max(baseline, profiling(say, () => profile?.prediction(total)) ?? 0);
 	const GiB = (bytes: number) => `${Number((bytes / 2 ** 30).toFixed(1))} GiB`;
 	if (memory > total)
 		say(`quest gate: this command reserves ${GiB(memory)}, but the host has ${GiB(total)}, so it reserves all of it`);
 	if (cpus > host.cpuBudget)
 		say(`quest gate: this command reserves ${cpus} CPUs, but the host has ${host.cpuBudget}, so it reserves them all`);
 	return {
-		cpus: Math.min(cpus, host.cpuBudget),
-		predictedBytes: Math.min(memory, total),
-		light: light && cpus <= LIGHT_CPUS,
+		baseline,
+		reservation: {
+			cpus: Math.min(cpus, host.cpuBudget),
+			predictedBytes: Math.min(memory, total),
+			light: declaredLight && memory <= LIGHT_MEMORY && cpus <= LIGHT_CPUS,
+		},
 	};
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** A missing or unwritable profile never prevents admission or changes a command's status. */
+function profiling<T>(say: GateRun["say"], action: () => T): T | undefined {
+	try {
+		return action();
+	} catch (error) {
+		say(`quest gate: cannot profile memory: ${message(error)}`);
+	}
+}
 
 /** The program a gate runs, and its subcommand where it is one that logs may keep; never any other argument. */
 export function commandName(command: string[]): string {
@@ -489,6 +503,10 @@ interface GateOptions {
 	cpus?: number;
 	/** The memory it reserves in bytes, likewise. */
 	memory?: number;
+	/** A quick task defaults to light reservations. This is distinct from declaring memory explicitly. */
+	quick?: boolean;
+	/** Local task identity, independent of telemetry attribution in the child environment. */
+	profileKey?: string;
 	/** The run this gate is part of, which `quest gate` alone has none of. */
 	run?: GateRun;
 }
@@ -516,16 +534,13 @@ export interface GateGrant {
 }
 
 /** What one gate observed of its run, for its logs. */
-interface Observed {
+interface Observed extends SuperviseMetrics {
 	/** Wall-clock milliseconds when the command was admitted. */
 	admitted?: number;
 	waitReason?: WaitReason;
 	waited: GateWaited;
 	/** The checkout the command started on, unless repeated failures go untracked. */
 	tree?: string | null;
-	/** Linux cgroup counters observed while the command ran. */
-	cpuMs: number | null;
-	peakMemBytes: number | null;
 }
 
 /** Run from the CLI. A cancelled command reports its cancellation, and an expired one exits 124. */
@@ -550,16 +565,44 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	}
 	const own = options.run ? undefined : interrupts();
 	const cancel = options.run?.cancel ?? own!;
-	const observed: Observed = { waited: { load: 0, memory: 0, queue: 0 }, cpuMs: null, peakMemBytes: null };
+	const observed: Observed = {
+		waited: { load: 0, memory: 0, queue: 0 },
+		cpuMs: null,
+		peakMemBytes: null,
+		peakRssBytes: null,
+	};
+	let profile: MemoryProfile | undefined;
 	let status = 1; // What the CLI exits with for a gate's own failure.
 	let failure: unknown;
 	try {
-		status = await gated(command, options, { env, ledger, enclosing, cancel, observed, say, measure });
+		const unit = scopeUnit(env);
+		if (unit || process.platform === "win32")
+			profile = profiling(
+				say,
+				() => new MemoryProfile(env, directory, command, options.profileKey, source?.repository),
+			);
+		const { baseline, reservation } = sized(options, profile, say);
+		// The enclosing monitor already counts a nested standalone gate. A test batch has its own task identity.
+		const learn = profile !== undefined && (!nested || options.run !== undefined);
+		status = await gated(command, options, {
+			env,
+			ledger,
+			enclosing,
+			cancel,
+			observed,
+			say,
+			reservation,
+			unit,
+			measure: measure || learn,
+		});
+		if (learn && (!cancel.signal.aborted || cancel.signal.reason === EXPIRED))
+			profiling(say, () => profile?.record(observed.peakRssBytes, status, baseline));
 	} catch (error) {
 		failure = error;
 	} finally {
 		ledger.close();
 		own?.close();
+		if (profile) profiling(say, profile.close);
 	}
 	const now = Date.now();
 	const run = {
@@ -621,15 +664,17 @@ interface Gated extends Pick<GateRun, "env" | "cancel" | "say"> {
 	/** The lease of the gate around this one, if any, which already logs, prioritizes, and bounds the command. */
 	enclosing: string | undefined;
 	observed: Observed;
-	/** Whether the caller consumes cgroup CPU and peak-memory metrics after the command exits. */
+	reservation: ReturnType<typeof sized>["reservation"];
+	unit?: string;
+	/** Whether the logs or the memory profile consume metrics after the command exits. */
 	measure: boolean;
 }
 
 /** Admit the command, then run it under its deadline, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
-	{ host = thisHost, timeout, tail, cpus, memory, run }: GateOptions,
-	{ env, ledger, enclosing, cancel, observed, say, measure }: Gated,
+	{ host = thisHost, timeout, tail, run }: GateOptions,
+	{ env, ledger, enclosing, cancel, observed, say, reservation, unit, measure }: Gated,
 ): Promise<number> {
 	const nested = enclosing !== undefined;
 	const priority = env[PRIORITY] === "1";
@@ -645,12 +690,10 @@ async function gated(
 		: setInterval(() => {
 				if (!parentRuns(parent)) stop(PARENT_EXITED);
 			}, POLL_MS);
-	const unit = scopeUnit(env);
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let lease: string | undefined;
 	let inheritsParent = false;
 	try {
-		const reservation = sized(host, { cpus, memory }, say);
 		lease = await admit(ledger, host, cancel.signal, {
 			unit: unit ?? null,
 			priority,
@@ -691,12 +734,7 @@ async function gated(
 				unit,
 				timeout,
 				onUsage: inheritsParent ? undefined : (bytes) => ledger.measure(id, bytes),
-				onMetrics: measure
-					? (metrics) => {
-							observed.cpuMs = metrics.cpuMs;
-							observed.peakMemBytes = metrics.peakMemBytes;
-						}
-					: undefined,
+				onMetrics: measure ? (metrics) => void Object.assign(observed, metrics) : undefined,
 			}),
 		);
 		if (!cancel.signal.aborted) return status;

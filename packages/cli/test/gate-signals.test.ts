@@ -16,6 +16,7 @@ import {
 	parseCpuUsage,
 	parseMemoryPeak,
 	reap,
+	type SuperviseMetrics,
 	type SuperviseOptions,
 	scopeUnit,
 	supervise,
@@ -27,6 +28,7 @@ import {
 	cancellation,
 	config,
 	descendant,
+	GiB,
 	ids,
 	just,
 	phase,
@@ -45,41 +47,39 @@ test("parses cgroup v2 CPU and peak memory counters", () => {
 	expect(parseMemoryPeak("not-a-counter\n")).toBeUndefined();
 });
 
-test("aggregates a parent scope and nested sibling scope", () => {
-	const slice = tempDir();
-	const unit = join(slice, `quest-gate-${randomUUID()}.scope`);
-	const nested = join(slice, `${unit.slice(0, -".scope".length).split("/").at(-1)}-nested.scope`);
-	for (const [group, cpu, memory] of [
-		[unit, 2_500, 100],
-		[nested, 1_250, 50],
-	] as const) {
-		mkdirSync(group);
-		writeFileSync(join(group, "cpu.stat"), `usage_usec ${cpu}\n`);
-		writeFileSync(join(group, "memory.peak"), `${memory}\n`);
-	}
+/** A scope of `resident` GiB, half a GiB of swap, and file cache that counts for nothing. */
+function fakeScope(group: string, cpu: number, resident: number) {
+	mkdirSync(group);
+	writeFileSync(join(group, "cpu.stat"), `usage_usec ${cpu}\n`);
+	writeFileSync(join(group, "memory.peak"), String((resident + 12.5) * GiB));
+	writeFileSync(join(group, "memory.current"), String((resident + 12.5) * GiB));
+	writeFileSync(join(group, "memory.stat"), `active_file ${10 * GiB}\ninactive_file ${2.5 * GiB}\n`);
+	writeFileSync(join(group, "memory.swap.current"), String(GiB / 2));
+}
+
+test("keeps a scope's own peak without file cache, including swap, after its collection", () => {
+	const unit = join(tempDir(), `quest-gate-${randomUUID()}.scope`);
+	fakeScope(unit, 2_500, 1);
 	const monitor = new CgroupMonitor(unit);
 	monitor.start();
-	expect(monitor.finish()).toEqual({ cpuMs: 4, peakMemBytes: 150 });
+	rmSync(unit, { recursive: true });
+	expect(monitor.finish()).toEqual({ cpuMs: 3, peakMemBytes: 13.5 * GiB, peakRssBytes: 1.5 * GiB });
 });
 
-test("keeps peak counters after a nested scope vanishes", () => {
-	const slice = tempDir();
-	const unit = join(slice, `quest-gate-${randomUUID()}.scope`);
-	const nested = join(slice, `${basename(unit, ".scope")}-nested.scope`);
-	for (const [group, cpu, memory] of [
-		[unit, 2_500, 100],
-		[nested, 1_250, 50],
-	] as const) {
-		mkdirSync(group);
-		writeFileSync(join(group, "cpu.stat"), `usage_usec ${cpu}\n`);
-		writeFileSync(join(group, "memory.peak"), `${memory}\n`);
-	}
-	const monitor = new CgroupMonitor(unit);
+test("a nested scope counts toward usage and logs, but voids the peak a profile would learn", () => {
+	const unit = join(tempDir(), `quest-gate-${randomUUID()}.scope`);
+	const nested = unit.replace(/\.scope$/, "-nested.scope");
+	fakeScope(unit, 2_500, 1);
+	fakeScope(nested, 1_250, 2);
+	const usage: number[] = [];
+	const monitor = new CgroupMonitor(unit, (bytes) => usage.push(bytes));
 	monitor.start();
-	writeFileSync(join(unit, "cpu.stat"), "usage_usec 3_000\n");
-	writeFileSync(join(unit, "memory.peak"), "120\n");
+	writeFileSync(join(unit, "cpu.stat"), "usage_usec 3000\n");
+	writeFileSync(join(unit, "memory.peak"), String(14 * GiB));
+	// Even though the nested gate is gone by the last poll.
 	rmSync(nested, { recursive: true });
-	expect(monitor.finish()).toEqual({ cpuMs: 4, peakMemBytes: 150 });
+	expect(monitor.finish()).toEqual({ cpuMs: 4, peakMemBytes: 28 * GiB, peakRssBytes: null });
+	expect(usage).toEqual([4 * GiB]);
 });
 
 test("does not retain a poller for a scope without delegated controllers", () => {
@@ -88,8 +88,46 @@ test("does not retain a poller for a scope without delegated controllers", () =>
 	const monitor = new CgroupMonitor(unit);
 	monitor.start();
 	monitor.finish();
-	expect(monitor.finish()).toEqual({ cpuMs: null, peakMemBytes: null });
+	expect(monitor.finish()).toEqual({ cpuMs: null, peakMemBytes: null, peakRssBytes: null });
 });
+
+/** What `supervise` reports of `command`, which must exit 7. */
+async function measuredRun(command: string[], options: SuperviseOptions = {}) {
+	let metrics: SuperviseMetrics | undefined;
+	const onMetrics = (value: SuperviseMetrics) => {
+		metrics = value;
+	};
+	expect(await supervise(command, process.env, cancellation().cancel, { ...options, onMetrics })).toBe(7);
+	return metrics;
+}
+
+test("only a Windows job measures a process tree without a Linux scope", async () => {
+	const metrics = await measuredRun([process.execPath, "-e", "process.exit(7)"]);
+	expect(metrics).toEqual({
+		cpuMs: null,
+		peakMemBytes: null,
+		peakRssBytes: process.platform === "win32" ? expect.any(Number) : null,
+	});
+	if (process.platform === "win32") expect(metrics?.peakRssBytes).toBeGreaterThan(0);
+});
+
+const unit = scopeUnit();
+test.if(process.platform === "win32" || unit !== undefined)(
+	"a real nested gate leaves the command around it without a peak to learn",
+	async () => {
+		const module = fileURLToPath(new URL("../src/sys/supervise.ts", import.meta.url));
+		const script = `
+			const { supervise, scopeUnit } = await import(${JSON.stringify(module)});
+			const never = new AbortController().signal;
+			process.exit(await supervise([process.execPath, "-e", "await Bun.sleep(1500); process.exit(7)"],
+				process.env, { signal: never, kill: never }, { nested: true, unit: scopeUnit() }));`;
+		const metrics = await measuredRun([process.execPath, "-e", script], { unit });
+		expect(metrics?.peakRssBytes).toBeNull();
+		// The same command without a nested gate does have one.
+		const plain = [process.execPath, "-e", "await Bun.sleep(1500); process.exit(7)"];
+		expect((await measuredRun(plain, { unit: scopeUnit() }))?.peakRssBytes).toBeGreaterThan(0);
+	},
+);
 
 const supervised =
 	(options: () => SuperviseOptions): Run =>

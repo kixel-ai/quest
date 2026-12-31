@@ -1,14 +1,13 @@
 // The host's lease ledger: a SQLite database, shared by one user's processes, with a row for each command that waits
 // or runs and each agent just admitted. It stores leases and clears dead ones; `gate.ts` and `admission.ts` decide who
 // starts, inside its transactions.
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, readlinkSync, renameSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
-import { openSqliteCaches } from "../sys/sqlite-caches";
-import { lockedSync } from "../sys/state-io";
 import { alive, currentOwner, type Owner, stopScope } from "../sys/supervise";
+import { GateDatabase } from "./gate-database";
 import { gateDirectory } from "./gate-directory";
 
 /** The table's layout, in the file's name too, so versions of Quest that differ in it never touch each other's leases. */
@@ -144,12 +143,7 @@ function currentBoot(): string | null {
 	}
 }
 
-const codeOf = (error: unknown) => String((error as { code?: unknown }).code);
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-const corrupt = (error: unknown) => /^SQLITE_(CORRUPT|NOTADB)/.test(codeOf(error));
-/** Whether the open file is no longer the one at its path. */
-const replaced = (error: unknown) => ["SQLITE_IOERR_VNODE", "SQLITE_READONLY_DBMOVED"].includes(codeOf(error));
-
 /** Whether a command's lease holds CPUs and memory now. */
 export const occupies = ({ state }: Lease) => state === "running" || state === "reaping";
 
@@ -201,15 +195,12 @@ interface LedgerOptions {
  * The ledger's connection for one process. Its file is named for the host, since a home directory may be shared
  * between machines, and for the PID namespace (see `pidNamespace`). It opens on first use, and again after `close`.
  */
-export class LeaseLedger {
-	readonly path: string;
-	readonly now: () => number;
+export class LeaseLedger extends GateDatabase {
 	readonly #owner: Owner;
 	readonly #bootId: string | null;
 	readonly #stop: (unit: string) => void;
 	/** The command leases this process holds, to put back should the ledger lose them. */
 	readonly #held = new Map<string, { lease: Lease; refresh?: ReturnType<typeof setInterval> }>();
-	#open: { database: Database; identity: string } | undefined;
 
 	constructor({
 		env = process.env,
@@ -220,8 +211,13 @@ export class LeaseLedger {
 	}: LedgerOptions = {}) {
 		const namespace = pidNamespace();
 		const host = namespace === undefined ? hostname() : `${hostname()}-pid${namespace}`;
-		this.path = join(gateDirectory([], env), `gate-v${SCHEMA_VERSION}-${host}.sqlite`);
-		this.now = now;
+		super(
+			join(gateDirectory([], env), `gate-v${SCHEMA_VERSION}-${host}.sqlite`),
+			SCHEMA_VERSION,
+			"lease ledger",
+			`CREATE TABLE leases (${FIELDS.map((field) => COLUMNS[field].join(" ")).join(", ")})`,
+			now,
+		);
 		this.#owner = owner;
 		this.#bootId = bootId;
 		this.#stop = stop;
@@ -229,7 +225,7 @@ export class LeaseLedger {
 
 	/** Every live lease, in order, after clearing the others and stopping what their dead owners left running. */
 	leases(): Lease[] {
-		const read = () => this.#run((database) => this.#read(database));
+		const read = () => this.run((database) => this.#read(database));
 		const leases = read();
 		const now = this.now();
 		if (!leases.some((lease) => this.#dead(lease, now) || this.#stale(lease, now))) return leases;
@@ -240,7 +236,7 @@ export class LeaseLedger {
 	/** Read live leases without reaping dead owners. Admission has already performed the destructive cleanup. */
 	snapshot(): Lease[] {
 		const now = this.now();
-		return this.#run((database) => this.#read(database).filter((lease) => !this.#dead(lease, now)));
+		return this.run((database) => this.#read(database).filter((lease) => !this.#dead(lease, now)));
 	}
 
 	/**
@@ -321,24 +317,16 @@ export class LeaseLedger {
 		clearInterval(this.#held.get(id)?.refresh);
 		this.#held.delete(id);
 		try {
-			this.#run((database) => database.query("DELETE FROM leases WHERE id = ?").run(id));
+			this.run((database) => database.query("DELETE FROM leases WHERE id = ?").run(id));
 		} catch (error) {
 			process.stderr.write(`quest gate: cannot release ${id}: ${message(error)}\n`);
 		}
 	}
 
 	/** Close the connection and stop refreshing what this process still holds. */
-	close = (): void => {
+	protected override beforeClose(): void {
 		for (const { refresh } of this.#held.values()) clearInterval(refresh);
-		this.#disconnect();
-	};
-
-	#disconnect = (): void => {
-		openSqliteCaches.delete(this.close);
-		const open = this.#open;
-		this.#open = undefined;
-		open?.database.close();
-	};
+	}
 
 	/** Refresh a held lease as `change` leaves it. A failure only leaves the last reading, which the next replaces. */
 	#beat(id: string, change: (lease: Lease) => void): void {
@@ -348,7 +336,7 @@ export class LeaseLedger {
 		lease.refreshedAt = this.now();
 		change(lease);
 		try {
-			this.#run((database) =>
+			this.run((database) =>
 				database
 					.transaction(() => {
 						this.#restore(database, lease);
@@ -456,12 +444,12 @@ export class LeaseLedger {
 				return;
 			}
 		}
-		this.#run((database) => database.query("DELETE FROM leases WHERE id = ? AND state = 'reaping'").run(id));
+		this.run((database) => database.query("DELETE FROM leases WHERE id = ? AND state = 'reaping'").run(id));
 	}
 
 	/** Run `action` alone under the write lock, on live leases only. */
 	#exclusive<T>(action: (database: Database, now: number) => T): T {
-		const { claimed, result } = this.#run((database) =>
+		const { claimed, result } = this.run((database) =>
 			database
 				.transaction(() => {
 					const now = this.now();
@@ -471,86 +459,5 @@ export class LeaseLedger {
 		);
 		for (const lease of claimed) this.#reap(lease);
 		return result;
-	}
-
-	/** `action`'s result, retried once on a new connection when the file was moved, or was damaged and set aside. */
-	#run<T>(action: (database: Database) => T): T {
-		try {
-			return action(this.#connect());
-		} catch (error) {
-			if (corrupt(error)) this.#quarantine(error);
-			else if (replaced(error)) this.#disconnect();
-			else throw error;
-			return action(this.#connect());
-		}
-	}
-
-	#identify(): string | undefined {
-		const stat = statSync(this.path, { throwIfNoEntry: false });
-		return stat && `${stat.dev}:${stat.ino}`;
-	}
-
-	#connect(): Database {
-		if (this.#open !== undefined) {
-			if (this.#identify() === this.#open.identity) return this.#open.database;
-			// Someone removed or replaced the file, which this connection alone would still write to.
-			this.#disconnect();
-		}
-		let database = existsSync(this.path) ? this.#prepare() : undefined;
-		database ??= lockedSync(`${this.path}.init`, "the gate's lease ledger", () => this.#prepare(true)!);
-		this.#open = { database, identity: this.#identify() ?? "" };
-		openSqliteCaches.add(this.close);
-		return database;
-	}
-
-	/** The database, or undefined when it still needs `create`, which the `.init` lock guards. */
-	#prepare(create = false): Database | undefined {
-		let database: Database;
-		try {
-			database = new Database(this.path, { readwrite: true, create });
-		} catch (error) {
-			if (!create && codeOf(error).startsWith("SQLITE_CANTOPEN")) return undefined; // Set aside since.
-			throw error;
-		}
-		try {
-			database.run("PRAGMA busy_timeout = 5000");
-			database.run("PRAGMA synchronous = NORMAL");
-			const version = database.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
-			if (version === SCHEMA_VERSION) return database;
-			if (version !== 0) throw new Error(`${this.path} holds version ${version}, not ${SCHEMA_VERSION}`);
-			if (!create) {
-				database.close();
-				return undefined;
-			}
-			chmodSync(this.path, 0o600);
-			database.run("PRAGMA journal_mode = WAL");
-			database
-				.transaction(() => {
-					database.run(`CREATE TABLE leases (${FIELDS.map((field) => COLUMNS[field].join(" ")).join(", ")})`);
-					database.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-				})
-				.immediate();
-			return database;
-		} catch (error) {
-			database.close();
-			throw error;
-		}
-	}
-
-	/** Set the damaged database aside, unless another process already did, so the next connection makes a new one. */
-	#quarantine(error: unknown): void {
-		// One that never opened is whatever is at the path now.
-		const damaged = this.#open?.identity ?? this.#identify();
-		this.#disconnect();
-		lockedSync(`${this.path}.init`, "the gate's lease ledger", () => {
-			if (damaged === undefined || this.#identify() !== damaged) return;
-			const aside = `${this.path}.${new Date(this.now()).toISOString().replaceAll(":", "")}.corrupt`;
-			// The database first: a new one beside the old log would replay it.
-			for (const suffix of ["", "-wal", "-shm"])
-				if (existsSync(this.path + suffix)) renameSync(this.path + suffix, aside + suffix);
-			process.stderr.write(
-				`quest gate: moved the damaged lease ledger to ${aside} (${message(error)}); commands already running are counted again as they report\n`,
-			);
-		});
 	}
 }

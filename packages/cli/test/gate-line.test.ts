@@ -120,6 +120,17 @@ test("a command reserves its memory for its whole life, less what it already hol
 	expect(waits(small, [lease(1)], 1)).toBeUndefined();
 });
 
+test("a nested command with a reservation of its own leaves the enclosing one's in place", () => {
+	const host = testHost({ commands: 8 });
+	const outer = (predictedBytes: number) => {
+		const outer = lease(1, running({ predictedBytes }));
+		const parentId = outer.id;
+		return [outer, lease(2, running({ parentId, inheritsParent: true })), lease(3, running({ parentId })), lease(4)];
+	};
+	needs(host, outer(COMMAND_MEMORY), 4, 3 * COMMAND_MEMORY);
+	needs(host, outer(16 * GiB), 4, 16 * GiB + 2 * COMMAND_MEMORY);
+});
+
 test("alone, a command that reserves more than is free starts on what one takes by default, then holds all of it", () => {
 	for (const [total, available] of [
 		[16 * GiB, 11 * GiB],

@@ -1461,8 +1461,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const flushes: (() => void)[] = [];
 				let started: number | undefined;
 				const code = await (io.gate ?? gate)(command(batch, runtime), {
-					cpus: task.cpus ?? (queued.quick ? LIGHT_CPUS : undefined),
-					memory: task.memory ?? (queued.quick ? LIGHT_MEMORY : undefined),
+					cpus: task.cpus ?? undefined,
+					memory: task.memory ?? undefined,
+					quick: queued.quick,
+					profileKey:
+						workspaceTask && batch.length === 1 ? `task:${task.name}:${first.member!.name}` : `task:${task.name}`,
 					run: {
 						cwd: top,
 						env,

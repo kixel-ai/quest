@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_CPUS, LIGHT_MEMORY, thisHost } from "../src/ci/gate";
+import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_MEMORY, thisHost } from "../src/ci/gate";
 import { LeaseLedger } from "../src/ci/lease-ledger";
 import { nativeOs } from "../src/ci/manifest";
 import { inDevShell, test as questTest, type TestOptions, workerShare } from "../src/ci/test";
@@ -157,9 +157,15 @@ test.if(posix)(
 			...Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`packages/large/${i}.test.ts`, ""])),
 			"quest.toml": task("build", "true") + task("unit", "true", 'workspace = "js"'),
 		});
-		const out = await run(dir, admittedEnv());
+		const keys: (string | undefined)[] = [];
+		const out = await run(dir, { ...admittedEnv(), XDG_CONFIG_HOME: tempDir() }, {}, (command, options) => {
+			expect(options?.run?.env.QUEST_RUN_TASK).toBeUndefined();
+			keys.push(options?.profileKey);
+			return gate(command, options);
+		});
 		expect(out.code, out.stderr).toBe(0);
 		expect(out.started).toEqual(["unit (small)", "unit (large)", "build"]);
+		expect(keys).toEqual(["task:unit:small", "task:unit:large", "task:build"]);
 	},
 );
 
@@ -233,20 +239,20 @@ test("every task inside a gate names it, in one scope, declaring what it reserve
 	const envs: NodeJS.ProcessEnv[] = [];
 	const inside = { QUEST_GATE_LEASE: "cmd-outer", QUEST_GATE_SCOPE: scope };
 	const out = await run(dir, inside, {}, async (_command, options) => {
-		const { cpus, memory, run: gated } = options!;
+		const { profileKey, quick, cpus, memory, run: gated } = options!;
 		gated!.admitted();
 		envs.push(gated!.env);
-		reserved.add(`${cpus} ${memory}`);
+		reserved.add(`${profileKey} ${quick} ${cpus} ${memory}`);
 		return 0;
 	});
 	expect(out.code, out.stderr).toBe(0);
 	expect(envs).toHaveLength(4);
 	expect(reserved).toEqual(
 		new Set([
-			"undefined undefined",
-			`${LIGHT_CPUS} ${LIGHT_MEMORY}`,
-			`${LIGHT_CPUS} ${2 * 2 ** 30}`,
-			`12 ${20 * 2 ** 30}`,
+			"task:plain false undefined undefined",
+			"task:fast true undefined undefined",
+			`task:fast-big true undefined ${2 * 2 ** 30}`,
+			`task:declared false 12 ${20 * 2 ** 30}`,
 		]),
 	);
 	for (const env of envs) expect(env).toMatchObject(inside);

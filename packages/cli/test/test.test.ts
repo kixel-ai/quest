@@ -26,6 +26,7 @@ import { nixSystem } from "../src/ci/task-cache";
 import { nativeArch, test as questTest, type TestOptions, targetPlatforms, testOutput } from "../src/ci/test";
 import { main } from "../src/main";
 import { which } from "../src/sys/program";
+import { scopeUnit } from "../src/sys/supervise";
 import { hostLogsPass } from "../src/telemetry/host-logs";
 import { reportProblem } from "../src/telemetry/reports";
 import { CACHED_FLAKE, described, INTERRUPTS, onTerminal, tempDir } from "./fixture";
@@ -1493,6 +1494,14 @@ test.if(posix)(
 	},
 );
 
+/** The task queued in the run's own ledger. Only hosts that can measure a tree also open a profile. */
+function gateFiles(state: string) {
+	const files = [expect.stringMatching(/^gate-v1-.*\.sqlite$/)];
+	if (process.platform === "win32" || scopeUnit()) files.push(expect.stringMatching(/^profiles-v1-.*\.sqlite$/));
+	const found = readdirSync(join(state, "quest", "gate")).filter((file) => file.endsWith(".sqlite"));
+	expect(found.sort()).toEqual(files);
+}
+
 test.if(process.platform === "win32")(
 	"an opted-in Windows run gates its tasks through its own entry, not a quest.exe on PATH, and uploads their runs",
 	async () => {
@@ -1514,9 +1523,7 @@ test.if(process.platform === "win32")(
 			},
 		);
 		expect(result.status, result.stderr).toBe(0);
-		expect(readdirSync(join(state, "quest", "gate")).filter((file) => file.endsWith(".sqlite"))).toEqual([
-			expect.stringMatching(/^gate-v1-.*\.sqlite$/),
-		]);
+		gateFiles(state);
 		const posted: unknown[] = [];
 		await hostLogsPass({
 			env: {
@@ -1567,9 +1574,7 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 	);
 	expect(result.status, result.stderr).toBe(0);
 	// The task's gate queued in the run's own ledger, not the host's.
-	expect(readdirSync(join(state, "quest", "gate")).filter((file) => file.endsWith(".sqlite"))).toEqual([
-		expect.stringMatching(/^gate-v1-.*\.sqlite$/),
-	]);
+	gateFiles(state);
 	const logs = join(state, "quest", "host-runs");
 	const records = readdirSync(logs).flatMap((file) => readFileSync(join(logs, file), "utf8").trim().split("\n"));
 	expect(records.map((line) => JSON.parse(line))).toEqual([
