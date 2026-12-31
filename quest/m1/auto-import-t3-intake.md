@@ -18,11 +18,11 @@ Decided 2026-12-29 (maintainer, transcript audit): ✅ bypass GitHub issues for 
   - Always leaves rejected substantive plans, quest drops, PR abandons, external contributor content, and uncertainty on whether a new plan is the best long-term direction unsettled for the maintainer.
   - Keeps external and unconfirmed GitHub issues strictly behind confined `quest triage <issue-url...> --json`.
 - **Consistent follow-up rules and external compatibility floor**: update every follow-up instruction site in one PR (with maintainer sign-off on rule/skill edits) so they agree and keep GitHub issues as the default wherever no host intake is configured (`VISION.md` compatibility floor):
-  - `packages/cli/assets/CONTEXT.md` (and synced `docs/context.md`, staying within the 2,800-byte limit tested by `packages/cli/test/skills.test.ts`): route verified out-of-scope follow-ups to the host-configured internal intake when available, otherwise file a GitHub issue.
+  - `packages/cli/assets/CONTEXT.md` (and synced `docs/context.md`, staying within the char limit enforced by `packages/cli/test/skills.test.ts`): route verified out-of-scope follow-ups to the host-configured internal intake when available, otherwise file a GitHub issue.
   - `packages/cli/assets/AGENTS.md` (lines 3 and 40): match `CONTEXT.md` — GitHub issues remain the untrusted inbox for external contributors, alerts, and unconfigured hosts, while internal agent follow-ups use host-configured intake where present.
   - `quest/m1/mistake-audit.md` (Goal and the December 13 decision): explicitly supersede the December 13 decision for internal follow-ups so the weekly mistake audit routes internal recurring classes through host-configured intake where configured, keeping GitHub issues for hosts/repositories without one and for external repositories.
   - Align the guidance in `packages/cli/src/pr/landed.ts`, `packages/cli/assets/skills/plan.md`, and `docs/quest-log.md`. For confirmed intake delivery, record a public-safe summary and the handoff outcome under `## Follow-ups` without exposing private links. Keep the issue link for issue-based delivery.
-- **Verification**: `quest check`, `bun test packages/cli/test/skills.test.ts` (confirming `CONTEXT.md <= 2800` bytes, `docs/context.md` sync, and every composed skill within inline limits), plus `just check && just test`.
+- **Verification**: `quest check`, `bun test packages/cli/test/skills.test.ts` (confirming `CONTEXT.md` stays within its budget, `docs/context.md` sync, and every composed skill within inline limits), plus `just check && just test`.
 
 ## Waiting
 
