@@ -713,6 +713,7 @@ test.each([
 	"gh pr merge 5",
 	"gh -R o/r pr merge --auto 5",
 	"gh api repos/o/r/pulls/5/merge -X PUT",
+	"gh api -iX PUT repos/o/r/pulls/5/merge",
 	"gh api -X=PUT repos/o/r/pulls/5/merge",
 	"gh api -X PUT -q .merged repos/o/r/pulls/5/merge",
 	"gh api -X PUT -- repos/o/r/pulls/5/merge",
@@ -825,6 +826,8 @@ test("gh pr edit body flags are denied while title-only edits and an asked raw e
 		"gh pr edit 5 -Fbody.md",
 		"gh --repo o/r pr edit 5 --body=text",
 		"gh api repos/o/r/pulls/5 -X PATCH -f body=text",
+		"gh api -iX PATCH repos/o/r/pulls/5 -f body=text",
+		"gh api -iX PATCH repos/o/r/issues/5 -f body=text",
 		"gh api -X=PATCH repos/o/r/pulls/5 -f body=text",
 		"gh api -X PATCH -q .title repos/o/r/pulls/5 -f body=text",
 		"gh api -X PATCH -- repos/o/r/pulls/5 -f body=text",
@@ -844,6 +847,48 @@ test("gh pr edit body flags are denied while title-only edits and an asked raw e
 		`${USER_ASKED} gh pr edit 5 --body text`,
 	])
 		expect(bash(command), command).toEqual([]);
+});
+
+test("issue PATCH checks only body-capable fields and input", () => {
+	const dir = tempDir();
+	writeFileSync(join(dir, "body.json"), JSON.stringify({ body: "text" }));
+	writeFileSync(join(dir, "state.json"), JSON.stringify({ state: "closed" }));
+	const run = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir, null, local);
+	const denied = [askable(RULES.ghPrEdit)];
+	for (const command of [
+		"gh api -X PATCH repos/o/r/issues/5 -f body=text",
+		"gh api -X PATCH repos/o/r/issues/5 -F body=true",
+		"gh api -X PATCH repos/o/r/issues/5 -fbody=text",
+		"gh api -X PATCH repos/o/r/issues/5 -Fbody=text",
+		"gh api -X PATCH repos/o/r/issues/5 -sF body=text",
+		"gh api -X PATCH repos/o/r/issues/5 --raw-field=body=text",
+		"gh api -X PATCH repos/o/r/issues/5 --input body.json",
+		"gh api -X PATCH repos/o/r/issues/5 --input missing.json",
+		`gh api -X PATCH repos/o/r/issues/5 --input - <<'EOF'\n{"body":"text"}\nEOF`,
+		`gh api -X PATCH repos/o/r/issues/5 --input - <<< "$json"`,
+	])
+		expect(run(command), command).toEqual(denied);
+	for (const command of [
+		"gh api -X PATCH repos/o/r/issues/5 -f state=closed",
+		"gh api -X PATCH repos/o/r/issues/5 -f 'labels[]=bug'",
+		"gh api -X PATCH repos/o/r/issues/5 --field title=text",
+		"gh api -X PATCH repos/o/r/issues/5 --input state.json",
+		`gh api -X PATCH repos/o/r/issues/5 --input - <<'EOF'\n{"state":"closed"}\nEOF`,
+	])
+		expect(run(command), command).toEqual([]);
+	expect(run("gh api -X PATCH repos/o/r/pulls/5 -f state=closed")).toEqual(denied);
+});
+
+test("gh pr merge stays guarded with option-looking values before the command", () => {
+	for (const command of [
+		"gh pr -m merge 5",
+		"gh pr -a merge 5",
+		"gh pr -r merge",
+		"gh -m pr merge 5",
+		"gh -a pr merge 5",
+		"gh -r pr merge",
+	])
+		expect(bash(command), command).toEqual([askable(RULES.landPick)]);
 });
 
 test("a pick in a file is read before it is posted, from where the command runs", () => {
@@ -909,12 +954,15 @@ const writes = [
 	"gh issue comment -R elsewhere/project 7 --body hi",
 	"gh issue create --repo=github.com/elsewhere/project",
 	"gh --repo elsewhere/project pr create",
+	"gh pr create -f -R elsewhere/project",
+	"gh pr create -fR elsewhere/project",
 	"gh pr -Relsewhere/project comment 7",
 	`gh pr review --approve ${foreign}`,
 	`gh pr review -a ${foreign}`,
 	"gh issue comment https://github.com/elsewhere/project/issues/7",
 	"gh api -X POST repos/elsewhere/project/issues",
 	"gh api repos/elsewhere/project/issues/7/comments -f body=text",
+	"gh api -sF body=text repos/elsewhere/project/issues/7/comments",
 	"gh api /repos/elsewhere/project/pulls/7/reviews --input -",
 	"gh api --method=PATCH repos/elsewhere/project/pulls/7",
 	"gh api -XDELETE /repos/elsewhere/project/issues/comments/7",

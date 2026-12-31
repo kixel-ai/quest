@@ -18,7 +18,7 @@ import {
 } from "@kixel-ai/quest-core/wrappers";
 import { GitError, git as runGit } from "../sys/git";
 import { checkoutRoot } from "../sys/path";
-import { externalGhWrite, externalOwner, externalQuestWrite } from "./github-writes";
+import { externalGhWrite, externalOwner, externalQuestWrite, parseGhArguments } from "./github-writes";
 
 /**
  * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, push to the default branch, single job log,
@@ -653,23 +653,6 @@ function questLandPick(args: string[], stdin: SimpleCommand["stdin"], line: stri
 	return command === "comment" && postsDecision(rest, stdin, line, dir);
 }
 
-/** A `gh api` field supplied by either its separate or joined form. */
-function apiFields(args: string[]): { name: string; value: string }[] {
-	const fields: { name: string; value: string }[] = [];
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i]!;
-		if (arg === "--") break;
-		let value: string | undefined;
-		if (["-f", "-F", "--field", "--raw-field"].includes(arg)) value = args[++i];
-		else if (/^-(?:f|F)=?/.test(arg)) value = arg.replace(/^-(?:f|F)=?/, "");
-		else if (/^--(?:field|raw-field)=/.test(arg)) value = arg.slice(arg.indexOf("=") + 1);
-		if (value === undefined) continue;
-		const at = value.indexOf("=");
-		if (at > 0) fields.push({ name: value.slice(0, at), value: value.slice(at + 1) });
-	}
-	return fields;
-}
-
 /** Read a bounded file named by an API field, or null when it cannot be inspected safely. */
 function apiFile(file: string, dir: string): string | null {
 	try {
@@ -696,7 +679,7 @@ function graphqlEndpoint(arg: string): boolean {
 
 /** The query and input text a raw GraphQL call supplies, including `-F query=@file`. */
 function apiGraphqlText(args: string[], dir: string, stdin?: SimpleCommand["stdin"], line = ""): string[] {
-	const values = apiFields(args);
+	const values = parseGhArguments(args).fields;
 	const text: string[] = [];
 	for (const { name, value } of values) {
 		if (value.startsWith("@")) {
@@ -713,55 +696,65 @@ function apiGraphqlText(args: string[], dir: string, stdin?: SimpleCommand["stdi
 	return text;
 }
 
-/** Whether a raw API call names the REST endpoint and method in `kind`. */
-function apiRestMutation(args: string[], kind: "merge" | "body"): boolean {
-	let method = "GET";
-	let path: string | undefined;
+function apiInputBody(
+	args: string[],
+	dir: string | undefined,
+	stdin: SimpleCommand["stdin"] | undefined,
+	line: string,
+): boolean {
+	let file: string | undefined;
+	let present = false;
 	for (let i = 0; i < args.length; i++) {
-		const arg = args[i]!;
-		if (arg === "--") {
-			path ??= args[i + 1];
-			break;
-		}
-		if (arg === "api") continue;
-		if (/^(?:-X|--method)$/.test(arg)) {
-			method = args[++i]?.toUpperCase() ?? method;
-			continue;
-		}
-		if (/^-X.+$/i.test(arg)) {
-			method = arg.replace(/^-X=?/i, "").toUpperCase();
-			continue;
-		}
-		if (/^--method=/.test(arg)) {
-			method = arg.slice(arg.indexOf("=") + 1).toUpperCase();
-			continue;
-		}
-		if (arg === "-R" || arg === "--repo") {
-			i++;
-			continue;
-		}
-		if (
-			/^(?:-H|--header|-f|-F|--field|--raw-field|--input|--hostname|--jq|--template|-q|-t|-p|--cache|--preview)$/.test(
-				arg,
-			)
-		) {
-			i++;
-			continue;
-		}
-		if (
-			/^(?:-H|-f|-F)[^=].*/.test(arg) ||
-			/^--(?:header|field|raw-field|input|hostname|jq|template|cache|preview)=/.test(arg)
-		)
-			continue;
-		if (arg.startsWith("-")) continue;
-		path ??= arg;
+		const match = /^(?:--input)(?:=(.*))?$/.exec(args[i]!);
+		if (!match) continue;
+		present = true;
+		file = match[1] ?? args[++i];
+		break;
 	}
+	if (!present) return false;
+	if (file === undefined || dir === undefined) return true;
+	if (stdin === "text") {
+		// Here-documents and here-strings are represented by the complete shell line,
+		// not their expanded stdin text. A body key is enough to deny the edit. An
+		// unresolved here-string expansion could contain one, so deny that too.
+		return /\bbody(?:\[\])?\b/i.test(line) || /<<<\s*(?:["'][^"']*\$|\$\{?\w+)/.test(line);
+	}
+	const text = STDIN_FILES.has(file) && stdin === undefined ? null : apiInput(file, dir, stdin, line);
+	if (text === null) return true;
+	try {
+		const value = JSON.parse(text);
+		return (
+			typeof value === "object" &&
+			value !== null &&
+			!Array.isArray(value) &&
+			Object.keys(value).some((name) => /^body(?:\[\])?$/i.test(name))
+		);
+	} catch {
+		return true;
+	}
+}
+
+/** Whether a raw API call names the REST endpoint and method in `kind`. */
+function apiRestMutation(
+	args: string[],
+	kind: "merge" | "body",
+	dir?: string,
+	stdin?: SimpleCommand["stdin"],
+	line = "",
+): boolean {
+	const parsed = parseGhArguments(args);
+	const path = parsed.words[1];
+	const method = (parsed.method ?? (parsed.hasBody ? "POST" : "GET")).toUpperCase();
 	if (path === undefined) return false;
-	const endpoint =
-		kind === "merge"
-			? /^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/merge\/?(?:\?.*)?$/i
-			: /^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/?(?:\?.*)?$/i;
-	return endpoint.test(path) && method === (kind === "merge" ? "PUT" : "PATCH");
+	if (kind === "merge")
+		return (
+			/^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/merge\/?(?:\?.*)?$/i.test(path) &&
+			method === "PUT"
+		);
+	if (method !== "PATCH") return false;
+	if (/^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/?(?:\?.*)?$/i.test(path)) return true;
+	if (!/^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/issues\/[^/]+\/?(?:\?.*)?$/i.test(path)) return false;
+	return parsed.fields.some(({ name }) => /^body(?:\[\])?$/i.test(name)) || apiInputBody(args, dir, stdin, line);
 }
 
 /** Whether a raw GraphQL call contains one of the protected mutation names. */
@@ -809,7 +802,6 @@ function mergeDisableAuto(args: string[]): boolean {
 /** Whether gh merges a PR or posts a maintainer decision. */
 function ghLandPick(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
 	const repo = /^(?:-R|--repo)$/;
-	// gh accepts options before either subcommand. Values of -R/--repo are not command names.
 	const [group, command] = args.filter((arg, i) => !arg.startsWith("-") && !repo.test(args[i - 1] ?? ""));
 	if (group === "pr" && command === "merge") return !mergeDisableAuto(args);
 	if (group === "api") {
@@ -942,19 +934,12 @@ function ghIgnoresStdin(args: string[], stdin: SimpleCommand["stdin"]): boolean 
 
 /** Whether a PR body edit bypasses Quest's governance checks. */
 function ghPrEdit(args: string[], dir: string, stdin?: SimpleCommand["stdin"], line = ""): boolean {
-	const repo = /^(?:--repo|-R)$/;
-	const positions: string[] = [];
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i]!;
-		if (arg === "--") break;
-		if (repo.test(arg)) {
-			i++;
-			continue;
-		}
-		if (!arg.startsWith("-")) positions.push(arg);
-	}
+	const positions = parseGhArguments(args).words;
 	if (positions[0] === "api") {
-		return apiRestMutation(args, "body") || apiGraphqlMutation(args, dir, ["updatePullRequest"], stdin, line);
+		return (
+			apiRestMutation(args, "body", dir, stdin, line) ||
+			apiGraphqlMutation(args, dir, ["updatePullRequest"], stdin, line)
+		);
 	}
 	if (positions[0] !== "pr" || positions[1] !== "edit") return false;
 	const values = new Set([

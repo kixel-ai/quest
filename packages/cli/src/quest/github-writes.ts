@@ -77,6 +77,111 @@ const GH_WRITES = new Set([
 const VALUE_FLAGS =
 	/^(?:--(?:body|body-file|title|base|head|label|assignee|milestone|project|reviewer|template|header|hostname|jq|cache|preview|comment|reason)|-[acdeisvw]*[btFBHlamprq])$/;
 
+export interface GhArguments {
+	/** Positional words after global and command options have been removed. */
+	words: string[];
+	repo?: string;
+	method?: string;
+	/** A field or input option makes `gh api` use POST when no method is supplied. */
+	hasBody: boolean;
+	fields: { name: string; value: string }[];
+}
+
+/** Parse the options shared by `gh api`, `gh pr`, and `gh issue` policy checks. */
+export function parseGhArguments(args: string[]): GhArguments {
+	const words: string[] = [];
+	let repo: string | undefined;
+	let method: string | undefined;
+	let hasBody = false;
+	const fields: { name: string; value: string }[] = [];
+	const addField = (value: string | undefined) => {
+		if (value === undefined) return;
+		const at = value.indexOf("=");
+		if (at > 0) fields.push({ name: value.slice(0, at), value: value.slice(at + 1) });
+	};
+	const api = () => words[0] === "api";
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") {
+			words.push(...args.slice(i + 1));
+			break;
+		}
+		const longRepo = /^(?:--repo)(?:=(.*))?$/.exec(arg);
+		if (longRepo) {
+			repo = longRepo[1] || args[++i];
+			continue;
+		}
+		const short = /^-([^-].*)$/s.exec(arg)?.[1];
+		if (short !== undefined) {
+			let consumed = false;
+			for (let j = 0; j < short.length; j++) {
+				const flag = short[j]!;
+				const rest = short.slice(j + 1).replace(/^=/, "");
+				if (flag === "R") {
+					repo = rest || args[++i];
+					consumed = true;
+					break;
+				}
+				if (flag === "X" && api()) {
+					method = (rest || args[++i] || method)?.toUpperCase();
+					consumed = true;
+					break;
+				}
+				if ((flag === "f" || flag === "F") && api()) {
+					hasBody = true;
+					const value = rest || args[++i];
+					addField(value);
+					consumed = true;
+					break;
+				}
+				if (flag === "F") {
+					const value = rest || args[++i];
+					addField(value);
+					consumed = true;
+					break;
+				}
+				if ("btBHlamprq".includes(flag) && !(words[1] === "review" && (flag === "a" || flag === "r"))) {
+					if (!rest) i++;
+					consumed = true;
+					break;
+				}
+			}
+			if (consumed) continue;
+		}
+		const methodMatch = /^(?:--method)(?:=(.*))?$/.exec(arg);
+		if (methodMatch) {
+			method = (methodMatch[1] || args[++i] || method)?.toUpperCase();
+			continue;
+		}
+		const fieldMatch = /^(?:--(?:field|raw-field))(?:=(.*))?$/s.exec(arg);
+		if (fieldMatch) {
+			const value = fieldMatch[1] || args[++i];
+			addField(value);
+			if (api()) hasBody = true;
+			continue;
+		}
+		const inputMatch = /^(?:--input)(?:=(.*))?$/s.exec(arg);
+		if (inputMatch) {
+			if (api()) hasBody = true;
+			if (!arg.includes("=")) i++;
+			continue;
+		}
+		if (VALUE_FLAGS.test(arg) && !(words[1] === "review" && ["-a", "-r", "--comment"].includes(arg))) {
+			i++;
+			continue;
+		}
+		if (api() && /^--(?:header|hostname|jq|template|cache|preview)=/.test(arg)) {
+			continue;
+		}
+		if (api() && /^-(?:[is]*[fF])(?:=|[^=])/.test(arg)) {
+			hasBody = true;
+			continue;
+		}
+		if (!arg.startsWith("-")) words.push(arg);
+	}
+	return { words, repo, method, hasBody, fields };
+}
+
 /** The first component of gh's [HOST/]OWNER/REPO, including a github.com URL. */
 function repoOwner(repo: string): string {
 	return repo.replace(/\/$/, "").split("/").at(-2) ?? "";
@@ -88,30 +193,13 @@ export function externalGhWrite(
 	ghRepo: string | undefined,
 	external: (owner: string) => boolean,
 ): boolean {
-	const words: string[] = [];
-	let repo: string | undefined;
-	let method: string | undefined;
-	let body = false;
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i]!;
-		if (arg === "--") {
-			words.push(...args.slice(i + 1));
-			break;
-		}
-		const flag = /^(?:--repo(?:=|$)|-[acdeirsvw]*R=?)(.*)$/s.exec(arg);
-		if (flag) repo = flag[1] || args[++i];
-		else if (words[0] === "api" && /^(?:--method(?:=|$)|-[is]*X)/.test(arg))
-			method = arg.replace(/^(?:--method|-[is]*X)=?/, "") || args[++i];
-		else if (words[0] === "api" && /^(?:--(?:field|raw-field|input)(?:=|$)|-[is]*[fF])/.test(arg)) {
-			body = true;
-			if (/^(?:--(?:field|raw-field|input)|-[is]*[fF])$/.test(arg)) i++;
-		} else if (VALUE_FLAGS.test(arg) && !(words[1] === "review" && ["-a", "-r", "--comment"].includes(arg))) i++;
-		else if (!arg.startsWith("-")) words.push(arg);
-	}
+	const parsed = parseGhArguments(args);
+	const { words, repo } = parsed;
 	const [group, command = "", ...positionals] = words;
 	const implicit = () => (ghRepo ? repoOwner(ghRepo) : defaultOwner(dir));
 	if (group === "api") {
-		if (method === undefined ? !body : method.toUpperCase() === "GET") return false;
+		const method = (parsed.method ?? (parsed.hasBody ? "POST" : "GET")).toUpperCase();
+		if (method === "GET") return false;
 		const owner = /^(?:https:\/\/api\.github\.com)?\/?repos\/([^/]+)\/[^/]+\/(?:issues|pulls)(?:[/?]|$)/i.exec(
 			command,
 		)?.[1];
