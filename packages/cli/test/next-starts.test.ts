@@ -102,16 +102,17 @@ test("a start kept out of the writer A/B records the cohort it was kept out of o
 });
 
 test("a routing command parses back to the decision it names", () => {
-	const [first, second, third] = models.WRITERS.M;
+	const [first, second] = models.WRITERS.M;
+	const third = models.ADVICE.M[0]!;
 	const passed = [
 		{ ...first!, reason: "limited" as const },
 		{ ...second!, reason: "logged-out" as const },
 	];
-	const line = routeLine("M", third!, { role: "iterating", passed });
+	const line = routeLine("M", third, { role: "iterating", passed });
 	const command = routeCommand().action(() => {});
 	command.parse(line.split(" ").slice(3), { from: "user" });
-	expect(routeOptions(command.opts(), third!.harness)).toEqual({
-		routing: { size: "M", picked: third!, arm: null, cohort: null, passed },
+	expect(routeOptions(command.opts(), third.harness)).toEqual({
+		routing: { size: "M", picked: third, arm: null, cohort: null, passed },
 		role: "iterating",
 	});
 });

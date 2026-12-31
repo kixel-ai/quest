@@ -88,9 +88,9 @@ export function plan(facts: NextFacts): NextAction[] {
 			return [{ ...item, action, hold }];
 		}
 		if (action === "dispatch_review") {
-			// This session runs /quest-review. The host seats the actual reviewers on its own ladder.
+			// This session runs /quest-review. Keep the review ladder so Neon still covers review-only fallbacks.
 			const size = recordedSize(pull.body) ?? DEFAULT_SIZE;
-			const route = { arm: null, cohort: null, models: ladders().writers[size] };
+			const route = { arm: null, cohort: null, models: ladders().reviews[size].models };
 			return [{ ...item, action, size, ...route, models: withRoutes(action, size, route) }];
 		}
 		if (action === "dispatch_iterate") {

@@ -21,25 +21,52 @@ test("the advice ladder never routes to Codex/Astra", () => {
 	}
 });
 
+test("the built-in writer ladder never routes to Antigravity/Neon", () => {
+	for (const entry of Object.values(WRITERS).flat()) {
+		expect(entry.harness).not.toBe("agy");
+		expect(entry.model).not.toMatch(/neon/i);
+	}
+});
+
 test("models --route prints each entry's routing command, dropping and naming those passed", async () => {
 	const tree = Tree.baseline();
-	const [first, second, third] = WRITERS.M.map(
+	const [first, second] = WRITERS.M.map(
 		({ harness, model, effort }) =>
 			`quest records route --size M --harness ${harness} --model ${model} --effort ${effort}`,
 	);
-	expect((await tree.run("models", "M", "--route")).stdout).toBe(`${first}\n${second}\n${third}\n`);
+	expect((await tree.run("models", "M", "--route")).stdout).toBe(`${first}\n${second}\n`);
 	const passed = (at: number, reason: string) => {
 		const { harness, model, effort } = WRITERS.M[at]!;
 		return ["--passed", `${harness}/${model}/${effort}=${reason}`];
 	};
-	// Rank order, whatever order they are given in.
-	const both = await tree.run("models", "M", "--route", ...passed(1, "limited"), ...passed(0, "missing"));
-	expect(both.stdout).toBe(`${[third, ...passed(0, "missing"), ...passed(1, "limited")].join(" ")}\n`);
-	// An entry names only those ranked above it.
+	const afterFirst = await tree.run("models", "M", "--route", ...passed(0, "missing"));
+	expect(afterFirst.stdout).toBe(`${[second, ...passed(0, "missing")].join(" ")}\n`);
+	// Passing the second entry leaves only the first, with no --passed flag carried onto an entry ranked above it.
 	const lower = await tree.run("models", "M", "--route", "--json", ...passed(1, "limited"));
-	expect(JSON.parse(lower.stdout)).toEqual([
-		{ ...WRITERS.M[0], routeCommand: first },
-		{ ...WRITERS.M[2], routeCommand: [third, ...passed(1, "limited")].join(" ") },
+	expect(JSON.parse(lower.stdout)).toEqual([{ ...WRITERS.M[0], routeCommand: first }]);
+	// Rank order on a 3-entry ladder (review), whatever order --passed flags are given in.
+	const [r0, , r2] = REVIEWS.M.models.map(
+		({ harness, model, effort }) =>
+			`quest records route --size M --harness ${harness} --model ${model} --effort ${effort}`,
+	);
+	const rPassed = (at: number, reason: string) => {
+		const { harness, model, effort } = REVIEWS.M.models[at]!;
+		return ["--passed", `${harness}/${model}/${effort}=${reason}`];
+	};
+	const both = await tree.run(
+		"models",
+		"M",
+		"--role",
+		"review",
+		"--route",
+		...rPassed(1, "limited"),
+		...rPassed(0, "missing"),
+	);
+	expect(both.stdout).toBe(`${[r2, ...rPassed(0, "missing"), ...rPassed(1, "limited")].join(" ")}\n`);
+	const reviewLower = await tree.run("models", "M", "--role", "review", "--route", "--json", ...rPassed(1, "limited"));
+	expect(JSON.parse(reviewLower.stdout)).toEqual([
+		{ ...REVIEWS.M.models[0], routeCommand: r0 },
+		{ ...REVIEWS.M.models[2], routeCommand: [r2, ...rPassed(1, "limited")].join(" ") },
 	]);
 	for (const args of [
 		passed(0, "limited"),
@@ -102,26 +129,23 @@ test("models ranks each role's list and rejects ended writer cohorts", async () 
 	const tree = Tree.baseline();
 	expect(await tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-opus-5-6\tlow\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		stdout: "claude\tclaude-opus-5-6\tlow\ncodex\tgpt-6.3-astra\tmedium\n",
 		stderr: "",
 	});
 	expect((await tree.run("models", "S")).stdout).toBe(
-		"claude\tclaude-opus-5-6\tmedium\ncodex\tgpt-6.3-astra\tmedium\nagy\tgemini-4-neon\tmedium\n",
+		"claude\tclaude-opus-5-6\tmedium\ncodex\tgpt-6.3-astra\tmedium\n",
 	);
 	expect(JSON.parse((await tree.run("models", "M", "--json")).stdout)).toEqual([
 		{ harness: "claude", model: "claude-opus-5-6", effort: "medium" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
-		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(JSON.parse((await tree.run("models", "L", "--json")).stdout)).toEqual([
 		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
-		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect(JSON.parse((await tree.run("models", "XL", "--json")).stdout)).toEqual([
 		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
 		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
-		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
 	expect((await tree.run("models", "XXL")).code).toBe(2);
 	expect(JSON.parse((await tree.run("models", "XL", "--role", "review", "--json")).stdout)).toEqual(REVIEWS.XL.models);

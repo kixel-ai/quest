@@ -26,16 +26,16 @@ const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-
 
 /**
  * The built-in writer ladder. Opus 5.6 leads every size: it beats GPT-6.3 Astra on FrontierCode 2.0 and Terminal-Bench
- * 4.1 at half the list token price, with strong low and medium efforts on smaller tasks. Astra and then Neon cover
- * outages and usage limits. A host changes its own ladders in its models.json ({@link ladders}), such as to spend a
- * quota before it resets.
+ * 4.1 at half the list token price, with strong low and medium efforts on smaller tasks. Astra covers Claude outages
+ * and usage limits; Antigravity Neon is reserved for advice and backup review, never code implementation. A host
+ * changes its own ladders in its models.json ({@link ladders}), such as to spend a quota before it resets.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [opus("low"), astra("medium"), neon("medium")],
-	S: [opus("medium"), astra("medium"), neon("medium")],
-	M: [opus("medium"), astra("medium"), neon("high")],
-	L: [opus("high"), astra("high"), neon("high")],
-	XL: [opus("high"), astra("high"), neon("high")],
+	XS: [opus("low"), astra("medium")],
+	S: [opus("medium"), astra("medium")],
+	M: [opus("medium"), astra("medium")],
+	L: [opus("high"), astra("high")],
+	XL: [opus("high"), astra("high")],
 };
 
 const ADVICE_SMALL: readonly Model[] = [neon("medium"), opus("medium")];

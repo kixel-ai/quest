@@ -2,18 +2,19 @@
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
 the same for every repository unless its `AGENTS.md` names others. Claude Opus
-5.6 leads every code size, followed by Codex Astra and then Antigravity's Neon,
-which also backs up both in [`quest review`](review/seats.md). A PR that needs two reviewers
+5.6 leads every code size, followed by Codex Astra; Antigravity's Neon is
+reserved for advice and as the backup seat in [`quest review`](review/seats.md),
+never code implementation. A PR that needs two reviewers
 waits for a reset only while two of the three are at their usage limits.
 A host replaces any of these built-in ladders in [its `models.json`](#configure-a-hosts-models).
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-opus-5-6` low, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| S | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` medium |
-| M | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium, then Antigravity (`agy`) `gemini-4-neon` high |
-| L | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
-| XL | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high, then Antigravity (`agy`) `gemini-4-neon` high |
+| XS | Claude Code `claude-opus-5-6` low, then Codex `gpt-6.3-astra` medium |
+| S | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium |
+| M | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium |
+| L | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high |
+| XL | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high |
 
 `quest unblocked --json` lists each ready quest's `role` (`code` by
 default, or `advice` for thinking, planning, or audit work with `## Role` naming
@@ -114,7 +115,6 @@ at M. `quest models` prints any size's entries (`--role code`, `review`, or `adv
 $ quest models XS
 claude	claude-opus-5-6	low
 codex	gpt-6.3-astra	medium
-agy	gemini-4-neon	medium
 ```
 
 An iterate runs its size's code entries (`WRITERS`, Opus 5.6 first by default), even on a PR whose
@@ -165,7 +165,6 @@ every entry below:
 ```console
 $ quest models M --route --passed claude/claude-opus-5-6/medium=limited
 quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=limited
-quest records route --size M --harness agy --model gemini-4-neon --effort high --passed claude/claude-opus-5-6/medium=limited
 ```
 
 `--harness` defaults to the calling session's, and naming another fails. The entry

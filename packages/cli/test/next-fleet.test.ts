@@ -186,7 +186,8 @@ test("SSH hides a macOS login and Codex's Windows sandbox, so neither excludes a
 });
 
 test("a host runs the first entry it can, naming those passed over, and ranks below one with room that runs a better entry", () => {
-	const [opus, astra, neon] = models.WRITERS.S;
+	const [opus, astra] = models.WRITERS.S;
+	const [neon] = models.ADVICE.S;
 	spyOn(models, "questWriters").mockReturnValue({
 		role: "code",
 		arm: "A",
@@ -220,7 +221,8 @@ test("a host runs the first entry it can, naming those passed over, and ranks be
 });
 
 test("quota headroom ranks ready hosts by headroomPerDay, falls back on mixed snapshots, and keeps shared accounts in listed order", () => {
-	const [opus, astra, neon] = models.WRITERS.S;
+	const [opus, astra] = models.WRITERS.S;
+	const [neon] = models.ADVICE.S;
 	spyOn(models, "questWriters").mockReturnValue({ role: "advice", arm: null, cohort: null, models: [neon!] });
 	const reading = (
 		remainingPercent: number,
@@ -568,13 +570,13 @@ test("a review dispatch uses the recorded size for both host seats and the deleg
 	const probes = [probed("one", { reviewers: { ...all, claude: bad("missing") }, quota: { codex: percent(0) } })];
 	const [ranked] = rankFleet([review!], probes);
 	expect(ranked).toMatchObject({ action: "dispatch_review", size: "XS", arm: null, cohort: null });
-	const [first, second] = models.WRITERS.XS;
+	const [first, second, third] = models.REVIEWS.XS.models;
 	const passed = (model: models.Model) => `${model.harness}/${model.model}/${model.effort}`;
 	const route = (entry: models.Model) =>
 		`quest records route --size XS --harness ${entry.harness} --model ${entry.model} --effort ${entry.effort} --role reviewing`;
 	expect(ranked!.fleet!.ranked[0]).toMatchObject({
 		entry: 2,
-		routeCommand: `${route(models.WRITERS.XS[2]!)} --passed ${passed(first!)}=missing --passed ${passed(second!)}=limited`,
+		routeCommand: `${route(third!)} --passed ${passed(first!)}=missing --passed ${passed(second!)}=limited`,
 	});
 	expect(rankWork(JSON.stringify({ hosts: probes, work: review }))).toEqual(ranked!.fleet!);
 	expect(rankFleet([review!], probes, new Set([review!.pr!]))[0]!.fleet!.ranked).toEqual([]);
