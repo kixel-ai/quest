@@ -24,8 +24,9 @@ Sections:
 The watcher polls GitHub's merge queue when the base has a `merge_queue`
 rule. Otherwise it runs [its own queue](#the-watchers-own-queue). It reads
 the rules again each full pass. GitHub's queue needs App writes to contents,
-pull requests and merge queues, plus read access to actions, checks and
-statuses. A push that carries workflow changes also needs workflow write.
+pull requests, merge queues and actions, plus read access to checks and
+statuses. The actions write permission dispatches native bisect workflows. A
+push that carries workflow changes also needs workflow write.
 
 It runs full passes every 60s on GitHub's merge queue and when the own queue is
 idle. While an own-queue candidate build is active, it adapts to 5-10s (backing
@@ -119,6 +120,15 @@ failed attempt or a later failed run does. A run listing GitHub refuses fails
 the pass loudly; a revision whose `quest.toml` does not parse, a job log
 GitHub no longer keeps, or a failed job that reports no unit, such as one
 failing in its setup, is said once and files nothing for it.
+
+When a release-gating suite has a verified earlier pass, the red quest records
+the first-parent suspect range. A single commit whose immediate parent passed
+gets a clean, draft revert PR. Longer or unverified ranges dispatch
+`.github/workflows/bisect.yml` on the failed job's native operating system and
+architecture. The workflow verifies both endpoints, runs a bounded first-parent
+bisect with `quest test --all`, and opens a draft revert only after a clean
+reverse merge on a protected base. Flakes, platform errors and conflicts remain
+in the quest and are never auto-merged.
 
 On either queue, once a writer's PR lands on the default branch, the watcher
 closes the PRs its description [supersedes](pull-requests/supersede.md).

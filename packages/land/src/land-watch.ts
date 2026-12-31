@@ -1289,7 +1289,7 @@ export function watchPermissions(own = false): {
 	const api: Permissions = {
 		contents: "write",
 		pull_requests: "write",
-		actions: "read",
+		actions: "write",
 		merge_queues: "write",
 		checks: "read",
 		statuses: "read",

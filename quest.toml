@@ -111,8 +111,8 @@ tags = ["check"]
 dev_shell = "lint"
 tier = "gate"
 phase = "fast"
-paths = ["scripts/*/*.sh", ".github/actions/*/*.sh", "nix/*.sh", "examples/*/*.sh"]
-run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh examples/*/*.sh"
+paths = ["scripts/*/*.sh", ".github/actions/*/*.sh", ".github/scripts/*.sh", "nix/*.sh", "examples/*/*.sh"]
+run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh .github/scripts/*.sh nix/*.sh examples/*/*.sh"
 
 # The scripts' tests that import no package but test-support: the release scripts, `just fast`'s plan, setup-mbx's
 # configure step, and nix-cache's shell check, run in real shells against mocked commands. A new test in scripts/ runs
@@ -122,7 +122,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh nix/*.sh examples/*/*.sh
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = ["scripts/release/", "scripts/shell.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/nix-cache.test.ts", "scripts/setup-mbx.test.ts", ".github/workflows/nix-cache.yml", ".github/actions/setup-mbx/", "scripts/package-test.ts"]
+paths = ["scripts/release/", "scripts/shell.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/nix-cache.test.ts", "scripts/setup-mbx.test.ts", "scripts/bisect.test.ts", ".github/scripts/", ".github/workflows/nix-cache.yml", ".github/actions/setup-mbx/", "scripts/package-test.ts"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
 run = "bun scripts/package-test.ts ./scripts/ --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs,ci-alert,audit-messages,demo,mise-pins,queue-build}.test.ts' --path-ignore-patterns 'scripts/{nightly,records}/**'"
 

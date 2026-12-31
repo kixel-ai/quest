@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { configure, GIT_SETTINGS, readRemote, tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { GitHub } from "@kixel-ai/quest-github/client";
 import { zip } from "@kixel-ai/quest-test-support/zip";
 import { privateRepository } from "../src/land-daemon";
 import type { Recovery } from "../src/land-recovery";
@@ -11,11 +12,14 @@ import { parseLandingReport, readLanding } from "../src/land-watch-landing";
 import {
 	failedUnits,
 	parseRedQuest,
+	platformFor,
 	queueFailureUnits,
 	readRed,
 	redQuest,
 	redSuites,
+	scanRed,
 	updateRedQuest,
+	verifiedSuitePass,
 } from "../src/land-watch-red";
 import { at, deps, findings, git, REPOSITORY, type Run, recordAlerts, upstream, world } from "./land-watch-shared";
 
@@ -73,6 +77,17 @@ test("a red job's log names its release-gating suites by failed unit and test, a
 	expect(updated).toBe(edited.replace("- `c`\n", "- `c`\n- `d`\n").replace(`${seen[0]}\n`, `${more.join("\n")}\n`));
 	// A quest rewritten out of that form lists nothing to update.
 	expect(parseRedQuest("# [S] Unit\n\n## Goal\n\nFix it.\n")).toBeNull();
+	const range = {
+		lastGreenSha: "g".repeat(40),
+		redSha: "r".repeat(40),
+		commits: [{ sha: "r".repeat(40), subject: "culprit" }],
+	};
+	const ranged = redQuest("unit", "main", ["broken"], seen, range);
+	const withRelated = `${ranged}\n## Related\n\nKeep this note.`;
+	const advanced = updateRedQuest(withRelated, ["broken", "new"], more, range);
+	expect(advanced).toContain(`${range.lastGreenSha}..${range.redSha}`);
+	expect(advanced).toContain("## Related\n\nKeep this note.");
+	expect(advanced).toContain("- `new`");
 });
 
 test("failed units include generic CI error markers", () => {
@@ -81,6 +96,193 @@ test("failed units include generic CI error markers", () => {
 		"packages/land",
 		"cli",
 	]);
+});
+
+test("a previous suite pass is verified only by an explicit run or cache hit", () => {
+	expect(verifiedSuitePass("quest: ran windows-test\nquest: all passed", "windows-test")).toBe(true);
+	expect(verifiedSuitePass("quest: cached (hit) windows-test\n", "windows-test")).toBe(true);
+	expect(verifiedSuitePass("quest: windows-test passed\n", "windows-test")).toBe(true);
+	expect(verifiedSuitePass("quest: skipped windows-test as unchanged\n", "windows-test")).toBe(false);
+	expect(verifiedSuitePass("quest: ran unit (3.0s, failed)\n", "unit")).toBe(false);
+	expect(verifiedSuitePass("quest: ran test-scripts-cli (3.0s, passed)\n", "test-scripts")).toBe(false);
+	expect(verifiedSuitePass("quest: ran other-suite\n", "windows-test")).toBe(false);
+});
+
+test("platform routing honors job labels and single-platform manifest constraints", () => {
+	const parsed = parseQuestManifest(
+		`${RED_MANIFEST}\n[tests.windows-only]\ntier = "gate"\nnix = false\nos = ["windows"]\nrun = "true"\n`,
+	);
+	if (!parsed.ok) throw new Error(parsed.problems.join("\n"));
+	expect(platformFor("linux / x64", "unit", parsed.manifest)).toMatchObject({
+		os: "linux",
+		arch: "x64",
+		runner: "ubuntu-latest",
+	});
+	expect(platformFor("nightly", "windows-only", parsed.manifest)).toMatchObject({
+		os: "windows",
+		arch: "x64",
+		runner: "windows-2022",
+	});
+});
+
+test("a verified multi-commit range dispatches one native bisect per green streak", async () => {
+	const repo = upstream();
+	const state = tempDir();
+	const root = privateRepository(state);
+	configure(root, { [`url.${repo.hub}/.insteadOf`]: "https://github.com/", ...GIT_SETTINGS });
+	const context: Recovery = { root, token: async () => "token", read: readRemote };
+	const manifest = `${RED_MANIFEST}\n[repo]\n`;
+	const green = repo.pull(1, { "quest.toml": manifest, ".github/workflows/bisect.yml": "name: bisect\n" });
+	git(repo.origin, "update-ref", "refs/heads/main", green);
+	const first = repo.pull(2, { "code.txt": "culprit one\n" });
+	git(repo.origin, "update-ref", "refs/heads/main", first);
+	const redSha = repo.pull(3, { "code.txt": "culprit two\n" });
+	git(repo.origin, "update-ref", "refs/heads/main", redSha);
+	const github = {
+		...world([{ number: 1, head: redSha, branch: "main", removals: [], enqueues: [] }]),
+		origin: repo.origin,
+	};
+	github.now = Date.parse(at(30));
+	const scheduled = (id: number, sha: string, log: string, conclusion: string): Run => ({
+		id,
+		name: "Nightly",
+		event: "schedule",
+		head_branch: "main",
+		head_sha: sha,
+		html_url: `https://github.com/upstream/project/actions/runs/${id}`,
+		workflow_id: 1,
+		created_at: at(id),
+		conclusion,
+		jobs: [
+			{
+				id: id * 10,
+				name: "linux / x64",
+				status: "completed",
+				conclusion: conclusion === "success" ? "success" : "failure",
+				log,
+			},
+		],
+	});
+	github.runs.push(
+		scheduled(9, green, "quest: ran unit\nquest: unit passed\n", "success"),
+		scheduled(10, redSha, "unit | (fail) broken [1ms]\nquest: unit:packages/core failed\n", "failure"),
+	);
+	const baseDeps = deps(github);
+	let dispatch: { inputs: Record<string, string> } | undefined;
+	const api = new GitHub({
+		...baseDeps,
+		fetch: async (input, init) => {
+			if (new URL(String(input)).pathname === "/repos/upstream/project/actions/workflows/bisect.yml/dispatches") {
+				dispatch = JSON.parse(String(init?.body));
+				return new Response(null, { status: 204 });
+			}
+			return baseDeps.fetch(input, init);
+		},
+	});
+	const lines = await scanRed(
+		api,
+		"upstream/project",
+		{ ref: "main", sha: redSha },
+		state,
+		context,
+		github.now,
+		async () => true,
+	);
+	expect(lines).toContain(`red bisect dispatched unit ${green}..${redSha}`);
+	expect(dispatch).toEqual({
+		ref: "main",
+		inputs: expect.objectContaining({
+			suite: "unit",
+			good_sha: green,
+			bad_sha: redSha,
+			os: "linux",
+			arch: "x64",
+			runner: "ubuntu-latest",
+		}),
+	});
+	expect(readRed(state).automations).toMatchObject([
+		{ suite: "unit", lastGreenSha: green, redSha, kind: "bisect", status: "dispatched" },
+	]);
+	const quest = git(root, "show", `${readRed(state).filings[0]!.head}:quest/m0/red/unit.md`);
+	expect(quest).toContain(`Suspect range:`);
+	expect(quest).toContain(`${green}..${redSha}`);
+});
+
+test("a verified one-commit range opens a clean draft revert and deduplicates an advancing red streak", async () => {
+	const repo = upstream();
+	const state = tempDir();
+	const root = privateRepository(state);
+	configure(root, { [`url.${repo.hub}/.insteadOf`]: "https://github.com/", ...GIT_SETTINGS });
+	const context: Recovery = { root, token: async () => "token", read: readRemote };
+	const manifest = `${RED_MANIFEST}\n[repo]\n`;
+	const green = repo.pull(1, {
+		"quest.toml": manifest,
+		".github/workflows/bisect.yml": "name: bisect\n",
+		"code.txt": "good\n",
+	});
+	git(repo.origin, "update-ref", "refs/heads/main", green);
+	const culprit = repo.pull(2, { "code.txt": "bad\n" });
+	git(repo.origin, "update-ref", "refs/heads/main", culprit);
+	const github = {
+		...world([{ number: 1, head: culprit, branch: "main", removals: [], enqueues: [] }]),
+		origin: repo.origin,
+	};
+	github.now = Date.parse(at(30));
+	const scheduled = (id: number, sha: string, log: string, conclusion: string): Run => ({
+		id,
+		name: "Nightly",
+		event: "schedule",
+		head_branch: "main",
+		head_sha: sha,
+		html_url: `https://github.com/upstream/project/actions/runs/${id}`,
+		workflow_id: 1,
+		created_at: at(id),
+		conclusion,
+		jobs: [
+			{
+				id: id * 10,
+				name: "linux / x64",
+				status: "completed",
+				conclusion: conclusion === "success" ? "success" : "failure",
+				log,
+			},
+		],
+	});
+	github.runs.push(
+		scheduled(9, green, "quest: ran unit\nquest: unit passed\n", "success"),
+		scheduled(10, culprit, "unit | (fail) broken [1ms]\nquest: unit:packages/core failed\n", "failure"),
+	);
+	const api = new GitHub(deps(github));
+	const first = await scanRed(
+		api,
+		"upstream/project",
+		{ ref: "main", sha: culprit },
+		state,
+		context,
+		github.now,
+		async () => true,
+	);
+	const branch = `quest-land/revert-${culprit.slice(0, 12)}`;
+	expect(first).toContain(`red auto-revert unit 2`);
+	expect(git(repo.origin, "show", `refs/heads/${branch}:code.txt`)).toBe("good");
+	expect(readRed(state).automations).toMatchObject([
+		{ suite: "unit", lastGreenSha: green, redSha: culprit, kind: "revert", status: "open", branch },
+	]);
+
+	const later = repo.pull(3, { "later.txt": "advance\n" });
+	git(repo.origin, "update-ref", "refs/heads/main", later);
+	github.runs.push(scheduled(11, later, "unit | (fail) broken [1ms]\nquest: unit:packages/core failed\n", "failure"));
+	const second = await scanRed(
+		api,
+		"upstream/project",
+		{ ref: "main", sha: later },
+		state,
+		context,
+		github.now,
+		async () => true,
+	);
+	expect(second.some((line) => line.startsWith("red auto-revert"))).toBe(false);
+	expect(readRed(state).automations).toHaveLength(1);
 });
 
 describe("the watcher's red suites", () => {

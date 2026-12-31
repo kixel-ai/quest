@@ -1,0 +1,234 @@
+name: Bisect red nightly suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: quest.toml test name
+        required: true
+        type: string
+      good_sha:
+        description: Last verified passing SHA
+        required: true
+        type: string
+      bad_sha:
+        description: Red run SHA
+        required: true
+        type: string
+      base_ref:
+        description: Branch receiving the revert
+        required: true
+        type: string
+        default: main
+      os:
+        description: Native operating system for the suite
+        required: true
+        type: choice
+        options: [linux, windows, macos]
+        default: linux
+      arch:
+        description: Native architecture for the suite
+        required: true
+        type: choice
+        options: [x64, arm64]
+        default: x64
+      runner:
+        description: Runner label or self-hosted label list
+        required: true
+        type: string
+        default: ubuntu-latest
+      red_quest:
+        description: Red quest path
+        required: true
+        type: string
+      max_steps:
+        description: Maximum git bisect test steps
+        required: true
+        type: string
+        default: "10"
+  workflow_call:
+    inputs:
+      suite:
+        required: true
+        type: string
+      good_sha:
+        required: true
+        type: string
+      bad_sha:
+        required: true
+        type: string
+      base_ref:
+        required: true
+        type: string
+      os:
+        required: true
+        type: string
+      arch:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: string
+      red_quest:
+        required: true
+        type: string
+      max_steps:
+        required: false
+        type: string
+        default: "10"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quest-bisect-${{ inputs.red_quest || github.run_id }}-${{ inputs.base_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bisect:
+    name: Bisect ${{ inputs.suite }} on ${{ inputs.os }}/${{ inputs.arch }}
+    runs-on: ${{ inputs.runner != '' && inputs.runner || (inputs.os == 'windows' && (inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2022') || inputs.os == 'macos' && 'macos-15' || (inputs.arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-latest')) }}
+    timeout-minutes: 90
+    outputs:
+      culprit: ${{ steps.run.outputs.culprit }}
+      outcome: ${{ steps.run.outputs.outcome }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the red run
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          ref: ${{ inputs.bad_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out quest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          path: quest
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: $/.github/actions/setup-nix
+      - if: runner.environment == 'github-hosted' && hashFiles('repo/mise.lock') != ''
+        uses: $/.github/actions/setup-mise
+      - uses: $/.github/actions/setup-bun
+        with:
+          package-json: quest/package.json
+      - name: Set up quest
+        run: |
+          bun install --frozen-lockfile --cwd quest
+          cat > "$RUNNER_TEMP/quest" <<SCRIPT
+          #!/bin/sh
+          exec bun --no-env-file --config="$GITHUB_WORKSPACE/quest/packages/cli/bunfig.toml" "$GITHUB_WORKSPACE/quest/packages/cli/src/bin.ts" "\$@"
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/quest"
+      - name: Verify and bisect
+        id: run
+        working-directory: repo
+        env:
+          SUITE: ${{ inputs.suite }}
+          GOOD_SHA: ${{ inputs.good_sha }}
+          BAD_SHA: ${{ inputs.bad_sha }}
+          MAX_STEPS: ${{ inputs.max_steps }}
+          QUEST: ${{ runner.temp }}/quest
+        run: bash "$GITHUB_WORKSPACE/quest/.github/scripts/bisect.sh"
+
+  report-flake:
+    name: Report non-reproducible red suite
+    needs: bisect
+    if: always() && needs.bisect.outputs.outcome == 'flake'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Report flake
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RED_QUEST: ${{ inputs.red_quest }}
+        run: |
+          echo "flake / non-reproducible in bisect"
+          number=$(gh pr list --state all --limit 100 --json number,body | jq -r --arg quest "$RED_QUEST" '.[] | select(.body | contains($quest)) | .number' | head -n 1)
+          if [ -n "$number" ]; then
+            gh pr comment "$number" --body "flake / non-reproducible in bisect for \`$RED_QUEST\`. No revert was opened."
+          else
+            echo "no red quest PR found for $RED_QUEST"
+          fi
+
+  revert:
+    name: Open bounded draft revert
+    needs: bisect
+    if: needs.bisect.outputs.culprit != '' && github.ref_protected && github.ref == format('refs/heads/{0}', inputs.base_ref)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out the base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Revert culprit and open draft PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_REF: ${{ inputs.base_ref }}
+          CULPRIT: ${{ needs.bisect.outputs.culprit }}
+          SUITE: ${{ inputs.suite }}
+          RED_QUEST: ${{ inputs.red_quest }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -o pipefail
+          git config user.name quest-land
+          git config user.email quest-land@users.noreply.github.com
+          branch="quest-land/revert-${CULPRIT:0:12}"
+          existing=$(gh pr list --state open --limit 100 --head "$branch" --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr comment "$existing" --body "The native bisect for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."
+            exit 0
+          fi
+          parents=$(git rev-list --parents -n 1 "$CULPRIT")
+          read -ra parent_list <<< "$parents"
+          revert_args=(--no-edit)
+          if [ "${#parent_list[@]}" -gt 2 ]; then revert_args+=(--mainline 1); fi
+          revert_args+=("$CULPRIT")
+          if ! git revert "${revert_args[@]}"; then
+            details=$(git status --short; git diff --name-only --diff-filter=U)
+            git revert --abort || true
+            number=$(gh pr list --state all --limit 100 --json number,body | jq -r --arg quest "$RED_QUEST" '.[] | select(.body | contains($quest)) | .number' | head -n 1)
+            if [ -n "$number" ]; then
+              printf "Native bisect isolated \`%s\` for \`%s\`, but reverting it against \`%s\` conflicted.\n\n\`%s\`\n\nSee %s and \`%s\`.\n" \
+                "$CULPRIT" "$SUITE" "$BASE_REF" "$details" "$RUN_URL" "$RED_QUEST" |
+                gh pr comment "$number" --body-file -
+            fi
+            echo "auto-revert skipped: conflict against base"
+            exit 0
+          fi
+          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          if ! git push --force-with-lease="refs/heads/$branch:" origin "HEAD:refs/heads/$branch"; then
+            existing=$(gh pr list --state open --limit 100 --head "$branch" --json number --jq '.[0].number // empty')
+            if [ -n "$existing" ]; then
+              gh pr comment "$existing" --body "The native bisect for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."
+              exit 0
+            fi
+            remote_head=$(git ls-remote origin "refs/heads/$branch" | awk 'NR == 1 { print $1 }')
+            if [ -z "$remote_head" ] || ! git push --force-with-lease="refs/heads/$branch:$remote_head" origin "HEAD:refs/heads/$branch"; then
+              existing=$(gh pr list --state open --limit 100 --head "$branch" --json number --jq '.[0].number // empty')
+              if [ -n "$existing" ]; then
+                gh pr comment "$existing" --body "The native bisect for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."
+                exit 0
+              fi
+              echo "revert branch $branch changed without an open PR" >&2
+              exit 1
+            fi
+          fi
+          gh pr create --draft --base "$BASE_REF" --head "$branch" \
+            --title "quest land: revert ${CULPRIT:0:12} for $SUITE" \
+            --body "A native bisect isolated \`$CULPRIT\` as the culprit for \`$SUITE\`. See \`$RED_QUEST\` and [$RUN_URL]($RUN_URL)."

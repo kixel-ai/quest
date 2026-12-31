@@ -36,4 +36,4 @@ Decided 2026-12-29 (maintainer, `/quest-plan` after 24h audit of `v0.39.43..HEAD
 ## Related
 
 - [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - branch-level promotion gate that serves as the real canary boundary
-- [Automated bisect and draft revert PRs for red nightly suites](/quest/m0/ci/red-nightly-bisect-and-revert.md) - companion blast-radius containment for `main` landings
+- Automated bisect and draft revert PRs for red nightly suites provide companion blast-radius containment for `main` landings.

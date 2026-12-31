@@ -880,7 +880,7 @@ test("the watcher's tokens ask for writes and pushes for workflows only when the
 		api: {
 			contents: "write",
 			pull_requests: "write",
-			actions: "read",
+			actions: "write",
 			merge_queues: "write",
 			checks: "read",
 			statuses: "read",
