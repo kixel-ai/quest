@@ -96,6 +96,12 @@ test.if(posix)("a task starts once those it runs after pass, and independent tas
 	expect(events.slice(0, 2)).toEqual(["quest: build started", "quest: lint started"]);
 	expect(events.indexOf("quest: test started")).toBeGreaterThan(events.indexOf("quest: build passed in 0.0s"));
 	expect(out.stderr).toContain("quest: 3 passed\n");
+	expect(out.stderr).toContain(
+		`quest: suite-result v1 {"suite":"build","status":"passed","os":"${nativeOs()}","arch":"${nativeArch()}"}\n`,
+	);
+	expect(out.stderr).toContain(
+		`quest: suite-result v1 {"suite":"test","status":"passed","os":"${nativeOs()}","arch":"${nativeArch()}"}\n`,
+	);
 });
 
 test.if(posix)("a failed task skips those after it while the others finish, and fails the run", async () => {

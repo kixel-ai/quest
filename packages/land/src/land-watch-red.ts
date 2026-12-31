@@ -239,6 +239,23 @@ const regex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Whether a successful job log proves that `suite` actually ran and passed. */
 export function verifiedSuitePass(log: string, suite: string): boolean {
+	// v1 is emitted by current quest CLIs and is the stable contract. Keep the prose parser below only while
+	// scheduled logs can still contain output from an older CLI.
+	let sawStructured = false;
+	for (const line of log.split("\n")) {
+		const match = /^quest: suite-result v1 (\{.*\})$/.exec(line.trimEnd());
+		if (match === null) continue;
+		try {
+			const result = JSON.parse(match[1]!) as { suite?: unknown; status?: unknown };
+			if (typeof result.suite === "string" && typeof result.status === "string") sawStructured = true;
+			if (result.suite === suite || (typeof result.suite === "string" && result.suite.startsWith(`${suite}:`)))
+				return result.status === "passed";
+		} catch {
+			// Ignore malformed structured lines and let the legacy parser assess an older log.
+		}
+	}
+	if (sawStructured) return false;
+
 	const name = regex(suite);
 	const skipped = new RegExp(`(?:quest:\\s+)?(?:skip(?:ped)?|unchanged)\\b.*\\b${name}\\b`, "i");
 	if (skipped.test(log)) return false;
@@ -469,6 +486,7 @@ export async function scanRed(
 					if (line !== undefined) output.push(line);
 					if (range !== undefined) {
 						try {
+							const redQuestBranch = red.filings.find((filing) => filing.suite === suite)?.branch;
 							const action = await automate(
 								github,
 								repository,
@@ -481,6 +499,7 @@ export async function scanRed(
 								platform,
 								url,
 								milestone!,
+								redQuestBranch,
 							);
 							if (action !== undefined) output.push(action);
 						} catch (error) {
@@ -595,6 +614,7 @@ async function automate(
 	platform: BisectPlatform,
 	runUrl: string,
 	milestone: string,
+	redQuestBranch: string | undefined,
 ): Promise<string | undefined> {
 	red.automations ??= [];
 	if (red.automations.some((item) => item.suite === suite && item.lastGreenSha === range.lastGreenSha))
@@ -667,20 +687,24 @@ async function automate(
 	}
 	if (tryGit(context.root, ["cat-file", "-e", `${base.sha}:.github/workflows/bisect.yml`]).status !== 0)
 		return undefined;
+	const inputs: Record<string, string> = {
+		suite,
+		good_sha: range.lastGreenSha,
+		bad_sha: range.redSha,
+		base_ref: base.ref,
+		os: platform.os,
+		arch: platform.arch,
+		runner: platform.runner,
+		red_quest: `${milestone}/red/${suiteName(suite)}.md`,
+		max_steps: "10",
+	};
+	const workflow = tryGit(context.root, ["show", `${base.sha}:.github/workflows/bisect.yml`]);
+	if (redQuestBranch !== undefined && /\bred_quest_branch:\s*/.test(workflow.stdout))
+		inputs.red_quest_branch = redQuestBranch;
 	const response = await github.request(`/repos/${repository}/actions/workflows/bisect.yml/dispatches`, {
 		body: {
 			ref: base.ref,
-			inputs: {
-				suite,
-				good_sha: range.lastGreenSha,
-				bad_sha: range.redSha,
-				base_ref: base.ref,
-				os: platform.os,
-				arch: platform.arch,
-				runner: platform.runner,
-				red_quest: `${milestone}/red/${suiteName(suite)}.md`,
-				max_steps: "10",
-			},
+			inputs,
 		},
 		allow: [404],
 	});

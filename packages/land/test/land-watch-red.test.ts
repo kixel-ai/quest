@@ -99,6 +99,18 @@ test("failed units include generic CI error markers", () => {
 });
 
 test("a previous suite pass is verified only by an explicit run or cache hit", () => {
+	expect(
+		verifiedSuitePass(
+			'quest: suite-result v1 {"suite":"windows-test","status":"passed","os":"windows","arch":"x86_64"}\n',
+			"windows-test",
+		),
+	).toBe(true);
+	expect(
+		verifiedSuitePass(
+			'quest: suite-result v1 {"suite":"windows-test","status":"failed","os":"windows","arch":"x86_64"}\n',
+			"windows-test",
+		),
+	).toBe(false);
 	expect(verifiedSuitePass("quest: ran windows-test\nquest: all passed", "windows-test")).toBe(true);
 	expect(verifiedSuitePass("quest: cached (hit) windows-test\n", "windows-test")).toBe(true);
 	expect(verifiedSuitePass("quest: windows-test passed\n", "windows-test")).toBe(true);
@@ -132,7 +144,10 @@ test("a verified multi-commit range dispatches one native bisect per green strea
 	configure(root, { [`url.${repo.hub}/.insteadOf`]: "https://github.com/", ...GIT_SETTINGS });
 	const context: Recovery = { root, token: async () => "token", read: readRemote };
 	const manifest = `${RED_MANIFEST}\n[repo]\n`;
-	const green = repo.pull(1, { "quest.toml": manifest, ".github/workflows/bisect.yml": "name: bisect\n" });
+	const green = repo.pull(1, {
+		"quest.toml": manifest,
+		".github/workflows/bisect.yml": "name: bisect\nred_quest_branch:\n",
+	});
 	git(repo.origin, "update-ref", "refs/heads/main", green);
 	const first = repo.pull(2, { "code.txt": "culprit one\n" });
 	git(repo.origin, "update-ref", "refs/heads/main", first);
@@ -198,6 +213,7 @@ test("a verified multi-commit range dispatches one native bisect per green strea
 			os: "linux",
 			arch: "x64",
 			runner: "ubuntu-latest",
+			red_quest_branch: expect.stringMatching(/^quest-land\/red-unit-[0-9a-f]{12}$/),
 		}),
 	});
 	expect(readRed(state).automations).toMatchObject([
@@ -217,7 +233,7 @@ test("a verified one-commit range opens a clean draft revert and deduplicates an
 	const manifest = `${RED_MANIFEST}\n[repo]\n`;
 	const green = repo.pull(1, {
 		"quest.toml": manifest,
-		".github/workflows/bisect.yml": "name: bisect\n",
+		".github/workflows/bisect.yml": "name: bisect\nred_quest_branch:\n",
 		"code.txt": "good\n",
 	});
 	git(repo.origin, "update-ref", "refs/heads/main", green);

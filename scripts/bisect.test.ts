@@ -63,16 +63,23 @@ test.each([
 });
 
 test("fails loud when quest reports a platform mismatch", () => {
-	const item = fixture('echo "platform mismatch for unit"; exit 1');
+	const item = fixture('echo "platform mismatch for unit"; exit 2');
 	const ran = item.run();
 	expect(ran.status).toBe(1);
 	expect(readFileSync(item.output, "utf8")).toBe("outcome=platform-error\n");
 	expect(ran.stderr).toContain("platform mismatch or quest test error at bad_sha");
 });
 
+test("does not classify exit 1 by platform-mismatch text", () => {
+	const item = fixture('echo "unsupported platform"; exit 1');
+	const ran = item.run();
+	expect(ran.status).toBe(0);
+	expect(readFileSync(item.output, "utf8")).toBe("outcome=flake\n");
+});
+
 test("aborts instead of blaming a commit when a bisect step cannot run", () => {
 	const item = fixture(
-		'if grep -q "still-good" state; then echo "platform mismatch"; exit 1; elif grep -q "good" state; then exit 0; else exit 1; fi',
+		'if grep -q "still-good" state; then echo "platform mismatch"; exit 2; elif grep -q "good" state; then exit 0; else exit 1; fi',
 	);
 	const ran = item.run();
 	expect(ran.status).toBe(1);

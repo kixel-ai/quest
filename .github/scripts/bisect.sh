@@ -17,9 +17,6 @@ run_suite() {
         status=$?
     fi
     printf '%s\n' "$output"
-    if grep -Eiq 'platform mismatch|unsupported platform|runs on .* rather than|wrong platform' <<<"$output"; then
-        return 2
-    fi
     return "$status"
 }
 

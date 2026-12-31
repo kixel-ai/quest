@@ -41,6 +41,11 @@ on:
         description: Red quest path
         required: true
         type: string
+      red_quest_branch:
+        description: Exact red quest pull request head branch
+        required: false
+        type: string
+        default: ""
       max_steps:
         description: Maximum git bisect test steps
         required: true
@@ -71,6 +76,9 @@ on:
         type: string
       red_quest:
         required: true
+        type: string
+      red_quest_branch:
+        required: false
         type: string
       max_steps:
         required: false
@@ -145,14 +153,22 @@ jobs:
       contents: read
       pull-requests: write
     steps:
+      - name: Check out quest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          path: quest
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
       - name: Report flake
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RED_QUEST: ${{ inputs.red_quest }}
+          RED_QUEST_BRANCH: ${{ inputs.red_quest_branch }}
         run: |
           echo "flake / non-reproducible in bisect"
-          number=$(gh pr list --state all --limit 100 --json number,body | jq -r --arg quest "$RED_QUEST" '.[] | select(.body | contains($quest)) | .number' | head -n 1)
+          number=$(bash "$GITHUB_WORKSPACE/quest/.github/scripts/find-red-pr.sh" "$RED_QUEST_BRANCH")
           if [ -n "$number" ]; then
             gh pr comment "$number" --body "flake / non-reproducible in bisect for \`$RED_QUEST\`. No revert was opened."
           else
@@ -172,16 +188,26 @@ jobs:
       - name: Check out the base
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          path: repo
           ref: ${{ inputs.base_ref }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Check out quest
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          path: quest
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
       - name: Revert culprit and open draft PR
+        working-directory: repo
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_REF: ${{ inputs.base_ref }}
           CULPRIT: ${{ needs.bisect.outputs.culprit }}
           SUITE: ${{ inputs.suite }}
           RED_QUEST: ${{ inputs.red_quest }}
+          RED_QUEST_BRANCH: ${{ inputs.red_quest_branch }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -202,7 +228,7 @@ jobs:
           if ! git revert "${revert_args[@]}"; then
             details=$(git status --short; git diff --name-only --diff-filter=U)
             git revert --abort || true
-            number=$(gh pr list --state all --limit 100 --json number,body | jq -r --arg quest "$RED_QUEST" '.[] | select(.body | contains($quest)) | .number' | head -n 1)
+            number=$(bash "$GITHUB_WORKSPACE/quest/.github/scripts/find-red-pr.sh" "$RED_QUEST_BRANCH")
             if [ -n "$number" ]; then
               printf "Native bisect isolated \`%s\` for \`%s\`, but reverting it against \`%s\` conflicted.\n\n\`%s\`\n\nSee %s and \`%s\`.\n" \
                 "$CULPRIT" "$SUITE" "$BASE_REF" "$details" "$RUN_URL" "$RED_QUEST" |

@@ -23,6 +23,3 @@ Decided 2026-12-30 (maintainer, `/quest-plan` after 24h PR audit of `#2989`):
 
 - 2027-01-30 - 30 days after `#2989` landed, enough nightly cycles to judge live bisect ROI
 
-## Related
-
-- [Harden nightly bisect PR lookup and replace stdout scraping with structured quest test results](/quest/m0/ci/harden-nightly-bisect-structured-results.md) - fixes `#2989` stdout scraping and PR lookup ahead of this readout

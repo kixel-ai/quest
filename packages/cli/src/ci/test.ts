@@ -1630,6 +1630,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const counts = new Map<Outcome, number>();
 	const nightlySummary: string[] = [];
 	let incomplete = false;
+	const [resultOs, resultArch] = platformParts(target);
 	for (const unit of units) {
 		if (omitSetup(unit)) continue;
 		const outcome = outcomes.get(unit) ?? "skipped";
@@ -1647,6 +1648,22 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (result === "hit") io.stderr(`quest: cached (hit) ${unit.name}\n`);
 		else if (result !== undefined)
 			io.stderr(`quest: ran ${unit.name} (${result}${outcome === "passed" ? "" : `, ${outcome}`})\n`);
+	}
+	for (const task of tasks) {
+		const taskOutcomes = units
+			.filter((unit) => unit.task === task && !omitSetup(unit))
+			.map((unit) => outcomes.get(unit) ?? "skipped");
+		if (taskOutcomes.length === 0) continue;
+		const status: Outcome = taskOutcomes.includes("failed")
+			? "failed"
+			: taskOutcomes.includes("cancelled")
+				? "cancelled"
+				: taskOutcomes.includes("skipped")
+					? "skipped"
+					: "passed";
+		io.stderr(
+			`quest: suite-result v1 ${JSON.stringify({ suite: task.name, status, os: resultOs, arch: resultArch })}\n`,
+		);
 	}
 	const cached = [...results.values()].filter((result) => result === "hit").length;
 	if (failureTails.size > 0) {
