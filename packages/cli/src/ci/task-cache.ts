@@ -14,6 +14,7 @@ import {
 	readlinkSync,
 	realpathSync,
 	rmSync,
+	type Stats,
 	statSync,
 	symlinkSync,
 	writeFileSync,
@@ -128,7 +129,7 @@ function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
 	return false;
 }
 
-type CargoConfig = [provenance: string, text: string, location: string[] | null];
+type CargoConfig = [provenance: string, text: string | null, location: string[] | null];
 
 /** Cargo's configuration as {@link cargoConfigs} finds it, or why it cannot name a cache input. */
 export type CargoConfigs = CargoConfig[] | { uncached: string };
@@ -153,6 +154,207 @@ export function cargoConfigs(top: string, env: NodeJS.ProcessEnv, memo?: Map<str
 	return found;
 }
 
+interface CargoInclude {
+	path: string;
+	optional: boolean;
+}
+
+function cargoInclude(item: unknown): CargoInclude | null {
+	const table = typeof item === "string" ? { path: item } : item;
+	if (!table || typeof table !== "object" || !("path" in table)) return null;
+	if (Object.keys(table).some((key) => key !== "path" && key !== "optional")) return null;
+	const { path } = table;
+	const optional = "optional" in table ? table.optional : false;
+	// Reject rooted and drive-relative Windows paths on every host. Rust's Path::extension needs a stem.
+	if (
+		typeof path !== "string" ||
+		typeof optional !== "boolean" ||
+		path.includes("\0") ||
+		/^(?:[a-z]:|[\\/])/i.test(path) ||
+		!/[^\\/]\.toml$/.test(path)
+	)
+		return null;
+	return { path, optional };
+}
+
+const CONFIG_NAMES = ["config", "config.toml"];
+// Bound work independently for a deep stack and a wide graph. A repeated node is never expanded twice.
+const MAX_INCLUDE_DEPTH = 64;
+const MAX_INCLUDES = 256;
+const INCLUDE_LIMIT = { uncached: "the Cargo configuration exceeds the include traversal limit" };
+
+function missing(error: unknown): boolean {
+	const code = (error as NodeJS.ErrnoException).code;
+	return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/** A native relative path below root, including when root itself is a link. */
+function confined(root: string, file: string): string {
+	const path = relative(root, file);
+	if (isAbsolute(path) || path === ".." || path.startsWith(`..${sep}`)) throw new Error("outside Cargo config root");
+	return path;
+}
+
+function hasLink(root: string, path: string): boolean {
+	let current = root;
+	for (const part of path.split(sep)) {
+		if (!part || part === ".") continue;
+		current = join(current, part);
+		try {
+			if (lstatSync(current).isSymbolicLink()) return true;
+		} catch (error) {
+			if (missing(error)) return false;
+			throw error;
+		}
+	}
+	return false;
+}
+
+/**
+ * Follow links one component at a time, including for missing files. This checks the parent before probing a
+ * child, and lets selection see each link and target even when the last hop is dangling. Only a missing ordinary
+ * component can mean an optional file is absent.
+ */
+function cargoFile(root: string, path: string, paths?: Set<string>): string | null {
+	let links = 0;
+	const follow = (base: string, name: string): string | null => {
+		const target = confined(root, resolve(base, name));
+		paths?.add(target.split(sep).join("/"));
+		let current = base;
+		const parts = name.split(sep);
+		for (const [index, part] of parts.entries()) {
+			if (!part || part === ".") continue;
+			const next = join(current, part);
+			const rel = confined(root, next);
+			if (index === parts.length - 1) paths?.add(rel.split(sep).join("/"));
+			let info: Stats;
+			try {
+				info = lstatSync(next);
+			} catch (error) {
+				if (missing(error)) {
+					const rest = parts.slice(index).join(sep);
+					if (rest !== "") paths?.add(confined(root, resolve(current, rest)).split(sep).join("/"));
+					return null;
+				}
+				throw error;
+			}
+			if (info.isSymbolicLink()) {
+				paths?.add(rel.split(sep).join("/"));
+				// Linux path_resolution(7) permits at most 40 symlinks for one pathname.
+				if (++links > 40) throw new Error("too many symlinks");
+				const link = readlinkSync(next);
+				const dest = isAbsolute(link) ? follow(root, confined(root, link)) : follow(current, link);
+				if (dest === null) {
+					const rest = parts.slice(index + 1).join(sep);
+					if (rest !== "")
+						paths?.add(
+							confined(root, resolve(current, link, rest))
+								.split(sep)
+								.join("/"),
+						);
+					throw new Error("dangling symlink");
+				}
+				current = dest;
+			} else {
+				current = next;
+			}
+		}
+		return current;
+	};
+	const file = follow(root, path);
+	if (file === null) return null;
+	const canonical = realpathSync(file);
+	const rel = confined(root, canonical);
+	paths?.add(rel.split(sep).join("/"));
+	return canonical;
+}
+
+/**
+ * Key one config and its includes in discovery order. Selection uses the same walk, keeping paths even on
+ * failure and continuing with readable siblings. Never put file contents or absolute paths in diagnostics.
+ */
+function cargoConfigTree(top: string, root: string, file: string, origin: string, paths?: Set<string>): CargoConfigs {
+	const found: CargoConfig[] = [];
+	const seen = new Set<string>();
+	const names = new Set<string>();
+	const canonicalRoot = realpathSync(root);
+	let count = 0;
+
+	function visit(path: string, optional: boolean, depth: number): { uncached: string } | undefined {
+		const invalid = { uncached: `it cannot fingerprint the Cargo configuration ${origin}` };
+		try {
+			const logical = resolve(root, path);
+			const rel = confined(root, logical);
+			const label = depth === 0 ? origin : `${origin}:include:${rel.split(sep).map(encodeURIComponent).join("/")}`;
+			// A host's own config may itself be a managed link (for instance into the Nix store).
+			// Only these fixed host filenames predate confinement. Always confine repo files and includes.
+			const hostConfig = depth === 0 && root !== top && !paths;
+			const canonical = hostConfig
+				? lstatSync(file, { throwIfNoEntry: false })
+					? realpathSync(file)
+					: null
+				: cargoFile(canonicalRoot, path, paths);
+			if (names.has(label)) return invalid;
+			names.add(label);
+			if (canonical === null) {
+				if (!optional) return { uncached: `missing required Cargo include ${label}` };
+				if (depth > 0) found.push([label, null, null]);
+				return;
+			}
+			if (seen.has(canonical) || !statSync(canonical).isFile()) return invalid;
+			seen.add(canonical);
+			const text = readFileSync(canonical, "utf8");
+			const { include, ...settings } = parseToml(text);
+			if (!paths) {
+				if ((settings.resolver as Record<string, unknown> | undefined)?.["lockfile-path"] !== undefined)
+					return OVERRIDDEN_LOCK;
+				let location: string[] | null = null;
+				if (cargoConfigUsesRelativePaths(settings)) {
+					const dir = dirname(logical);
+					const realDir = realpathSync(dir);
+					location = [top, dir, realDir];
+					if (depth > 0 && realDir !== dirname(canonical)) location.push(dirname(canonical));
+				}
+				found.push([label, text, location]);
+			}
+			if (include === undefined) return;
+			if (!Array.isArray(include)) return invalid;
+			for (const item of include) {
+				if (depth >= MAX_INCLUDE_DEPTH || ++count > MAX_INCLUDES) {
+					return INCLUDE_LIMIT;
+				}
+				const spec = cargoInclude(item);
+				if (spec === null) {
+					if (paths) continue;
+					return { uncached: `invalid include in Cargo configuration ${label}` };
+				}
+				// Keep the logical parent (even for a linked file). Cargo normalizes `..` before opening
+				// an include, unless doing so would cross a directory link whose physical target differs.
+				const rawChild = `${dirname(path)}${sep}${spec.path.split("/").join(sep)}`;
+				const dotdot = spec.path.split(/[\\/]/).includes("..");
+				const linkedParent = dotdot && hasLink(canonicalRoot, dirname(rawChild));
+				if (linkedParent && !paths) return invalid;
+				const child = dotdot && !linkedParent ? relative(root, resolve(root, rawChild)) : rawChild;
+				const failure = visit(child, spec.optional, depth + 1);
+				if (failure && (!paths || failure === INCLUDE_LIMIT)) return failure;
+			}
+		} catch {
+			return invalid;
+		}
+	}
+	return visit(confined(root, file), true, 0) ?? found;
+}
+
+/** Files a repository config can read, or null to select conservatively when the walk exceeded its budget. */
+export function cargoIncludePaths(top: string): string[] | null {
+	const paths = new Set<string>();
+	for (const name of CONFIG_NAMES) {
+		const tree = cargoConfigTree(top, top, join(top, ".cargo", name), `repo:${name}`, paths);
+		if (tree === INCLUDE_LIMIT) return null;
+	}
+	return [...paths].sort();
+}
+
 /** The Cargo configuration of the checkout at `top` and its ancestors, then of the Cargo home `home`. */
 function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 	const dirs: [string, string][] = [];
@@ -171,38 +373,24 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 	for (const [origin, dir] of dirs) {
 		// Cargo reads a home that is also an ancestor once, at the ancestor's place.
 		if (origin === "home" && ancestorDirs.has(dir)) continue;
-		for (const name of ["config", "config.toml"]) {
-			const path = join(dir, name);
-			let text: string;
-			try {
-				text = readFileSync(path, "utf8");
-			} catch (error) {
-				if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
-				return { uncached: `it cannot read the Cargo configuration ${path}` };
-			}
-			let config: Record<string, unknown>;
-			let canonical: string;
-			try {
-				config = parseToml(text);
-				canonical = realpathSync(dir);
-			} catch {
-				return { uncached: `it cannot fingerprint the Cargo configuration ${path}` };
-			}
-			if (config.include !== undefined) return { uncached: `the Cargo configuration ${path} includes other files` };
-			if ((config.resolver as Record<string, unknown> | undefined)?.["lockfile-path"] !== undefined)
-				return OVERRIDDEN_LOCK;
-			let provenance = origin;
-			if (origin !== "home") {
-				ancestorDirs.set(dir, canonical);
-				// The Cargo home as an ancestor is labeled as the home, not by its depth, so checkouts at any depth under
-				// it, or outside it, share keys; its place in the list still keeps Cargo's precedence.
-				if (dir === home || canonical === canonicalHome) provenance = "home";
-			}
-			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
-			else if ([...ancestorDirs.values()].includes(canonical)) provenance = "home:ancestor-link";
-			// Cargo resolves paths from the config's location, while tools may resolve arguments from the checkout.
-			const location = cargoConfigUsesRelativePaths(config) ? [top, dir, canonical] : null;
-			found.push([`${provenance}:${name}`, text, location]);
+		let canonical: string;
+		try {
+			canonical = realpathSync(dir);
+			if (origin === "repo") confined(realpathSync(top), canonical);
+		} catch (error) {
+			if (missing(error)) continue;
+			return { uncached: `it cannot fingerprint the Cargo configuration at ${origin}` };
+		}
+		let provenance = origin;
+		if (origin !== "home") {
+			ancestorDirs.set(dir, canonical);
+			// Keep home keys independent of checkout depth without changing Cargo's precedence.
+			if (dir === home || canonical === canonicalHome) provenance = "home";
+		} else if ([...ancestorDirs.values()].includes(canonical)) provenance = "home:ancestor-link";
+		for (const name of CONFIG_NAMES) {
+			const tree = cargoConfigTree(top, origin === "repo" ? top : dir, join(dir, name), `${provenance}:${name}`);
+			if ("uncached" in tree) return tree;
+			found.push(...tree);
 		}
 	}
 	return found;
@@ -1641,6 +1829,7 @@ export function unitSelected(
 	unit: WorkspaceUnit,
 	changed: readonly string[],
 	lock: LockReach = EVERY_UNIT,
+	cargoRoots: readonly string[] = [],
 ): boolean {
 	const read = reads(task, invalidateAll, unit);
 	// A path dependency Cargo's metadata leaves out, such as one a feature flag enables, still reaches the crate.
@@ -1651,7 +1840,7 @@ export function unitSelected(
 	// A diff names a bumped submodule by its path alone, so each path is read as one might be.
 	return changed.some(
 		(path) =>
-			(path === LOCKFILE[unit.kind] ? locked : workspaceRoot(unit.kind, path)) ||
+			(path === LOCKFILE[unit.kind] ? locked : workspaceRoot(unit.kind, path, cargoRoots)) ||
 			read(path, "160000") ||
 			unlisted(path),
 	);

@@ -71,6 +71,7 @@ import {
 	cachedShellDelta,
 	cachedShellEnvironment,
 	cargoConfigs,
+	cargoIncludePaths,
 	cargoLockReach,
 	cargoWorkspace,
 	DEV_SHELL,
@@ -483,6 +484,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const baseManifest = changed?.includes(MANIFEST_FILE)
 		? (parseRoot(commitReader((args) => git(top, args), base!))?.manifest ?? null)
 		: null;
+	const cargoRoots =
+		changed?.length && manifest.tasks.some((task) => task.workspace === "cargo")
+			? (cargoIncludePaths(top) ?? changed)
+			: [];
 	const selection = {
 		tier: options.tier,
 		only: options.only,
@@ -490,6 +495,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		tags: options.tags,
 		changed,
 		base: baseManifest,
+		cargoRoots,
 	};
 	if (options.json) {
 		const include = planTasks(manifest, selection, targets).map(({ task, platform }) => {
@@ -757,7 +763,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// it through its declaration, through the dev shell, whose tools build every crate, or through a task it runs after,
 	// such as generated code no crate's files hold.
 	const paths = changed === null ? null : patternPaths(manifest, changed);
-	const reached = paths === null ? null : reachedPaths(manifest.tasks, paths, shellPatterns(manifest.repo));
+	const reached = paths === null ? null : reachedPaths(manifest.tasks, paths, shellPatterns(manifest.repo), cargoRoots);
 	const reachedWhole = (task: ManifestTask) =>
 		redeclared === null ||
 		redeclared.whole.has(task.name) ||
@@ -819,7 +825,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			const lock = lockFor(task, members);
 			selected = members.filter(
 				(member) =>
-					unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), paths!, lock) ||
+					unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), paths!, lock, cargoRoots) ||
 					reachedAfter(task, member),
 			);
 		}

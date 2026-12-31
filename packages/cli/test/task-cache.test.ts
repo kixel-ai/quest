@@ -41,12 +41,14 @@ import {
 	cachedDevShell,
 	cachedShellDelta,
 	cargoConfigs,
+	cargoIncludePaths,
 	cargoWorkspace,
 	DEV_SHELL_ENV_SCHEMA_VERSION,
 	DIRTY,
 	devShellEnvCache,
 	devShellEnvKey,
 	diffShellEnvironment,
+	digest,
 	fileKey,
 	inputFiles,
 	isSensitiveOrEphemeralEnv,
@@ -694,6 +696,268 @@ test("a Cargo config keys on its location only where it may name a relative path
 	]);
 	writeFileSync(file, '[resolver]\nlockfile-path = "generated/Cargo.lock"\n');
 	expect(cargoConfigs(top, { CARGO_HOME: home })).toEqual({ uncached: "it uses a Cargo lockfile override" });
+});
+
+function cargoFixture() {
+	const top = realpathSync(tempDir());
+	const dir = join(top, ".cargo");
+	mkdirSync(dir);
+	const home = realpathSync(tempDir());
+	const put = (name: string, text: string) => writeFileSync(join(dir, name), text);
+	const read = () => cargoConfigs(top, { CARGO_HOME: home });
+	const keyed = () => {
+		const result = read();
+		if ("uncached" in result) throw new Error(result.uncached);
+		return result;
+	};
+	return { top, dir, home, put, read, keyed };
+}
+
+test("Cargo includes have portable, ordered keys and distinguish missing from empty", () => {
+	const { top, dir, put, keyed } = cargoFixture();
+	const config = (text: string) => put("config.toml", text);
+	const plain = "[net]\nretry = 3\n";
+	config(plain);
+	expect(digest(keyed())).toBe(digest([["repo:config.toml", plain, null]]));
+	config("include = []");
+	expect(keyed()).toEqual([["repo:config.toml", "include = []", null]]);
+	const optional = 'include = [{ path = "host.toml", optional = true }]';
+	config(optional);
+	const absent = keyed();
+	expect(absent).toEqual([
+		["repo:config.toml", optional, null],
+		["repo:config.toml:include:.cargo/host.toml", null, null],
+	]);
+	put("host.toml", "");
+	expect(keyed()[1]).toEqual(["repo:config.toml:include:.cargo/host.toml", "", null]);
+	expect(digest(keyed())).not.toBe(digest(absent));
+
+	mkdirSync(join(dir, "sub"));
+	put("sub/first.toml", 'include = ["nested.toml"]');
+	put("sub/nested.toml", '[source.local]\ndirectory = "vendor"');
+	config('include = ["sub/first.toml", { path = "host.toml" }]');
+	const first = keyed();
+	expect(first.map(([key]) => key)).toEqual([
+		"repo:config.toml",
+		"repo:config.toml:include:.cargo/sub/first.toml",
+		"repo:config.toml:include:.cargo/sub/nested.toml",
+		"repo:config.toml:include:.cargo/host.toml",
+	]);
+	expect(first.map(([, , location]) => location)).toEqual([
+		null,
+		null,
+		[top, join(dir, "sub"), join(dir, "sub")],
+		null,
+	]);
+	config('include = ["host.toml", "sub/first.toml"]');
+	expect(digest(keyed())).not.toBe(digest(first));
+	expect(keyed().slice(1)).toEqual([first[3]!, first[1]!, first[2]!]);
+});
+
+test("Cargo normalizes dot-dot before probing an optional include", () => {
+	const { put, keyed } = cargoFixture();
+	const config = 'include = [{ path = "gen/../host.toml", optional = true }]';
+	put("config.toml", config);
+	const absent = keyed();
+	expect(absent).toEqual([
+		["repo:config.toml", config, null],
+		["repo:config.toml:include:.cargo/host.toml", null, null],
+	]);
+	put("host.toml", "[net]\nretry = 2\n");
+	const present = keyed();
+	expect(present[1]?.[1]).toBe("[net]\nretry = 2\n");
+	expect(digest(present)).not.toBe(digest(absent));
+});
+
+test("Cargo rejects malformed include entries, escapes, and lockfile overrides at any depth", () => {
+	const { put, read } = cargoFixture();
+	put("host.toml", "");
+	for (const include of [
+		'"host.toml"',
+		'["host.toml", 1]',
+		'[["host.toml"]]',
+		"[{}]",
+		"[{ path = 1 }]",
+		'[{ path = "host.toml", optional = 1 }]',
+		'[{ path = "host.toml", extra = true }]',
+		'["host\\u0000.toml"]',
+		...[
+			"",
+			"host.txt",
+			".toml",
+			"sub/.toml",
+			"/host.toml",
+			"C:/host.toml",
+			"C:\\host.toml",
+			"\\host.toml",
+			"\\\\server\\share.toml",
+			"../../outside.toml",
+		].map((path) => `[{ path = ${JSON.stringify(path)}, optional = true }]`),
+	]) {
+		put("config.toml", `include = ${include}`);
+		expect(read(), include).toHaveProperty("uncached");
+	}
+	put("config.toml", 'include = ["host.toml"]');
+	put("host.toml", "invalid [");
+	expect(read()).toHaveProperty("uncached");
+	put("host.toml", '[resolver]\nlockfile-path = "other.lock"');
+	expect(read()).toEqual({ uncached: "it uses a Cargo lockfile override" });
+});
+
+test.if(posix)("Cargo follows a link from its logical parent and keys both directories for relative settings", () => {
+	const { top, dir, put, keyed } = cargoFixture();
+	put("config.toml", 'include = ["host.toml"]');
+	symlinkSync("../macos.toml", join(dir, "host.toml"));
+	put("../macos.toml", 'include = ["other.toml"]\n[source.local]\ndirectory = "vendor"');
+	put("other.toml", "[net]\nretry = 2");
+	expect(keyed()[1]?.[2]).toEqual([top, dir, dir, top]);
+	expect(keyed()[2]).toEqual(["repo:config.toml:include:.cargo/other.toml", "[net]\nretry = 2", null]);
+	expect(cargoIncludePaths(top)).toContain("macos.toml");
+});
+
+test.if(posix)("Cargo selection records the physical remainder after a missing linked directory", () => {
+	const { top, put } = cargoFixture();
+	const paths = join(top, ".cargo", "current");
+	put("config.toml", 'include = ["current/local.toml", "later.toml"]');
+	symlinkSync("../first", paths);
+	put("later.toml", "");
+	expect(cargoIncludePaths(top)).toEqual([
+		".cargo/config",
+		".cargo/config.toml",
+		".cargo/current",
+		".cargo/current/local.toml",
+		".cargo/later.toml",
+		"first",
+		"first/local.toml",
+	]);
+});
+
+test.if(posix)("Cargo selection continues after a linked dot-dot include", () => {
+	const top = realpathSync(tempDir());
+	const config = join(top, "config", "cargo");
+	mkdirSync(config, { recursive: true });
+	symlinkSync("config/cargo", join(top, ".cargo"));
+	writeFileSync(join(config, "config.toml"), 'include = ["../host.toml", "local.toml"]');
+	writeFileSync(join(config, "local.toml"), "");
+	expect(cargoIncludePaths(top)).toContain("config/cargo/local.toml");
+});
+
+test.if(posix)("Cargo selection continues after an escaping include", () => {
+	const { top, put } = cargoFixture();
+	put("config.toml", 'include = ["../../shared.toml", "ci.toml"]');
+	put("ci.toml", "");
+	expect(cargoIncludePaths(top)).toContain(".cargo/ci.toml");
+});
+
+test.if(posix)("even optional Cargo includes reject dangling links, escapes, loops and non-regular files", () => {
+	const { top, dir, put, read } = cargoFixture();
+	const outside = tempDir();
+	writeFileSync(join(outside, "external.toml"), 'include = ["other.toml"]');
+	symlinkSync(outside, join(dir, "ext"));
+	symlinkSync(join(outside, "external.toml"), join(dir, "outside.toml"));
+	symlinkSync("missing.toml", join(dir, "dangling.toml"));
+	symlinkSync("loop.toml", join(dir, "loop.toml"));
+	mkdirSync(join(dir, "directory.toml"));
+	execFileSync("mkfifo", [join(dir, "pipe.toml")]);
+	put("private.toml", "");
+	chmodSync(join(dir, "private.toml"), 0);
+	for (const path of [
+		"ext/absent.toml",
+		"outside.toml",
+		"dangling.toml",
+		"loop.toml",
+		"directory.toml",
+		"pipe.toml",
+		...(process.getuid?.() === 0 ? [] : ["private.toml"]),
+	]) {
+		for (const optional of [true, false]) {
+			put("config.toml", `include = [{ path = "${path}", optional = ${optional} }]`);
+			expect(read(), path).toHaveProperty("uncached");
+			expect(cargoIncludePaths(top)).not.toContain(".cargo/other.toml");
+		}
+	}
+});
+
+test.if(posix)("Cargo includes reject cycles, repeated targets, diamonds and duplicate missing files", () => {
+	const { dir, put, read } = cargoFixture();
+	symlinkSync("config.toml", join(dir, "link.toml"));
+	put("one.toml", 'include = ["two.toml"]');
+	put("two.toml", 'include = ["config.toml"]');
+	for (const path of ["config.toml", "link.toml", "one.toml", "two.toml"]) {
+		put("config.toml", `include = ["${path}"]`);
+		expect(read(), path).toHaveProperty("uncached");
+	}
+	put("two.toml", "");
+	put("three.toml", 'include = ["two.toml"]');
+	for (const items of [
+		'"one.toml","three.toml"',
+		'"one.toml","one.toml"',
+		'{ path = "a.toml", optional = true }, { path = "./a.toml", optional = true }',
+	]) {
+		put("config.toml", `include = [${items}]`);
+		expect(read(), items).toHaveProperty("uncached");
+	}
+});
+
+test("Cargo bounds deep and wide include trees and selects conservatively past either bound", () => {
+	const { top, put, read, keyed } = cargoFixture();
+	put("config.toml", 'include = ["1.toml"]');
+	for (let i = 1; i < 64; i++) put(`${i}.toml`, `include = ["${i + 1}.toml"]`);
+	put("64.toml", "");
+	expect(keyed()).toHaveLength(65);
+	put("64.toml", 'include = ["65.toml"]');
+	put("65.toml", "");
+	expect(read()).toEqual({ uncached: expect.stringContaining("limit") });
+	expect(cargoIncludePaths(top)).toBeNull();
+	const wide = (count: number) =>
+		put(
+			"config.toml",
+			`include = [${Array.from({ length: count }, (_, i) => `{ path = "absent${i}.toml", optional = true }`).join(",")}]`,
+		);
+	wide(256);
+	expect(keyed()).toHaveLength(257);
+	wide(257);
+	expect(read()).toEqual({ uncached: expect.stringContaining("limit") });
+	expect(cargoIncludePaths(top)).toBeNull();
+});
+
+test("ancestor and home includes inherit normalized origins and are confined to their config directory", () => {
+	const { top, dir, put } = cargoFixture();
+	const nested = join(top, "repo");
+	mkdirSync(nested);
+	const outside = tempDir();
+	put("config", 'include = ["config.toml"]');
+	put("config.toml", 'include = ["host.toml"]');
+	put("host.toml", "");
+	const under = cargoConfigs(nested, { CARGO_HOME: dir });
+	expect(under).toEqual(cargoConfigs(outside, { CARGO_HOME: dir }));
+	if ("uncached" in under) throw new Error(under.uncached);
+	expect(under.map(([label]) => label)).toEqual([
+		"home:config",
+		"home:config:include:config.toml",
+		"home:config:include:host.toml",
+		"home:config.toml",
+		"home:config.toml:include:host.toml",
+	]);
+	expect(cargoConfigs(nested, {})).toEqual(
+		under.map(([label, ...rest]) => [label.replace("home:", "parent:1:"), ...rest]),
+	);
+	put("host.toml", 'include = [{ path = "../outside.toml", optional = true }]');
+	expect(cargoConfigs(nested, {})).toHaveProperty("uncached");
+	expect(cargoConfigs(outside, { CARGO_HOME: dir })).toHaveProperty("uncached");
+});
+
+test.if(posix)("a managed Cargo home config keeps its original key but cannot include outside its home", () => {
+	const { top, home, put, read } = cargoFixture();
+	const config = join(home, "config.toml");
+	symlinkSync(join(top, ".cargo", "managed.toml"), config);
+	const settings = '[source.local]\ndirectory = "vendor"';
+	put("managed.toml", settings);
+	expect(read()).toEqual([["home:config.toml", settings, [top, home, home]]]);
+	put("managed.toml", 'include = ["other.toml"]');
+	symlinkSync(join(top, ".cargo", "external.toml"), join(home, "other.toml"));
+	put("external.toml", settings);
+	expect(read()).toHaveProperty("uncached");
 });
 
 test("the Cargo home config keys alike for checkouts at any depth under it or outside it", () => {

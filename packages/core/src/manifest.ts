@@ -48,8 +48,11 @@ export const WORKSPACE_LOCKS = { cargo: ["Cargo.toml", "Cargo.lock"], js: ["bun.
 export const WORKSPACE_SHARED = { cargo: CARGO_SHARED, js: JS_SHARED } as const;
 
 /** Whether `path` is one of a `kind` workspace's root files, which every unit reads in part or whole. */
-export const workspaceRoot = (kind: WorkspaceKind, path: string): boolean =>
-	(WORKSPACE_LOCKS[kind] as readonly string[]).includes(path) || WORKSPACE_SHARED[kind].includes(path);
+export const workspaceRoot = (kind: WorkspaceKind, path: string, cargoRoots: readonly string[] = []): boolean =>
+	(WORKSPACE_LOCKS[kind] as readonly string[]).includes(path) ||
+	WORKSPACE_SHARED[kind].includes(path) ||
+	// Git reports a changed submodule or retargeted directory link by its path alone.
+	(kind === "cargo" && cargoRoots.some((file) => file === path || file.startsWith(`${path}/`)));
 
 /** The kinds of workspace a task's units can come from. */
 const WORKSPACES = ["cargo", "js"] as const;
@@ -1450,6 +1453,8 @@ export interface TaskSelection {
 	changed: readonly string[] | null;
 	/** The manifest at the change's base, or null when the base has no valid one, as for `redeclaredTasks`. */
 	base: Manifest | null;
+	/** Additional repository-local workspace files discovered through Cargo config includes. */
+	cargoRoots?: readonly string[];
 }
 
 /** What one host runs from a manifest, on the platform it runs as. */
@@ -1507,14 +1512,14 @@ export function redeclaredTasks(
  * Whether a change to `path` reaches `task` through its own paths and inputs, before its producers'. A workspace task
  * also reads the workspace's root files, whose effect on each unit its digest tells.
  */
-function touches(task: ManifestTask, path: string): boolean {
+function touches(task: ManifestTask, path: string, cargoRoots: readonly string[] = []): boolean {
 	const hit = (patterns: string[]) => patterns.some((pattern) => matches(pattern, path));
 	return (
 		(task.paths === null ||
 			hit(task.paths) ||
 			hit(task.inputs) ||
 			Object.values(task.unitInputs).some(hit) ||
-			(task.workspace !== null && workspaceRoot(task.workspace, path))) &&
+			(task.workspace !== null && workspaceRoot(task.workspace, path, cargoRoots))) &&
 		!hit(task.exclude)
 	);
 }
@@ -1541,6 +1546,7 @@ export function reachedPaths(
 	tasks: readonly ManifestTask[],
 	changed: readonly string[],
 	shell: readonly string[],
+	cargoRoots: readonly string[] = [],
 ): {
 	all(task: ManifestTask): Set<string>;
 	viaShell(task: ManifestTask): Set<string>;
@@ -1566,7 +1572,7 @@ export function reachedPaths(
 		let files = known.get(task.name);
 		if (files === undefined) {
 			files = new Set([
-				...changed.filter((path) => touches(task, path)),
+				...changed.filter((path) => touches(task, path, cargoRoots)),
 				...viaShell(task),
 				...viaProducers(task, possibleAfter(task)),
 			]);
@@ -1611,7 +1617,12 @@ function selectTasks(manifest: Manifest, pick: TaskSelection, platforms: readonl
 		const eligible = manifest.tasks.filter((task) => (task.tier === null || tested(task)) && runsHere(task));
 		if (changed === null || redeclared === null) chosen = eligible.filter(tested);
 		else {
-			const reached = reachedPaths(manifest.tasks, patternPaths(manifest, changed), shellPatterns(manifest.repo));
+			const reached = reachedPaths(
+				manifest.tasks,
+				patternPaths(manifest, changed),
+				shellPatterns(manifest.repo),
+				pick.cargoRoots,
+			);
 			chosen = eligible.filter((task) => tested(task) && (redeclared.all.has(task.name) || reached.all(task).size > 0));
 		}
 	}

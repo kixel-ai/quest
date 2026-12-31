@@ -1266,6 +1266,46 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("explain-key distinguishes Cargo includes without exposing settings or host paths", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tests.test]\ntier = "pr"\nrun = "echo cargo"\npaths = ["src/"]\npass = ["CARGO_HOME"]\n',
+	});
+	const home = tempDir();
+	write(home, {
+		config: 'include = ["config.toml"]',
+		"config.toml": 'include = [{ path = "host %:one.toml", optional = true }]',
+	});
+	const env = { XDG_CACHE_HOME: tempDir(), CARGO_HOME: home };
+	const explain = async () => {
+		const out = await runIn(dir, { all: true, explainKey: "test" }, env);
+		expect(out.code, out.stderr).toBe(0);
+		for (const value of [dir, home, "hidden", "TOKEN"]) expect(out.stdout + out.stderr).not.toContain(value);
+		const lines = out.stdout
+			.trim()
+			.split("\n")
+			.filter((line) => line.includes("cargoConfig:"));
+		for (const line of lines) expect(line.split(/\s+/)).toHaveLength(3);
+		expect(lines.map((line) => line.split(" ")[1])).toEqual([
+			"cargoConfig:home:config",
+			"cargoConfig:home:config:include:config.toml",
+			"cargoConfig:home:config:include:host%20%25%3Aone.toml",
+			"cargoConfig:home:config.toml",
+			"cargoConfig:home:config.toml:include:host%20%25%3Aone.toml",
+		]);
+		return explained(out);
+	};
+	const keys = [await explain()];
+	for (const text of ["", '[env]\nTOKEN = "hidden"', '[env]\nTOKEN = "hidden2"']) {
+		write(home, { "host %:one.toml": text });
+		keys.push(await explain());
+	}
+	for (const part of Object.keys(keys[0]!)) {
+		const changes = part === "test digest" || part === "test cargoConfig" || part.endsWith("one.toml");
+		expect(new Set(keys.map((key) => key[part])).size, part).toBe(changes ? keys.length : 1);
+	}
+});
+
 test.if(posix)("explain-key isolates Cargo home changes from standalone Rust tasks", async () => {
 	const dir = repository({
 		"flake.nix": "{}",

@@ -176,7 +176,7 @@ test.if(posix)(
 		// One that cannot be read leaves the task uncached.
 		chmodSync(config, 0o000);
 		expect((await go()).stderr).toContain(
-			`quest: test is not cached, since it cannot read the Cargo configuration ${config}\n`,
+			"quest: test is not cached, since it cannot fingerprint the Cargo configuration home:config.toml\n",
 		);
 	},
 );

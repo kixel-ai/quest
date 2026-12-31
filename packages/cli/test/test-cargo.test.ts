@@ -3,7 +3,7 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readJunit } from "@kixel-ai/quest-core/ci-reports";
 import type { TaskResult } from "@kixel-ai/quest-protocol/task-cache";
@@ -277,6 +277,76 @@ test.if(posix)(
 		expect(ran(await runIn(dir, {}, env))).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
 	},
 );
+
+test.if(posix)("planning and crate selection follow tracked Cargo includes, links and submodules", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		".cargo/config.toml":
+			'include = ["required.toml", { path = "optional.toml", optional = true }, "host.toml", "current/local.toml", "../sub/build.toml"]',
+		".cargo/required.toml": 'include = ["../nested.toml"]',
+		".cargo/optional.toml": "",
+		"nested.toml": "",
+		"macos.toml": "",
+		"first/local.toml": "",
+		"second/local.toml": "",
+		"quest.toml": '[tests.test]\ntier = "pr"\nworkspace = "cargo"\npaths = ["**/*.rs"]\nrun = "echo $QUEST_UNITS"\n',
+	});
+	write(dir, { ".git/stub-metadata.json": metadata(dir, { a: {}, b: {} }) });
+	const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
+	const link = (name: string, target: string) => symlinkSync(target, join(dir, ".cargo", name));
+	link("host.toml", "variant.toml");
+	link("variant.toml", "../macos.toml");
+	link("current", "../first");
+	const sub = repository({ "build.toml": "" });
+	git("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "sub");
+	git("add", "-A");
+	git("commit", "-qm", "links");
+	const check = async (path: string) => {
+		const plan = await runIn(dir, { base: "HEAD", json: true });
+		expect(JSON.parse(plan.stdout).include, path).toContainEqual(expect.objectContaining({ task: "test" }));
+		const out = await runIn(dir, { base: "HEAD" });
+		expect(ran(out), path + out.stderr).toEqual(["test | a b"]);
+		git("restore", "--", path);
+	};
+	write(dir, { "unrelated.toml": "" });
+	expect(JSON.parse((await runIn(dir, { base: "HEAD", json: true })).stdout).include).toEqual([]);
+	rmSync(join(dir, "unrelated.toml"));
+	for (const path of [
+		"nested.toml",
+		"macos.toml",
+		"first/local.toml",
+		".cargo/required.toml",
+		".cargo/optional.toml",
+	]) {
+		write(dir, { [path]: "[net]\nretry=2" });
+		await check(path);
+		rmSync(join(dir, path));
+		await check(path);
+	}
+	write(dir, { ".cargo/required.toml": "bad [" });
+	await check(".cargo/required.toml");
+	rmSync(join(dir, ".cargo/current"));
+	link("current", "../second");
+	await check(".cargo/current");
+	write(dir, { "sub/build.toml": "[net]\nretry=3" });
+	git(
+		"-C",
+		"sub",
+		"-c",
+		"user.name=Test",
+		"-c",
+		"user.email=test@example.com",
+		"-c",
+		"commit.gpgsign=false",
+		"commit",
+		"-qam",
+		"bump",
+	);
+	await check("sub");
+});
 
 test.if(posix)("a change reaching a workspace task through a task it runs after takes every crate", async () => {
 	const dir = repository({
@@ -583,15 +653,58 @@ test.if(posix)("Cargo config cache keys travel across checkouts and distinguish 
 	expect(ran(await go(second, secondHome))).toEqual(["test | tested"]);
 });
 
-test.if(posix)("a Cargo config that includes other files leaves the task uncached", async () => {
+test.if(posix)("optional Cargo includes share passes across checkouts only for matching contents", async () => {
+	const checkout = () =>
+		repository({
+			"flake.nix": "{}",
+			"quest.toml": '[tests.test]\ntier = "pr"\nrun = "echo cargo"\npaths = ["src/"]\n',
+			".gitignore": ".cargo/host.toml\n.cargo/macos.toml\n",
+			".cargo/config.toml": 'include = [{ path = "host.toml", optional = true }]\n',
+		});
+	const first = checkout();
+	const second = checkout();
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = async (dir: string) => ran(await runIn(dir, { all: true, cache: true }, env));
+	expect(await go(first)).toEqual(["test | cargo"]);
+	expect(await go(second)).toEqual([]);
+	for (const dir of [first, second]) {
+		symlinkSync("macos.toml", join(dir, ".cargo/host.toml"));
+		write(dir, { ".cargo/macos.toml": "[net]\nretry = 2\n" });
+	}
+	expect(await go(first)).toEqual(["test | cargo"]);
+	expect(await go(second)).toEqual([]);
+	write(second, { ".cargo/macos.toml": "[net]\nretry = 3\n" });
+	expect(await go(second)).toEqual(["test | cargo"]);
+	expect(await go(first)).toEqual([]);
+});
+
+test.if(posix)("changing a gitignored Cargo include during a run prevents a cache write", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": '[tests.test]\ntier = "pr"\nrun = "echo cargo && echo changed=true > .cargo/host.toml"\n',
+		".gitignore": ".cargo/host.toml\n",
+		".cargo/config.toml": 'include = ["host.toml"]\n',
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = () => runIn(dir, { all: true, cache: true }, env);
+	write(dir, { ".cargo/host.toml": "" });
+	const first = await go();
+	expect(first.stderr).toContain("test is not cached, since its inputs changed while it ran");
+	write(dir, { ".cargo/host.toml": "" });
+	expect(ran(await go())).toEqual(["test | cargo"]);
+	expect(ran(await go())).toEqual(["test | cargo"]);
+	expect(ran(await go())).toEqual([]);
+});
+
+test.if(posix)("a missing required Cargo include leaves the task uncached", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
 		"quest.toml": '[tests.test]\ntier = "pr"\nrun = "echo tested"\n',
-		".cargo/config.toml": 'include = ["../outside.toml"]\n',
+		".cargo/config.toml": 'include = ["../missing.toml"]\n',
 	});
 	const env = { XDG_CACHE_HOME: tempDir() };
 	const out = await runIn(dir, { all: true, cache: true }, env);
-	expect(out.stderr).toContain("includes other files");
+	expect(out.stderr).toContain("missing required Cargo include repo:config.toml:include:missing.toml");
 	expect(ran(await runIn(dir, { all: true, cache: true }, env))).toEqual(["test | tested"]);
 });
 
@@ -713,25 +826,23 @@ test.if(posix)("a pass is not recorded when a file it reads appears or comes bac
 	expect((await runIn(dir, { all: true, cache: true }, env)).stdout).toBe("");
 });
 
-test.if(posix)(
-	"a Cargo configuration no digest can name leaves only the tasks that may run Cargo uncached",
-	async () => {
-		const dir = repository({
-			"flake.nix": "{}",
-			// Cargo reads the included file, which the digest cannot follow.
-			".cargo/config.toml": 'include = ["other.toml"]\n',
-			"docs/a": "",
-			"src/a": "",
-			"quest.toml":
-				'[tests.docs]\ntier = "pr"\nrun = "echo docs"\npaths = ["docs/"]\n' +
-				'[tests.lint]\ntier = "pr"\nrun = "echo cargo"\npaths = ["src/"]\n',
-		});
-		const env = { XDG_CACHE_HOME: tempDir() };
-		const go = () => runIn(dir, { all: true, cache: true }, env);
-		expect(ran(await go())).toEqual(["docs | docs", "lint | cargo"]);
-		const again = await go();
-		expect(ran(again)).toEqual(["lint | cargo"]);
-		expect(again.stderr).toContain("cached (hit) docs");
-		expect(again.stderr).toMatch(/lint is not cached, since the Cargo configuration .* includes other files/);
-	},
-);
+test.if(posix)("a missing required include leaves only the tasks that may run Cargo uncached", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		".cargo/config.toml": 'include = ["other.toml"]\n',
+		"docs/a": "",
+		"src/a": "",
+		"quest.toml":
+			'[tests.docs]\ntier = "pr"\nrun = "echo docs"\npaths = ["docs/"]\n' +
+			'[tests.lint]\ntier = "pr"\nrun = "echo cargo"\npaths = ["src/"]\n',
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = () => runIn(dir, { all: true, cache: true }, env);
+	expect(ran(await go())).toEqual(["docs | docs", "lint | cargo"]);
+	const again = await go();
+	expect(ran(again)).toEqual(["lint | cargo"]);
+	expect(again.stderr).toContain("cached (hit) docs");
+	expect(again.stderr).toContain(
+		"lint is not cached, since missing required Cargo include repo:config.toml:include:.cargo/other.toml",
+	);
+});

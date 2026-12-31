@@ -170,7 +170,15 @@ The digest a pass is recorded under covers:
   the repository root, its distance above the root, or its place in Cargo
   home. Relative paths and opaque compiler flags can tie the key to the
   checkout and config directory.
-  Unreadable configs and configs that include other files leave the task uncached.
+  Quest follows Cargo 1.94 `include` arrays in order, resolving each string
+  or table entry (such as `{ path = "host.toml", optional = true }`) relative
+  to the file that includes it. A missing optional file has a different key
+  from an empty one. Includes must use relative `.toml` paths. Both the path
+  and any symlink targets must stay in the checkout for repository configs,
+  or in the config directory for ancestor and Cargo home configs.
+  Missing required files, dangling links, unreadable or non-regular files,
+  invalid TOML or include entries, escapes, repeated files and cycles leave
+  the task uncached. The same applies past 64 levels or 256 entries per root config.
   A Cargo lockfile override also leaves such a task uncached. A task may run Cargo when it sets
   `workspace = "cargo"` or `caches = ["mbx"]`, its `run` names `cargo` or `mbx`, its `environment` or `pass`
   names a `CARGO_*` variable, or its `paths`, `inputs`, `unit_inputs`, or selected files name
@@ -209,8 +217,11 @@ installing a mise tool, which must already be there, it
 prints `<unit> <part> <hash>` for the digest and each part of it, with a line
 for each keyed variable (`variables:RUSTFLAGS`), `environment` or `--env`
 variable (`environment:NEXTEST_PROFILE`), and Cargo configuration file
-(`cargoConfig:home:config.toml`), and `<unit> uncached <reason>` for each reason
-it is not cached. When `after` differs, explain the tasks it runs after. Pass `--all`
+(`cargoConfig:home:config.toml`). Each include has its own line, such as
+`cargoConfig:repo:config.toml:include:.cargo/host.toml`. The path is relative to
+the checkout or config directory, with special characters such as spaces
+percent-encoded. For an uncached task the output gives `<unit> uncached <reason>`.
+When `after` differs, explain the tasks it runs after. Pass `--all`
 or the same `--unit`s, and the same `--env`s, on both, since a Cargo batch's digest covers its
 selection. It prints no value, but a short one can be guessed from its hash.
 
@@ -264,6 +275,14 @@ report and any setup-script suites. The task's declared report holds the last ru
 report, while a hit replays its pass's share under `--report` alone. A
 workspace task cannot declare `metrics`, which no crate could own.
 
+Changes to files included by `.cargo/config` or `.cargo/config.toml` select
+every crate, including when a file is deleted, a link changes target, or a
+submodule containing it advances. This works for paths and symlink targets
+reachable on the host running `quest test` or `quest test --json`. If a
+gitignored or untracked link such as `.cargo/host.toml` exists only on
+another host, list the variants in `inputs` (for example, `inputs = [".cargo/"]`)
+so changes to them still select the task.
+
 The batch digest reads:
 
 - each selected crate's directory and those of its path dependencies, without
@@ -272,7 +291,7 @@ The batch digest reads:
 - the registry and Git packages the selected crates resolve to, with their features
 - the full `Cargo.lock`, the root `Cargo.toml`, and every local package manifest
   discovered by Cargo
-- `.cargo/config.toml`, `.cargo/config`, `rust-toolchain.toml`, `rust-toolchain`, and `.config/nextest.toml`
+- `.cargo/config.toml`, `.cargo/config`, their includes, `rust-toolchain.toml`, `rust-toolchain`, and `.config/nextest.toml`
 - files outside the member crates that the task's `paths` select
 - the commit of a submodule holding any of those crates
 - the task's `inputs` and the selected crates' and their dependencies' `unit_inputs`
