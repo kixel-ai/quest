@@ -317,6 +317,14 @@ describe("validated PR-body writes", () => {
 		expect(validatePrBodyWrite(body, { allowGovernanceBypass: true }).join("\n")).toContain("Recommended");
 	});
 
+	test("validates model size lines only when the Models section is written", () => {
+		const malformed = "Summary.\n\n## Models\n\n- Size: huge\n- Size: M\n- Implementer: someone\n";
+		const problems = validatePrBodyWrite(malformed, { allowGovernanceBypass: true });
+		expect(problems.join("\n")).toContain("names 2 sizes");
+		expect(problems.join("\n")).toContain("Implementer");
+		expect(validatePrBodyWrite(malformed, { allowGovernanceBypass: true, section: "Summary" })).toEqual([]);
+	});
+
 	test("replaceSection preserves every byte outside the target and inserts Summary after the preamble", () => {
 		const body =
 			"Claims x.\n\nSupersedes: #2\n\n## Models\n\n- Size: M\n\n## Validation\n\nold\n\n## Review\n\n- src/a.ts:1\n";
@@ -328,6 +336,33 @@ describe("validated PR-body writes", () => {
 			{ op: "replaceSection", section: "Summary", text: "new summary" },
 		]);
 		expect(summary).toBe("Claims x.\n\n## Summary\n\nnew summary\n\n## Models\n\n- Size: M\n");
+		const unheaded = patchPrBody("Claims x.\n\nOld summary.\n\nSupersedes: #2\n\n## Models\n\n- Size: M\n", [
+			{ op: "replaceSection", section: "Summary", text: "new summary" },
+		]);
+		expect(unheaded).toBe("Claims x.\n\nnew summary\n\nSupersedes: #2\n\n## Models\n\n- Size: M\n");
+		expect(
+			patchPrBody("Fix the hook guards.\n\n## Models\n\n- Size: M\n", [
+				{ op: "replaceSection", section: "Summary", text: "new summary" },
+			]),
+		).toBe("new summary\n\n## Models\n\n- Size: M\n");
+		expect(
+			patchPrBody("Closes https://github.com/kixel-ai/quest/issues/5\n\nOld summary.\n\n## Models\n\n- Size: M\n", [
+				{ op: "replaceSection", section: "Summary", text: "new summary" },
+			]),
+		).toBe("Closes https://github.com/kixel-ai/quest/issues/5\n\nnew summary\n\n## Models\n\n- Size: M\n");
+		expect(
+			patchPrBody("Old summary.\n\n## Models\n\n- Size: M\n", [
+				{ op: "replaceSection", section: "Summary", text: "new summary\n" },
+			]),
+		).toBe("new summary\n\n## Models\n\n- Size: M\n");
+		expect(
+			patchPrBody("Old summary.\n\n## Models\n\n- Size: M\n", [{ op: "replaceSection", section: "Summary", text: "" }]),
+		).toBe("## Models\n\n- Size: M\n");
+		expect(
+			patchPrBody("Old summary.\n\nCloses #5\n\n## Models\n\n- Size: M\n", [
+				{ op: "replaceSection", section: "Summary", text: "" },
+			]),
+		).toBe("Closes #5\n\n## Models\n\n- Size: M\n");
 		expect(patchPrBody(body, [{ op: "replaceSection", section: "Validation", text: "" }])).toBe(
 			"Claims x.\n\nSupersedes: #2\n\n## Models\n\n- Size: M\n\n## Validation\n\n## Review\n\n- src/a.ts:1\n",
 		);
@@ -335,6 +370,26 @@ describe("validated PR-body writes", () => {
 			{ op: "replaceSection", section: "Validation", text: "## Validation\n\nnew" },
 		]);
 		expect(duplicated).toBe("## Validation\n\nnew\n\n## Models\n\n- Size: M\n");
+		const inserted = patchPrBody("## Models\n\n- Size: M\n", [
+			{ op: "replaceSection", section: "Validation", text: "## Validation\n\nnew" },
+		]);
+		expect(inserted).toBe("## Models\n\n- Size: M\n\n## Validation\n\nnew\n");
+	});
+
+	test("normalizes prose waits with Markdown when a checkmark is added", () => {
+		const before = "## Waiting\n\n- Maintainer: choose the `API` in [the guide](https://example.com)\n";
+		const after = "## Waiting\n\n- [x] Maintainer: choose the API in the guide\n";
+		expect(validatePrBodyWrite(after, { before, allowGovernanceBypass: false })).toEqual([]);
+	});
+
+	test("rejects maintainer aliases and uncited review deletion", () => {
+		expect(
+			validatePrBodyWrite("## Waiting\n\n- Human: choose\n", { allowGovernanceBypass: true }).join("\n"),
+		).toContain("party 'Human'");
+		const before = "## Review\n\n- keep this decision\n";
+		expect(validatePrBodyWrite("## Review\n", { before, allowGovernanceBypass: false })).toEqual(
+			expect.arrayContaining([expect.stringContaining("Review decision")]),
+		);
 	});
 
 	test("protects parsed supersession markers, prose waits, all decisions, and review questions", () => {

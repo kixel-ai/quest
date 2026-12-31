@@ -680,6 +680,13 @@ test.each([
 	'quest pr comment 5 --body "**maintainer decision** take over"',
 	"gh pr merge 5",
 	"gh -R o/r pr merge --auto 5",
+	"gh api repos/o/r/pulls/5/merge -X PUT",
+	"gh api -X=PUT repos/o/r/pulls/5/merge",
+	"gh api -X PUT -q .merged repos/o/r/pulls/5/merge",
+	"gh api -X PUT -- repos/o/r/pulls/5/merge",
+	"gh api -X PUT 'repos/o/r/pulls/5/merge?a=1'",
+	"gh api -X PUT https://api.github.com/repos/o/r/pulls/5/merge?a=1",
+	'gh api /graphql -f query="mutation { mergePullRequest(input: {}) { clientMutationId } }"',
 	'gh issue comment 5 --body "Maintainer decision: rename the flag"',
 	'gh api repos/o/r/issues/5/comments -f body="Maintainer decision: takeover"',
 	`quest pr decide 5 --comment --by maintainer --text "land ${SHA}"`,
@@ -716,6 +723,28 @@ test("here-document comment bodies require attestation, including JSON and multi
 		expect(bash(command)).toEqual([askable(RULES.landPick)]);
 });
 
+test("raw GraphQL mutations stay guarded when their input is piped", () => {
+	for (const [command, rule] of [
+		[
+			`cat <<'EOF' | gh api graphql -F query=@-\nmutation { mergePullRequest(input: {}) { clientMutationId } }\nEOF`,
+			RULES.landPick,
+		],
+		[
+			`printf '{"query":"mutation { updatePullRequest(input: {}) { clientMutationId } }"}' | gh api /graphql --input -`,
+			RULES.ghPrEdit,
+		],
+		[
+			`printf 'mutation { mergePullRequest(input: {}) { clientMutationId } }' | gh api https://api.github.com/graphql -F query=@/dev/stdin`,
+			RULES.landPick,
+		],
+		[
+			`printf 'mutation { updatePullRequest(input: {}) { clientMutationId } }' | gh api https://api.github.com/graphql --input /dev/stdin`,
+			RULES.ghPrEdit,
+		],
+	] as const)
+		expect(bash(command)).toEqual([askable(rule)]);
+});
+
 test("the user's asking covers the one command that lands or posts", () => {
 	for (const [before, command] of [
 		["git fetch && ", `quest pr land 5 ${SHA} --pick`],
@@ -748,6 +777,7 @@ test.each([
 	"gh pr merge 5 --disable-auto",
 	'quest pr comment 5 --body "Orchestrator decision: keep the flag"',
 	`gh pr comment 5 --body "The gate asks for a ${PICK} comment."`,
+	`gh pr comment 5 --body "Fixed.\nMaintainer decision: quoted"`,
 	// Raw PR-body edits are governed by quest pr edit, even when their text resembles a landing comment.
 	`gh api repos/o/r/issues/5/comments`,
 	"gh pr comment 5 --body-file missing.md",
@@ -761,13 +791,21 @@ test("gh pr edit body flags are denied while title-only edits and an asked raw e
 		"gh pr edit 5 --body-file body.md",
 		"gh pr edit 5 -btext",
 		"gh pr edit 5 -Fbody.md",
-		'gh pr edit 5 -tb "Title"',
-		"gh pr edit 5 -dFbody.md",
 		"gh --repo o/r pr edit 5 --body=text",
+		"gh api repos/o/r/pulls/5 -X PATCH -f body=text",
+		"gh api -X=PATCH repos/o/r/pulls/5 -f body=text",
+		"gh api -X PATCH -q .title repos/o/r/pulls/5 -f body=text",
+		"gh api -X PATCH -- repos/o/r/pulls/5 -f body=text",
+		"gh api -X PATCH 'repos/o/r/pulls/5?a=1' -f body=text",
+		'gh api /graphql -f query="mutation { updatePullRequest(input: {}) { clientMutationId } }"',
 	])
 		expect(bash(command), command).toEqual([askable(RULES.ghPrEdit)]);
 	for (const command of [
 		"gh pr edit 5 --title '-b text'",
+		'gh pr edit 5 -tb "Title"',
+		"gh pr edit 5 -dFbody.md",
+		"gh pr edit 5 --add-assignee -b",
+		"gh pr edit 5 -- --body text",
 		"gh pr edit 5 --base main",
 		'gh pr edit 5 -t"Fix parser"',
 		"gh pr edit 5 -Rfoo/bar --add-label x",
@@ -788,6 +826,8 @@ test("a pick in a file is read before it is posted, from where the command runs"
 			variables: { text: PICK },
 		}),
 	);
+	writeFileSync(join(dir, "sub", "merge.graphql"), "mutation { mergePullRequest(input: {}) { clientMutationId } }\n");
+	writeFileSync(join(dir, "sub", "update.graphql"), "mutation { updatePullRequest(input: {}) { clientMutationId } }\n");
 	writeFileSync(
 		join(dir, "sub", "graphql-inline.json"),
 		JSON.stringify({
@@ -797,6 +837,11 @@ test("a pick in a file is read before it is posted, from where the command runs"
 	writeFileSync(join(dir, "note.md"), `Fixed.\n\n${PICK}\n`);
 	writeFileSync(join(dir, "large.md"), `${PICK}\n${"x".repeat(300_000)}`);
 	const run = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir, null, local);
+	for (const [command, rule] of [
+		["cd sub && gh api /graphql -F query=@merge.graphql", RULES.landPick],
+		["cd sub && gh api /graphql -F query=@update.graphql", RULES.ghPrEdit],
+	] as const)
+		expect([command, run(command)]).toEqual([command, [askable(rule)]]);
 	for (const command of [
 		"gh pr comment 5 --body-file pick.md",
 		"gh pr comment 5 --body-file=pick.md",
@@ -854,12 +899,16 @@ test.each(["Bash", "PowerShell"])("%s checks GitHub writes and honors only a com
 	const env = githubEnv();
 	const run = (command: string) => brokenIn({ tool, input: { command } }, cwd, null, env);
 	const prefix = tool === "Bash" ? USER_ASKED : POWERSHELL_USER_ASKED;
-	const denied = [askable(RULES.externalOrg).replace(USER_ASKED, prefix)];
+	const externalDenied = [askable(RULES.externalOrg).replace(USER_ASKED, prefix)];
 	for (const command of writes) {
+		const denied = [
+			askable(RULES.externalOrg),
+			...(command === "gh api --method=PATCH repos/elsewhere/project/pulls/7" ? [askable(RULES.ghPrEdit)] : []),
+		].map((rule) => rule.replace(USER_ASKED, prefix));
 		expect(run(command), command).toEqual(denied);
 		expect(run(`${prefix} ${command}`), command).toEqual([]);
 	}
-	expect(run(`${prefix} ${writes[0]}; ${writes[1]}`)).toEqual(denied);
+	expect(run(`${prefix} ${writes[0]}; ${writes[1]}`)).toEqual(externalDenied);
 	for (const command of [
 		"gh pr comment 7",
 		"gh pr create -R MINE/another",

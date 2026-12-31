@@ -517,19 +517,26 @@ const waitingItems = (body: string) => {
 	for (const { nodes } of sections(body, WAITING)) {
 		const listed = nodes.filter((node) => node.type === "list").flatMap((list) => list.children);
 		if (listed.length === 0) {
-			const prose = oneLine(nodes.map(rendered).join(" "));
+			const prose = oneLine(nodes.map(rendered).join(" ")).replace(TASK, "").trim();
 			if (prose) open.push(prose);
 			continue;
 		}
 		for (const item of listed) {
 			const own = item.children.filter((child) => child.type !== "list" && child.type !== "code");
-			const text = oneLine(own.map((child) => body.slice(...span(child))).join(" "))
-				.replace(TASK, "")
-				.trim();
+			const text = oneLine(own.map(rendered).join(" ")).replace(TASK, "").trim();
 			if (text) (settled(body, item) ? checked : open).push(text);
 		}
 	}
 	return { open, checked };
+};
+
+const modelWriteProblems = (body: string): string[] => {
+	const sizes = models(body).sizes;
+	if (sizes.length > 1) return [`the PR's ## Models record names ${sizes.length} sizes`];
+	const size = sizes[0];
+	if (size === undefined || (SIZES as readonly string[]).includes(size)) return [];
+	if (size === "") return ["the PR's ## Models record has a Size: line that names no size"];
+	return [`the PR's ## Models record names size ${size}, not one of ${SIZES.join(", ")}`];
 };
 
 const bodyWriteProblems = (body: string, before?: string, section?: EditableSection): string[] => {
@@ -538,13 +545,16 @@ const bodyWriteProblems = (body: string, before?: string, section?: EditableSect
 	if (review) problems.push(review);
 	const caused = causedByRefused(body);
 	if (caused !== null) problems.push(caused);
-	for (const item of handBackItems(body))
-		if (item.problems.length > 0) problems.push(...item.problems.map(({ message }) => message));
-	if (models(body).implementers.length > 0)
-		problems.push("## Models cannot contain Implementer: lines; record the model size without naming an implementer");
+	if (section === undefined)
+		for (const item of handBackItems(body))
+			if (item.problems.length > 0) problems.push(...item.problems.map(({ message }) => message));
+	if (section === undefined || section === "Models") {
+		if (models(body).implementers.length > 0)
+			problems.push("## Models cannot contain Implementer: lines; record the model size without naming an implementer");
+		problems.push(...modelWriteProblems(body));
+	}
 	return problems;
 };
-
 /**
  * Reasons a PR-body write must be refused. The governance checks are intentionally pure so create, full replacement,
  * and section-scoped edits all make the same decision before a forge write.
@@ -818,10 +828,32 @@ function replaceSection(body: string, title: "Summary" | "Validation" | "Review"
 		const firstHeading = markdown(body).children.find((node) => node.type === "heading" && node.depth === 2);
 		const at = firstHeading === undefined ? body.length : body.lastIndexOf("\n", span(firstHeading)[0] - 1) + 1;
 		const prefix = body.slice(0, at);
+		const tree = markdown(prefix);
+		const directive = (node: Nodes) =>
+			/^(?:Claims\b|Supersedes:|Retires\b|(?:Close(?:s|d)?|Fix(?:es|ed)?|Resolve(?:s|d)?):?\s+(?:(?:[\w.-]+\/[\w.-]+)?#\d+|https?:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:issues|pull)\/\d+))/i.test(
+				rendered(node).trim(),
+			);
+		const nodes = tree.children.filter((node) => span(node)[1] <= prefix.length);
+		const summary = nodes.filter((node) => !directive(node));
+		if (summary.length > 0) {
+			const summaryContent = content.replace(/\r?\n+$/, "");
+			const [first] = summary;
+			const leading = body.slice(0, span(nodes[0]!)[0]);
+			const trailing = body.slice(span(summary.at(-1)!)[1], at);
+			const lastSummaryEnd = span(summary.at(-1)!)[1];
+			const blocks = nodes.flatMap((node) => {
+				if (span(node)[0] >= lastSummaryEnd) return [];
+				if (directive(node)) return [body.slice(...span(node))];
+				return node === first ? [summaryContent] : [];
+			});
+			const kept = blocks.filter(Boolean).join(eol + eol);
+			const after = kept === "" ? trailing.replace(/^(?:[ \t]*\r?\n)+/, "") : trailing;
+			return `${leading}${kept}${after}${body.slice(at)}`;
+		}
 		const gap = prefix === "" || /\n\r?\n$/.test(prefix) ? "" : prefix.endsWith("\n") ? eol : eol + eol;
 		return `${body.slice(0, at)}${gap}## Summary${block(eol + eol)}${body.slice(at)}`;
 	}
-	return insert(body, title, text, ({ start }) => start);
+	return insert(body, title, content, ({ start }) => start);
 }
 
 /** `body` with `block` after a blank line where `at` says in its first `title` section, or in a new one at the end. */
@@ -833,7 +865,8 @@ function insert(body: string, title: PrSection, block: string, at: (section: Sec
 		return `${body.slice(0, offset)}${eol}${eol}${block}${body.slice(offset)}`;
 	}
 	const gap = body === "" || /\n\r?\n$/.test(body) ? "" : body.endsWith("\n") ? eol : eol + eol;
-	return `${body}${gap}## ${title}${eol}${eol}${block}${eol}`;
+	const inserted = block === "" ? eol : `${eol}${eol}${block}${block.endsWith(eol) ? "" : eol}`;
+	return `${body}${gap}## ${title}${inserted}`;
 }
 
 function append(body: string, title: PrSection, item: string, choices: readonly string[] = []): string {

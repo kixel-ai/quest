@@ -491,7 +491,7 @@ describe("quest pr decide and caused-by", () => {
 		const section = await run(governed, ["edit", "--section", "Summary", "--body", "New summary."], { agent: true });
 		expect(section).toMatchObject({
 			code: 0,
-			body: "Summary.\n\n## Summary\n\nNew summary.\n\n## Decisions\n\n- Agent: keep x\n\n## Models\n\n- Size: M\n",
+			body: "New summary.\n\n## Decisions\n\n- Agent: keep x\n\n## Models\n\n- Size: M\n",
 		});
 		const sectionRace = await run(governed, ["edit", "--section", "Summary", "--body", "New summary."], {
 			agent: true,

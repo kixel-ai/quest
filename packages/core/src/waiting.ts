@@ -200,11 +200,13 @@ function read(entry: Pick<Entry, "line" | "parts">, draft: boolean): ReadWait {
 	const plain = party.toLowerCase() === MAINTAINER.toLowerCase();
 	const alias =
 		/^(?:maintainers|human|user|owner)$/i.test(party) || (/^maintainer\b/i.test(party) && !plain && !qualified);
-	if ((qualifier !== undefined && qualifier !== "pc" && qualifier !== "action") || (!draft && alias)) {
+	if ((qualifier !== undefined && qualifier !== "pc" && qualifier !== "action") || alias) {
 		return invalid(
-			draft
-				? `'${party}' qualifies the maintainer with neither '(action)' nor '(PC)'`
-				: `party '${party}' must be 'Maintainer:', 'Maintainer (action):', or 'Maintainer (PC):'`,
+			alias
+				? `party '${party}' must be 'Maintainer:', 'Maintainer (action):', or 'Maintainer (PC):'`
+				: draft
+					? `'${party}' qualifies the maintainer with neither '(action)' nor '(PC)'`
+					: `party '${party}' must be 'Maintainer:', 'Maintainer (action):', or 'Maintainer (PC):'`,
 		);
 	}
 	const base = { line: entry.line, party: qualified ? MAINTAINER : party, text };

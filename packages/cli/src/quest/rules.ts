@@ -467,7 +467,7 @@ function shell(
 			if (!asked && ghJobLogs(args)) found.add("ghJobLogs");
 			if (!asked && ghLandPick(args, simple.stdin, line, locate(start, cwd))) found.add("landPick");
 			// `xargs` reads the redirected stdin itself, for arguments.
-			const directPrEdit = ghPrEdit(args);
+			const directPrEdit = ghPrEdit(args, locate(start, cwd), simple.stdin, line);
 			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin) && (asked || !directPrEdit))
 				found.add("ghBodyFile");
 			if (!asked && directPrEdit) found.add("ghPrEdit");
@@ -631,23 +631,189 @@ function questLandPick(args: string[], stdin: SimpleCommand["stdin"], line: stri
 	return command === "comment" && postsDecision(rest, stdin, line, dir);
 }
 
+/** A `gh api` field supplied by either its separate or joined form. */
+function apiFields(args: string[]): { name: string; value: string }[] {
+	const fields: { name: string; value: string }[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") break;
+		let value: string | undefined;
+		if (["-f", "-F", "--field", "--raw-field"].includes(arg)) value = args[++i];
+		else if (/^-(?:f|F)=?/.test(arg)) value = arg.replace(/^-(?:f|F)=?/, "");
+		else if (/^--(?:field|raw-field)=/.test(arg)) value = arg.slice(arg.indexOf("=") + 1);
+		if (value === undefined) continue;
+		const at = value.indexOf("=");
+		if (at > 0) fields.push({ name: value.slice(0, at), value: value.slice(at + 1) });
+	}
+	return fields;
+}
+
+/** Read a bounded file named by an API field, or null when it cannot be inspected safely. */
+function apiFile(file: string, dir: string): string | null {
+	try {
+		const path = resolve(dir, file);
+		const { size } = statSync(path);
+		if (size === 0 || size > BODY_LIMIT) return null;
+		return readFileSync(path, "utf8");
+	} catch {
+		return null;
+	}
+}
+
+const STDIN_FILES = new Set(["-", "/dev/stdin", "/dev/fd/0"]);
+
+function apiInput(file: string, dir: string, stdin: SimpleCommand["stdin"], line: string): string | null {
+	if (!STDIN_FILES.has(file)) return apiFile(file, dir);
+	if (stdin === "text" || stdin === undefined) return line;
+	return apiFile(stdin.file, dir);
+}
+
+function graphqlEndpoint(arg: string): boolean {
+	return /^(?:https:\/\/api\.github\.com)?\/?graphql(?:[/?]|$)/i.test(arg);
+}
+
+/** The query and input text a raw GraphQL call supplies, including `-F query=@file`. */
+function apiGraphqlText(args: string[], dir: string, stdin?: SimpleCommand["stdin"], line = ""): string[] {
+	const values = apiFields(args);
+	const text: string[] = [];
+	for (const { name, value } of values) {
+		if (value.startsWith("@")) {
+			const file = apiInput(value.slice(1), dir, stdin, line);
+			if (file !== null && name !== "body") text.push(file);
+		} else if (name === "query") text.push(value);
+	}
+	for (const file of optionValues(args, /^(?:--input)$/, /^(?:--input=)(.+)$/s)) {
+		const value = apiInput(file, dir, stdin, line);
+		if (value !== null) text.push(value);
+	}
+	if (values.some(({ name, value }) => name === "query" && value === "@-") || args.some((arg) => arg.includes("\0")))
+		text.push(stdin === "text" || stdin === undefined ? line : (apiFile(stdin.file, dir) ?? line));
+	return text;
+}
+
+/** Whether a raw API call names the REST endpoint and method in `kind`. */
+function apiRestMutation(args: string[], kind: "merge" | "body"): boolean {
+	let method = "GET";
+	let path: string | undefined;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") {
+			path ??= args[i + 1];
+			break;
+		}
+		if (arg === "api") continue;
+		if (/^(?:-X|--method)$/.test(arg)) {
+			method = args[++i]?.toUpperCase() ?? method;
+			continue;
+		}
+		if (/^-X.+$/i.test(arg)) {
+			method = arg.replace(/^-X=?/i, "").toUpperCase();
+			continue;
+		}
+		if (/^--method=/.test(arg)) {
+			method = arg.slice(arg.indexOf("=") + 1).toUpperCase();
+			continue;
+		}
+		if (arg === "-R" || arg === "--repo") {
+			i++;
+			continue;
+		}
+		if (
+			/^(?:-H|--header|-f|-F|--field|--raw-field|--input|--hostname|--jq|--template|-q|-t|-p|--cache|--preview)$/.test(
+				arg,
+			)
+		) {
+			i++;
+			continue;
+		}
+		if (
+			/^(?:-H|-f|-F)[^=].*/.test(arg) ||
+			/^--(?:header|field|raw-field|input|hostname|jq|template|cache|preview)=/.test(arg)
+		)
+			continue;
+		if (arg.startsWith("-")) continue;
+		path ??= arg;
+	}
+	if (path === undefined) return false;
+	const endpoint =
+		kind === "merge"
+			? /^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/merge\/?(?:\?.*)?$/i
+			: /^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/?(?:\?.*)?$/i;
+	return endpoint.test(path) && method === (kind === "merge" ? "PUT" : "PATCH");
+}
+
+/** Whether a raw GraphQL call contains one of the protected mutation names. */
+function apiGraphqlMutation(
+	args: string[],
+	dir: string,
+	names: readonly string[],
+	stdin?: SimpleCommand["stdin"],
+	line = "",
+): boolean {
+	const graphql = args.some(graphqlEndpoint);
+	return (
+		graphql &&
+		apiGraphqlText(args, dir, stdin, line).some((text) => names.some((name) => new RegExp(`\\b${name}\\b`).test(text)))
+	);
+}
+
+/** Whether `--disable-auto` is a real merge flag, rather than another option's value. */
+function mergeDisableAuto(args: string[]): boolean {
+	const values = new Set([
+		"-R",
+		"--repo",
+		"--subject",
+		"--body",
+		"--body-file",
+		"--author-email",
+		"--match-head-commit",
+		"-t",
+		"-b",
+		"-F",
+		"-A",
+	]);
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") break;
+		if (values.has(arg)) {
+			i++;
+			continue;
+		}
+		if (arg === "--disable-auto") return true;
+	}
+	return false;
+}
+
 /** Whether gh merges a PR or posts a maintainer decision. */
 function ghLandPick(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
 	const repo = /^(?:-R|--repo)$/;
-	// gh accepts options before either subcommand.
+	// gh accepts options before either subcommand. Values of -R/--repo are not command names.
 	const [group, command] = args.filter((arg, i) => !arg.startsWith("-") && !repo.test(args[i - 1] ?? ""));
-	if (group === "pr" && command === "merge") return !args.includes("--disable-auto");
+	if (group === "pr" && command === "merge") return !mergeDisableAuto(args);
+	if (group === "api") {
+		if (apiRestMutation(args, "merge")) return true;
+		if (apiGraphqlMutation(args, dir, ["mergePullRequest", "enablePullRequestAutoMerge"], stdin, line)) return true;
+	}
 	const comments =
 		group === "api"
-			? args.some((arg) => /(?:^|\/)comments(?:[/?]|$)|^graphql$/.test(arg))
+			? args.some((arg) => /(?:^|\/)comments(?:[/?]|$)/.test(arg) || graphqlEndpoint(arg))
 			: (group === "pr" || group === "issue") && command === "comment";
 	if (!comments) return false;
 	return args.some((arg) => arg.startsWith("query=") && writtenDecision(arg)) || postsDecision(args, stdin, line, dir);
 }
 
-/** A quoted string or line in JSON, a pipe, or a here-document may supply the body. */
+/** A quoted string or the first line of a here-document may supply the body. */
 const writtenDecision = (text: string): boolean => {
-	return text.split(/["'\n]/).some(maintainerDecision);
+	if (text.split(/["']/).some((part) => maintainerDecision(part.split(/\r?\n/, 1)[0] ?? ""))) return true;
+	const blockStrings = text.split('"""');
+	for (let i = 1; i < blockStrings.length; i += 2)
+		if (maintainerDecision(blockStrings[i]!.trimStart().split(/\r?\n/, 1)[0] ?? "")) return true;
+	const lines = text.split(/\r?\n/);
+	return lines.some((part, index) => {
+		const opener = lines[index - 1] ?? "";
+		if (index === 0 || !/<<-?\s*["']?[^"'\s]+["']?/.test(opener)) return false;
+		return maintainerDecision(/<<-/.test(opener) ? part.replace(/^\t+/, "") : part);
+	});
 };
 
 /** Whether a complete body, including JSON supplied to `gh api --input`, opens with a maintainer decision. */
@@ -676,6 +842,8 @@ const BODY_LIMIT = 4 * 65_536;
 function postsDecision(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
 	const field = /^(?:-[a-zA-Z]|--[a-z-]+=)?(?:body=)?/;
 	if (args.some((arg) => maintainerDecision(arg.replace(field, "")))) return true;
+	const files: string[] = [];
+	const queryFiles = new Set<string>();
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		let fieldValue: string | undefined;
@@ -683,14 +851,21 @@ function postsDecision(args: string[], stdin: SimpleCommand["stdin"], line: stri
 		else if (/^-(?:f|F)=?/.test(arg)) fieldValue = arg.replace(/^-\w=?/, "");
 		else if (/^--(?:field|raw-field)=/.test(arg)) fieldValue = arg.slice(arg.indexOf("=") + 1);
 		const [, name, value] = /^([^=]+)=(.*)$/s.exec(fieldValue ?? "") ?? [];
-		if (name !== undefined && value !== undefined && maintainerDecision(value)) return true;
+		if (name === undefined || value === undefined) continue;
+		if (value.startsWith("@") && (name === "body" || args.some(graphqlEndpoint))) {
+			files.push(value.slice(1));
+			if (name === "query") queryFiles.add(value.slice(1));
+		} else if (name === "query" ? writtenDecision(value) : maintainerDecision(value)) return true;
 	}
+	const api = args[0] === "api";
+	const fieldFiles = optionValues(args, /^-F$/, /^-F=?(.+)$/s);
 	const named = [
-		...optionValues(args, /^(?:--body-file|--input|-F)$/, /^(?:--body-file=|--input=|-F=?(?!body=))(.+)$/s),
+		...optionValues(args, /^(?:--body-file|--input)$/, /^(?:--body-file=|--input=)(.+)$/s),
+		...fieldFiles.filter((file) => !api || !file.includes("=")),
+		...files,
 		...args.flatMap((arg) => /(?:^|-F|=)body=@(.+)$/s.exec(arg)?.[1] ?? []),
 	];
-	if ((stdin === "text" || named.some((file) => ["-", "/dev/stdin"].includes(file))) && writtenDecision(line))
-		return true;
+	if ((stdin === "text" || named.some((file) => STDIN_FILES.has(file))) && writtenDecision(line)) return true;
 	return [...named, ...(stdin === undefined || stdin === "text" ? [] : [stdin.file])].some((file) => {
 		let text: string;
 		try {
@@ -703,7 +878,13 @@ function postsDecision(args: string[], stdin: SimpleCommand["stdin"], line: stri
 			return false;
 		}
 		// `gh api --input` reads JSON.
-		return commentDecision(text);
+		return queryFiles.has(file) ||
+			(stdin !== undefined &&
+				stdin !== "text" &&
+				file === stdin.file &&
+				[...queryFiles].some((name) => STDIN_FILES.has(name)))
+			? writtenDecision(text)
+			: commentDecision(text);
 	});
 }
 
@@ -737,28 +918,52 @@ function ghIgnoresStdin(args: string[], stdin: SimpleCommand["stdin"]): boolean 
 	return file !== undefined && !["-", "/dev/stdin", "/dev/fd/0"].includes(file);
 }
 
-/** Whether `gh pr edit` writes a body directly, which bypasses Quest's governance checks. */
-function ghPrEdit(args: string[]): boolean {
-	let group: string | undefined;
-	let command: string | undefined;
+/** Whether a PR body edit bypasses Quest's governance checks. */
+function ghPrEdit(args: string[], dir: string, stdin?: SimpleCommand["stdin"], line = ""): boolean {
+	const repo = /^(?:--repo|-R)$/;
+	const positions: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		if (arg === "--") break;
-		if (/^(?:--repo|-R)$/.test(arg)) {
+		if (repo.test(arg)) {
 			i++;
 			continue;
 		}
-		if (!arg.startsWith("-")) {
-			if (group === undefined) group = arg;
-			else if (command === undefined) command = arg;
-		}
+		if (!arg.startsWith("-")) positions.push(arg);
 	}
-	if (group !== "pr" || command !== "edit") return false;
+	if (positions[0] === "api") {
+		return apiRestMutation(args, "body") || apiGraphqlMutation(args, dir, ["updatePullRequest"], stdin, line);
+	}
+	if (positions[0] !== "pr" || positions[1] !== "edit") return false;
+	const values = new Set([
+		"--title",
+		"--base",
+		"--head",
+		"--milestone",
+		"--assignee",
+		"--reviewer",
+		"--project",
+		"--add-label",
+		"--remove-label",
+		"--add-assignee",
+		"--remove-assignee",
+		"--add-reviewer",
+		"--remove-reviewer",
+		"--add-project",
+		"--remove-project",
+		"-t",
+		"-B",
+		"-H",
+		"-a",
+		"-m",
+		"-R",
+		"--repo",
+	]);
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
-		if (/^--(?:body|body-file)(?:=|$)/.test(arg) || /^-(?:[defw]*[bF]|tb(?:=|$))/.test(arg)) return true;
-		if (/^(?:--(?:title|base|head|milestone|assignee|reviewer|project|add-label|remove-label)|-[tBHam])$/.test(arg))
-			i++;
+		if (arg === "--") break;
+		if (/^--(?:body|body-file)(?:=|$)/.test(arg) || /^-(?:b|F)/.test(arg)) return true;
+		if (values.has(arg)) i++;
 	}
 	return false;
 }
