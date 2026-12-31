@@ -80,20 +80,17 @@
     },
     "token-max": {
       "inputs": {
-        "flake-utils": [
-          "flake-utils"
-        ],
         "nixpkgs": [
           "nixpkgs"
         ],
         "quest": []
       },
       "locked": {
-        "lastModified": 1798074862,
-        "narHash": "sha256-jBSC5Xa9Psw4D+ynvqFd71rZaJTDWd5/OG7QRWEhnic=",
+        "lastModified": 1798667015,
+        "narHash": "sha256-ZOklMjQkPH5oVV90yxLFEjoiouKzaB3Hha+oUrokgXg=",
         "owner": "kixel-ai",
         "repo": "token-max",
-        "rev": "0a2060bb12a53d328c103dbfa7de41797f9d049f",
+        "rev": "6b2c7c151fcfcada4805836cf44c7f52226397b3",
         "type": "github"
       },
       "original": {
