@@ -57,6 +57,7 @@ import { type HeadGates, headGates, unpicked } from "./land-gates";
 import { git, pinBase, tryGit } from "./land-git";
 import { deleteRef, push, pushForbidden, remoteHead } from "./land-head";
 import { carriedBy, post, quoted } from "./land-publish";
+import { candidateFailure, nextPicks, type PickKey } from "./land-queue-kernel";
 import {
 	advanceRemovals,
 	announceDrop,
@@ -234,20 +235,15 @@ interface Drop {
 	blocks: string[];
 }
 
-/** A pick of the last failed candidate that holds more than one, which no later build has cleared. */
-interface Suspect {
-	number: number;
-	enabledAt: string;
-}
-
 /** Everything the own queue keeps across passes. */
 interface QueueState {
 	active?: Candidate;
 	/**
-	 * In pick order, those not yet landed or dropped. The bisection's tree stays implicit: the next candidate is their
-	 * first half, less any pick that conflicts with those ahead of it.
+	 * The picks of the last failed candidate that holds more than one, in pick order, those not yet landed or dropped.
+	 * The bisection's tree stays implicit: the next candidate is their first half, less any pick that conflicts with
+	 * those ahead of it.
 	 */
-	suspects: Suspect[];
+	suspects: PickKey[];
 	drop?: Drop;
 	/** Landed PRs whose `Supersedes:` lines are still to act on. */
 	superseding?: Superseding[];
@@ -994,17 +990,17 @@ class Queue {
 		queueFailures: QueueFailure[] = [],
 	): Promise<void> {
 		const active = this.data.active!;
-		if (active.members.length === 1) {
+		const infrastructure =
+			reason === "failed_checks" &&
+			(runnerFailure(jobs) ?? runnerShutdown(jobs) ?? transientInfraFailure(jobs)) !== undefined;
+		const decision = candidateFailure(active.members.length, infrastructure, active.infraRetried === true);
+		if (decision === "drop") {
 			await this.clear(candidateBranch(this.base));
 			this.data.active = undefined;
 			const [{ entry, pick }] = active.members;
 			return this.drop(entry, pick, active.base, reason, jobs, detail, queueFailures);
 		}
-		if (
-			reason === "failed_checks" &&
-			!active.infraRetried &&
-			(runnerFailure(jobs) || runnerShutdown(jobs) || transientInfraFailure(jobs))
-		) {
+		if (decision === "retry") {
 			await this.clear(candidateBranch(this.base));
 			this.lines.push(`retrying ${numbers(active.members)}`);
 			return this.publish({ ...this.recommit(active), infraRetried: true, lost: undefined });
@@ -1939,16 +1935,10 @@ export async function ownPass(
 		const eligible = plan.queue.filter(
 			(entry) => !held.has(entry.number) && !own.ended.has(entry.number) && !activityWaiting.has(entry.number),
 		);
-		own.data.suspects = eligible
-			.filter(suspected)
-			.map((entry) => ({ number: entry.number, enabledAt: entry.enabledAt }));
+		const next = nextPicks(eligible, own.data.suspects);
+		own.data.suspects = next.suspects.map(({ number, enabledAt }) => ({ number, enabledAt }));
 		own.save();
-		// Suspects build first, in halves, and the other picks wait for them.
-		const suspects = eligible.filter(suspected);
-		const picks = singletons(
-			suspects.length > 0 ? suspects.slice(0, Math.ceil(suspects.length / 2)) : eligible,
-			(entry) => isRelease(entry) || own.syncs.has(entry.number),
-		);
+		const picks = singletons(next.picks, (entry) => isRelease(entry) || own.syncs.has(entry.number));
 		if (picks.length > 0) {
 			const candidate = await own.assemble(plan, picks);
 			if (candidate) await own.publish(candidate);

@@ -19,4 +19,3 @@ Decided 2026-12-30 (maintainer, `/quest-plan` after 24h PR audit showing `+3,129
 
 - [Isolate reviewers in remote-free Git snapshots](/quest/m1/cli-redesign/review-isolated-snapshot.md) - open PR `#2994` rewrites review sandbox and worktree plumbing
 - [Simplify run and yolo skills onto quest next --apply](/quest/m1/cli-redesign/simplify-coordinator-skills.md) - open PR `#3000` retires legacy coordinator paths
-- [Model-check Quest's core state machines and add fast-check property suites](/quest/m1/verify-state-machines.md) - open PR `#3002` extracts `land-queue-kernel.ts`

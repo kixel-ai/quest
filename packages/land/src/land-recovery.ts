@@ -48,6 +48,7 @@ import {
 	quoted,
 	saveCarry,
 } from "./land-publish";
+import { awaitsRunner, noteFault, type RunnerHealth } from "./land-queue-kernel";
 import { regeneratedFrom } from "./land-regenerate";
 import type { Removal } from "./land-watch";
 import { runnerShutdown } from "./land-watch-flaky";
@@ -102,56 +103,20 @@ interface History {
 }
 const historyPath = (state: string, number: number) => join(state, `retry-${number}.json`);
 
-/** How long two PRs' runner faults on one runner pause recovery, so no dropped PR goes back to a failing runner. */
-const RUNNER_PAUSE = 30 * 60_000;
-
-/** The last runner fault on each runner, and the pause they called, if any. */
-interface RunnerHealth {
-	seen: Record<string, { number: number; event: string; at: string }>;
-	/** Faults from before the last pause began never renew it. */
-	paused?: { runner: string; since: string; until: string; numbers: number[]; failure: string };
-}
 const healthPath = (state: string) => join(state, "runner-health.json");
 function readHealth(state: string): RunnerHealth {
 	const path = healthPath(state);
 	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as RunnerHealth) : { seen: {} };
 }
 
-/** Until when the runner pause lasts, if one is in force at `now`. */
-function pausedUntil(state: string, now: number): string | undefined {
-	const until = readHealth(state).paused?.until;
-	return until !== undefined && Date.parse(until) > now ? until : undefined;
-}
-
-/**
- * Record `removal`'s runner fault, pausing when the same runner failed a different PR within `RUNNER_PAUSE`: one PR's
- * fault may be its own, two unrelated PRs' are the runner's. Returns the pause it called, if any.
- */
+/** Record `removal`'s runner fault, if it is one. Returns the pause it called, if any. */
 function noteRunner(state: string, removal: Removal, now: number): RunnerHealth["paused"] {
-	const name = removal.runner?.runner;
-	if (!name) return undefined;
-	const health = readHealth(state);
-	// Ephemeral runners' names are unique per job, so only recent ones are kept.
-	for (const [runner, seen] of Object.entries(health.seen))
-		if (now - Date.parse(seen.at) > RUNNER_PAUSE) delete health.seen[runner];
-	const seen = health.seen[name];
-	const repeated =
-		seen !== undefined &&
-		seen.number !== removal.number &&
-		seen.event !== removal.event &&
-		removal.at > (health.paused?.since ?? "") &&
-		Math.abs(Date.parse(removal.at) - Date.parse(seen.at)) <= RUNNER_PAUSE;
-	health.seen[name] = { number: removal.number, event: removal.event, at: removal.at };
-	if (repeated)
-		health.paused = {
-			runner: name,
-			since: new Date(now).toISOString(),
-			until: new Date(now + RUNNER_PAUSE).toISOString(),
-			numbers: [seen.number, removal.number],
-			failure: removal.runner!.failure,
-		};
+	if (!removal.runner?.runner) return undefined;
+	const { number, event, at } = removal;
+	const { runner, failure } = removal.runner;
+	const { health, called } = noteFault(readHealth(state), { runner, failure, number, event, at }, now);
 	save(healthPath(state), health);
-	return repeated ? health.paused : undefined;
+	return called;
 }
 export function requeuedHeads(state: string, number: number): History | undefined {
 	const path = historyPath(state, number);
@@ -389,7 +354,7 @@ export async function advanceRemovals(
 		const { plan } = removal.failure;
 		const [entry] = plan.queue;
 		// A runner pause takes no dropped PR, so none goes back to a failing runner. One already requeuing finishes.
-		if (!removal.taken && !removal.requeuing && pausedUntil(state, deps.now())) continue;
+		if (!removal.taken && awaitsRunner(readHealth(state), removal.requeuing === true, deps.now())) continue;
 		try {
 			if (!removal.taken) {
 				await recover(removal, removal.failure, path);

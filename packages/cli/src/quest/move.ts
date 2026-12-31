@@ -278,15 +278,22 @@ export function fixEdits(root: string, docs: Source[], present: (path: string) =
 		}
 		return checked.get(path)!;
 	};
-	const edited = remove(docs, gone);
-	const current = () => docs.map(({ path, text }) => ({ path, text: edited.get(path) ?? text }));
-	const headings = promote(current());
-	if (headings.size) {
-		for (const [path, text] of headings) edited.set(path, text);
-		// A promoted Required section can hold links that the first removal didn't see.
-		for (const [path, text] of remove(current(), gone)) edited.set(path, text);
-	}
-	return edited;
+	// Promote first so list links stay links while they are removed. Removing a
+	// now-empty correctly-levelled section can expose another off-level heading,
+	// so promote and remove once more for an idempotent result.
+	const firstPromotion = promote(docs);
+	const firstStaged = docs.map(({ path, text }) => ({ path, text: firstPromotion.get(path) ?? text }));
+	const firstRemoval = remove(firstStaged, gone);
+	const afterFirst = new Map(firstStaged.map(({ path, text }) => [path, firstRemoval.get(path) ?? text]));
+	const promoted = promote([...afterFirst].map(([path, text]) => ({ path, text })));
+	const afterPromotion = new Map(afterFirst);
+	for (const [path, text] of promoted) afterPromotion.set(path, text);
+	const second = remove(
+		[...afterPromotion].map(([path, text]) => ({ path, text })),
+		gone,
+	);
+	for (const [path, text] of second) afterPromotion.set(path, text);
+	return new Map([...afterPromotion].filter(([path, text]) => text !== docs.find((doc) => doc.path === path)?.text));
 }
 
 /** Whether `ref` names a commit, which an unborn `HEAD` or a missing `MERGE_HEAD` does not. */
