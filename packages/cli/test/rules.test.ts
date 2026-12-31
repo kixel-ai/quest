@@ -502,6 +502,37 @@ test("a command substitution's commands are checked, and quoted text runs nothin
 	expect(bash('bash -c "git push origin \\\nrefs/heads/a:refs/heads/a"')).toEqual([]);
 });
 
+// Each found by shell-differential.test.ts.
+test("a command's own attestation replaces the one its shell inherits", () => {
+	expect(bash(`${USER_ASKED} bash -c 'git rebase main'`)).toEqual([]);
+	expect(bash(`${USER_ASKED} bash -c 'QUEST_USER_ASKED=0 git rebase main'`)).toEqual([DENIED_REWRITE]);
+});
+
+test("a substitution beside a command leaves its directory and its refspec pin alone", () => {
+	const clone = "git clone https://example.com/a.git";
+	expect(bash(`cd /tmp; ${clone} > "$(date)"`)).toEqual([askable(RULES.tempClone)]);
+	expect(bash(`echo $(cd /tmp; ${clone})`)).toEqual([askable(RULES.tempClone)]);
+	expect(bash(`echo $(cd /tmp; ${clone} > "$(date)")`)).toEqual([askable(RULES.tempClone)]);
+	expect(bash(`echo $(cd /tmp); ${clone}`)).toEqual([]);
+	expect(powershell(`cd /tmp; $u = 'https://'+'x'; ${clone}`)).toEqual([askable(RULES.tempClone)]);
+	const { dir } = repository("a");
+	const check = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir);
+	expect(pinPush('git push 2> "$(mktemp)"', dir)?.command).toBe(
+		'git push origin refs/heads/a:refs/heads/a 2> "$(mktemp)"',
+	);
+	expect(check('git push 2> "$(git status)"')).toEqual([]);
+	expect(check('git push 2> "$(git push)"')).toEqual([RULES.refspec]);
+	expect(pinPush('git push origin "$(date)"', dir)).toBeNull();
+});
+
+test.each(["$x = & git", "$x += & git", "[void](git", "[string]$x = git"])(
+	"PowerShell's %s after a cd keeps the directory the command runs in",
+	(git) => {
+		const clone = `cd /tmp; ${git} clone https://example.com/a.git${git.includes("(") ? ")" : ""}`;
+		expect(powershell(clone)).toEqual([askable(RULES.tempClone)]);
+	},
+);
+
 test("Antigravity's shell is checked as Claude Code's", () => {
 	expect(broken({ tool: "run_command", input: { CommandLine: "git rebase main" } })).toEqual([
 		agyDenial(RULES.rewrite),
@@ -624,6 +655,7 @@ test.each([
 	"cmd //c git rebase main",
 	'cmd.exe /d /s /C "git rebase main"',
 	"pwsh -Command 'cmd /c git rebase main'",
+	`cmd /c '"C:\\Program Files"\\Git\\cmd\\git.exe rebase main'`,
 	"cmd /c pwsh -c git rebase main",
 	"git --config-env key=NAME rebase main",
 ])("nested command is checked under either parent shell: %s", (line) => {

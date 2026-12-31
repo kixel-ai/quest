@@ -8,6 +8,7 @@ import { type ShellSyntax, type SimpleCommand, simpleCommands } from "@kixel-ai/
 import { isReference, lines } from "@kixel-ai/quest-core/init";
 import { maintainerDecision } from "@kixel-ai/quest-core/land-pick";
 import {
+	assigns,
 	gateBoundary,
 	programName,
 	questCommand,
@@ -405,13 +406,15 @@ function shell(
 	let pinned = inherited === undefined ? pinPush(line, start, syntax) : null;
 	// PowerShell's statement attesting that the user asked for the command right after it.
 	let attested: SimpleCommand | null = null;
+	// The directory the last command entered at each depth of substitution, "" when it entered none.
+	const directories = [entered];
 	for (const simple of simpleCommands(line, syntax)) {
 		const env = new Set<string>();
 		// A substitution's commands are listed before the command holding it, which the statement is for.
-		const substituted = attested !== null && simple.nested && !attested.nested;
-		if (attested !== null && attested.nested === simple.nested) env.add(USER_ASKED);
+		const substituted = attested !== null && simple.depth > attested.depth;
+		if (attested !== null && attested.depth === simple.depth) env.add(USER_ASKED);
 		if (!substituted) attested = null;
-		if (syntax === "powershell" && assignsValue(simple.argv)) {
+		if (syntax === "powershell" && runsNothing(simple.argv)) {
 			if (!substituted && attests(simple.argv)) attested = simple;
 			if (/^\$\{?env:GH_REPO\}?$/i.test(simple.argv[0]!)) ghRepo = simple.argv[2];
 			// An assignment moves no later command.
@@ -425,17 +428,25 @@ function shell(
 			// PowerShell runs `NAME=value` as a program, so it attests nothing there.
 			...(syntax === "posix" && { env }),
 		});
-		const cwd = entered;
+		// A substitution starts where the command holding it runs, and moves nothing outside itself.
+		const cwd = directories
+			.slice(0, simple.depth + 1)
+			.filter((dir) => dir !== undefined)
+			.at(-1)!;
 		let target = ghRepo;
 		for (const word of env) if (word.startsWith("GH_REPO=")) target = word.slice("GH_REPO=".length);
 		if (argv[0] === "export") {
 			for (const word of argv.slice(1)) if (word.startsWith("GH_REPO=")) ghRepo = word.slice("GH_REPO=".length);
 		}
-		const asked = inherited || env.has(USER_ASKED);
+		// A command's own assignment, whatever its value, replaces what it inherits.
+		const own = [...env].filter((word) => word.startsWith("QUEST_USER_ASKED=")).at(-1);
+		const asked = own === undefined ? inherited === true : own === USER_ASKED;
 		if (!asked && quests.some((args) => externalQuestWrite(args, external))) found.add("externalOrg");
 		if (!asked && quests.some((args) => questLandPick(args, simple.stdin, line, locate(start, cwd))))
 			found.add("landPick");
-		entered = CHANGES_DIRECTORY[syntax].includes(programName(argv[0] ?? "")) ? enteredDirectory(argv, syntax) : "";
+		const next = CHANGES_DIRECTORY[syntax].includes(programName(argv[0] ?? "")) ? enteredDirectory(argv, syntax) : "";
+		directories.length = simple.depth;
+		directories[simple.depth] = next;
 		const script = shellScript(argv);
 		if (script !== undefined) {
 			const nestedDir = cwd === "" ? start : locate(start, cwd);
@@ -474,9 +485,9 @@ function shell(
 			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd))
 				found.add("tempClone");
 		} else if (program === "git") {
-			git(args, asked, found, cwd, { start, repo }, pinned);
-			// Nothing but assignments comes before a push `pinPush` reads, so it is the line's first `git`.
-			pinned = null;
+			git(args, asked, found, cwd, { start, repo }, simple.depth === 0 ? pinned : null);
+			// Nothing but assignments comes before a push `pinPush` reads, so it is the line's first `git` of its own.
+			if (simple.depth === 0) pinned = null;
 		} else if (!asked && !help() && installsGlobally(program, args)) {
 			found.add("globalInstall");
 			globalInstallDirs.push(commandDirectory(start, cwd, repo));
@@ -491,14 +502,25 @@ function commandDirectory(start: string, cwd: string, repo: string): string {
 	return existsSync(dir) ? dir : repo;
 }
 
-/** Whether a PowerShell statement only assigns one word, running nothing, such as `$env:NAME = 'value'`. */
-function assignsValue(argv: string[]): boolean {
-	return argv[0]!.startsWith("$") && argv[1] === "=" && argv.length <= 3;
+/**
+ * Whether PowerShell words run nothing themselves: one word assigned, such as `$env:NAME = 'value'`, or the assignment
+ * or cast before a command read apart from it, as in `$out += & git push` and `[void](git push)`. A string joined to
+ * the value with `+` reads as more words.
+ */
+function runsNothing(argv: string[]): boolean {
+	if (argv.length === 1) return /^\[[\w.[\]]+\]$/.test(argv[0]!);
+	return assigns(argv) && (argv.length <= 3 || argv[3]!.startsWith("+"));
 }
 
 /** Whether a PowerShell assignment is `POWERSHELL_USER_ASKED`; Windows ignores a variable's case. */
-function attests([variable, , value]: string[]): boolean {
-	return /^(?:\$env:QUEST_USER_ASKED|\$\{env:QUEST_USER_ASKED\})$/i.test(variable!) && value === "1";
+function attests(argv: string[]): boolean {
+	const [variable, operator, value] = argv;
+	return (
+		argv.length === 3 &&
+		operator === "=" &&
+		/^(?:\$env:QUEST_USER_ASKED|\$\{env:QUEST_USER_ASKED\})$/i.test(variable!) &&
+		value === "1"
+	);
 }
 
 /** The directory a `cd` names, or "" for none. PowerShell may name its parameter first, as in `-LiteralPath C:\a`. */
@@ -1117,8 +1139,8 @@ export function pinPush(line: string, cwd: string, syntax: ShellSyntax = "posix"
 	const prefix = LEADING_PUSH[syntax].exec(line)?.[0];
 	if (prefix === undefined) return null;
 	// PowerShell's assignments are statements of their own.
-	const first = simpleCommands(line, syntax).find((simple) => simple.end >= prefix.length);
-	if (first === undefined || first.nested) return null;
+	const first = simpleCommands(line, syntax).find((simple) => simple.depth === 0 && simple.end >= prefix.length);
+	if (first === undefined) return null;
 	const args = line
 		.slice(prefix.length, first.end)
 		.split(/[ \t]+/)

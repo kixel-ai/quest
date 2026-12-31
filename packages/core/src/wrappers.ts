@@ -10,6 +10,11 @@ export function programName(path: string): string {
 		.toLowerCase();
 }
 
+/** Whether words `simpleCommands` read from PowerShell start by assigning a variable, perhaps of a given type. */
+export function assigns([variable = "", operator = ""]: string[]): boolean {
+	return /^(?:\[[^$]+\])?\$/.test(variable) && /^(?:[-+*/%]|\?\?)?=$/.test(operator);
+}
+
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const KEYWORDS = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
@@ -76,7 +81,7 @@ export function unwrap(
 			continue;
 		}
 		// PowerShell keeps a command's output with `$out = <command>`.
-		if (path.startsWith("$") && args[0] === "=") {
+		if (assigns(rest)) {
 			rest = args.slice(1);
 			continue;
 		}

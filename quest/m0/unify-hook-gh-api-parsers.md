@@ -17,5 +17,4 @@ Decided 2026-12-30 (maintainer, `/quest-plan` after 24h PR audit of `#2990` and 
 
 ## Related
 
-- [Fuzz quest hook shell parser differentially against bash and pwsh](/quest/m1/fuzz-hook-shell-parser.md) - open PR `#3003` is editing `rules.ts` and `command.ts`
 - [Protect orchestrator decision and hook gate modules under agent_rules](/quest/m0/protect-gate-and-hook-policy-modules.md) - protects `github-writes.ts` and `command.ts` under `INSTRUCTIONS`
