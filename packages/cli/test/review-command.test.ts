@@ -136,7 +136,7 @@ fakes("a round is saved before GitHub hears of it, so a run that fails to record
 	const dir = join(s.repo, ".git", "quest", "review");
 	const saved = () =>
 		readdirSync(dir)
-			.filter((name) => /^[0-9a-f]+\.json$/.test(name))
+			.filter((name) => /^[0-9a-f]+\.v2\.json$/.test(name))
 			.map((name) => parseState(JSON.parse(readFileSync(join(dir, name), "utf8"))));
 	const github = globalThis.fetch;
 	let before: ReturnType<typeof saved> = [];

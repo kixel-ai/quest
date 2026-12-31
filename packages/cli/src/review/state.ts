@@ -1,11 +1,12 @@
 // The review sessions a clone keeps for a branch or PR between runs.
 
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parse, SchemaError, s } from "@kixel-ai/quest-protocol/schema";
 import { acquire, save, unlock, waiting } from "../sys/state-io";
 import { ReviewInputError } from "./errors";
 import { descends } from "./history";
+import { importLegacy } from "./legacy";
 import { type ReducedState, type RoundRecord, reduceRounds, roundRecord } from "./reducer";
 import type { Seated } from "./seats";
 import { type PostedOn, type ReviewDependencies, type ReviewResult, round, samePull } from "./types";
@@ -49,13 +50,14 @@ export const landedFor = async (
 	(await merged?.(floor.pull)) === true;
 
 const sessionPath = (common: string, key: string, own = false) =>
-	join(common, "quest", "review", `${digest(own ? `own:${key}` : key)}.json`);
+	join(common, "quest", "review", `${digest(own ? `own:${key}` : key)}.v2.json`);
+const oldSessionPath = (path: string) => path.replace(/\.v2\.json$/, ".json");
 const pullKey = (pull: PostedOn) => `pr:${pull.repository}#${pull.number}`;
 
 /** The most recent checkout review on a branch, even after its PR opened. */
 export function sessionFile(common: string, branch: string, own = false) {
 	const path = sessionPath(common, branch, own);
-	const last = load(`${path}.last`);
+	const last = load(`${path}.last`) ?? (!existsSync(path) ? load(`${oldSessionPath(path)}.last`) : undefined);
 	return typeof last === "string" ? sessionPath(common, last, own) : path;
 }
 
@@ -160,7 +162,7 @@ export async function openStore(
 		const last = isolated ? local : sessionFile(common, branch, own);
 		// Between a PR's closing and its replacement's opening, a checkout's rounds still belong to the closed one.
 		if (!pull && last !== local) locks.push(await lockAll([last], resource, waits));
-		const exactLoaded = loadState(path, fresh);
+		const exactLoaded = loadState(path, fresh, path !== local || !existsSync(`${local}.last`));
 		const exact = exactLoaded.state;
 		let unreadable = exactLoaded.unreadable;
 		let saved = exact;
@@ -171,7 +173,15 @@ export async function openStore(
 			// Only adopt a branch file from before the PR opened or from this same PR.
 			if (last === local) {
 				if (!candidate?.floor.pull || (pull && samePull(candidate.floor.pull, pull))) saved = candidate;
-			} else if (!exact || candidate?.continuedFrom === digest(JSON.stringify(exact.records))) saved = candidate;
+			} else if (
+				!exact ||
+				candidate?.continuedFrom === digest(JSON.stringify(exact.records)) ||
+				(candidate?.continuedFrom !== undefined &&
+					exact.records.length === 1 &&
+					exact.records[0]?.kind === "legacy" &&
+					(exact.records[0] as import("./legacy").LegacyRecord).legacyDigest === candidate.continuedFrom)
+			)
+				saved = candidate;
 		}
 		const store = (state: ReducedState, records: readonly RoundRecord[] = state.records) => {
 			// A checkout may still continue a PR between closing it and opening its replacement.
@@ -263,10 +273,19 @@ export function parseState(value: unknown): ReducedState {
  * less the findings it drops unsettled, so it reads them too, starting them over only when the state is one this quest cannot read, which is what
  * `--new` is for.
  */
-function loadState(path: string, fresh: boolean | undefined): { state: ReducedState | undefined; unreadable: boolean } {
+function loadState(
+	path: string,
+	fresh: boolean | undefined,
+	legacyFallback = true,
+): { state: ReducedState | undefined; unreadable: boolean } {
 	try {
 		const stored = load(path);
-		return { state: stored === undefined ? undefined : parseState(stored), unreadable: false };
+		if (stored !== undefined) return { state: parseState(stored), unreadable: false };
+		if (!legacyFallback) return { state: undefined, unreadable: false };
+		const old = load(oldSessionPath(path));
+		if (old === undefined) return { state: undefined, unreadable: false };
+		if (Array.isArray(old)) return { state: parseState(old), unreadable: false };
+		return { state: parseState([importLegacy(old)]), unreadable: false };
 	} catch (error) {
 		if (fresh && error instanceof ReviewInputError) return { state: undefined, unreadable: true };
 		throw error;

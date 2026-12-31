@@ -6,6 +6,7 @@ import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { ReviewInputError } from "./errors";
 import { recounted, turnOf } from "./hydrate";
+import { currentSession, legacyRecord } from "./legacy";
 import { higher } from "./models";
 import { type Copy, copyOf, mergeOutcomes, remembered, same, settledOutcomes, storedOn, tallied } from "./outcomes";
 import type { Open } from "./seats";
@@ -37,6 +38,7 @@ const seat = { ...run, alone: s.boolean, unneeded: s.optional(unneeded) };
 const { base, head, size, sizeFrom } = round.shape;
 
 export const roundRecord = s.union(
+	legacyRecord,
 	s.object({ kind: s.literal("round"), ...seat, started: s.number(), mergeBase: s.string(), given, round }),
 	// An unchanged round still participates in seat selection and may have been resized.
 	s.object({
@@ -180,6 +182,33 @@ export function reduceRounds(records: readonly RoundRecord[]): ReducedState {
 	let opens: Open[] = [];
 	for (let index = 0; index < records.length; index++) {
 		const record = records[index]!;
+		if (record.kind === "legacy") {
+			const legacy = record as unknown as import("./legacy").LegacyRecord;
+			if (index !== 0 || floor !== undefined) return invalid("legacy state must be the first record");
+			floor = legacy.floor;
+			continuedFrom = legacy.continuedFrom;
+			sessions = legacy.sessions.map(currentSession);
+			tallies = legacy.tallies;
+			history = legacy.history ?? [];
+			pending = legacy.pending ?? [];
+			for (const turn of legacy.turns ?? []) turns.add(turn);
+			for (const session of sessions)
+				turns.add(
+					turnOf({
+						harness: session.reviewer,
+						session: session.last.session,
+						round: session.last.round,
+					}),
+				);
+			runSeat = legacy.runSeat;
+			decisions = legacy.decisions ?? [];
+			askFirst = legacy.askFirst ?? [];
+			acceptedAt = legacy.acceptedAt;
+			failedAt = legacy.failedAt ?? [];
+			start = 1;
+			opens = localOpens(sessions);
+			continue;
+		}
 		if (record.kind === "posted") {
 			if (!floor || start !== index) return invalid("no completed run to post");
 			pending = [];
