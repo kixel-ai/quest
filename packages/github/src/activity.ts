@@ -15,6 +15,9 @@ import { pinned } from "./land";
 /** Repository activity types that move a branch to a new head, including merges into it. */
 export const BRANCH_UPDATES = ["push", "force_push", "branch_creation", "pr_merge", "merge_queue_merge"];
 
+/** Whether the bot can be proved to have pushed a branch head. */
+export type PushedBy = "bot" | "unlisted" | "not_bot";
+
 /**
  * The head a PR node's auto-merge request was enabled on, or null when that cannot be told. GitHub
  * keeps auto-merge across a writer's push but does not say which head it was enabled on. A
@@ -106,28 +109,78 @@ export async function pushedOnlyBy(
 	branch: string,
 	head: string,
 	login: string,
-): Promise<boolean> {
+	base?: string,
+	isAncestor?: (commit: string, base: string) => boolean | Promise<boolean>,
+): Promise<PushedBy> {
 	let path: string | undefined =
 		`${repositoryPath(repository)}/activity?ref=${encodeURIComponent(`refs/heads/${branch}`)}&per_page=100`;
 	let cursor = head.toLowerCase();
+	const visited = new Set<string>();
+	const befores: string[] = [];
+	const locallyChecked = new Set<string>();
+	let sawNonBotForCursor = false;
 	while (path) {
 		let response: Response;
 		try {
 			response = await github.request(path, { allow: [403, 404] });
 		} catch (error) {
 			if (error instanceof GitHubDeadline || unanswered(error) || !(error instanceof Error)) throw error;
-			return false;
+			return "not_bot";
 		}
-		if (!response.ok) return false;
+		if (!response.ok) return "not_bot";
 		// Newest first, so each push that `cursor` names is followed to the one before it.
+		const pageBefores: string[] = [];
 		for (const row of array(await response.json())) {
 			if (!BRANCH_UPDATES.includes(string(row.activity_type)) || string(row.after).toLowerCase() !== cursor) continue;
 			const actor = row.actor == null ? {} : object(row.actor);
-			if (actor.type !== "Bot" || actor.login !== login) continue;
-			if (row.activity_type === "branch_creation") return true;
-			cursor = string(row.before).toLowerCase();
+			if (actor.type !== "Bot" || actor.login !== login) {
+				sawNonBotForCursor = true;
+				continue;
+			}
+			if (row.activity_type === "branch_creation") return "bot";
+			const before = string(row.before).toLowerCase();
+			if (before !== "0".repeat(40)) {
+				befores.push(before);
+				pageBefores.push(before);
+			}
+			visited.add(cursor);
+			cursor = before;
+			sawNonBotForCursor = false;
+			if (visited.has(cursor)) {
+				path = undefined;
+				break;
+			}
 		}
+		// A local clone can stop the activity walk at the first proven base ancestor without spending another page read.
+		// REST compare checks stay deferred until the walk finishes so a later branch_creation row needs no comparison.
+		if (base !== undefined && isAncestor !== undefined) {
+			for (const before of pageBefores) {
+				locallyChecked.add(before);
+				if (await isAncestor(before, base)) return "bot";
+			}
+		}
+		if (path === undefined) break;
 		path = link(response, "next");
 	}
-	return false;
+	if (base === undefined) return sawNonBotForCursor ? "not_bot" : "unlisted";
+	for (const before of befores.slice(0, 8)) {
+		let ancestor: boolean;
+		if (isAncestor !== undefined) {
+			if (locallyChecked.has(before)) continue;
+			ancestor = await isAncestor(before, base);
+		} else {
+			const response = await github.request(
+				`${repositoryPath(repository)}/compare/${encodeURIComponent(`${before}...${base}`)}?per_page=1`,
+				{ allow: [404, 422] },
+			);
+			if (!response.ok) ancestor = false;
+			else {
+				const comparison = object(await response.json());
+				ancestor = comparison.status === "ahead" || comparison.status === "identical";
+			}
+		}
+		if (ancestor) return "bot";
+	}
+	if (sawNonBotForCursor) return "not_bot";
+	return "unlisted";
 }

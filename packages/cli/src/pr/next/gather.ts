@@ -60,6 +60,8 @@ export interface PullState {
 	landPick?: boolean;
 	/** Non-park review exemption, checked only when the review would otherwise be required. */
 	exempt?: boolean;
+	/** GitHub has not listed the bot push in branch activity yet, so the next action should explain the transient gate. */
+	activityUnlisted?: boolean;
 	/** Null when the sweep already settles it: held, or in the merge queue. */
 	status: Status | null;
 	/** Its `## Waiting` items. */
@@ -371,14 +373,25 @@ export async function gather(
 				const base = sweep.base!;
 				const { tip, orchestrator } = required.get(base)!;
 				const manifest = commitReader((args) => git(root, args), tip)(MANIFEST_FILE);
-				state.exempt = await exempt(
+				const activity = await exempt(
 					reader,
 					{ ...repository, number: sweep.number, base },
 					{ sha: status.head, at: tip, files: await headFiles(reader, repository, base, status.head), prefix },
 					manifest?.kind === "file" ? manifest.text : null,
 					orchestrator,
 				);
-				if (state.exempt) verdict = probe();
+				state.exempt = activity === "exempt";
+				state.activityUnlisted = activity === "unlisted";
+				if (activity === "unlisted") {
+					state.exempt = false;
+					verdict = {
+						...verdict!,
+						reasons: [
+							...verdict!.reasons,
+							{ code: "ask_first", detail: "GitHub has not listed this bot push in branch activity yet" },
+						],
+					};
+				} else if (state.exempt) verdict = probe();
 			}
 			if (verdict?.reasons.some(({ code }) => PICK_CLEARS.some((gate) => code === gate)))
 				state.landPick = await landPicked(reader, repository, sweep.number, [status.head]);

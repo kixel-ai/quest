@@ -25,15 +25,21 @@ import { retiring } from "./retire";
 import { PARKING, readRoutine } from "./routine";
 
 /** What {@link readGates} reads of a head. */
+export type Exemption = "exempt" | "unlisted" | "not_exempt";
 export type Gates = Required<
 	Pick<LandFacts, "decisions" | "askFirst" | "orchestratorDecisions" | "exempt" | "destructiveMigration">
->;
+> & {
+	/** Activity evidence for a bot exemption, when the head is an in-base bot PR. */
+	exemption: Exemption;
+};
 
 /** A head as {@link readGates} judges it. */
 export interface GatedHead {
 	sha: string;
 	/** The base commit or branch whose `quest.toml` decides. */
 	at: string;
+	/** The resolved base commit, when `at` is a branch or ref used for file reads. */
+	baseSha?: string;
 	/** The files it changes, as `headFiles` lists them, or null past GitHub's limit. */
 	files: readonly ObjectValue[] | null;
 	/** The folder the quest tree sits in, such as `app/`; a parked quest's own when absent. */
@@ -42,14 +48,14 @@ export interface GatedHead {
 	regenerated?: Regeneration;
 	/** The head the caller's own regenerations of it began from, which its author pushed; the head itself by default. */
 	origin?: string;
-	/** The base commit when `at` is a branch and GitHub did not list all changed files. */
-	baseSha?: string;
-	/** The caller wrote it itself. */
-	own?: boolean;
 	/** Why its migration changes may destroy stored data, or null when they are safe. */
 	destructiveMigration?: string | null;
+	/** The caller wrote it itself. */
+	own?: boolean;
 	/** Read a review nobody can tell counts as one that flagged everything, instead of throwing. */
 	closed?: boolean;
+	/** Local ancestry check for rolling bot branches, when the caller has the judged base fetched. */
+	isAncestor?: (commit: string, base: string) => boolean | Promise<boolean>;
 }
 
 /** The text of `quest.toml` at `ref`, null without one, and whether it sets `[repo] decisions = "orchestrator"`. */
@@ -86,13 +92,14 @@ export async function readGates(
 			paths === null || paths.some((path) => MIGRATION.test(path)) ? destructiveMigrationReason(null) : null;
 	}
 	const none = { decisions: null, askFirst: null, orchestratorDecisions: orchestrator, destructiveMigration };
-	if (await exempt(github, pr, head, root, orchestrator)) return { ...none, exempt: true };
+	const activity = await exempt(github, pr, head, root, orchestrator);
+	if (activity === "exempt") return { ...none, exempt: true, exemption: activity };
 	try {
 		const attested = await reviewAttestation(github, pr, head.sha, head.regenerated);
-		return { ...none, ...attested, exempt: false };
+		return { ...none, ...attested, exempt: false, exemption: activity };
 	} catch (error) {
 		if (!(head.closed && error instanceof UnreadableReview)) throw error;
-		return { ...none, decisions: "pending", exempt: false };
+		return { ...none, decisions: "pending", exempt: false, exemption: activity };
 	}
 }
 
@@ -103,36 +110,37 @@ export async function readGates(
 export async function exempt(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
-	{ sha, files, prefix, origin = sha, own = false }: GatedHead,
+	{ sha, at, baseSha, files, prefix, origin = sha, own = false, isAncestor }: GatedHead,
 	manifest: string | null,
 	orchestrator: boolean,
-): Promise<boolean> {
-	if (files === null) return false;
+): Promise<Exemption> {
+	if (files === null) return "not_exempt";
 	const paths = files.flatMap((file) => [
 		string(file.filename),
 		...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
 	]);
-	if (protectedReason(paths) !== null) return false;
-	if (own) return true;
+	if (protectedReason(paths) !== null) return "not_exempt";
+	if (own) return "exempt";
 	const pull = object(await (await github.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
 	const [base, head] = [object(pull.base), object(pull.head)];
 	// A head that moved while it was read is another one to judge.
-	if (head.repo == null || object(head.repo).id !== object(base.repo).id || head.sha !== sha) return false;
+	if (head.repo == null || object(head.repo).id !== object(base.repo).id || head.sha !== sha) return "not_exempt";
 	const branch = string(head.ref);
 	const branches = repoBranches(manifest);
-	if (branches !== null && branch === PROMOTION && pr.base === branches.stable) return true;
-	if (branches !== null && branch === BACK_SYNC && pr.base === branches.merge) return true;
+	if (branches !== null && branch === PROMOTION && pr.base === branches.stable) return "exempt";
+	if (branches !== null && branch === BACK_SYNC && pr.base === branches.merge) return "exempt";
 	if (PARKING.test(branch)) {
 		const changes = files.map((file) => ({ path: string(file.filename), change: fileChange(file.status) }));
 		const folder = prefix ?? /^(?:.*?\/)??(?=quest\/)/.exec(paths[0] ?? "")?.[0] ?? "";
-		return (await readRoutine(github, pr, pull, changes, folder, orchestrator)) === "park";
+		return (await readRoutine(github, pr, pull, changes, folder, orchestrator)) === "park" ? "exempt" : "not_exempt";
 	}
 	const body = typeof pull.body === "string" ? pull.body : "";
 	const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
 	const trunk = object(base.repo).default_branch;
 	if (typeof trunk === "string" && (await retiring(github, pr, { url, branch, base: pr.base, body }, sha, trunk)))
-		return true;
+		return "exempt";
 	const author = pull.user == null ? {} : object(pull.user);
-	if (!passExempt({ bot: author.type === "Bot", inBase: true })) return false;
-	return pushedOnlyBy(github, pr, branch, origin, string(author.login));
+	if (!passExempt({ bot: author.type === "Bot", inBase: true })) return "not_exempt";
+	const activity = await pushedOnlyBy(github, pr, branch, origin, string(author.login), baseSha ?? at, isAncestor);
+	return activity === "bot" ? "exempt" : activity === "unlisted" ? "unlisted" : "not_exempt";
 }

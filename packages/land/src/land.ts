@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
+import type { Exemption } from "@kixel-ai/quest-cli/pr/landing-gates";
 import { isolated } from "@kixel-ai/quest-cli/quest/driver";
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
 import { mergeChanges, pruneQuests, prunesEmptyEpics } from "@kixel-ai/quest-cli/quest/prune";
@@ -208,7 +209,16 @@ export interface Waiting {
 	pending: string[];
 	/** It still needs an approving review its base requires, which an automated reviewer may give. */
 	approval: boolean;
+	/** GitHub has not listed an otherwise bot-only push yet, so this pick is held outside candidate assembly. */
+	activityUnlisted?: boolean;
+	/** The gate that would eject this pick once activity indexing has had its grace period. */
+	activityReason?: "quest_drop" | "unreviewed";
+	/** The original quest-drop detail, when activity lag deferred that gate. */
+	activityDetail?: string;
 }
+
+/** Grace period for GitHub's delayed branch activity indexing, anchored to auto-merge's server timestamp. */
+export const ACTIVITY_GRACE_MS = 8 * 60_000;
 
 /** A page of a commit's check runs and commit statuses, with the app behind each run. */
 const QUEUE = `query($owner: String!, $name: String!, $base: String!, $qualified: String!, $after: String) {
@@ -398,7 +408,7 @@ interface QueueOptions {
 		{ key: string; reason: string | null; questDrop: string | null; destructiveMigration?: string | null }
 	>;
 	/** Whether no review judges `entry` on commit `base`, as `quest pr land` exempts it, asked only of one that drops quests. */
-	exempt?(entry: Entry, base: string): Promise<boolean>;
+	exempt?(entry: Entry, base: string): Promise<Exemption>;
 }
 
 /**
@@ -532,6 +542,7 @@ export async function resolveQueue(
 		let rules = cachedForHead ? cached.reason : null;
 		let drop = cachedForHead ? cached.questDrop : null;
 		let destructiveMigration = cachedForHead ? cached.destructiveMigration : null;
+		let activity: Exemption | undefined;
 		if (!cachedForHead) {
 			if (approved !== null && approved === head && !manualPick) {
 				const files = await headFiles(github, repository, ref, approved);
@@ -543,11 +554,14 @@ export async function resolveQueue(
 					const paths = await headTreePaths(github, repository, ref, approved);
 					if (paths !== null && !paths.some((path) => MIGRATION.test(path))) destructiveMigration = null;
 				}
-				if (drop !== null && (await exempt?.(entry, sha!))) drop = null;
 			}
-			if (agentRules)
-				agentRules[String(entry.number)] = { key: ruleKey, reason: rules, questDrop: drop, destructiveMigration };
 		}
+		if (approved !== null && approved === head && !manualPick && drop !== null && exempt !== undefined) {
+			activity = await exempt(entry, sha!);
+			if (activity === "exempt") drop = null;
+		}
+		if (agentRules && activity !== "unlisted" && !cachedForHead)
+			agentRules[String(entry.number)] = { key: ruleKey, reason: rules, questDrop: drop, destructiveMigration };
 		const { blockers } = evaluatePr(
 			{
 				reviewDecision: decisionOf(node),
@@ -582,10 +596,20 @@ export async function resolveQueue(
 				`${rules}; this head was not picked with the manual marker; a maintainer must pick it with quest pr land --pick`,
 			);
 		} else if (blocked("quest_drop")) {
-			eject(
-				"quest_drop",
-				`${drop}; this head was not picked with the manual marker; a maintainer must pick it with quest pr land --pick`,
-			);
+			if (activity === "unlisted")
+				plan.waiting!.push({
+					entry,
+					pending: [],
+					approval: false,
+					activityUnlisted: true,
+					activityReason: "quest_drop",
+					activityDetail: drop!,
+				});
+			else
+				eject(
+					"quest_drop",
+					`${drop}; this head was not picked with the manual marker; a maintainer must pick it with quest pr land --pick`,
+				);
 		} else if (blocked("destructive_migration")) {
 			eject(
 				"destructive_migration",

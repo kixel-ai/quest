@@ -505,6 +505,7 @@ exit 1
 		change: (head: string) => Partial<Pull>,
 		asks: string | null,
 		files: Record<string, string> = {},
+		activityLag = false,
 	) {
 		const { repo, state, context } = recoverySetup();
 		repo.advance(GENERATED);
@@ -526,6 +527,10 @@ exit 1
 		const watch = () => watchPass(REPOSITORY, { state }, deps(github), context);
 		expect(await watch()).toEqual(["removed 5 merge_conflict fix"]);
 		await context.running!.done;
+		if (activityLag) {
+			github.unlisted = [5];
+			github.now = Date.parse(at(14));
+		}
 		const [result] = await watch();
 		const fixed = git(repo.origin, "rev-parse", "refs/heads/branch-5");
 		expect(fixed).not.toBe(head);
@@ -567,5 +572,13 @@ exit 1
 		const author = { login: "dependabot[bot]", association: "NONE", bot: true };
 		expect(await regenerated(() => ({ author }), null)).toMatchObject({ requeued: true });
 		expect(await regenerated(() => ({ author, pusher: "octocat" }), null)).toMatchObject({ requeued: false });
+	});
+
+	test("expired activity lag is cleaned up before recovery hands a bot pick back", async () => {
+		const author = { login: "dependabot[bot]", association: "NONE", bot: true };
+		expect(await regenerated(() => ({ author }), null, {}, true)).toMatchObject({
+			requeued: false,
+			ejected: "unreviewed",
+		});
 	});
 });

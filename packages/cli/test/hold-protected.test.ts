@@ -838,7 +838,7 @@ describe("merge --land of what only a person may land", () => {
 		])("%s does not", async (_, change) => {
 			const pull = make(change);
 			expect(await refused(pick(pull, true))).toMatch(
-				/attests nothing about the Ask first gates|needs a review of its own|names no PR of/,
+				/attests nothing about the Ask first gates|needs a review of its own|names no PR of|has not listed its bot push/,
 			);
 			expect(pull.writes).toEqual([]);
 		});

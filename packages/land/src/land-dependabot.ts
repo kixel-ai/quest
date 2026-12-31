@@ -3,7 +3,7 @@
 // GitHub's merge queue it requests nothing, and only ends what a push left stale.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { land } from "@kixel-ai/quest-cli/pr/hold";
+import { ActivityUnlistedRefusal, land } from "@kixel-ai/quest-cli/pr/hold";
 import type { LandingCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { Refusal, type Repository } from "@kixel-ai/quest-core/forge";
 import { autoMergeOptOut, MANIFEST_FILE, manifestIncludes } from "@kixel-ai/quest-core/manifest";
@@ -231,6 +231,10 @@ export class Dependabot {
 		} catch (error) {
 			if (!(error instanceof Error) || interrupted(error) || transient(error) || error instanceof GitHubOutage)
 				throw error;
+			if (error instanceof ActivityUnlistedRefusal) {
+				say(error.message);
+				return;
+			}
 			// GitHub's own refusal made no request, unlike a lost answer.
 			const refused = error instanceof Refusal || error instanceof GitHubGraphQLError;
 			if (claimed && refused) this.forget(number, head);

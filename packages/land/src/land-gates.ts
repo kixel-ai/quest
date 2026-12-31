@@ -1,5 +1,6 @@
 // Which picks only a person's may land, as `quest pr land` judges them, on the heads the watcher itself regenerates.
 
+import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { type Gates, readGates } from "@kixel-ai/quest-cli/pr/landing-gates";
 import type { PullRequest } from "@kixel-ai/quest-core/forge";
 import {
@@ -16,6 +17,7 @@ import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
 import { described } from "./land";
 import { generatedBy } from "./land-generated";
+import { tryGit } from "./land-git";
 import { carriedBy, quoted } from "./land-publish";
 import { regeneratedFrom } from "./land-regenerate";
 import { readLanding } from "./land-watch-landing";
@@ -59,6 +61,7 @@ export async function headGates(
 			paths === null || paths.some((path) => MIGRATION.test(path)) ? destructiveMigrationReason(null) : null;
 	}
 	const own = [...readRed(state).filings, ...readLanding(state).filings].some((filing) => filing.head === head);
+	const localBase = tryGit(root, ["cat-file", "-e", `${at}^{commit}`]).status === 0;
 	const read = (regenerated = generatedBy(state, pr.number, head)) =>
 		readGates(github, pr, {
 			sha: head,
@@ -69,6 +72,7 @@ export async function headGates(
 			origin: heads.at(-1),
 			own,
 			closed: true,
+			...(localBase && { isAncestor: (commit: string, judgedBase: string) => contains(root, commit, judgedBase) }),
 		});
 	let gates = await read();
 	if (!gates.exempt && gates.askFirst === null) {
@@ -95,7 +99,7 @@ export async function unpicked(
 	pr: PullRequest,
 	pull: ObjectValue,
 	gates: HeadGates,
-): Promise<{ reason: Reason; detail: string } | null> {
+): Promise<{ reason: Reason; detail: string; unattested?: boolean } | null> {
 	const facts = { ...gates, ...described(pull) };
 	const [first] = pickNeeded(facts);
 	if (first === undefined) return null;
@@ -104,7 +108,10 @@ export async function unpicked(
 }
 
 /** `blocker` as the watcher hands it back. A writer's head no review attests gets one; anything else takes a person. */
-function asked({ code, detail }: PrBlocker, trusted: boolean): { reason: Reason; detail: string } {
+function asked(
+	{ code, detail }: PrBlocker,
+	trusted: boolean,
+): { reason: Reason; detail: string; unattested?: boolean } {
 	const pick = "a person picks it with quest pr land --pick";
 	if (code === "decisions_pending" && detail !== null)
 		return {
@@ -119,6 +126,6 @@ function asked({ code, detail }: PrBlocker, trusted: boolean): { reason: Reason;
 		};
 	if (code === "breaking") return { reason: code, detail: `${detail}; ${pick}` };
 	if (detail === UNATTESTED && trusted)
-		return { reason: "unreviewed", detail: `${detail}; run quest review on it, or ${pick}` };
+		return { reason: "unreviewed", detail: `${detail}; run quest review on it, or ${pick}`, unattested: true };
 	return { reason: "ask_first", detail: `${detail}; ${pick}` };
 }

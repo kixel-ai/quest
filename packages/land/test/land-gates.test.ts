@@ -18,6 +18,7 @@ test("headGates fails closed when a capped tree cannot be enumerated", async () 
 		askFirst: null,
 		orchestratorDecisions: false,
 		exempt: false,
+		exemption: "not_exempt",
 		destructiveMigration: head.destructiveMigration ?? null,
 	}));
 	const gates = await headGates(

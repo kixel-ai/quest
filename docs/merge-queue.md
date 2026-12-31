@@ -467,6 +467,22 @@ that requires linear history. A pick still waiting on its required checks or
 a required approval keeps its place, and one another session holds waits,
 armed, until its hold clears.
 
+For an installed bot branch, the push-activity gate has three results. `bot`
+means GitHub lists a contiguous bot-only history, `not_bot` means a human push
+or an unreadable activity response failed the proof, and `unlisted` means the
+current push has not appeared in `/activity` yet. The walk stops at a
+`branch_creation` event or when the previous head is already an ancestor of the
+judged base. That base check makes rolling bot branches safe across merged
+history, including a branch restored after a landing moved it. A `not_bot`
+head fails closed immediately. An unreviewed, un-overridden `unlisted` pick
+stays outside candidate assembly for up to eight minutes from the server's
+`enabledAt` timestamp, then is removed with an activity-lag explanation. A
+passing review or a recorded `land unreviewed` override bypasses this wait. The
+queue uses the same tri-state for recovery and Dependabot, so an unlisted
+refusal is retried without spending its refusal cache. Merged branch cleanup
+remains limited to `quest/` branches; bot branches in other namespaces are
+never deleted by `quest-land`.
+
 A required check produced only on `quest-queue/<base>/candidate` can be
 explicitly classified as candidate-only with repeatable
 `--candidate-check <context>` (or `"<context> (from app <id|any>)"` when the

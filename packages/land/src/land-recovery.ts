@@ -21,7 +21,16 @@ import type { Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, landUnreviewed, readSignals, tookOver } from "@kixel-ai/quest-github/signals";
-import { baseRemote, described, type Entry, isHeld, type LandMethod, mergeBase, readPull } from "./land";
+import {
+	ACTIVITY_GRACE_MS,
+	baseRemote,
+	described,
+	type Entry,
+	isHeld,
+	type LandMethod,
+	mergeBase,
+	readPull,
+} from "./land";
 import { IDLE_DELAY, interrupted, save, transient } from "./land-daemon";
 import type { Dependabot } from "./land-dependabot";
 import { headGates, unpicked } from "./land-gates";
@@ -513,7 +522,19 @@ export async function advanceRemovals(
 			}
 			removal.requeuing = true;
 			save(path, removal);
-			const result = await requeue(github, entry, head, current.ref, removal.at, queue, state, context.root);
+			const result = await requeue(
+				github,
+				entry,
+				head,
+				current.ref,
+				removal.at,
+				queue,
+				state,
+				context.root,
+				deps.now(),
+				current.sha,
+			);
+			if (result === undefined) return;
 			removal.taken = result;
 			if (result !== "merged") {
 				removal.announcement = {
@@ -582,14 +603,16 @@ export async function unreviewedHead(
 
 async function requeue(
 	github: GitHub,
-	entry: Pick<Entry, "number" | "id" | "manualPick">,
+	entry: Pick<Entry, "number" | "id" | "manualPick" | "enabledAt">,
 	head: string,
 	base: string,
 	dropped: string,
 	queue: QueueMode,
 	state: string,
 	root: string,
-): Promise<LandingReceipt["outcome"]> {
+	now: number,
+	judgedBase = base,
+): Promise<LandingReceipt["outcome"] | undefined> {
 	const { id } = entry;
 	const carried = carriedBy(state, entry.number, head);
 	const how = (pull: ObjectValue) => (pull.mergeQueueEntry != null ? "queued" : "armed");
@@ -607,13 +630,21 @@ async function requeue(
 	).get(number)!;
 	if (held.head !== head) throw new Handback("head moved before it was re-enqueued");
 	const pr = { owner: owner!, repo: repo!, number, base };
-	const gates = await headGates(github, pr, head, base, state, root);
+	const gates = await headGates(github, pr, head, judgedBase, state, root);
 	const unreviewed = held.signals.length > 0 ? null : await unreviewedHead(github, pr, head, state, root, gates.exempt);
 	// Even a deterministic merge changes a contributor's head and needs a fresh security pass.
 	const uncleared = held.signals.length > 0 || unreviewed !== null ? null : gates.uncleared;
 	const { body } = described(pull);
 	const [blocked] = evaluatePr({ body, signals: held.signals, unreviewed, uncleared }, "queue_tick").blockers;
 	const needs = blocked !== undefined ? null : await unpicked(github, pr, pull, gates);
+	const activityUnlisted =
+		gates.exemption === "unlisted" && (blocked?.code === "unreviewed" || needs?.unattested === true);
+	let activityLagExpired = false;
+	if (activityUnlisted) {
+		const enabledAt = Date.parse(entry.enabledAt);
+		if (Number.isFinite(enabledAt) && now - enabledAt < ACTIVITY_GRACE_MS) return undefined;
+		activityLagExpired = true;
+	}
 	if (blocked !== undefined || needs !== null) {
 		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
 		pull = await readPull(github, id);
@@ -630,6 +661,10 @@ async function requeue(
 			await github.graphql(
 				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
 				{ id },
+			);
+		if (activityLagExpired)
+			throw new ReviewRefusal(
+				`GitHub push activity did not list this bot head within ${ACTIVITY_GRACE_MS / 60_000} minutes of auto-merge being enabled`,
 			);
 		if (needs !== null)
 			throw needs.reason === "unreviewed"
@@ -816,7 +851,18 @@ async function advanceFilings<F extends Filing, S extends { filings: F[] }>(
 			}
 			const entry = { id: filing.id, number: filing.number!, enabledAt: head };
 			try {
-				filing.done = await requeue(github, entry, head, filing.base.ref, "", queue, state, context.root);
+				filing.done = await requeue(
+					github,
+					entry,
+					head,
+					filing.base.ref,
+					"",
+					queue,
+					state,
+					context.root,
+					deps.now(),
+					filing.base.sha,
+				);
 				output.push(`${kind.word} filed ${name} ${entry.number}`);
 			} catch (error) {
 				if (!(error instanceof Handback)) throw error;

@@ -26,6 +26,7 @@ import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/lan
 import { readSignals } from "@kixel-ai/quest-github/signals";
 import type { QueueEvent, QueueFailure } from "@kixel-ai/quest-protocol/queue";
 import {
+	ACTIVITY_GRACE_MS,
 	BOT,
 	baseRemote,
 	type CandidateCheck,
@@ -108,6 +109,14 @@ export const candidateBranch = (base: string) => `${queuePrefix(base)}candidate`
 export const LOST_PUSH_GRACE = 5;
 /** Times the queue pushes a candidate again after GitHub Actions lost its push, before reporting a stall. */
 export const LOST_PUSH_RETRIES = 2;
+
+/** Grace period for GitHub's delayed branch activity indexing, anchored to auto-merge's server timestamp. */
+export { ACTIVITY_GRACE_MS } from "./land";
+
+const activityLagDetail = (entry: Pick<Entry, "enabledAt">) =>
+	`GitHub push activity has not listed this bot head within ${ACTIVITY_GRACE_MS / 60_000} minutes of auto-merge being enabled at ${entry.enabledAt}`;
+const activityWaitingDetail = (entry: Pick<Entry, "enabledAt">) =>
+	`GitHub has not listed this bot push in branch activity yet; the queue waits up to ${ACTIVITY_GRACE_MS / 60_000} minutes from ${entry.enabledAt} before failing closed`;
 
 /**
  * Times GitHub may refuse to put a moved head branch back, each at least {@link IDLE_DELAY} after the last counted one,
@@ -775,6 +784,7 @@ class Queue {
 		const fresh: Waiting[] = [];
 		for (const wait of waits) {
 			const { entry } = wait;
+			if (wait.activityUnlisted) continue;
 			if (triaged.get(entry.number) === key(entry)) continue;
 			const pull = await this.livePick(entry);
 			if (pull === null) continue;
@@ -1014,11 +1024,11 @@ class Queue {
 		// Actions may wait for quota. Revalidate the picks after that wait, before moving any head, their reviews included:
 		// the commit a head moves to has none, so the verdict on the tested head carries to it.
 		for (const member of active.members) {
-			const [stands, unreviewed] = await Promise.all([
+			const [stands, review] = await Promise.all([
 				this.standsAt(member, member.entry.approved, resolvesThreads, true),
 				this.unreviewed(member.entry, active.base, true),
 			]);
-			if (!stands || unreviewed !== null) return this.giveUp(member.entry);
+			if (!stands || review.why !== null) return this.giveUp(member.entry);
 		}
 		active.landing = { settled: [], heads: [] };
 		this.save();
@@ -1521,7 +1531,11 @@ class Queue {
 	 * Why `entry`'s pinned head on commit `base` lacks required review coverage, as
 	 * {@link unreviewedHead} says; null when it may land. A review that covered it holds until a landing asks `again`.
 	 */
-	async unreviewed(entry: Entry, base: string, again = false): Promise<string | null> {
+	async unreviewed(
+		entry: Entry,
+		base: string,
+		again = false,
+	): Promise<{ why: string | null; exemption: HeadGates["exemption"] }> {
 		const { number, approved } = entry;
 		this.queue.reviewed ??= new Map();
 		const { reviewed, root, state } = this.queue;
@@ -1533,11 +1547,14 @@ class Queue {
 			reviewed.set(number, known);
 		}
 		// Coverage is deliberately sticky between head/base changes. Before a landing, `again` forces a fresh read.
-		if (known.covered && !again) return null;
-		const { exempt } = await this.gates(entry, base, again);
+		if (known.covered && !again) return { why: null, exemption: "not_exempt" };
+		const gates = await this.gates(entry, base, again);
+		const { exempt } = gates;
 		const why = await unreviewedHead(this.github, pr, approved, state, root, exempt);
-		known.covered = why === null;
-		return why;
+		// An unlisted activity result is transient evidence. Do not turn it into a sticky negative cache entry.
+		if (why === null || gates.exemption !== "unlisted") known.covered = why === null;
+		else reviewed.delete(number);
+		return { why, exemption: gates.exemption };
 	}
 
 	/** Fetch the pinned head `sha`: a regeneration is proven by replaying it, which needs it before any candidate has. */
@@ -1553,7 +1570,9 @@ class Queue {
 	 */
 	async unpicked(entry: Entry, pull: ObjectValue, base: string, again = false) {
 		const pr = { ...this.repository, number: entry.number, base: this.base };
-		return unpicked(this.github, pr, pull, await this.gates(entry, base, again));
+		const gates = await this.gates(entry, base, again);
+		const result = await unpicked(this.github, pr, pull, gates);
+		return result === null ? null : { ...result, exemption: gates.exemption };
 	}
 
 	/** The {@link headGates} of `entry`'s pinned head on commit `base`, which hold until a landing asks `again`. */
@@ -1564,10 +1583,11 @@ class Queue {
 		const key = `${enabledAt} ${base} ${approved}`;
 		let known = gates.get(number);
 		if (known?.key !== key || again) {
+			await this.fetchHead(base);
 			await this.fetchHead(approved);
 			const pr = { ...this.repository, number, base: this.base };
 			known = { key, gates: await headGates(this.github, pr, approved, base, state, root) };
-			gates.set(number, known);
+			if (known.gates.exemption !== "unlisted") gates.set(number, known);
 		}
 		return known.gates;
 	}
@@ -1699,15 +1719,33 @@ export async function ownPass(
 			carried: (number, head) => carriedBy(state, number, head),
 			candidateChecks: queue.candidateChecks,
 			agentRules: queue.agentRules,
-			exempt: async (entry, sha) => (await own.gates(entry, sha)).exempt,
+			exempt: async (entry, sha) => (await own.gates(entry, sha)).exemption,
 		},
 	);
 	queue.warnedChecks = seenWarnings;
+	const activityWaiting = new Set<number>();
+	const activityGrace = (entry: Entry) => {
+		const enabledAt = Date.parse(entry.enabledAt);
+		return Number.isFinite(enabledAt) && deps.now() - enabledAt < ACTIVITY_GRACE_MS;
+	};
 	const required = plan.required;
 	if (required.length === 0)
 		throw new Error(
 			`${own.name}'s ${base} requires no check besides ${LAND_CHECK}, so the queue has no build result to wait for`,
 		);
+	for (const wait of plan.waiting ?? []) {
+		if (!wait.activityUnlisted || activityGrace(wait.entry)) continue;
+		await own.refuse(
+			plan,
+			wait.entry,
+			wait.activityReason ?? "unreviewed",
+			[wait.activityDetail, activityLagDetail(wait.entry)]
+				.filter((detail): detail is string => detail !== undefined)
+				.join("; "),
+		);
+	}
+	for (const wait of plan.waiting ?? [])
+		if (wait.activityUnlisted && activityGrace(wait.entry)) activityWaiting.add(wait.entry.number);
 	for (const item of plan.eject) await own.disarm(plan, item);
 	for (const number of queue.reviewed?.keys() ?? [])
 		if (!plan.queue.some((entry) => entry.number === number)) queue.reviewed!.delete(number);
@@ -1731,7 +1769,19 @@ export async function ownPass(
 		const uncleared = refused ? null : await own.uncleared(entry);
 		const sync = refused ? false : await own.sync(plan, entry, pull);
 		// Judging a regeneration may fetch and replay the head, so an uncleared one is refused first.
-		const unreviewed = refused || uncleared !== null ? failed : await own.unreviewed(entry, plan.base.sha);
+		const review =
+			refused || uncleared !== null
+				? { why: failed, exemption: "not_exempt" as const }
+				: await own.unreviewed(entry, plan.base.sha);
+		const unreviewed = review.why;
+		if (!refused && uncleared === null && unreviewed !== null && review.exemption === "unlisted") {
+			if (activityGrace(entry)) {
+				activityWaiting.add(entry.number);
+				continue;
+			}
+			await own.refuse(plan, entry, "unreviewed", activityLagDetail(entry));
+			continue;
+		}
 		let reason: Reason = fork
 			? "fork_head"
 			: caused !== null
@@ -1745,8 +1795,18 @@ export async function ownPass(
 			? "fork pull requests cannot use the private runner"
 			: (caused ?? waiting ?? unreviewed ?? uncleared);
 		if (detail === null) {
-			const unpicked = await own.unpicked(entry, pull, plan.base.sha);
-			if (unpicked !== null) ({ reason, detail } = unpicked);
+			const pick = await own.unpicked(entry, pull, plan.base.sha);
+			if (pick !== null) {
+				({ reason, detail } = pick);
+				if (pick.exemption === "unlisted" && pick.unattested) {
+					if (activityGrace(entry)) {
+						activityWaiting.add(entry.number);
+						continue;
+					}
+					await own.refuse(plan, entry, "unreviewed", activityLagDetail(entry));
+					continue;
+				}
+			}
 		}
 		if (detail === null) {
 			if (sync === true) own.syncs.add(entry.number);
@@ -1770,7 +1830,12 @@ export async function ownPass(
 		own.data.suspects.some((suspect) => suspect.number === entry.number && suspect.enabledAt === entry.enabledAt);
 
 	const active = own.data.active;
-	if (active) {
+	const activityActive = active?.members.some(({ entry }) => activityWaiting.has(entry.number)) ?? false;
+	if (activityActive) {
+		await own.abandon();
+		again = true;
+	}
+	if (active && !activityActive) {
 		const gone = active.members.filter((member) => !standing(member));
 		if (gone.length > 0) {
 			// A member ended: a person disarmed it, a writer pushed, it closed, it was ejected, or another session holds
@@ -1871,7 +1936,9 @@ export async function ownPass(
 
 	// After a landing, the next candidate waits for the next pass, which reads the base it moved to.
 	if (!own.data.active && !own.settled) {
-		const eligible = plan.queue.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number));
+		const eligible = plan.queue.filter(
+			(entry) => !held.has(entry.number) && !own.ended.has(entry.number) && !activityWaiting.has(entry.number),
+		);
 		own.data.suspects = eligible
 			.filter(suspected)
 			.map((entry) => ({ number: entry.number, enabledAt: entry.enabledAt }));
@@ -1893,11 +1960,12 @@ export async function ownPass(
 	if (!own.settled) {
 		const building = new Set(own.data.active?.members.map(({ entry }) => entry.number));
 		const unbuilt = plan.queue.filter(
-			({ number }) => !building.has(number) && !held.has(number) && !own.ended.has(number),
+			({ number }) =>
+				!building.has(number) && !held.has(number) && !own.ended.has(number) && !activityWaiting.has(number),
 		);
 		await own.preflight(plan, [
 			...unbuilt.map((entry) => ({ entry, pending: [], approval: false })),
-			...(plan.waiting ?? []),
+			...(plan.waiting ?? []).filter(({ entry }) => !activityWaiting.has(entry.number)),
 		]);
 	}
 
@@ -1906,7 +1974,7 @@ export async function ownPass(
 	const members = new Set(current?.members.map(({ entry }) => entry.number));
 	queue.report?.snapshot(
 		plan.queue
-			.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number))
+			.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number) && !activityWaiting.has(entry.number))
 			.map(({ number, enabledAt }) => ({
 				number,
 				pick: enabledAt,
@@ -1915,11 +1983,23 @@ export async function ownPass(
 			})),
 	);
 	const waiting = plan.queue.filter(
-		(entry) => !held.has(entry.number) && !own.ended.has(entry.number) && !members.has(entry.number),
+		(entry) =>
+			!held.has(entry.number) &&
+			!own.ended.has(entry.number) &&
+			!members.has(entry.number) &&
+			!activityWaiting.has(entry.number),
 	);
 	for (const entry of plan.queue) {
 		if (own.ended.has(entry.number)) continue;
 		open.add(entry.number);
+		if (activityWaiting.has(entry.number)) {
+			await own.show(entry.number, entry.head, {
+				status: "queued",
+				title: "Waiting",
+				summary: `${activityWaitingDetail(entry)}.`,
+			});
+			continue;
+		}
 		if (members.has(entry.number)) {
 			if (own.lines.some((line) => line.startsWith("building ")))
 				await own.show(
@@ -1962,6 +2042,14 @@ export async function ownPass(
 	for (const { entry, pending, approval } of plan.waiting ?? []) {
 		if (own.ended.has(entry.number)) continue;
 		open.add(entry.number);
+		if (activityWaiting.has(entry.number)) {
+			await own.show(entry.number, entry.head, {
+				status: "queued",
+				title: "Waiting",
+				summary: `${activityWaitingDetail(entry)}.`,
+			});
+			continue;
+		}
 		const waits = [
 			...pending.map((name) => `the required check or workflow \`${name}\` to pass`),
 			...(approval ? [`an approving review, which ${base} requires`] : []),

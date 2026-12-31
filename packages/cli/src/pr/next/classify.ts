@@ -83,7 +83,11 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 					index === 0 ? { ...item, detail: item.detail === null ? armedNote : `${item.detail}; ${armedNote}` } : item,
 				)
 			: verdict.blockers;
-	return { ...verdict, reasons: [...passed, ...blockers] };
+	const activity =
+		state.activityUnlisted && verdict.action !== "merge_candidate"
+			? [reason("ask_first", "GitHub has not listed this bot push in branch activity yet; retry after it is indexed")]
+			: [];
+	return { ...verdict, reasons: [...passed, ...blockers, ...activity] };
 }
 
 /**

@@ -6,7 +6,7 @@ import { BACK_SYNC } from "@kixel-ai/quest-core/manifest";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";
 import type { Pull } from "@kixel-ai/quest-test-support/github";
 import { saveCarry } from "../src/land-publish";
-import { questOnPath, queueSetup, report } from "./land-shared";
+import { questOnPath, queueSetup, report, shown } from "./land-shared";
 
 questOnPath();
 
@@ -226,5 +226,16 @@ describe("the own queue's picks only a person may land", () => {
 		forge.pull("Retire", { "two.txt": "2\n" }, { branch: "retire/quest/m0/a", pull: { reviewed: null } });
 		expect(await pass()).toEqual(["ejected 1", "ejected 2"]);
 		for (const number of [1, 2]) expect(forge.comment(number)).toContain("<!-- quest land: unreviewed -->");
+	});
+
+	test("waits for delayed bot activity, then ejects after the grace period", async () => {
+		const { forge, pass } = queueSetup();
+		const bot = forge.pull("Bot", { "bot.txt": "1\n" }, { pull: { author: "renovate[bot]", reviewed: null } });
+		bot.autoMerge = { ...bot.autoMerge!, enabledAt: "2026-11-07T11:59:00Z" };
+		bot.pushes = [];
+		expect(await pass()).toEqual([]);
+		expect(shown(forge)[1]).toBe("queued Waiting");
+		expect(await pass(9)).toEqual(["ejected 1"]);
+		expect(forge.comment(1)).toContain("<!-- quest land: unreviewed -->");
 	});
 });

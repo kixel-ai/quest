@@ -85,6 +85,9 @@ import type { SessionHold, SessionRecord } from "./session-holds";
 
 export type RepositoryReader = (repository: Repository) => Promise<GitHubReader>;
 
+/** A bot head is otherwise blocked only because GitHub has not indexed its push activity yet. */
+export class ActivityUnlistedRefusal extends Refusal {}
+
 /** How {@link take} takes a PR it holds no token for. */
 export interface TakeOptions {
 	/** Take a draft its starter still holds. */
@@ -568,8 +571,8 @@ export async function land(
 	const gates = await readGates(labels.reader, target, {
 		sha,
 		at: snapshot.base,
-		files: compared,
 		baseSha: snapshot.baseSha,
+		files: compared,
 		prefix,
 		// A person may pick what nobody can tell the review of; nothing else may.
 		closed: !auto,
@@ -581,7 +584,12 @@ export async function land(
 				`${snapshot.url} head ${sha} cannot use --allow-unreviewed because ${protectedBy}. Run quest review and land without the flag`,
 			);
 	} else {
-		permit(snapshot, { unreviewed: await unreviewedProtected(labels.reader, target, sha, undefined, gates.exempt) });
+		const unreviewed = await unreviewedProtected(labels.reader, target, sha, undefined, gates.exempt);
+		if (gates.exemption === "unlisted" && unreviewed !== null)
+			throw new ActivityUnlistedRefusal(
+				`${snapshot.url} head ${sha} is blocked because GitHub has not listed its bot push in branch activity yet; retry after GitHub indexes it, or run quest review on it`,
+			);
+		permit(snapshot, { unreviewed });
 	}
 	const recordOverride = request.allowUnreviewed && !(await landUnreviewed(labels.reader, pr, sha));
 	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now.
@@ -601,7 +609,18 @@ export async function land(
 		const agentRules = changed === null ? "it changes more files than GitHub lists" : instructionReason(changed.paths);
 		const questDrop = changed === null ? null : questDropReason(changed.changes, snapshot.branch);
 		const picked = needed(snapshot).length > 0 && (await landPicked(labels.reader, pr, pr.number, [sha]));
-		permit(snapshot, { ...gates, agentRules, questDrop, landPick: picked });
+		try {
+			permit(snapshot, { ...gates, agentRules, questDrop, landPick: picked });
+		} catch (error) {
+			const [blocker] = evaluatePr({ ...landFacts(snapshot, holds(snapshot)), ...facts }, "auto_land").blockers;
+			const activityGate =
+				blocker?.code === "quest_drop" || (blocker?.code === "ask_first" && blocker.detail === UNATTESTED);
+			if (gates.exemption === "unlisted" && !request.allowUnreviewed && activityGate && error instanceof Refusal)
+				throw new ActivityUnlistedRefusal(
+					`${snapshot.url} head ${sha} is blocked because GitHub has not listed its bot push in branch activity yet; retry after GitHub indexes it, or run quest review on it`,
+				);
+			throw error;
+		}
 	}
 	/** Record a person's pick of what only they may land, so every later gate, such as the queue's, honors it. */
 	const recordPick = async (fresh: Snapshot) => {
