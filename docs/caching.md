@@ -183,7 +183,8 @@ The digest a pass is recorded under covers:
   `workspace = "cargo"` or `caches = ["mbx"]`, its `run` names `cargo` or `mbx`, its `environment` or `pass`
   names a `CARGO_*` variable, or its `paths`, `inputs`, `unit_inputs`, or selected files name
   `Cargo.toml`, `Cargo.lock`, or `.cargo/`. Rust sources and `rust-toolchain` or `rust-toolchain.toml`
-  count only if the repository contains a `Cargo.toml`, `Cargo.lock`, `.cargo/config`, or `.cargo/config.toml`.
+  count only if the repository contains a `Cargo.lock` anywhere, or a root `Cargo.toml`, `.cargo/config`, or
+  `.cargo/config.toml`.
   Running `rustc` or `rustfmt` alone does not count. For whole-tree tasks, Quest checks the declared inputs
   and looks for a lockfile anywhere or a manifest or Cargo config at the root.
   Wrappers that run Cargo without these signals can declare `inputs = ["Cargo.toml"]`.

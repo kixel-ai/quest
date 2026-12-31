@@ -102,7 +102,7 @@ jobs:
             --jq 'if .status == "ahead" and .total_commits < 250 and (.files | length) < 300
               then .files[] | .filename, (.previous_filename // empty) else error("incomplete") end') \
             || shells "no complete diff since $last_sha"
-          if grep -E '^(flake\.(nix|lock)|nix/|quest\.toml|\.github/workflows/nix-cache\.yml|\.github/actions/setup-nix/)' <<< "$files"; then
+          if grep -E '^(flake\.(nix|lock)|nix/[^/]+\.(nix|sh)|quest\.toml|\.github/workflows/nix-cache\.yml|\.github/actions/setup-nix/)' <<< "$files"; then
             shells "those inputs changed since $last_sha"
           fi
           echo "No dev shell input changed since $last_sha."

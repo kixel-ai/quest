@@ -32,7 +32,7 @@
   # `{ pkgs, system, mkShell, rustToolchain, treefmt, ... }` to this system's outputs: `shell`, the arguments of the
   # default dev shell's `mkShell`; `quest`, the package for `checks.quest`; and any outputs, such as `packages`,
   # `checks`, or `apps`, merged with those this adds. `mkShell` uses the selected stdenv with the checkout marker and mbx
-  # hook, `rustToolchain` is null when Rust is off, and `treefmt` is the formatter.
+  # hook when cc is enabled, `rustToolchain` is null when Rust is off, and `treefmt` is the formatter.
   perSystem ? _: { },
   # Internal, for Quest's own checks: an imported nixpkgs per system, with rust-overlay applied, to use instead of
   # importing `nixpkgs` once per call. It cannot combine with `overlays`, which only an import applies.
@@ -244,7 +244,8 @@ let
         shellBuilder (
           args
           // {
-            shellHook = rootHook + (args.shellHook or "") + "\n" + quest.lib.mbxShellHook;
+            shellHook =
+              rootHook + (args.shellHook or "") + lib.optionalString cc ("\n" + quest.lib.mbxShellHook);
           }
         );
       presets = {

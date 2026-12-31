@@ -64,6 +64,7 @@ import { nativeOs, parseRoot, readManifest, toolchainProblem, workingTree } from
 import { miseEnvironment } from "./mise";
 import {
 	applyShellEnvironmentDelta,
+	CARGO_REPO_PATTERN,
 	type CargoConfigs,
 	type CargoCrate,
 	type CargoWorkspace,
@@ -945,9 +946,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			// Inspect the full listing once, even when the task's paths exclude the manifest.
 			let hasCargoRepo = cargoRepos.get(files);
 			if (hasCargoRepo === undefined) {
-				hasCargoRepo = files.some(({ path }) =>
-					/(?:^|\/)(?:Cargo\.(?:toml|lock)|\.cargo\/config(?:\.toml)?)$/.test(path),
-				);
+				hasCargoRepo = files.some(({ path }) => CARGO_REPO_PATTERN.test(path));
 				cargoRepos.set(files, hasCargoRepo);
 			}
 			// Cargo reads its configuration from the Cargo home the task runs with: the keyed environment's, then its

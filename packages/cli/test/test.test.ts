@@ -1341,8 +1341,11 @@ test.if(posix)("explain-key isolates Cargo home changes from standalone Rust tas
 	};
 	for (const name of ["format", "compile", "wrapper"]) await compare(name, false);
 	for (const name of ["build", "mbx"]) await compare(name, true);
-	// A manifest outside the wrapper's selected files makes the same Rust source a Cargo signal.
+	// A nested fixture manifest does not make a non-Cargo repository a Cargo repository.
 	write(dir, { "native/Cargo.toml": "" });
+	await compare("wrapper", false);
+	// A root manifest does make the same Rust source a Cargo signal.
+	write(dir, { "Cargo.toml": "" });
 	await compare("wrapper", true);
 });
 

@@ -93,6 +93,19 @@ let
       ts = true;
       perSystem = { mkShell, ... }: { devShells.extra = mkShell { }; };
     }).devShells.${system};
+  noCCJsClosure =
+    pkgs.runCommand "mk-flake-no-cc-js"
+      {
+        disallowedRequisites = [
+          pkgs.python3
+          pkgs.stdenv.cc
+        ];
+      }
+      ''
+        printf '%s\n' ${
+          pkgs.lib.escapeShellArgs (noCC.js.nativeBuildInputs ++ noCC.js.buildInputs ++ [ noCC.js.stdenv ])
+        } > "$out"
+      '';
   # A specialized shell built with the helpers `perSystem` receives.
   extraShell =
     (fixtureOf rustSrc {
@@ -150,6 +163,7 @@ assert
     "rust-minimal"
     "hello"
   ];
+assert !(pkgs.lib.hasInfix "quest_mbx_shim" noCC.extra.shellHook);
 assert !((fixtureOf bunMismatchSrc { ts.checkBunPin = false; }).checks.${system} ? bun-version);
 assert !((fixtureOf bunMismatchSrc { ts.bun = false; }).checks.${system} ? bun-version);
 # The Bun check keys only package.json, so unrelated repository files do not invalidate it.
@@ -185,8 +199,8 @@ assert pkgs.lib.all
     noCC.js
     noCC.lint
     noCC.py
+    languages.rust
   ];
-assert !(builtins.elem pkgs.python3 noCC.js.nativeBuildInputs);
 assert
   !(builtins.tryEval (mixed {
     cc = false;
@@ -225,6 +239,7 @@ assert builtins.elem "ruff" pyNames;
 assert builtins.elem "pyright" pyNames;
 assert builtins.elem pinnedJust pinnedInputs && !(builtins.elem pkgs.just pinnedInputs);
 pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
+  : ${noCCJsClosure}
   # A matching Bun pin passes, as does none; a stale one fails its check.
   : ${bunCheck fixture} ${bunCheck tsBiomeFixture}
   grep -q "package.json pins bun@0.0.0" ${pkgs.testers.testBuildFailure (bunCheck bunMismatch)}/testBuildFailure.log

@@ -122,7 +122,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh .github/scripts/*.sh nix
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = [".github/workflows/release.yml", ".github/workflows/rollback-release.yml", "scripts/release/", "scripts/shell.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/nix-cache.test.ts", "scripts/setup-mbx.test.ts", "scripts/bisect.test.ts", ".github/scripts/", ".github/workflows/nix-cache.yml", ".github/actions/setup-mbx/", "scripts/package-test.ts"]
+paths = [".github/workflows/release.yml", ".github/workflows/rollback-release.yml", "scripts/release/", "scripts/shell.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/nix-cache.test.ts", "scripts/setup-mbx.test.ts", "scripts/bisect.test.ts", ".github/scripts/", ".github/workflows/nix-cache.yml", ".github/workflows/nix-cache-publish.yml", ".github/actions/setup-mbx/", "scripts/package-test.ts"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
 run = "bun scripts/package-test.ts ./scripts/ --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs,ci-alert,audit-messages,demo,mise-pins,queue-build}.test.ts' --path-ignore-patterns 'scripts/{nightly,records}/**'"
 
@@ -179,7 +179,7 @@ bash scripts/release/lifecycle-check.sh "$PWD/dist/quest.js" dev
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
+paths = ["packages/protocol/", "packages/cli/", "packages/core/", "packages/github/", "scripts/release/compile.ts", "scripts/release/lifecycle-check.sh", "scripts/release/lifecycle-check.ts"]
 exclude = ["packages/*/test/"]
 inputs = ["package.json", "bun.lock"]
 run = """
@@ -188,8 +188,8 @@ trap 'rm -rf "$stage"' EXIT
 rm -rf "$stage"
 mkdir -p "$stage"
 (
-	cd "$stage"
-	NODE_ENV=production bun --config=../../packages/cli/bunfig.toml build ../../packages/cli/src/bin.ts --compile --no-compile-autoload-dotenv --outfile quest
+	cd packages/cli
+	QUEST_COMPILE_DIR="$stage" bun run compile
 )
 bash scripts/release/lifecycle-check.sh "$stage/quest" dev
 """
@@ -236,7 +236,7 @@ tier = "gate"
 paths = ["test/fixtures/mk-flake/", "nix/checks/mk-flake.nix", "nix/arbitre.nix", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh", "flake.nix", "flake.lock", "quest.toml"]
 run = """
 nix build --no-eval-cache --no-link --print-build-logs ".#checks.$(nix config show system).mk-flake"
-nix flake check --no-build
+nix flake check --no-eval-cache --no-build
 """
 
 # The ingest wire contract between senders and the server, which deploy separately: each side's payloads against the

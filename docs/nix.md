@@ -39,8 +39,8 @@ and `pyflakes`. Both paths retain Clang until nixpkgs removes
 `perSystem` receives these helpers beside `pkgs` and `system`, so it must
 accept extra arguments with `...`:
 
-- `mkShell` uses the selected shell builder, sets `QUEST_DEV_SHELL` and runs
-  `quest.lib.mbxShellHook` last, without the default shell's tools.
+- `mkShell` uses the selected shell builder, sets `QUEST_DEV_SHELL` and, when
+  `cc = true`, runs `quest.lib.mbxShellHook` last, without the default shell's tools.
 - `rustToolchain`: the Rust preset's toolchain, or `null` when Rust is off.
 - `treefmt`: the repository's formatter.
 
@@ -81,7 +81,7 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   there without entering the shell again once they confirm its toolchain is
   that checkout's. Its derivation holds no bytes of `flake.nix` or
   `flake.lock`, so an edit that keeps the toolchain keeps every cached pass.
-  Last, after `shell.shellHook`, it runs `quest.lib.mbxShellHook`, which puts
+  When `cc = true`, after `shell.shellHook`, it runs `quest.lib.mbxShellHook`, which puts
   the Cargo shim `mbx setup` installed ahead of the shell's toolchain, so a
   bare `cargo` compiles through mbx; without
   mbx or its shim, the toolchain's Cargo stays first.

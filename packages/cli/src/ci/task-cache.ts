@@ -397,6 +397,8 @@ function discoverCargoConfigs(top: string, home: string | null): CargoConfigs {
 }
 
 const CARGO_PATTERN = /(?:^|\/)(?:Cargo\.(?:toml|lock)|\.cargo(?:\/.*)?)$/;
+/** What makes a repository a Cargo one: a nested manifest may be only a fixture, but a lockfile marks a real workspace. */
+export const CARGO_REPO_PATTERN = /^(?:Cargo\.toml|\.cargo\/config(?:\.toml)?)$|(?:^|\/)Cargo\.lock$/;
 const RUST_PATTERN = /\.rs$|(?:^|\/)rust-toolchain(?:\.toml)?$/;
 
 /**
@@ -411,9 +413,7 @@ export function usesCargo(task: ManifestTask, files: Iterable<TreeFile>, hasCarg
 	if (patterns.some(suggestsCargo)) return true;
 	// A whole tree may hold a Rust fixture no task builds, but a lockfile marks a workspace something does.
 	const read =
-		task.paths === null && task.workspace === null
-			? (path: string) => /^(?:Cargo\.toml|\.cargo\/config(?:\.toml)?)$|(?:^|\/)Cargo\.lock$/.test(path)
-			: suggestsCargo;
+		task.paths === null && task.workspace === null ? (path: string) => CARGO_REPO_PATTERN.test(path) : suggestsCargo;
 	for (const { path } of files) if (read(path)) return true;
 	return false;
 }

@@ -21,6 +21,7 @@ const publishWorkflow = YAML.parse(
 const verifyScript = publishWorkflow.jobs.publish.steps.find(
 	(step) => step.name === "Check a fresh store substitutes them",
 )?.run as string;
+const publishScripts = publishWorkflow.jobs.publish.steps.map((step) => step.run ?? "").join("\n");
 
 const REPO = "kixel-ai/quest";
 const HEAD = "e".repeat(40);
@@ -98,7 +99,14 @@ const SKIP = "shells=false\n";
 const PASSED = [{ sha: "a", passed: [X64, ARM] }];
 
 test("a code-only push skips the dev shells", () => {
-	const code = changed("packages/cli/src/main.ts", "bun.lock", "package.json", "packages/x/flake.nix", "docs/nix/a.md");
+	const code = changed(
+		"packages/cli/src/main.ts",
+		"bun.lock",
+		"package.json",
+		"packages/x/flake.nix",
+		"docs/nix/a.md",
+		"nix/checks/mk-flake.nix",
+	);
 	expect(shells(X64, { runs: PASSED, compare: { a: code } })).toBe(SKIP);
 	expect(shells(X64, { runs: PASSED, compare: { a: {} } })).toBe(SKIP);
 });
@@ -108,6 +116,7 @@ test("a push that changes, adds, or renames a dev shell input publishes them", (
 		"flake.nix",
 		"flake.lock",
 		"nix/mk-flake.nix",
+		"nix/mbx-shell-hook.sh",
 		"quest.toml",
 		".github/workflows/nix-cache.yml",
 		".github/actions/setup-nix/action.yml",
@@ -261,6 +270,8 @@ test("the fresh-store verification skips blank published lines", () => {
 	expect(result.args.at(-1)).toBe("/nix/store/second");
 });
 
-test("the fresh-store verification does not use Bash 4-only line readers", () => {
-	expect(verifyScript).not.toMatch(/\b(?:mapfile|readarray)\b/);
+test("the publish steps use no Bash 4-only syntax", () => {
+	expect(publishScripts).not.toMatch(
+		/\b(?:mapfile|readarray)\b|\b(?:declare|local|typeset)\s+-\w*A|\|&|\$\{!?\w+(?:\[[^\]]*\])?[,^]/,
+	);
 });
