@@ -730,7 +730,7 @@ test("routing still reads retired levels independently of the clone's review log
 	expect(() => parseRouting({ ...routing, size: "XXXL" })).toThrow("size is not one of");
 });
 
-fakes("a session saved by an older quest is refused before the reviewer runs", async () => {
+fakes("a malformed saved log is refused before the reviewer runs", async () => {
 	const s = setup();
 	expect((await quest("--root", s.repo, "review")).code).toBe(UNRECORDED);
 	const path = sessionFile(join(s.repo, ".git"), "feature");

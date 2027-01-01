@@ -1,13 +1,13 @@
 // Every saved-review file a run reads or writes is one its store holds the lock of.
 
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 import * as fc from "fast-check";
 import { ReviewInputError } from "../src/review/errors";
 import { type RoundRecord, reduceRounds } from "../src/review/reducer";
-import { openStore } from "../src/review/state";
+import { openStore, parseState } from "../src/review/state";
 import type { PostedOn } from "../src/review/types";
 import { digest } from "../src/review/values";
 
@@ -31,17 +31,12 @@ const log = (at: number, pull: PostedOn | undefined): RoundRecord[] => [
 	},
 ];
 
-const on = fc.constantFrom(undefined, P, Q);
-/** Each kind of file a clone may hold, with the PR its state or pointer names; an earlier release wrote the plain ones. */
+/** Each kind of file a clone may hold, and the PR the branch's pointer names. A PR's state is only ever in its own file. */
 const clone = fc.record({
-	v2: fc.option(fc.constantFrom(undefined, P, Q)),
-	old: fc.option(on),
+	branch: fc.boolean(),
 	last: fc.option(fc.constantFrom(P, Q)),
-	oldLast: fc.option(fc.constantFrom(P, Q)),
 	p: fc.boolean(),
-	pOld: fc.boolean(),
 	q: fc.boolean(),
-	qOld: fc.boolean(),
 });
 const target = fc.record({ pull: fc.constantFrom(undefined, P), isolated: fc.boolean() });
 
@@ -53,14 +48,10 @@ function saved(held: typeof clone extends fc.Arbitrary<infer T> ? T : never) {
 	let at = 1;
 	const put = (owner: string, suffix: string, value: unknown) =>
 		writeFileSync(join(dir, `${digest(owner)}${suffix}`), JSON.stringify(value));
-	if (held.v2 !== null) put(BRANCH, ".v2.json", log(at++, held.v2));
-	if (held.old !== null) put(BRANCH, ".json", log(at++, held.old));
-	if (held.last !== null) put(BRANCH, ".v2.json.last", key(held.last));
-	if (held.oldLast !== null) put(BRANCH, ".json.last", key(held.oldLast));
-	if (held.p) put(key(P), ".v2.json", log(at++, P));
-	if (held.pOld) put(key(P), ".json", log(at++, P));
-	if (held.q) put(key(Q), ".v2.json", log(at++, Q));
-	if (held.qOld) put(key(Q), ".json", log(at++, Q));
+	if (held.branch) put(BRANCH, ".v3.json", log(at++, undefined));
+	if (held.last !== null) put(BRANCH, ".v3.json.last", key(held.last));
+	if (held.p) put(key(P), ".v3.json", log(at++, P));
+	if (held.q) put(key(Q), ".v3.json", log(at++, Q));
 	return { common, dir };
 }
 
@@ -97,6 +88,12 @@ test("a store holds the lock of every file it reads, saves, or removes", async (
 				if (posts) store.markCommitted({ result: { state, rounds: [] }, at: pull ?? null });
 				expect(changed().length).toBeGreaterThan(0);
 				expect(changed().filter((name) => !locks.has(owner(name)))).toEqual([]);
+				// A PR's rounds stay out of the branch's file, as `clone` assumes of every one it starts from.
+				for (const [name, text] of files(dir)) {
+					if (!/^[0-9a-f]+\.v3\.json$/.test(name)) continue;
+					const { floor } = parseState(JSON.parse(text));
+					expect(floor.pull ? key(floor.pull) : BRANCH).toBe(owner(name));
+				}
 
 				// The next run of the same target reads what this one saved.
 				store.release();
@@ -156,18 +153,56 @@ test("stores that open at once all get their turn", async () => {
 	);
 });
 
-test("a branch whose saved state names a PR saves that PR's rounds under its lock, over none later", async () => {
-	const { common, dir } = saved({
-		...{ v2: null, old: Q, last: null, oldLast: null },
-		...{ p: false, pOld: false, q: true, qOld: false },
-	});
-	const store = await openStore(common, BRANCH, undefined, { isolated: true });
-	try {
-		expect(locked(dir)).toEqual(new Set([BRANCH, key(Q)]));
-		// The PR's own file is a later release's, so its rounds are the ones to continue.
-		expect(store.saved?.records).toMatchObject([{ round: { session: "s-2" } }]);
-	} finally {
-		store.release();
-	}
-	expect(existsSync(join(dir, `${digest(key(Q))}.v2.json`))).toBe(true);
+/** What #3017 saved of a review that began before #2996: the older object as the log's first record. */
+const imported = {
+	kind: "legacy",
+	legacyDigest: "digest",
+	floor: { level: "S", head: "head" },
+	sessions: [],
+	tallies: [],
+};
+/** Every format an earlier release saved a branch's or a PR's state in, by the suffix it used. */
+const earlier = fc.record({
+	".json": fc.option(fc.constantFrom<unknown>({ sessions: [], tallies: [] }, log(1, P), "{")),
+	".json.last": fc.option(fc.constantFrom<unknown>(key(P), key(Q))),
+	".v2.json": fc.option(fc.constantFrom<unknown>([imported], [imported, ...log(2, P)], log(3, P), "{")),
+	".v2.json.last": fc.option(fc.constantFrom<unknown>(key(P), key(Q))),
+	".v2.seats.json": fc.option(fc.constant<unknown>({ seat: {} })),
+});
+
+test("what an earlier release saved is neither read, refused, nor touched, and the review starts its own log", async () => {
+	await fc.assert(
+		fc.asyncProperty(earlier, earlier, target, async (branch, own, { pull, isolated }) => {
+			const common = tempDir();
+			const dir = join(common, "quest", "review");
+			mkdirSync(dir, { recursive: true });
+			for (const [owner, held] of [
+				[BRANCH, branch],
+				[key(P), own],
+			] as const)
+				for (const [suffix, value] of Object.entries(held))
+					if (value !== null)
+						writeFileSync(join(dir, `${digest(owner)}${suffix}`), value === "{" ? "{" : JSON.stringify(value));
+			const before = files(dir);
+			const open = () => openStore(common, BRANCH, pull, { isolated });
+			const store = await open();
+			try {
+				expect(store.saved).toBeUndefined();
+				expect(store.unreadable).toBe(false);
+				expect(store.checkpoints.find("seat")).toBeUndefined();
+				store.savePending({ state: reduceRounds(log(99, pull)) });
+			} finally {
+				store.release();
+			}
+			const after = files(dir);
+			for (const [name, text] of before) expect(after.get(name)).toBe(text);
+			expect([...after.keys()].filter((name) => !before.has(name))).toContain(
+				`${digest(pull ? key(pull) : BRANCH)}.v3.json`,
+			);
+			const again = await open();
+			again.release();
+			expect(again.saved?.records).toHaveLength(1);
+		}),
+		{ numRuns: 200 },
+	);
 });

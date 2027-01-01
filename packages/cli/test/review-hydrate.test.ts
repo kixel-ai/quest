@@ -1,7 +1,7 @@
 // A round on one host settling the findings another host's review left open, as Kixel Quest records them.
 
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SIZES } from "@kixel-ai/quest-core/doc";
 import type { ReviewUpload } from "@kixel-ai/quest-core/reviews";
@@ -184,6 +184,67 @@ fakes("a clone behind another host's run settles that run's findings, not its ow
 		{ reviewer: "codex", findings: { high: 1 }, fixed: 1 },
 	]);
 });
+
+/** Leave `repo`'s saved review as the release before this one did, whose files this one never reads. */
+function upgrade(repo: string) {
+	const dir = join(repo, ".git", "quest", "review");
+	const saved = readdirSync(dir).filter((name) => name.includes(".v3."));
+	expect(saved).not.toBeEmpty();
+	for (const name of saved) renameSync(join(dir, name), join(dir, name.replace(".v3.", ".v2.")));
+}
+
+fakes("a recorded review left failing by an earlier release still holds the PR to its findings", async () => {
+	const { repo, calls } = setup();
+	const writes = onGitHub(repo, [{ number: 11, body: "" }]);
+	const review = ["--root", repo, "review"];
+	expect((await quest(...review)).code).toBe(0);
+	expect(writes.statuses.at(-1)?.state).toBe("failure");
+	writes.attempts = log(writes.posts);
+	upgrade(repo);
+
+	// Reviewers that would pass the same head never run until each finding is answered.
+	stubEnv("FAKE_REPLY", PASSING);
+	const before = calls().length;
+	const refused = await quest(...review);
+	expect(refused.code).toBe(2);
+	expect(refused.stderr).toContain("each of these 2 by its number here");
+	expect(calls()).toHaveLength(before);
+	expect(writes.statuses.at(-1)?.state).toBe("failure");
+
+	write(repo, ".tmp/responses.md", "1. Not yet.\n2. Not yet.\n");
+	stubEnv("FAKE_REPLY", undefined);
+	stubEnv("FAKE_DISPOSITION", "open");
+	const held = await quest(...review, "--responses", join(repo, ".tmp", "responses.md"));
+	expect(held.code, held.stderr).toBe(0);
+	expect(writes.statuses.at(-1)?.state).toBe("failure");
+});
+
+for (const [why, reply, state] of [
+	["still fails", undefined, "failure"],
+	["passes", PASSING, "success"],
+] as const)
+	fakes(`a review an earlier release never recorded ${why} only by a whole new round of every seat`, async () => {
+		const { repo, calls } = setup();
+		const writes = onGitHub(repo, [{ number: 11, body: "" }]);
+		writes.forbidden = true;
+		const review = ["--root", repo, "review", "--json"];
+		await quest(...review);
+		expect(writes.statuses).toBeEmpty();
+		const posted = writes.posts.length;
+		upgrade(repo);
+
+		writes.forbidden = false;
+		stubEnv("FAKE_REPLY", reply);
+		const before = calls().length;
+		const run = await quest(...review);
+		expect(run.code, run.stderr).toBe(0);
+		expect(JSON.parse(run.stdout).rounds).toMatchObject(
+			["claude", "codex"].map((reviewer) => ({ reviewer, round: 1, unchanged: false })),
+		);
+		expect(reviewed(calls().slice(before), "claude")[0]!.stdin).toStartWith("/code-review");
+		expect(writes.posts.length).toBeGreaterThan(posted);
+		expect(writes.statuses.map((each) => each.state)).toEqual([state]);
+	});
 
 /** Point an already redirected clone's `acme/widget` PR at a new fake GitHub. */
 function onGitHubAgain(repo: string) {

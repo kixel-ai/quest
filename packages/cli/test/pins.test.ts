@@ -84,13 +84,13 @@ test("a pin goes only once its PR closed, and only for a head no next round woul
 			const { records, needs } = log(runs);
 			// A log the reducer refuses would keep every head it names, and prove nothing.
 			expect(() => parseState(records)).not.toThrow();
-			return { name: "v2.json", needs, value: records as unknown };
+			return { name: "v3.json", needs, value: records as unknown };
 		}),
-		// What holds no log this release reads counts whole: an unfinished run's checkpoints, or a later release's log.
-		fc.tuple(fc.constantFrom("v2.seats.json", "v3.json"), head).map(([name, head]) => ({
+		// What holds no log this release reads counts whole: an unfinished run's checkpoints, or another release's state.
+		fc.tuple(fc.constantFrom("json", "v2.json", "v3.seats.json", "v4.json"), head).map(([name, head]) => ({
 			name,
 			needs: [heads[head]!],
-			value: { later: { round: { head: heads[head] } } } as unknown,
+			value: { other: { round: { head: heads[head] } } } as unknown,
 		})),
 	);
 	await fc.assert(
@@ -149,11 +149,11 @@ test("a forge that cannot answer, a head saved meanwhile, and a pin moved meanwh
 	).rejects.toThrow("502");
 	expect(refs()).toEqual(before);
 	await prunePins(repo, common, async (pulls) => {
-		writeFileSync(join(reviews, "state.v2.json"), JSON.stringify([finish(1, pick, "M", { head: heads[0] })]));
+		writeFileSync(join(reviews, "state.v3.json"), JSON.stringify([finish(1, pick, "M", { head: heads[0] })]));
 		return pulls;
 	});
 	expect(refs()).toEqual(before);
-	rmSync(join(reviews, "state.v2.json"));
+	rmSync(join(reviews, "state.v3.json"));
 	// The PR reopened with another head, which its own ref now names.
 	await prunePins(repo, common, async (pulls) => {
 		git(repo, "update-ref", "refs/quest/pr/1", heads[1]!);

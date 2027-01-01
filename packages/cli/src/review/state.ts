@@ -1,12 +1,11 @@
 // The review sessions a clone keeps for a branch or PR between runs.
 
-import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { parse, SchemaError, s } from "@kixel-ai/quest-protocol/schema";
 import { acquire, save, unlock, waiting } from "../sys/state-io";
 import { ReviewInputError } from "./errors";
 import { descends } from "./history";
-import { importLegacy } from "./legacy";
 import { type ReducedState, type RoundRecord, reduceRounds, roundRecord } from "./reducer";
 import type { Seated } from "./seats";
 import { type PostedOn, type ReviewDependencies, type ReviewResult, round, samePull } from "./types";
@@ -49,15 +48,15 @@ export const landedFor = async (
 	(pull === undefined || !samePull(pull, floor.pull)) &&
 	(await merged?.(floor.pull)) === true;
 
+/** Versioned, since quests of several releases share a clone: each reads and locks only the files of its own format. */
 const sessionPath = (common: string, key: string, own = false) =>
-	join(common, "quest", "review", `${digest(own ? `own:${key}` : key)}.v2.json`);
-const oldSessionPath = (path: string) => path.replace(/\.v2\.json$/, ".json");
+	join(common, "quest", "review", `${digest(own ? `own:${key}` : key)}.v3.json`);
 const pullKey = (pull: PostedOn) => `pr:${pull.repository}#${pull.number}`;
 
 /** The most recent checkout review on a branch, even after its PR opened. */
 export function sessionFile(common: string, branch: string, own = false) {
 	const path = sessionPath(common, branch, own);
-	const last = load(`${path}.last`) ?? (!existsSync(path) ? load(`${oldSessionPath(path)}.last`) : undefined);
+	const last = load(`${path}.last`);
 	return typeof last === "string" ? sessionPath(common, last, own) : path;
 }
 
@@ -147,19 +146,12 @@ export async function openStore(
 	};
 	try {
 		const last = isolated ? local : sessionFile(common, branch, own);
-		const read = () => loadState(path, fresh, path !== local || !existsSync(`${local}.last`));
-		// With no PR, the lock just taken covers the state to read. It may still name one, whose file the run is saved to.
-		const branchLoaded = path === local ? read() : undefined;
-		const named = branchLoaded?.state?.floor.pull;
-		const owner = named && sessionPath(common, pullKey(named), own);
 		// Between a PR's closing and its replacement's opening, a checkout's rounds still belong to the closed one, and the
 		// replacement continues them. Every process takes its branch first and then the PRs in one order, so no two wait on
 		// each other.
-		const others = [...(isolated ? [] : [path, last]), ...(owner ? [owner] : [])];
+		const others = isolated ? [] : [path, last];
 		locks.push(await lockAll(others.filter((each) => each !== local).sort(), resource, waits));
-		// That PR's own file is the later of the two, since this one is only ever read, as an earlier release left it.
-		const ownerLoaded = owner ? loadState(owner, fresh) : undefined;
-		const exactLoaded = ownerLoaded?.state || ownerLoaded?.unreadable ? ownerLoaded : (branchLoaded ?? read());
+		const exactLoaded = loadState(path, fresh);
 		const exact = exactLoaded.state;
 		let unreadable = exactLoaded.unreadable;
 		let saved = exact;
@@ -167,18 +159,7 @@ export async function openStore(
 			const candidateLoaded = loadState(last, fresh);
 			const candidate = candidateLoaded.state;
 			unreadable ||= candidateLoaded.unreadable;
-			// Only adopt a branch file from before the PR opened or from this same PR.
-			if (last === local) {
-				if (!candidate?.floor.pull || (pull && samePull(candidate.floor.pull, pull))) saved = candidate;
-			} else if (
-				!exact ||
-				candidate?.continuedFrom === digest(JSON.stringify(exact.records)) ||
-				(candidate?.continuedFrom !== undefined &&
-					exact.records.length === 1 &&
-					exact.records[0]?.kind === "legacy" &&
-					(exact.records[0] as import("./legacy").LegacyRecord).legacyDigest === candidate.continuedFrom)
-			)
-				saved = candidate;
+			if (!exact || candidate?.continuedFrom === digest(JSON.stringify(exact.records))) saved = candidate;
 		}
 		const store = (state: ReducedState, records: readonly RoundRecord[] = state.records) => {
 			// A checkout may still continue a PR between closing it and opening its replacement.
@@ -265,27 +246,15 @@ export function parseState(value: unknown): ReducedState {
 	}
 }
 
-/** A saved state of any release: a log, or the mutable object that came before it. */
-export const parseSaved = (value: unknown): ReducedState =>
-	parseState(Array.isArray(value) ? value : [importLegacy(value)]);
-
 /**
  * A branch's saved state, or undefined when it has none. `--new` drops the sessions but continues their tallies,
  * less the findings it drops unsettled, so it reads them too, starting them over only when the state is one this quest cannot read, which is what
  * `--new` is for.
  */
-function loadState(
-	path: string,
-	fresh: boolean | undefined,
-	legacyFallback = true,
-): { state: ReducedState | undefined; unreadable: boolean } {
+function loadState(path: string, fresh: boolean | undefined): { state: ReducedState | undefined; unreadable: boolean } {
 	try {
 		const stored = load(path);
-		if (stored !== undefined) return { state: parseState(stored), unreadable: false };
-		if (!legacyFallback) return { state: undefined, unreadable: false };
-		const old = load(oldSessionPath(path));
-		if (old === undefined) return { state: undefined, unreadable: false };
-		return { state: parseSaved(old), unreadable: false };
+		return { state: stored === undefined ? undefined : parseState(stored), unreadable: false };
 	} catch (error) {
 		if (fresh && error instanceof ReviewInputError) return { state: undefined, unreadable: true };
 		throw error;

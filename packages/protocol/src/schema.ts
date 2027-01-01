@@ -120,7 +120,7 @@ export const parse = <T>(schema: Schema<T>, value: unknown, label: string, optio
 	schema.read(value, new At(label, options.strict ?? true, options.now));
 
 /**
- * The JSON Schema of what `schema` reads. Every object refuses unknown fields unless it keeps them, and requires each
+ * The JSON Schema of what `schema` reads. Every object refuses unknown fields, and requires each
  * field that is not optional, as strict structured output does. What a refinement checks is left out.
  */
 export const toJsonSchema = (schema: Schema<unknown>): JsonSchema => schema.json();
@@ -230,31 +230,24 @@ const defaulted = <T>(schema: Schema<T>, value: T): Schema<T> => ({ ...schema, f
 /** A field an object may hold, by default of any value, which is dropped and its JSON Schema leaves out. */
 const ignored = (schema: Schema<unknown> = unknown): Ignored => ({ ...schema, presence: "ignored" });
 
-interface ObjectOptions {
-	/** Keep an unknown field as it is, instead of failing on it. */
-	passthrough?: boolean;
-}
-
 /** An object of exactly `shape`'s fields. */
-function object<P extends Shape>(shape: P, { passthrough = false }: ObjectOptions = {}): ObjectSchema<P> {
+function object<P extends Shape>(shape: P): ObjectSchema<P> {
 	const fields = Object.entries(shape);
 	const listed = fields.filter(([, field]) => field.presence !== "ignored");
 	return {
 		shape,
 		read(value, at) {
 			if (!isObject(value)) return at.fail("is not an object");
-			if (at.strict && !passthrough) {
+			if (at.strict) {
 				const extra = Object.keys(value).find((key) => !Object.hasOwn(shape, key));
 				if (extra !== undefined) return at.fail(`has an unknown field ${extra}`);
 			}
-			// Kept in its own order, so what was saved reads back byte for byte.
-			const parsed: Record<string, unknown> = passthrough ? { ...value } : {};
+			const parsed: Record<string, unknown> = {};
 			for (const [key, field] of fields) {
 				const held = Object.hasOwn(value, key) ? value[key] : undefined;
 				if (held !== undefined) {
 					const read = at.in(key, field, held);
-					if (field.presence === "ignored") delete parsed[key];
-					else parsed[key] = read;
+					if (field.presence !== "ignored") parsed[key] = read;
 				} else if (field.fallback) parsed[key] = field.fallback.value;
 				else if (field.presence === undefined) return at.fail("is missing", key);
 			}
@@ -262,7 +255,7 @@ function object<P extends Shape>(shape: P, { passthrough = false }: ObjectOption
 		},
 		json: () => ({
 			type: "object",
-			additionalProperties: passthrough,
+			additionalProperties: false,
 			required: listed.filter(([, field]) => field.presence === undefined).map(([key]) => key),
 			properties: Object.fromEntries(listed.map(([key, field]) => [key, field.json()])),
 		}),

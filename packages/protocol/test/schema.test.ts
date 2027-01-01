@@ -57,12 +57,10 @@ describe("parse", () => {
 		expect(refusal(s.integer(), 2 ** 53)).not.toBeNull();
 	});
 
-	test("an unknown field fails at any depth unless the parse is lax or the object keeps it, and lax drops it", () => {
+	test("an unknown field fails at any depth unless the parse is lax, which drops it", () => {
 		const nested = { ...good, extra: 1, rounds: [{ score: 7, extra: 1 }] };
 		expect(refusal(session, nested)).toBe("malformed post: it has an unknown field extra");
 		expect(parse(session, nested, "post", { strict: false })).toStrictEqual(good);
-		const kept = s.object({ id: s.text }, { passthrough: true });
-		expect(parse(kept, { extra: 1, id: "a" }, "post")).toEqual({ extra: 1, id: "a" } as Infer<typeof kept>);
 	});
 
 	test("an inherited or prototype-named key is no field", () => {

@@ -15,10 +15,6 @@ Decided 2026-12-30 (maintainer, `/quest-plan` after 24h PR audit showing `review
 - **Verification:**
   - Keep all reducer, stall, sandbox, and review tests green under `just gate`, and report exact before/after `packages/cli/src/review/` production LOC in `## Validation`.
 
-## Required
-
-- [Revert pre-#2996 review log resume shim](/quest/m1/slim-quest/revert-pre-2996-review-log-shim.md) - deletes `legacy.ts` and updates `reducer.ts`/`state.ts` first
-
 ## Related
 
 - [Prune superseded land layers after the state-machine refactor](/quest/m1/slim-quest/prune-land-after-refactors.md) - sibling deletion pass for `packages/land/src/`

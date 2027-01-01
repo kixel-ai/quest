@@ -28,10 +28,6 @@ Decided 2027-01-01 (maintainer, `/quest-plan` backlog audit of [#3106](https://g
     - Locked state files are skipped cleanly without blocking.
   - Run `just gate`.
 
-## Required
-
-- [Revert pre-#2996 review log resume shim](/quest/m1/slim-quest/revert-pre-2996-review-log-shim.md) - bumps saved review state filename to `.v3.json` and removes legacy fallbacks in `state.ts`
-
 ## Closes
 
 - [#3106](https://github.com/kixel-ai/quest/issues/3106) - Expire saved review state once its PR lands

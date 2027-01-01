@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../sys/git";
-import { parseSaved } from "./state";
+import { parseState } from "./state";
 import { type PostedOn, samePull } from "./types";
 
 const PINS = "refs/quest/reviewed/";
@@ -28,11 +28,11 @@ function pinned(ref: string): { ref: string; pull: PostedOn; head: string } | nu
 /**
  * The heads `text`, a file of saved reviews, still needs: those its next round would diff against, which are the last
  * that each session and the whole state reviewed. A file that holds no state this release reads, such as an unfinished
- * run's checkpoints or a later release's log, needs every commit it names.
+ * run's checkpoints or what another release saved, needs every commit it names.
  */
 function needed(text: string): string[] {
 	try {
-		const { sessions, floor } = parseSaved(JSON.parse(text));
+		const { sessions, floor } = parseState(JSON.parse(text));
 		return [floor.head, ...sessions.map(({ last }) => last.head)];
 	} catch {
 		return text.match(/\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/g) ?? [];
