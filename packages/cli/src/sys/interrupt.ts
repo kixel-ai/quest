@@ -1,4 +1,5 @@
 // Cancellation and signal forwarding for commands that Quest owns.
+import { dlopen } from "bun:ffi";
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { constants } from "node:os";
@@ -100,7 +101,7 @@ interface Process {
 	pid: number;
 	parent: number;
 	group: number;
-	/** 0 on macOS, whose ps does not tell. */
+	/** Session leader, also for groups created by a job-control shell. */
 	session: number;
 	name: string;
 }
@@ -120,6 +121,13 @@ export function statProcess(stat: string): Process | undefined {
 	};
 }
 
+// Darwin ps shows a session pointer, not its leader. getsid also distinguishes nested gates
+// (new sessions) from shell jobs (new groups in the same session).
+const darwin =
+	process.platform === "darwin"
+		? dlopen("/usr/lib/libSystem.B.dylib", { getsid: { args: ["i32"], returns: "i32" } })
+		: undefined;
+
 /** Every running process on a POSIX host. Zombies, and the exiting processes macOS reports, run no code, so none count. */
 export function processes(): Process[] {
 	if (process.platform === "linux")
@@ -136,7 +144,13 @@ export function processes(): Process[] {
 	return ps.stdout.split("\n").flatMap((line) => {
 		const [, pid, parent, group, state, name] = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/.exec(line) ?? [];
 		if (pid === undefined || /^Z|E/.test(state!)) return [];
-		return { pid: Number(pid), parent: Number(parent), group: Number(group), session: 0, name: basename(name!) };
+		return {
+			pid: Number(pid),
+			parent: Number(parent),
+			group: Number(group),
+			session: darwin!.symbols.getsid(Number(pid)),
+			name: basename(name!),
+		};
 	});
 }
 

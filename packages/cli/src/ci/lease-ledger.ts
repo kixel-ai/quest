@@ -1,10 +1,10 @@
 // The host's lease ledger: a SQLite database, shared by one user's processes, with a row for each command that waits
 // or runs and each agent just admitted. It stores leases and clears dead ones; `gate.ts` and `admission.ts` decide who
 // starts, inside its transactions.
-import type { Database } from "bun:sqlite";
-import { randomUUID } from "node:crypto";
+import { Database } from "bun:sqlite";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, readFileSync, readlinkSync } from "node:fs";
-import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { alive, currentOwner, type Owner, stopScope } from "../sys/supervise";
 import { GateDatabase } from "./gate-database";
@@ -143,6 +143,39 @@ function currentBoot(): string | null {
 	}
 }
 
+/** Hostnames can change during a build. Keep the machine identifier private to this application. */
+let identity: string | undefined;
+function ledgerHost(): string {
+	if (identity) return identity;
+	let id: string | undefined;
+	if (process.platform === "linux") {
+		// Minimal containers may only expose the boot UUID. No lease can survive a reboot.
+		id = machineId() || currentBoot() || undefined;
+	} else if (process.platform === "darwin") {
+		const platform = execFileSync("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], { encoding: "utf8" });
+		id = /"IOPlatformUUID" = "([^"]+)"/.exec(platform)?.[1];
+	} else if (process.platform === "win32") {
+		const guid = execFileSync(
+			join(process.env.SystemRoot!, "System32", "reg.exe"),
+			["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"],
+			{ encoding: "utf8" },
+		);
+		id = /REG_SZ\s+([\da-f-]+)/i.exec(guid)?.[1];
+	}
+	if (!id) throw new Error("cannot identify the host for the gate ledger");
+	identity = createHash("sha256").update("quest-gate:").update(id).digest("hex");
+	return identity;
+}
+
+function machineId(): string | undefined {
+	try {
+		return readFileSync("/etc/machine-id", "utf8").trim();
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		return undefined;
+	}
+}
+
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 /** Whether a command's lease holds CPUs and memory now. */
 export const occupies = ({ state }: Lease) => state === "running" || state === "reaping";
@@ -188,7 +221,7 @@ interface LedgerOptions {
 	owner?: Owner;
 	bootId?: string | null;
 	/** Stops a dead command's scope, or throws when it cannot confirm that. */
-	stop?(unit: string): void;
+	stop?(unit: string): void | Promise<void>;
 }
 
 /**
@@ -198,7 +231,7 @@ interface LedgerOptions {
 export class LeaseLedger extends GateDatabase {
 	readonly #owner: Owner;
 	readonly #bootId: string | null;
-	readonly #stop: (unit: string) => void;
+	readonly #stop: NonNullable<LedgerOptions["stop"]>;
 	/** The command leases this process holds, to put back should the ledger lose them. */
 	readonly #held = new Map<string, { lease: Lease; refresh?: ReturnType<typeof setInterval> }>();
 
@@ -210,20 +243,22 @@ export class LeaseLedger extends GateDatabase {
 		stop = stopScope,
 	}: LedgerOptions = {}) {
 		const namespace = pidNamespace();
-		const host = namespace === undefined ? hostname() : `${hostname()}-pid${namespace}`;
+		const host = namespace === undefined ? ledgerHost() : `${ledgerHost()}-pid${namespace}`;
 		super(
 			join(gateDirectory([], env), `gate-v${SCHEMA_VERSION}-${host}.sqlite`),
 			SCHEMA_VERSION,
 			"lease ledger",
-			`CREATE TABLE leases (${FIELDS.map((field) => COLUMNS[field].join(" ")).join(", ")})`,
+			`CREATE TABLE leases (${FIELDS.map((field) => COLUMNS[field].join(" ")).join(", ")});
+			CREATE TABLE positions (last INTEGER NOT NULL);
+			INSERT INTO positions VALUES (0)`,
 			now,
 		);
-		this.#owner = owner;
+		this.#owner = { ...owner, host: ledgerHost() };
 		this.#bootId = bootId;
 		this.#stop = stop;
 	}
 
-	/** Every live lease, in order, after clearing the others and stopping what their dead owners left running. */
+	/** Every live lease in order, including reservations for dead owners whose scopes are still stopping. */
 	leases(): Lease[] {
 		const read = () => this.run((database) => this.#read(database));
 		const leases = read();
@@ -238,7 +273,7 @@ export class LeaseLedger extends GateDatabase {
 	probeAgent<T extends { reason: string | null }>(
 		sample: (leases: Lease[], now: number) => T,
 	): T & { busyForMs?: number } {
-		this.leases(); // Finish reaping dead scopes before measuring capacity.
+		this.leases(); // Start cleanup before sampling. Scopes still stopping remain reserved.
 		return this.#exclusive((database, now) => {
 			const result = sample(this.#read(database), now);
 			if (result.reason !== "load" && result.reason !== "queue") {
@@ -395,10 +430,9 @@ export class LeaseLedger extends GateDatabase {
 
 	/** A new lease of this process's, last in line, reserving nothing yet. */
 	#lease(database: Database, kind: Lease["kind"], now: number): Lease {
-		const last = database.query<{ last: number | null }, []>("SELECT MAX(seq) AS last FROM leases").get()?.last;
 		return {
 			id: `${kind === "agent" ? "agent" : "cmd"}-${randomUUID()}`,
-			seq: (last ?? 0) + 1,
+			seq: this.#next(database),
 			kind,
 			state: kind === "agent" ? "pending" : "queued",
 			host: this.#owner.host,
@@ -423,12 +457,34 @@ export class LeaseLedger extends GateDatabase {
 
 	#read = (database: Database): Lease[] => database.query<Row, []>(`${SELECT} ORDER BY seq`).all().map(parse);
 
-	#write(database: Database, lease: Lease, conflict = "REPLACE"): void {
-		database.query(`INSERT OR ${conflict} ${WRITE}`).run(...FIELDS.map((field) => lease[field]));
+	/** The writer lock serializes allocations, including restores into a replacement ledger. */
+	#next(database: Database, restore?: number): number {
+		if (restore !== undefined && !database.query("SELECT 1 FROM leases WHERE seq = ?").get(restore)) {
+			database.query("UPDATE positions SET last = MAX(last, ?)").run(restore);
+			return restore;
+		}
+		return database.query<{ last: number }, []>("UPDATE positions SET last = last + 1 RETURNING last").get()!.last;
+	}
+
+	#write(database: Database, lease: Lease): void {
+		const update = NAMES.slice(1)
+			.map((name) => `${name} = excluded.${name}`)
+			.join(", ");
+		database
+			.query(`INSERT ${WRITE} ON CONFLICT(id) DO UPDATE SET ${update}`)
+			.run(...FIELDS.map((field) => lease[field]));
 	}
 
 	/** Put back a held lease that is missing: a suspended process's expired, or the ledger was replaced. */
-	#restore = (database: Database, lease: Lease): void => this.#write(database, lease, "IGNORE");
+	#restore(database: Database, lease: Lease): void {
+		const row = database.query<{ seq: number }, [string]>("SELECT seq FROM leases WHERE id = ?").get(lease.id);
+		if (row) {
+			lease.seq = row.seq;
+			return;
+		}
+		lease.seq = this.#next(database, lease.seq);
+		this.#write(database, lease);
+	}
 
 	/** Whether nothing holds this lease any more. */
 	#dead(lease: Lease, now: number): boolean {
@@ -438,8 +494,8 @@ export class LeaseLedger extends GateDatabase {
 		if (lease.state === "reaping") return false;
 		const { host, pid, pidStart } = lease;
 		return (
-			!alive({ host, pid, start: pidStart ?? undefined }) ||
-			(pidStart === null && now - lease.refreshedAt >= 3 * REFRESH_MS)
+			!alive({ host, pid, start: pidStart ?? undefined }, ledgerHost()) ||
+			(pidStart === null && Math.abs(now - lease.refreshedAt) >= 3 * REFRESH_MS)
 		);
 	}
 
@@ -466,9 +522,10 @@ export class LeaseLedger extends GateDatabase {
 		});
 	}
 
-	#reap({ id, unit }: Lease): void {
+	async #reap({ id, unit }: Lease): Promise<void> {
 		try {
-			this.#stop(unit!);
+			const stopping = this.#stop(unit!);
+			if (stopping) await stopping;
 		} catch (error) {
 			// systemd removes the slice with its last scope, so without either, nothing is left to stop.
 			if (existsSync(unit!) || existsSync(dirname(unit!))) {
@@ -476,7 +533,15 @@ export class LeaseLedger extends GateDatabase {
 				return;
 			}
 		}
-		this.run((database) => database.query("DELETE FROM leases WHERE id = ? AND state = 'reaping'").run(id));
+		// The caller (often a one-shot probe) may already have closed its connection. Never recreate
+		// a removed ledger or wait behind another writer. A later reader can claim a stale reap.
+		const database = new Database(this.path, { readwrite: true, create: false });
+		try {
+			database.run("PRAGMA busy_timeout = 0");
+			database.query("DELETE FROM leases WHERE id = ? AND state = 'reaping' AND unit = ?").run(id, unit);
+		} finally {
+			database.close();
+		}
 	}
 
 	/** Run `action` alone under the write lock, on live leases only. */
@@ -489,7 +554,11 @@ export class LeaseLedger extends GateDatabase {
 				})
 				.immediate(),
 		);
-		for (const lease of claimed) this.#reap(lease);
+		// The transaction committed. A cleanup failure must never hide a newly acquired lease from its owner.
+		for (const lease of claimed)
+			void this.#reap(lease).catch((error) =>
+				process.stderr.write(`quest gate: cannot reap ${lease.id}: ${message(error)}\n`),
+			);
 		return result;
 	}
 }

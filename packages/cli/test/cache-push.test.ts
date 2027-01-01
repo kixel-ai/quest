@@ -3,7 +3,7 @@
 
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, watch, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, watch, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
 
@@ -547,6 +547,31 @@ test("a reused path the cache no longer holds fails the push, naming it", async 
 	await expect(push(dir, io)).rejects.toThrow(
 		`Kixel Quest answered 409 to POST /push/refresh: The cache no longer holds these paths; push them anew.\n  ${hashOf(PATHS.b)}`,
 	);
+});
+
+test("a failed dump waits for its aborted sibling before removing the work directory", async () => {
+	const { dir, io } = setup();
+	const started = deferred();
+	const stopping = deferred();
+	const exit = deferred();
+	io.nix.dump = async function* (path, signal) {
+		if (path === PATHS.a) {
+			await started.promise;
+			throw new Error("broken dump");
+		}
+		started.resolve();
+		await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve()));
+		stopping.resolve();
+		await exit.promise;
+		signal.throwIfAborted();
+		yield Buffer.alloc(0);
+	};
+	const pushed = push(dir, io);
+	await stopping.promise;
+	expect(readdirSync(io.env.RUNNER_TEMP!)).toHaveLength(1);
+	exit.resolve();
+	await expect(pushed).rejects.toThrow("broken dump");
+	expect(readdirSync(io.env.RUNNER_TEMP!)).toEqual([]);
 });
 
 test("a NAR other than the one Nix recorded fails the push before any upload", async () => {

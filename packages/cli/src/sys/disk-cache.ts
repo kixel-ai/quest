@@ -1,10 +1,40 @@
 // Entries kept on disk by an opaque key, private to their user and bounded by size, shared by concurrent processes.
 
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
-import { dirname } from "node:path";
-import { openSqliteCaches, sqliteLegacyAside } from "./sqlite-caches";
+import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { openSqliteCaches } from "./sqlite-caches";
 import { LockTimeout, lockedSync, shared } from "./state-io";
+
+/** The fixed aside path for a legacy cache directory moved before SQLite initialization. */
+function sqliteLegacyAside(path: string): string {
+	return `${path}.removing`;
+}
+
+/** Remove legacy cache directories left after a process was interrupted during migration. */
+export function removeSqliteLegacyAsides(env: NodeJS.ProcessEnv = process.env): void {
+	const root = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest");
+	let names: string[];
+	try {
+		names = readdirSync(root);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+		throw error;
+	}
+	const suffix = sqliteLegacyAside("");
+	for (const name of names) {
+		if (!name.endsWith(suffix)) continue;
+		const lock = join(root, `${name.slice(0, -suffix.length)}.sqlite.init`);
+		try {
+			lockedSync(lock, "the SQLite cache", () => rmSync(join(root, name), { recursive: true, force: true }), {
+				timeoutMs: 0,
+			});
+		} catch (error) {
+			if (!(error instanceof LockTimeout)) throw error; // An active migration cleans up its own aside.
+		}
+	}
+}
 
 /** A store of `T` by a hex SHA-256 key. */
 export interface DiskCache<T> {
@@ -233,20 +263,27 @@ export function sqliteCache<T>(
 		return { database, identity, get, set };
 	};
 	const open = (): SqliteOperations<T> => {
-		if (operations !== undefined) return operations;
-		// A previous process may have been killed after renaming the legacy cache. Remove that aside outside the init lock.
-		if (legacyAside !== undefined) rmSync(legacyAside, { recursive: true, force: true });
-		operations = openReady();
+		if (operations !== undefined) {
+			// Linux keeps the old inode writable even after another process replaces the cache.
+			const current = statSync(databasePath, { throwIfNoEntry: false });
+			if (current && current.dev === operations.identity.dev && current.ino === operations.identity.ino)
+				return operations;
+			close();
+		}
+		operations = legacyAside && existsSync(legacyAside) ? undefined : openReady();
 		if (operations === undefined) {
 			mkdirSync(dirname(databasePath), { recursive: true, mode: 0o700 });
 			operations = initLocked(() => {
-				if (legacyPath !== undefined) {
+				if (legacyPath !== undefined && legacyAside !== undefined) {
+					rmSync(legacyAside, { recursive: true, force: true });
 					try {
-						renameSync(legacyPath, legacyAside!);
+						renameSync(legacyPath, legacyAside);
+						rmSync(legacyAside, { recursive: true, force: true });
 					} catch (error) {
 						if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 					}
 				}
+
 				try {
 					return create();
 				} catch (error) {
@@ -255,7 +292,6 @@ export function sqliteCache<T>(
 					return create();
 				}
 			});
-			if (legacyAside !== undefined) rmSync(legacyAside, { recursive: true, force: true });
 		}
 		openSqliteCaches.add(close);
 		return operations;

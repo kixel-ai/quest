@@ -319,6 +319,11 @@ const sum = (leases: Lease[], of: (lease: Lease) => number) => leases.reduce((to
 /** The memory a running command may yet take beyond what the host's available memory already shows. */
 const residual = ({ predictedBytes, currentRssBytes }: Lease) => Math.max(0, predictedBytes - currentRssBytes);
 
+/** Memory already promised beyond what the host's available reading reflects. */
+export function committedMemory(total: number, running: Lease[], waiting: Lease[]): number {
+	return sum(running, residual) + sum(waiting, ({ predictedBytes }) => Math.min(predictedBytes, total));
+}
+
 /**
  * Whether the queued command `own` may start now, beside the rest of `leases`.
  *
@@ -362,7 +367,7 @@ export function schedule(host: Host, leases: Lease[], own: Lease, now: number): 
 	const memoryOf = ({ predictedBytes }: Lease) => Math.min(predictedBytes, total);
 	const needed = alone
 		? Math.min(memoryOf(own), commandMemory(total))
-		: memoryOf(own) + sum(ahead, memoryOf) + sum(running, residual);
+		: memoryOf(own) + committedMemory(total, running, ahead);
 	if (available < needed) return orBackfill("memory");
 	if (priority || alone) return STARTS;
 	const pressure = host.pressure();
@@ -373,7 +378,7 @@ export function schedule(host: Host, leases: Lease[], own: Lease, now: number): 
 }
 
 /** Whether commands still start one at a time after `pressure` saturated the host, and it is not yet time for another. */
-function settling(pressure: Pressure, running: Lease[], now: number, waiting = false): boolean {
+function settling(pressure: Pressure, running: Lease[], now: number, waiting: boolean): boolean {
 	const { long, sustained } = levels(pressure);
 	return long >= sustained && (waiting || running.some(({ admittedAt }) => Math.abs(now - admittedAt!) < SETTLE_MS));
 }
@@ -410,7 +415,7 @@ function backfills(host: Host, own: Lease, head: Lease, ahead: Lease[], running:
 	if (available - sum(running, residual) < sum(starting, ({ predictedBytes }) => predictedBytes)) return false;
 	if (cpuBudget - sum(running, cpusOf) < sum(starting, cpusOf)) return false;
 	const pressure = host.pressure();
-	return pressure === null || !(saturated(pressure) || settling(pressure, running, now));
+	return pressure === null || !(saturated(pressure) || settling(pressure, running, now, ahead.length > 0));
 }
 
 /**

@@ -238,11 +238,12 @@ test("concurrent admissions never claim the same room", async () => {
 	gated(6, 6);
 	expect((await burst()).filter(Boolean)).toHaveLength(2);
 	state.now += PENDING_MS;
-	state.memory = 13 * GiB;
+	state.memory = (6 * 4 + 13) * GiB;
 	// The CPUs would fit two, and memory three.
 	expect((await burst()).filter(Boolean)).toHaveLength(2);
 	for (const { cpus } of agents()) expect(cpus).toBe(COMMAND_CPUS);
 	for (const { id } of deps.ledger.leases()) deps.ledger.release(id);
+	state.memory = 13 * GiB;
 	expect((await burst()).filter(Boolean)).toHaveLength(3);
 });
 
@@ -341,6 +342,21 @@ test.each([true, false])("pre-launch waits respect hostMetrics=%s", async (enabl
 	});
 });
 
+test("agents wait for a nested command's raised reservation even on a host without an idle floor", async () => {
+	const { state, deps, atOnce } = host();
+	deps.host.idleFloor = false;
+	state.memory = 12 * GiB;
+	const parent = hold(deps.ledger);
+	const child = queue(deps.ledger, { parentId: parent, predictedBytes: 12 * GiB });
+	start(deps.ledger, child, true);
+	deps.ledger.measure(parent, 3 * GiB);
+	expect(probe(deps).memory.headroom).toBe(3 * GiB);
+	expect(await atOnce()).toBe(false);
+	deps.ledger.release(child);
+	expect(probe(deps).memory.headroom).toBe(11 * GiB);
+	expect(await atOnce()).toBe(true);
+});
+
 test("busy age survives reopening and queue/load transitions until recovery, admission or memory pressure", async () => {
 	const { state, deps, atOnce } = host();
 	state.cpu = { avg10: 16, avg60: 15 };
@@ -373,14 +389,14 @@ test("a probe reports the host's capacity without claiming any", async () => {
 	state.memory = 7 * GiB;
 	gated(9, 8);
 	const expected = {
-		memory: { total: 64 * GiB, available: 7 * GiB, need: 4 * GiB, headroom: 3 * GiB },
+		memory: { total: 64 * GiB, available: 7 * GiB, need: 4 * GiB, headroom: -33 * GiB },
 		pending: 1,
 		cpu: { budget: 32, running: 8, runningCpu: 32, queued: 1, queuedCpu: 4, backlog: true, pressure: null },
 		ready: false,
 		reason: "memory",
 	};
 	expect(probe(deps)).toEqual(expected as ReturnType<typeof probe>);
-	state.memory = 8 * GiB;
+	state.memory = 44 * GiB;
 	expect(probe(deps)).toMatchObject({ pending: 1, ready: false, reason: "queue" });
 	for (const { id } of commands()) deps.ledger.release(id);
 	expect(probe(deps)).toMatchObject({ ready: true, reason: null });

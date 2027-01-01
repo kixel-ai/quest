@@ -70,11 +70,11 @@ function strays(own?: string): string[] {
 }
 
 /** Stop every scope a run that exited left running, and those of run `own`; one that cannot be stopped spares no other. */
-export function sweep(own?: string): void {
+export async function sweep(own?: string): Promise<void> {
 	const failed: unknown[] = [];
 	for (const unit of strays(own))
 		try {
-			stopScope(unit);
+			await stopScope(unit);
 		} catch (error) {
 			failed.push(error);
 		}
@@ -92,7 +92,7 @@ function managed(): boolean {
 }
 
 /** The runner's setup (scripts/test.ts): marks the run, clears what dead runs left, and stops this run's scopes when it ends. */
-export default async function setup(): Promise<(() => void) | undefined> {
+export default async function setup(): Promise<(() => Promise<void>) | undefined> {
 	if (process.platform !== "linux") return undefined;
 	const own = `${process.pid}:${startTime(process.pid)}`;
 	// Set before the workers start, so they and everything they spawn inherit it.
@@ -100,12 +100,12 @@ export default async function setup(): Promise<(() => void) | undefined> {
 	// Such as in a container: the tests that start scopes fail there on their own, and the rest still run.
 	if (!managed()) return undefined;
 	// A run killed outright, such as by SIGKILL, never reached its teardown.
-	sweep();
+	await sweep();
 	// A signalled run never reaches its teardown either.
 	for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"] as const) {
-		process.once(signal, () => {
+		process.once(signal, async () => {
 			try {
-				sweep(own);
+				await sweep(own);
 			} catch (error) {
 				process.stderr.write(`${error}\n`);
 			}

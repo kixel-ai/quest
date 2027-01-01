@@ -4,8 +4,9 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { sqliteCache } from "../src/sys/disk-cache";
-import { closeSqliteCaches, removeSqliteLegacyAsides } from "../src/sys/sqlite-caches";
+import { removeSqliteLegacyAsides, sqliteCache } from "../src/sys/disk-cache";
+import { closeSqliteCaches } from "../src/sys/sqlite-caches";
+import { lockedSync } from "../src/sys/state-io";
 import { onTestEnd, tempDir } from "./fixture";
 
 const key = (index: number) => createHash("sha256").update(String(index)).digest("hex");
@@ -32,8 +33,30 @@ test("daily maintenance removes an interrupted legacy migration aside", () => {
 	const aside = join(cacheHome, "quest", "tasks.removing");
 	mkdirSync(aside, { recursive: true });
 	writeFileSync(join(aside, key(1)), "old");
+	lockedSync(join(cacheHome, "quest", "tasks.sqlite.init"), "migration", () => {
+		removeSqliteLegacyAsides({ XDG_CACHE_HOME: cacheHome });
+		expect(existsSync(aside)).toBe(true);
+	});
 	removeSqliteLegacyAsides({ XDG_CACHE_HOME: cacheHome });
 	expect(existsSync(aside)).toBe(false);
+});
+
+test("a new migration replaces a stale aside while a ready cache also cleans up interrupted removal", async () => {
+	const root = tempDir();
+	const legacy = join(root, "tasks");
+	const path = `${legacy}.sqlite`;
+	const cache = sqliteCache(path, String, 1024, legacy);
+	onTestEnd(async () => closeSqliteCaches());
+	mkdirSync(legacy);
+	for (let i = 0; i < 2; i++) {
+		mkdirSync(`${legacy}.removing`);
+		writeFileSync(join(`${legacy}.removing`, "old"), "data");
+		await cache.set(key(i), "new");
+		expect(existsSync(legacy)).toBe(false);
+		expect(existsSync(`${legacy}.removing`)).toBe(false);
+		cache.close?.();
+	}
+	expect(await cache.get(key(0))).toBe("new");
 });
 
 test("a busy SQLite cache write is dropped without failing the caller", async () => {
@@ -61,5 +84,8 @@ test.if(process.platform !== "win32")("a SQLite cache reopens cleanly after its 
 	rmSync(root, { recursive: true, force: true });
 	await cache.set(key(2), "after");
 	expect(await cache.get(key(2))).toBe("after");
-	if (process.platform === "darwin") expect(existsSync(path)).toBe(true);
+	expect(existsSync(path)).toBe(true);
+	const reader = sqliteCache(path, String, 1024);
+	expect(await reader.get(key(2))).toBe("after");
+	expect(await cache.get(key(1))).toBeUndefined();
 });

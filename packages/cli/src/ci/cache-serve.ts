@@ -1,7 +1,7 @@
 // A host's HTTP task cache. One server owns the directory and keeps the lookup metadata in memory.
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, utimesSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, utimesSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -23,7 +23,7 @@ import {
 	taskObjectPath,
 } from "@kixel-ai/quest-protocol/task-cache";
 import { interrupts } from "../sys/interrupt";
-import { acquire, unlock } from "../sys/state-io";
+import { acquire, replace, unlock } from "../sys/state-io";
 import { bearerToken } from "./task-cache-remote";
 
 // As in program.ts, importing all Bun globals would change the type of every fetch mock in the CLI.
@@ -137,7 +137,27 @@ function store(dir: string, limit: number, warn: (line: string) => void) {
 	evict();
 
 	let pending: NodeJS.Immediate | undefined;
-	const writes = new Set<Promise<void>>();
+	const writes = new Set<Promise<Response>>();
+	let closed = false;
+	async function publish(file: string, result: TaskResult) {
+		const data = JSON.stringify(result);
+		const temporary = join(dir, `pass-${randomUUID()}.tmp`);
+		try {
+			await writeFile(temporary, data, { flag: "wx", mode: 0o600 });
+			// Publish the file and update its metadata in the same turn, even for concurrent replacements.
+			replace(temporary, file);
+		} catch (error) {
+			rmSync(temporary, { force: true });
+			throw error;
+		}
+		remember(file, { size: Buffer.byteLength(data), seconds: result.seconds });
+		if (bytes > limit)
+			pending ??= setImmediate(() => {
+				pending = undefined;
+				evict();
+			});
+		return json(200, { stored: true });
+	}
 	return {
 		touch(file: string) {
 			const entry = entries.get(file);
@@ -154,31 +174,18 @@ function store(dir: string, limit: number, warn: (line: string) => void) {
 			return entry;
 		},
 		async put(file: string, result: TaskResult) {
-			const data = JSON.stringify(result);
-			const size = Buffer.byteLength(data);
-			const temporary = join(dir, `pass-${randomUUID()}.tmp`);
-			const writing = writeFile(temporary, data, { flag: "wx", mode: 0o600 });
+			if (closed) return json(503, { error: "Cache closing." });
+			const writing = publish(file, result);
 			writes.add(writing);
 			try {
-				await writing;
-				// Publish the file and update its metadata in the same turn, even for concurrent replacements.
-				renameSync(temporary, file);
-			} catch (error) {
-				rmSync(temporary, { force: true });
-				throw error;
+				return await writing;
 			} finally {
 				writes.delete(writing);
 			}
-			remember(file, { size, seconds: result.seconds });
-			if (bytes > limit)
-				pending ??= setImmediate(() => {
-					pending = undefined;
-					evict();
-				});
-			return json(200, { stored: true });
 		},
 		async close() {
 			// Bun stops waiting for a request if the client disconnects, even while its write is in flight.
+			closed = true;
 			await Promise.allSettled(writes);
 			if (pending) clearImmediate(pending);
 			evict();

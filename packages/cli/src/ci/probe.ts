@@ -17,7 +17,7 @@ export const hostProbeOutput = s.object({
 	/** `x86_64`, `aarch64`, or Node's name for another. */
 	arch: s.string(),
 	nix: s.boolean,
-	/** Bytes; `headroom` goes negative once pending agents need more than is available. */
+	/** Bytes; `headroom` goes negative once commands and pending agents need more than is available. */
 	memory: s.object({ total: s.count, available: s.count, need: s.count, headroom: s.number() }),
 	pending: s.whole,
 	cpu: s.object({

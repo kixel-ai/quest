@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { readStarted, saveStarted } from "../src/review/routing";
 import { acquire, lockedSync, saveText, unlock, waiting } from "../src/sys/state-io";
+import * as supervision from "../src/sys/supervise";
 import { onTestEnd, tempDir } from "./fixture";
 
 /** A lock whose owner file holds `text`, written `age` milliseconds ago. */
@@ -52,6 +53,39 @@ test("a corrupt owner keeps the lock only while its writer could still be finish
 	const old = new Date(Date.now() - 60_000);
 	utimesSync(join(lock, "owner.json"), old, old);
 	unlock(lock, acquire(lock, "the state"));
+});
+
+test.if(process.platform === "linux")("a sandbox that hides process creation still permits safe locking", () => {
+	const lock = join(tempDir(), "lock");
+	const owner = vi.spyOn(supervision, "currentOwner").mockReturnValue({ host: hostname(), pid: process.pid });
+	const creation = vi.spyOn(supervision, "processCreation").mockReturnValue(undefined);
+	try {
+		const token = acquire(lock, "test");
+		const old = new Date(0);
+		utimesSync(join(lock, `${token}.json`), old, old);
+		expect(() => acquire(lock, "test")).toThrow("locked by process");
+		unlock(lock, token);
+	} finally {
+		owner.mockRestore();
+		creation.mockRestore();
+	}
+});
+
+test("a stale heartbeat after sleep never revokes a live process's lock", () => {
+	const created = supervision.processCreation(process.pid);
+	expect(created).toBeTruthy();
+	const lock = held(JSON.stringify({ host: hostname(), pid: process.pid, created }), 120_000);
+	expect(() => acquire(lock, "test")).toThrow("locked by process");
+	expect(readdirSync(lock)).toEqual(["owner.json"]);
+});
+
+test("a reused PID cannot hold an unrefreshed lock or release its replacement", () => {
+	const lock = held(JSON.stringify({ host: hostname(), pid: process.pid, created: "previous" }), 120_000);
+	const token = acquire(lock, "test");
+	unlock(lock, "owner");
+	expect(readdirSync(lock)).toEqual([`${token}.json`]);
+	unlock(lock, token);
+	expect(() => unlock(lock, token)).not.toThrow();
 });
 
 test("another host's lock still fails at once", () => {

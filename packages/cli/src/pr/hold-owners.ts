@@ -1,7 +1,6 @@
 // Which agent session holds each PR, kept on this host with the session's process and posted to Kixel Quest, so another
 // host can tell a dead hold from one that may be live. Every step is best effort: a failure leaves the owner unknown,
 // and never blocks the hold.
-import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { basename, join } from "node:path";
@@ -10,7 +9,7 @@ import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { type HoldOwner, parseHolds } from "@kixel-ai/quest-protocol/ingest/holds";
 import { type HoldState, PR_STATE_REFS } from "@kixel-ai/quest-protocol/pr-state";
 import { type Calling, callingSession } from "../sys/session";
-import { startTime } from "../sys/supervise";
+import { processCreation, startTime } from "../sys/supervise";
 import { digest, type Target, writeObject } from "../sys/user-config";
 import { type PrStateDependencies, prState } from "../telemetry/pr-state";
 import { refusal, setAside, stateDirectory, writeFailure } from "../telemetry/queue";
@@ -42,12 +41,7 @@ export function processStart(pid: number): string | undefined {
 			throw error;
 		}
 	}
-	if (process.platform !== "darwin") return undefined;
-	const ps = spawnSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
-		encoding: "utf8",
-		env: { TZ: "UTC", LC_ALL: "C" },
-	});
-	return (ps.status === 0 && ps.stdout.trim()) || undefined;
+	return process.platform === "darwin" ? processCreation(pid) : undefined;
 }
 
 /** A session's own process, identified so that neither a reused process ID nor a reboot passes for it. */

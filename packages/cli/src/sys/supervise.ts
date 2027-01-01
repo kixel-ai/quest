@@ -1,18 +1,20 @@
 // Owning a command's descendants: a gated command runs as the leader of its own session, in a systemd user scope where
 // one is available, and everything it started is stopped once it ends.
+import { dlopen, ptr } from "bun:ffi";
 import {
 	type ChildProcess,
 	type ExecFileSyncOptionsWithStringEncoding,
 	execFileSync,
 	type SpawnOptions,
 	spawn,
+	spawnSync,
 } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { once } from "node:events";
 import {
 	accessSync,
 	closeSync,
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	constants as modes,
 	openSync,
@@ -47,13 +49,47 @@ export function startTime(pid: number): string | undefined {
 	return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
 }
 
+/** A process creation stamp for infrequent ownership checks. Unlike startTime, this may
+ * launch ps or open another process, so it stays out of the gate's per-lease polling loop. */
+export function processCreation(pid: number): string | undefined {
+	if (process.platform === "linux") return startTime(pid);
+	if (process.platform === "darwin") {
+		const ps = spawnSync("/bin/ps", ["-o", "lstart=", "-p", String(pid)], {
+			encoding: "utf8",
+			env: { TZ: "UTC", LC_ALL: "C" },
+		});
+		return (ps.status === 0 && ps.stdout.trim()) || undefined;
+	}
+	if (process.platform !== "win32") return undefined;
+	const kernel = dlopen("kernel32.dll", {
+		OpenProcess: { args: ["u32", "i32", "u32"], returns: "u64" },
+		GetProcessTimes: { args: ["u64", "ptr", "ptr", "ptr", "ptr"], returns: "i32" },
+		CloseHandle: { args: ["u64"], returns: "i32" },
+	});
+	try {
+		const handle = kernel.symbols.OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+		if (!handle) return undefined;
+		try {
+			// Four FILETIMEs, creation first.
+			const times = new BigUint64Array(4);
+			return kernel.symbols.GetProcessTimes(handle, ptr(times), ptr(times, 8), ptr(times, 16), ptr(times, 24))
+				? String(times[0])
+				: undefined;
+		} finally {
+			kernel.symbols.CloseHandle(handle);
+		}
+	} finally {
+		kernel.close();
+	}
+}
+
 export function currentOwner(): Owner {
 	return { host: hostname(), pid: process.pid, start: startTime(process.pid) };
 }
 
 /** False only when the owner provably exited; another host's process is assumed to live. */
-export function alive(owner: Owner): boolean {
-	if (owner.host !== hostname() || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) return true;
+export function alive(owner: Owner, localHost = hostname()): boolean {
+	if (owner.host !== localHost || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) return true;
 	if (owner.start !== undefined && process.platform === "linux") {
 		try {
 			return startTime(owner.pid) === owner.start;
@@ -108,7 +144,9 @@ function backgroundSlice(env: NodeJS.ProcessEnv): string | undefined {
 		accessSync(join(root, "cgroup.kill"));
 		// A sandbox may mount it read-only.
 		accessSync(root, modes.W_OK);
-		return join(root, "background.slice");
+		const slice = join(root, "background.slice");
+		if (existsSync(slice)) accessSync(slice, modes.W_OK);
+		return slice;
 	} catch {
 		return undefined;
 	}
@@ -119,16 +157,19 @@ const PEAK = "QUEST_GATE_PEAK";
 
 /** Gives the gates a command runs the cgroup directory of the scope that holds it. */
 const SCOPE = "QUEST_GATE_SCOPE";
+const NESTING = "QUEST_GATE_NESTING";
 
 /**
  * The cgroup directory of a new systemd scope to hold one command, or undefined without a user manager. A scope
  * inside another is a sibling cgroup, named after the enclosing one so that `stopScope` finds it.
  */
 export function scopeUnit(env: NodeJS.ProcessEnv = process.env): string | undefined {
-	const enclosing = env[SCOPE];
-	if (enclosing) return `${enclosing.slice(0, -".scope".length)}-${randomBytes(4).toString("hex")}.scope`;
 	const slice = backgroundSlice(env);
-	return slice && join(slice, `quest-gate-${randomUUID()}.scope`);
+	if (!slice) return undefined;
+	const enclosing = env[SCOPE];
+	if (!enclosing) return join(slice, `quest-gate-${randomUUID()}.scope`);
+	if (dirname(enclosing) !== slice || !enclosing.endsWith(".scope") || !existsSync(enclosing)) return undefined;
+	return `${enclosing.slice(0, -".scope".length)}-${randomBytes(4).toString("hex")}.scope`;
 }
 
 /** Run `action` on a cgroup, or return undefined once systemd removed it, as it does when the last process exits. */
@@ -172,14 +213,16 @@ export interface SuperviseMetrics {
 interface CgroupSample {
 	cpuUsec?: number;
 	peakMemBytes?: number;
+	currentBytes?: number;
 }
 
 /** Read one scope's counters, returning no sample when systemd removed it while it was read. */
 function cgroupSample(group: string): CgroupSample | undefined {
 	const cpuUsec = unlessRemoved(() => parseCpuUsage(readFileSync(join(group, "cpu.stat"), "utf8")));
 	const peakMemBytes = unlessRemoved(() => parseMemoryPeak(readFileSync(join(group, "memory.peak"), "utf8")));
-	if (cpuUsec === undefined && peakMemBytes === undefined) return undefined;
-	return { cpuUsec, peakMemBytes };
+	const currentBytes = unlessRemoved(() => parseMemoryPeak(readFileSync(join(group, "memory.current"), "utf8")));
+	if (cpuUsec === undefined && peakMemBytes === undefined && currentBytes === undefined) return undefined;
+	return { cpuUsec, peakMemBytes, currentBytes };
 }
 
 /**
@@ -230,9 +273,7 @@ export class CpuWindow {
 /** Poll a systemd scope and nested scope siblings while preserving counters from scopes that exit between polls. */
 export class CgroupMonitor {
 	private readonly cpu = new Map<string, number>();
-	private readonly memory = new Map<string, number>();
 	private memoryMax = 0;
-	private memorySeen = false;
 	private peakRssBytes: number | null = null;
 	/** Whether another gate's scope ever ran inside this one. */
 	private nested = false;
@@ -245,6 +286,17 @@ export class CgroupMonitor {
 	private polling = true;
 
 	private reported = -Infinity;
+	private directory?: string;
+
+	marker(): string | undefined {
+		try {
+			this.directory ??= mkdtempSync(join(tmpdir(), "quest-scope-"));
+			return this.directory;
+		} catch {
+			this.nested = true; // Cannot rule out a short-lived nested gate. Do not learn.
+			return undefined;
+		}
+	}
 
 	constructor(
 		private readonly unit: string,
@@ -264,12 +316,12 @@ export class CgroupMonitor {
 			const names = new Set([parent]);
 			for (const name of readdirSync(slice)) if (name.startsWith(prefix)) names.add(name);
 			this.nested ||= names.size > 1;
-			const present = new Set<string>();
+			let simultaneous = 0;
 			let parentCounters = false;
 			for (const name of names) {
 				const sample = cgroupSample(join(slice, name));
 				if (sample === undefined) continue;
-				present.add(name);
+				simultaneous += sample.currentBytes ?? 0;
 				if (name === parent) {
 					if (sample.cpuUsec !== undefined) {
 						this.parentCpuSeen = true;
@@ -279,16 +331,10 @@ export class CgroupMonitor {
 					parentCounters = sample.cpuUsec !== undefined || sample.peakMemBytes !== undefined;
 				}
 				if (sample.cpuUsec !== undefined) this.cpu.set(name, Math.max(this.cpu.get(name) ?? 0, sample.cpuUsec));
-				if (sample.peakMemBytes !== undefined) {
-					this.memorySeen = true;
-					this.memory.set(name, sample.peakMemBytes);
-				} else this.memory.delete(name);
+				// Single-scope peaks are lower bounds. Only simultaneous samples can be added.
+				this.memoryMax = Math.max(this.memoryMax, sample.peakMemBytes ?? 0);
 			}
-			for (const name of this.memory.keys()) if (!present.has(name)) this.memory.delete(name);
-			this.memoryMax = Math.max(
-				this.memoryMax,
-				[...this.memory.values()].reduce((sum, value) => sum + value, 0),
-			);
+			this.memoryMax = Math.max(this.memoryMax, simultaneous);
 			if (parentCounters) this.interval = CGROUP_POLL_MS;
 			else if (performance.now() - this.started >= CGROUP_DISCOVERY_MS) {
 				this.polling = false;
@@ -332,13 +378,22 @@ export class CgroupMonitor {
 		this.timer = undefined;
 		this.poll();
 		this.polling = false;
+		if (this.directory) {
+			try {
+				this.nested ||= readdirSync(this.directory).includes("nested");
+				rmSync(this.directory, { recursive: true, force: true });
+			} catch {
+				this.nested = true;
+			}
+			this.directory = undefined;
+		}
 		return {
 			cpuMs:
 				this.parentCpuSeen && this.cpu.size > 0
 					? Math.round([...this.cpu.values()].reduce((sum, value) => sum + value, 0) / 1000)
 					: null,
 			peakCpus: this.nested ? null : this.window.peak,
-			peakMemBytes: this.parentMemorySeen && this.memorySeen ? this.memoryMax : null,
+			peakMemBytes: this.parentMemorySeen ? this.memoryMax : null,
 			peakRssBytes: this.nested ? null : this.peakRssBytes,
 		};
 	}
@@ -359,31 +414,31 @@ function kill(group: string): void {
  * SIGKILL whatever the scope with cgroup directory `unit` and those nested in it still hold, returning once all are
  * empty. It asks the kernel, not the user bus, which may be too busy to answer. Throws when it cannot confirm that.
  */
-export function stopScope(unit: string, timeout = STOP_TIMEOUT): void {
+export async function stopScope(unit: string, timeout = STOP_TIMEOUT): Promise<void> {
 	const deadline = performance.now() + timeout;
 	const slice = dirname(unit);
 	const nested = `${basename(unit, ".scope")}-`;
 	const empty = new Set<string>();
-	const stop = (name: string) => {
+	const stop = async (name: string) => {
 		const group = join(slice, name);
 		for (;;) {
 			unlessRemoved(() => kill(group));
 			const events = unlessRemoved(() => readFileSync(join(group, "cgroup.events"), "utf8"));
 			if (events === undefined || /^populated 0$/m.test(events)) break;
 			if (performance.now() >= deadline) throw new Error(`${name} still holds processes`);
-			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+			await sleep(10);
 		}
 		empty.add(name);
 	};
 	try {
-		stop(basename(unit));
+		await stop(basename(unit));
 		for (;;) {
 			// Read even when the scope is gone: a slice that is missing too means a wrong path, not a stopped scope.
 			const found = readdirSync(slice).filter((name) => name.startsWith(nested) && !empty.has(name));
 			if (found.length === 0) return;
 			// Enclosing scopes, whose names are shorter, come first: once empty, one can start no other, so any it
 			// started is in this listing or the next.
-			for (const name of found.sort((a, b) => a.length - b.length)) stop(name);
+			for (const name of found.sort((a, b) => a.length - b.length)) await stop(name);
 		}
 	} catch (error) {
 		throw new Error(`cannot confirm that ${unit} stopped: ${(error as Error).message}`);
@@ -407,10 +462,23 @@ const placed = ({ cwd, output }: Placement): SpawnOptions => ({
 /** Hand a spawned command's output to its reader, returning the wait for the rest of it once the command has stopped. */
 function reading(child: ChildProcess, { output }: Placement): () => Promise<unknown> {
 	if (!output) return async () => {};
-	const closed = once(child, "close");
-	closed.catch(() => {}); // The command's own promise reports why it never started.
+	let finish: () => void;
+	const closed = new Promise<void>((resolve) => {
+		finish = resolve;
+		child.once("close", resolve);
+	});
 	output(child.stdout!, child.stderr!);
-	return () => closed;
+	return async () => {
+		// A daemon that left our session can hold both pipes forever. Give buffered output the
+		// same grace as cancelled commands, then relinquish our ends even if close never fires.
+		const timer = setTimeout(() => {
+			child.stdout?.destroy();
+			child.stderr?.destroy();
+			finish();
+		}, CANCEL_GRACE);
+		await closed;
+		clearTimeout(timer);
+	};
 }
 
 /** How `supervise` runs a command. */
@@ -474,16 +542,26 @@ export async function supervise(
 	// `nice` also exits 127 for a missing command, as a shell does.
 	const niceness = unit || nested ? "0" : "10";
 	const [file, ...args] = [...(unit ? scope : []), "nice", "-n", niceness, "--", ...command];
+	// A nested scope can start and disappear between two polls. Leave an explicit marker
+	// before launching it, including when a sandbox cannot create its own scope.
+	const monitor =
+		process.platform === "linux" && unit !== undefined && (onUsage || onMetrics)
+			? new CgroupMonitor(unit, onUsage)
+			: undefined;
+	const marker = monitor && onMetrics ? monitor.marker() : undefined;
+	if (env[NESTING] && enclosing) {
+		try {
+			mkdirSync(join(env[NESTING], "nested"));
+		} catch {
+			// Already marked, or the enclosing supervisor's temporary directory is not visible here.
+		}
+	}
 	const child = spawn(file!, args, {
 		...placed(placement),
-		env: unit ? { ...env, [SCOPE]: unit } : env,
+		env: { ...env, [SCOPE]: unit ?? env[SCOPE], [NESTING]: marker },
 		stdio: outputFile === undefined ? placed(placement).stdio : ["inherit", outputFile, outputFile],
 		detached: true,
 	});
-	const monitor =
-		process.platform === "linux" && unit !== undefined && (onUsage !== undefined || onMetrics !== undefined)
-			? new CgroupMonitor(unit, onUsage)
-			: undefined;
 	const read = reading(child, placement);
 	let ended = "never reported a status";
 	const exit = new Promise<number>((resolve, reject) => {
@@ -494,7 +572,10 @@ export async function supervise(
 		});
 	});
 	const { pid } = child;
-	if (pid === undefined) return exit; // It never started.
+	if (pid === undefined) {
+		monitor?.finish();
+		return exit; // It never started.
+	}
 	monitor?.start();
 	// Preserve nested groups discovered on a forced kill before their parents exit.
 	const groups = new Set<number>();
@@ -523,7 +604,7 @@ export async function supervise(
 		const metrics = monitor?.finish();
 		onMetrics?.(metrics ?? { cpuMs: null, peakCpus: null, peakMemBytes: null, peakRssBytes: null });
 		try {
-			if (unit) stopScope(unit);
+			if (unit) await stopScope(unit);
 			else {
 				reap(pid, groups);
 				await drain(groups);

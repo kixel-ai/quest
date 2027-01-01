@@ -1,11 +1,191 @@
-// The gate's schedule over hours of a busy host's work, one second at a time: that it never promises more than the host
+// The gate's schedule over hours of a busy host's work, one arrival or completion at a time: that it never promises more than the host
 // has, keeps light commands quick, and never lets a stream of them hold back a heavy one.
 
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { COMMAND_CPUS, type Host, LIGHT_CPUS, LIGHT_MEMORY, schedule } from "../src/ci/gate";
-import { commands, type Lease, occupies } from "../src/ci/lease-ledger";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import * as fc from "fast-check";
+import { admit, probe } from "../src/ci/admission";
+import { COMMAND_CPUS, type Host, LIGHT_CPUS, LIGHT_MEMORY, SETTLE_MS, schedule, type Wait } from "../src/ci/gate";
+import { commands, type Decide, type Lease, occupies, PENDING_MS } from "../src/ci/lease-ledger";
+import { MemoryProfile } from "../src/ci/memory-profile";
 import { leasedWorkers } from "../src/ci/test";
-import { GiB, lease, testHost } from "./gate-shared";
+import { tempDir } from "./fixture";
+import { GiB, lease, request, testHost, testLedger } from "./gate-shared";
+
+// The reference host keeps a list in arrival order. It has one inherited child per running build,
+// four CPU slots, no priority, and a single shared build profile. Independently derive each start
+// and agent claim, including what RSS is already missing from available memory.
+const event = fc.record({
+	action: fc.constantFrom(
+		"enqueue",
+		"enqueue",
+		"nested",
+		"poll",
+		"claim",
+		"measure",
+		"finish",
+		"SIGKILL",
+		"step",
+		"psi",
+	),
+	index: fc.nat(),
+	value: fc.integer({ min: 1, max: 18 }),
+});
+
+interface Build {
+	id: string;
+	parent?: string;
+	start?: number;
+	at: number;
+	memory: number;
+	rss: number;
+}
+
+test("joint ledger, profile, pressure and admission transitions match a reservation model", async () => {
+	// Use a real dead PID for crash transitions without spawning a process per generated event.
+	const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+	const exited = once(child, "exit");
+	child.kill("SIGKILL");
+	await exited;
+	const deadPid = child.pid!;
+	const total = 24 * GiB;
+	const need = 4 * GiB;
+	await fc.assert(
+		fc.asyncProperty(fc.array(event, { minLength: 30, maxLength: 60 }), async (events) => {
+			const state = tempDir();
+			let now = PENDING_MS * 10;
+			const ledger = testLedger(() => now, state);
+			const profile = new MemoryProfile({ XDG_STATE_HOME: state }, state, ["build"], "task", "local");
+			ledger.leases();
+			const db = new Database(ledger.path);
+			const builds: Build[] = [];
+			const agents = new Map<string, number>();
+			const peaks: number[] = [];
+			let psi = 0;
+			const running = () => builds.filter((b) => b.start !== undefined && !b.parent);
+			const queued = () => builds.filter((b) => b.start === undefined);
+			const nested = (root: Build) => builds.find((b) => b.parent === root.id);
+			const available = () => total - running().reduce((sum, b) => sum + b.rss, 0);
+			const remaining = () =>
+				available() -
+				running().reduce((sum, b) => sum + Math.max(0, Math.max(b.memory, nested(b)?.memory ?? 0) - b.rss), 0);
+			const host: Host = {
+				cpuBudget: 16,
+				idleFloor: true,
+				memory: () => ({ total, available: available() }),
+				pressure: () => ({ avg10: psi === 1 || psi === 2 ? 50 : 0, avg60: psi === 2 || psi === 3 ? 20 : 0 }),
+				memoryPressure: () => (psi === 4 ? { avg10: 30, avg60: 0 } : null),
+			};
+			const deps = { host, ledger, notice() {} };
+			const decide: Decide<Wait> = (leases, own, time) => schedule(host, leases, own, time);
+			const recent = () => running().some((b) => Math.abs(now - b.start!) < SETTLE_MS);
+			const fits = (ahead: Build[], memory: number) => {
+				if (psi === 4) return false;
+				if (!running().length && !ahead.length) return available() >= need;
+				return (
+					running().length + ahead.length < 4 &&
+					remaining() >= ahead.reduce((sum, b) => sum + b.memory, memory) &&
+					(psi === 0 || (psi === 3 && !ahead.length && !recent()))
+				);
+			};
+			try {
+				for (const { action, index, value } of events) {
+					const pick = <T>(items: T[]) => items[index % items.length];
+					const root = pick(running());
+					const waiting = queued();
+					const share = [...agents.values()].reduce((sum, at) => sum + 1 - Math.abs(now - at) / PENDING_MS, 0);
+					const headroom = remaining() - waiting.reduce((sum, b) => sum + b.memory, 0) - Math.round(share * need);
+					const settling = waiting.length > 1 || (waiting.length === 1 && recent());
+					const ready =
+						headroom >= need &&
+						psi !== 4 &&
+						psi !== 2 &&
+						!(psi === 3 && settling) &&
+						4 * (running().length + waiting.length) + Math.round(share * 4) < 16 &&
+						waiting.every((b) => now - b.at < SETTLE_MS);
+					const snapshot = probe(deps);
+					expect(snapshot.ready).toBe(ready);
+					expect(snapshot.memory.headroom).toBe(headroom);
+					expect(snapshot.pending).toBe(agents.size);
+					switch (action) {
+						case "enqueue":
+						case "nested": {
+							const parent = action === "nested" && root && !nested(root) ? root.id : undefined;
+							const prediction = profile.prediction(total);
+							const ordered = [...peaks].sort((a, b) => b - a);
+							expect(prediction).toBe(Math.min(total, Math.ceil((ordered[Math.floor(peaks.length / 10)] ?? 0) * 1.1)));
+							const memory = parent ? value * GiB : Math.max(need, prediction);
+							const starts = !!parent || fits(waiting, memory);
+							const { id, wait } = ledger.enqueue(
+								request({ parentId: parent ?? null, predictedBytes: memory }),
+								decide,
+							);
+							expect(wait === undefined).toBe(starts);
+							builds.push({ id, parent, at: now, start: starts ? now : undefined, memory, rss: 0 });
+							break;
+						}
+						case "poll": {
+							const b = pick(waiting);
+							if (!b) break;
+							const starts = fits(waiting.slice(0, waiting.indexOf(b)), b.memory);
+							expect(ledger.poll(b.id, decide) === undefined).toBe(starts);
+							if (starts) b.start = now;
+							break;
+						}
+						case "claim": {
+							const claimed = await admit(deps, new AbortController().signal, { tryOnly: true });
+							expect(!!claimed).toBe(ready);
+							if (claimed) agents.set(claimed, now);
+							break;
+						}
+						case "measure":
+							if (root) {
+								root.rss = Math.min(value * GiB, available() + root.rss);
+								ledger.measure(root.id, root.rss);
+							}
+							break;
+						case "finish":
+						case "SIGKILL": {
+							const b = pick(builds);
+							if (!b) break;
+							const child = nested(b);
+							if (child) child.parent = undefined;
+							builds.splice(builds.indexOf(b), 1);
+							if (action === "SIGKILL") db.query("UPDATE leases SET pid = ? WHERE id = ?").run(deadPid, b.id);
+							else {
+								if (b.start !== undefined && !b.parent && !child && b.rss) {
+									profile.record(b.rss, 0, need);
+									peaks.push(b.rss);
+									if (peaks.length > 20) peaks.shift();
+								}
+								ledger.release(b.id);
+							}
+							break;
+						}
+						case "step":
+							now += (value - 9) * SETTLE_MS * 4;
+							for (const [id, at] of agents) if (Math.abs(at - now) >= PENDING_MS) agents.delete(id);
+							break;
+						case "psi":
+							psi = value % 5;
+					}
+					const rows = ledger.leases();
+					expect(rows.every((row, i) => !i || row.seq > rows[i - 1]!.seq)).toBe(true);
+					expect(rows.filter((row) => row.kind === "command").map((row) => [row.id, row.admittedAt])).toEqual(
+						builds.map((b) => [b.id, b.start ?? null]),
+					);
+				}
+			} finally {
+				db.close();
+				ledger.close();
+				profile.close();
+			}
+		}),
+		{ seed: 3060, numRuns: 40 },
+	);
+});
 
 interface Job {
 	at: number;
@@ -32,7 +212,8 @@ const heavy = (at: number, seconds = 300, cpus = 12, memory = 20 * GiB): Job => 
 
 /**
  * Run `jobs` on a host with these CPUs and gigabytes, of which `baseline` are used by other work, and return how long
- * each waited. Waiting commands poll in a random order each second. Unless `measured`, no lease tells what its command
+ * each waited. Waiters poll in a random order at each event. Between events
+ * rising RSS can only leave headroom unchanged or reduce it. Unless `measured`, no lease tells what its command
  * holds, as where nothing reads a scope.
  */
 function simulate(
@@ -45,7 +226,7 @@ function simulate(
 	let running: { job: Job; own: Lease; until: number }[] = [];
 	let queued: { job: Job; own: Lease }[] = [];
 	const arrivals = [...jobs].sort((a, b) => a.at - b.at);
-	let seq = 0;
+	const ledger = testLedger(() => now * 1000);
 	let now = 0;
 	const holds = new Map<Lease, number>();
 	const used = () => running.reduce((sum, { own }) => sum + (holds.get(own) ?? 0), baseline * GiB);
@@ -54,36 +235,40 @@ function simulate(
 		cpuBudget: Math.max(4, cpus),
 		memory: () => ({ total, available: Math.max(0, total - used()) }),
 	};
-	for (; waited.size < jobs.length; now++) {
+	while (waited.size < jobs.length) {
+		for (const { own, until } of running) if (until <= now) ledger.release(own.id);
 		if (now > 100_000) throw new Error(`${queued.length} commands never started`);
 		running = running.filter(({ until }) => until > now);
 		for (const { job, own, until } of running) {
 			const grown = Math.min(1, (2 * (now - (until - job.seconds))) / job.seconds);
 			holds.set(own, Math.min(own.predictedBytes, Math.round(job.memory * grown)));
-			if (measured) own.currentRssBytes = holds.get(own)!;
+			if (measured) ledger.measure(own.id, holds.get(own)!);
 		}
 		while (arrivals[0] && arrivals[0].at <= now) {
 			const job = arrivals.shift()!;
 			// As the gate sizes it.
-			const own = lease(++seq, {
-				cpus: Math.min(job.cpus, host.cpuBudget),
-				predictedBytes: Math.min(job.memory, total),
-				light: job.light ?? false,
-				priority: job.priority ?? false,
-				createdAt: now * 1000,
-			});
-			queued.push({ job, own });
+			const { id } = ledger.enqueue(
+				request({
+					cpus: Math.min(job.cpus, host.cpuBudget),
+					predictedBytes: Math.min(job.memory, total),
+					light: job.light ?? false,
+					priority: job.priority ?? false,
+				}),
+				() => ({ wait: true }),
+			);
+			queued.push({ job, own: ledger.leases().find((row) => row.id === id)! });
 		}
+		// Every blocked poll sees the same committed rows. Reuse that snapshot until a start changes it.
+		let snapshot = ledger.leases();
 		for (const waiter of [...queued].sort(() => next() - 0.5)) {
 			const { job, own } = waiter;
-			const leases = [...running, ...queued].map((each) => each.own);
-			const { wait, ...start } = schedule(host, leases, own, now * 1000);
-			if (wait !== undefined) continue;
-			Object.assign(own, start, { state: "running", admittedAt: now * 1000 });
+			if (schedule(host, snapshot, own, now * 1000).wait) continue;
+			expect(ledger.poll<Wait>(own.id, (leases, row, time) => schedule(host, leases, row, time))).toBeUndefined();
+			snapshot = ledger.leases();
 			queued = queued.filter((each) => each !== waiter);
 			running.push({ job, own, until: now + job.seconds });
 			waited.set(job, now - job.at);
-			const held = commands(running.map((each) => each.own)).filter(occupies);
+			const held = commands(snapshot).filter(occupies);
 			// Priority commands pass the CPU budget, never the memory.
 			if (!held.some(({ priority }) => priority))
 				expect(held.reduce((sum, each) => sum + each.cpus, 0)).toBeLessThanOrEqual(host.cpuBudget);
@@ -91,7 +276,9 @@ function simulate(
 			if (held.length > 1)
 				expect(held.reduce((sum, each) => sum + each.predictedBytes, baseline * GiB)).toBeLessThanOrEqual(total);
 		}
+		now = Math.min(arrivals[0]?.at ?? Infinity, ...running.map(({ until }) => until));
 	}
+	ledger.close();
 	const waits = (which: (job: Job) => boolean) => jobs.filter(which).map((job) => waited.get(job)!);
 	return { heavy: waits((job) => !job.light && !job.priority), light: waits((job) => job.light === true), waits };
 }

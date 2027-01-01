@@ -17,7 +17,7 @@ export function send(group: number, name: NodeJS.Signals): void {
 }
 
 /**
- * Every running process of the session `leader` started: its own group, and on Linux those a job-control shell gave its
+ * Every running process of the session `leader` started: its own group, and those a job-control shell gave its
  * jobs. The session a nested gate gives its command is not among them.
  */
 export const session = (

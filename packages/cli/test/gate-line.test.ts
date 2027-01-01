@@ -2,7 +2,7 @@
 // where they wait.
 
 import { afterEach, expect, test, vi } from "bun:test";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -36,7 +36,7 @@ import { hostProbeOutput } from "../src/ci/probe";
 import { main } from "../src/main";
 import { REVIEWS } from "../src/review/models";
 import { scopeMemory, stopScope } from "../src/sys/supervise";
-import { described, onTestEnd, tempDir } from "./fixture";
+import { described, tempDir } from "./fixture";
 import {
 	config,
 	GiB,
@@ -186,6 +186,9 @@ test("up to two light commands pass a heavier one, while it would not fit withou
 	const passed = (seq: number) => lease(seq, { ...light, ...running({ backfilled: true }) });
 	const verdict = (leases: Lease[], seq: number) => schedule(host, leases, leases.find((each) => each.seq === seq)!, 0);
 	expect(verdict([build, head, lease(3, light)], 3)).toEqual({ backfilled: true, inheritsParent: false });
+	host.cpu = { avg10: 0, avg60: 20 };
+	expect(schedule(host, [build, head, lease(3, light)], lease(3, light), SETTLE_MS * 2).wait).toBeDefined();
+	host.cpu = null;
 	// In order, two at once, whether they wait or run.
 	expect(starts(host, [build, head, lease(3, light), lease(4, light), lease(5, light)])).toEqual([3, 4]);
 	expect(starts(host, [build, head, passed(3), lease(4, light), lease(5, light)])).toEqual([4]);
@@ -303,14 +306,14 @@ function slice(scopes: Record<string, boolean>) {
 	return { directory, killed };
 }
 
-test("stopping a scope kills it and those nested in it at any depth, but no other", () => {
+test("stopping a scope kills it and those nested in it at any depth, but no other", async () => {
 	const nested = ["quest-gate-a.scope", "quest-gate-a-1.scope", "quest-gate-a-1-2.scope"];
 	const { directory, killed } = slice(
 		Object.fromEntries([...nested, "quest-gate-ab.scope", "quest-gate-b.scope"].map((name) => [name, false])),
 	);
-	stopScope(join(directory, nested[1]!));
+	await stopScope(join(directory, nested[1]!));
 	expect(killed()).toEqual(nested.slice(1));
-	stopScope(join(directory, nested[0]!));
+	await stopScope(join(directory, nested[0]!));
 	expect(killed()).toEqual(nested);
 });
 
@@ -337,17 +340,17 @@ test("a scope's memory is what it and those nested in it hold, less file cache, 
 	expect(scopeMemory(unit)).toBe(102);
 });
 
-test("a scope systemd already removed is stopped, and those nested in it are still killed", () => {
+test("a scope systemd already removed is stopped, and those nested in it are still killed", async () => {
 	const { directory, killed } = slice({ "quest-gate-a-1.scope": false });
-	stopScope(join(directory, "quest-gate-a.scope"));
+	await stopScope(join(directory, "quest-gate-a.scope"));
 	expect(killed()).toEqual(["quest-gate-a-1.scope"]);
-	expect(() => stopScope(join(directory, "missing", "quest-gate-a.scope"))).toThrow(/cannot confirm .* ENOENT/);
+	await expect(stopScope(join(directory, "missing", "quest-gate-a.scope"))).rejects.toThrow(/cannot confirm .* ENOENT/);
 });
 
-test("a scope that keeps its processes, or one nested in it, fails the stop", () => {
+test("a scope that keeps its processes, or one nested in it, fails the stop", async () => {
 	const { directory } = slice({ "quest-gate-a.scope": false, "quest-gate-a-1.scope": true });
-	expect(() => stopScope(join(directory, "quest-gate-a-1.scope"), 0)).toThrow("cannot confirm that");
-	expect(() => stopScope(join(directory, "quest-gate-a.scope"), 0)).toThrow(
+	await expect(stopScope(join(directory, "quest-gate-a-1.scope"), 0)).rejects.toThrow("cannot confirm that");
+	await expect(stopScope(join(directory, "quest-gate-a.scope"), 0)).rejects.toThrow(
 		"quest-gate-a-1.scope still holds processes",
 	);
 });
@@ -355,14 +358,20 @@ test("a scope that keeps its processes, or one nested in it, fails the stop", ()
 test.if(REFUSES)("a ledger in a state directory that cannot be written is shared under TMPDIR, saying so once", () => {
 	const scratch = tempDir();
 	const state = unwritable();
-	stubEnv("TMPDIR", scratch);
-	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-	onTestEnd(async () => void stderr.mockRestore());
-	const { path } = testLedger(undefined, state);
+	// The fallback warning is once per process, including unrelated uses of the gate directory.
+	const module = fileURLToPath(new URL("../src/ci/lease-ledger.ts", import.meta.url));
+	const script = `import { LeaseLedger } from ${quote(module)};
+		console.log(JSON.stringify([new LeaseLedger().path, new LeaseLedger().path]));`;
+	const child = spawnSync(process.execPath, [config, "-e", script], {
+		env: { ...process.env, TMPDIR: scratch, XDG_STATE_HOME: state },
+		encoding: "utf8",
+	});
+	expect(child.status, child.stderr).toBe(0);
+	const [path, again] = JSON.parse(child.stdout);
 	expect(path.startsWith(`${scratch}/quest-gate-`)).toBe(true);
-	expect(testLedger(undefined, state).path).toBe(path);
+	expect(again).toBe(path);
 	expect(statSync(dirname(path)).mode & 0o777).toBe(0o700);
-	expect(stderr.mock.calls.map(([text]) => text)).toEqual([expect.stringContaining("do not count the host's")]);
+	expect(child.stderr.trim().split("\n")).toEqual([expect.stringContaining("do not count the host's")]);
 });
 
 test("concurrent processes never exceed the CPUs, and every one runs", async () => {

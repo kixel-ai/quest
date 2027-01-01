@@ -8,6 +8,7 @@ import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-conf
 import {
 	COMMAND_CPUS,
 	commandMemory,
+	committedMemory,
 	type Host,
 	memorySaturated,
 	reserved,
@@ -57,10 +58,10 @@ function capacity(host: Host, leases: Lease[], now: number) {
 	const agents = leases.filter(({ kind }) => kind === "agent");
 	const pending = agents.length;
 	const share = agents.reduce((sum, { createdAt }) => sum + reserved(createdAt, now, PENDING_MS), 0);
-	const headroom = available - Math.round(share * need);
 	const all = commands(leases);
 	const runningLeases = all.filter(occupies);
 	const queuedLeases = all.filter((lease) => !occupies(lease));
+	const headroom = available - Math.round(share * need) - committedMemory(total, runningLeases, queuedLeases);
 	const running = runningLeases.length;
 	const queued = queuedLeases.length;
 	const sustainedQueue = queuedLeases.some(({ createdAt }) => now - createdAt >= SETTLE_MS);
@@ -82,7 +83,7 @@ function capacity(host: Host, leases: Lease[], now: number) {
 		pressure: host.pressure(),
 	};
 	const memory =
-		!memorySaturated(host.memoryPressure?.() ?? null) && ((!host.idleFloor && pending === 0) || headroom >= need);
+		!memorySaturated(host.memoryPressure?.() ?? null) && ((!host.idleFloor && leases.length === 0) || headroom >= need);
 	const load = sustainedSaturated(cpu.pressure, settlingActive);
 	const reason = !memory ? "memory" : load ? "load" : cpu.backlog ? "queue" : null;
 	return { memory: { total, available, need, headroom }, pending, cpu, ready: reason === null, reason } as const;
@@ -92,8 +93,8 @@ function capacity(host: Host, leases: Lease[], now: number) {
  * Claim room for one agent and return its lease. On a busy host, return false with `tryOnly`, otherwise wait. The host
  * has room while its CPUs are not saturated, the CPUs that running and queued commands and pending agents' decaying
  * shares reserve stay below its budget, no command has waited a settling interval, and memory leaves one agent's need
- * after reserving that much for each agent just admitted, shrinking linearly to nothing over PENDING_MS. With none
- * pending, the memory check passes where `host.idleFloor` is false.
+ * after command reservations and the shares of recently admitted agents, shrinking to nothing over PENDING_MS.
+ * With no leases, the memory check passes where `host.idleFloor` is false.
  */
 export async function admit(
 	deps: AdmissionDependencies,

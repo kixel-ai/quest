@@ -290,8 +290,9 @@ waiting for room. It records consecutive load and queue observations in the
 lease ledger and reports their age as `busyForMs` during that episode. Older
 hosts omit the age. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
-`need`, and `headroom`, which is `available` minus what pending agents still
-reserve). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
+`need`, and `headroom`, which is `available` minus pending agent shares,
+queued commands’ reservations and the part of running commands’ reservations
+they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
 reserve, `runningCpu` and `queuedCpu`, the `budget` those are
 held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
 decaying CPU reservations reach `budget`, or any command has waited in the queue
@@ -377,8 +378,9 @@ five minutes, about as long as an agent takes to start its first build, and
 reserves one command's memory and 4 CPUs that shrink linearly to
 nothing over them. Admission waits for the CPUs not to be saturated, free CPUs
 on top of those reservations, no command queued for 10 seconds, and one
-command's memory on top of them; on
-macOS, with no agent pending, it skips the memory check. Running agents continue
+command's memory beyond pending shares and command reservations. On
+macOS it skips the memory check only when no agent is pending and no command
+is running or queued. Running agents continue
 and their builds queue independently. Use `quest gate -- status` to run an
 executable named `status`.
 

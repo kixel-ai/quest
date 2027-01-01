@@ -36,6 +36,7 @@ import {
 	type Run,
 	stopped,
 	testLedger,
+	until,
 } from "./gate-shared";
 
 afterEach(() => unstubAllEnvs());
@@ -97,6 +98,24 @@ test("a nested scope counts toward usage and logs, but voids the peak a profile 
 	rmSync(nested, { recursive: true });
 	expect(monitor.finish()).toEqual({ cpuMs: 4, peakCpus: null, peakMemBytes: 28 * GiB, peakRssBytes: null });
 	expect(usage).toEqual([4 * GiB]);
+});
+
+test("never adds non-simultaneous lifetime peaks and remembers nesting between polls", () => {
+	const unit = join(tempDir(), "quest-gate-a.scope");
+	fakeScope(unit, 1000, 1);
+	const monitor = new CgroupMonitor(unit);
+	const marker = monitor.marker()!;
+	monitor.start();
+	mkdirSync(join(marker, "nested"));
+	expect(monitor.finish()).toMatchObject({ peakRssBytes: null, peakCpus: null });
+	expect(existsSync(marker)).toBe(false);
+
+	const other = new CgroupMonitor(unit);
+	const nested = unit.replace(/\.scope$/, "-b.scope");
+	fakeScope(nested, 1000, 1);
+	for (const group of [unit, nested]) writeFileSync(join(group, "memory.peak"), String(20 * GiB));
+	other.start();
+	expect(other.finish().peakMemBytes).toBe(27 * GiB);
 });
 
 test("does not retain a poller for a scope without delegated controllers", () => {
@@ -429,6 +448,15 @@ function brokenBus() {
 }
 
 describe.if(process.platform === "linux")("a systemd scope", () => {
+	test("a missing bus disables a new scope but preserves the enclosing scope for later gates", async () => {
+		brokenBus();
+		const enclosing = unit!;
+		const env = { ...process.env, QUEST_GATE_SCOPE: enclosing };
+		expect(scopeUnit(env)).toBeUndefined();
+		const check = ["/bin/sh", "-c", '[ "$QUEST_GATE_SCOPE" = "$1" ]', "sh", enclosing];
+		expect(await supervise(check, env, cancellation().cancel, { nested: true })).toBe(0);
+	});
+
 	test("also stops a descendant that left its process group", async () => {
 		const { command, pid } = descendant(tempDir(), "exit 3", { leave: true });
 		const unit = scopeUnit()!;
@@ -478,8 +506,10 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		expect(stopped(pid)).toBe(false);
 		// The lease alone tells the reader where the scope is.
 		brokenBus();
-		expect(ids(testLedger(undefined, state))).toEqual([]);
-		expect(stopped(pid)).toBe(true);
+		const ledger = testLedger(undefined, state);
+		ledger.leases();
+		await expectStopped(pid);
+		await until(() => ids(ledger).length === 0);
 	});
 });
 
@@ -510,6 +540,57 @@ describe.skipIf(process.platform === "win32")("a process group", () => {
 		expect(await result).toBe(128 + constants.signals.SIGINT);
 		expect(leaf.log()).toEqual(["SIGINT"]);
 	});
+
+	test("drains captured output even when a setsid daemon inherits both pipes", async () => {
+		const file = join(tempDir(), "pid");
+		const script = `
+			const child = require("node:child_process").spawn("sleep", ["1000"], { detached: true, stdio: "inherit" });
+			require("node:fs").writeFileSync(${quote(file)}, String(child.pid));
+			child.unref();
+			console.log("complete");
+			process.exitCode = 7;`;
+		let output = "";
+		try {
+			const status = await supervise([process.execPath, "-e", script], process.env, cancellation().cancel, {
+				output(stdout, stderr) {
+					stdout.on("data", (chunk) => {
+						output += chunk;
+					});
+					stderr.resume();
+				},
+			});
+			expect(status).toBe(7);
+			expect(output).toBe("complete\n");
+		} finally {
+			if (existsSync(file)) process.kill(Number(readFileSync(file, "utf8")), "SIGKILL");
+		}
+	});
+
+	test.each(["SIGTERM", "SIGINT"] as const)(
+		"delivers %s to a foreground job in another process group",
+		async (name) => {
+			const dir = tempDir();
+			const leaf = signalled(dir, [name], 0);
+			const { stop, cancel } = cancellation();
+			// A job-control shell keeps the job in its session but gives it a separate group.
+			const script = `import {dlopen} from "bun:ffi";
+			const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6",
+				{ setpgid: { args: ["i32", "i32"], returns: "i32" } });
+			if (libc.symbols.setpgid(0, 0) !== 0) throw new Error("setpgid failed");
+			await import(${quote(leaf.script)});`;
+			const job = join(dir, "job.ts");
+			writeFileSync(job, script);
+			const result = supervise(
+				["/bin/sh", "-c", `${quote(process.execPath)} ${quote(job)}; exit $?`],
+				process.env,
+				cancel,
+			);
+			await leaf.ready;
+			stop.abort(name);
+			await result;
+			expect(leaf.log()).toEqual([name]);
+		},
+	);
 
 	test("leaves a descendant that started its own session", async () => {
 		const { command, pid } = descendant(tempDir(), "exit 3", { leave: true });

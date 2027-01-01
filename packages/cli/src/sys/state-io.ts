@@ -11,12 +11,13 @@ import {
 	rmSync,
 	statSync,
 	unlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { alive, currentOwner, type Owner } from "./supervise";
+import { alive, currentOwner, type Owner, processCreation } from "./supervise";
 
 /** Another live process holds the directory lock: `owner`, when its file names one. */
 export class Busy extends Error {
@@ -137,7 +138,7 @@ export const shared = (error: unknown): boolean =>
 	process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(code(error) ?? "");
 
 /** Rename `from` over `to`, which Windows refuses while any process has `to` open, even to read it. */
-function replace(from: string, to: string): void {
+export function replace(from: string, to: string): void {
 	const since = performance.now();
 	for (;;) {
 		try {
@@ -166,7 +167,7 @@ function code(error: unknown): string | undefined {
 }
 
 /** The owner `text` names, or undefined when it is not one Quest wrote whole. */
-export function parseOwner(text: string): Owner | undefined {
+export function parseOwner(text: string): (Owner & { created?: string }) | undefined {
 	try {
 		const owner = JSON.parse(text) as Partial<Owner> | null;
 		// `alive()` calls a PID below 1 live, so such an owner would hold its lock forever.
@@ -176,6 +177,33 @@ export function parseOwner(text: string): Owner | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+// Owners without Linux start times may have a reused PID. Allow a full lock wait between
+// refreshes and reclaim only after three missed beats, as for command leases.
+let created: string | undefined;
+const heartbeats = new Map<string, ReturnType<typeof setInterval>>();
+
+/** Sleeping hosts and blocked event loops miss beats too. A stale heartbeat only authorizes
+ * the more expensive creation check. Never steal a live or unidentifiable process's lock. */
+function heldByOwner(owner: Owner & { created?: string }, age: number): boolean {
+	if (!alive(owner)) return false;
+	if (owner.start !== undefined || age < 3 * LOCK_TIMEOUT_MS || !owner.created) return true;
+	const current = processCreation(owner.pid);
+	return current === undefined || current === owner.created;
+}
+
+function refresh(lock: string, token: string): void {
+	const file = join(lock, `${token}.json`);
+	const timer = setInterval(() => {
+		const now = new Date();
+		try {
+			utimesSync(file, now, now);
+		} catch (error) {
+			if (code(error) !== "ENOENT") process.stderr.write(`quest: cannot refresh ${file}: ${error}\n`);
+		}
+	}, LOCK_TIMEOUT_MS).unref();
+	heartbeats.set(token, timer);
 }
 
 /**
@@ -196,11 +224,15 @@ export function acquire(lock: string, resource: string): string {
 	};
 	mkdirSync(staging, { mode: 0o700 });
 	try {
-		writeFileSync(join(staging, `${token}.json`), JSON.stringify(currentOwner()), { mode: 0o600 });
+		const me = currentOwner();
+		// A sandbox may deny ps. Without a creation stamp, keep treating a live PID as the holder.
+		if (me.start === undefined) created ??= processCreation(me.pid);
+		writeFileSync(join(staging, `${token}.json`), JSON.stringify({ ...me, created }), { mode: 0o600 });
 		let released = 0;
 		for (;;) {
 			try {
 				renameSync(staging, lock);
+				if (me.start === undefined) refresh(lock, token);
 				return token;
 			} catch (error) {
 				// A holder may release between the failed rename and this check, so try again; a rename that
@@ -219,7 +251,7 @@ export function acquire(lock: string, resource: string): string {
 			}
 			const holder = holders[0];
 			if (holder !== undefined) {
-				let owner: Owner | undefined;
+				let owner: ReturnType<typeof parseOwner>;
 				let age: number;
 				try {
 					owner = parseOwner(readFileSync(join(lock, holder), "utf8"));
@@ -234,7 +266,8 @@ export function acquire(lock: string, resource: string): string {
 					throw new Error(
 						`${resource} is locked by process ${owner.pid} on another host (${owner.host ?? "unknown"}); remove ${lock} once that process is gone`,
 					);
-				else if (alive(owner)) throw new Busy(`${resource} is locked by process ${owner.pid}: ${lock}`, owner);
+				else if (heldByOwner(owner, age))
+					throw new Busy(`${resource} is locked by process ${owner.pid}: ${lock}`, owner);
 				try {
 					unlinkSync(join(lock, holder));
 				} catch (error) {
@@ -255,7 +288,14 @@ export function acquire(lock: string, resource: string): string {
 
 /** Release only the lock acquired with this token. */
 export function unlock(lock: string, token: string): void {
-	unlinkSync(join(lock, `${token}.json`));
+	clearInterval(heartbeats.get(token));
+	heartbeats.delete(token);
+	try {
+		unlinkSync(join(lock, `${token}.json`));
+	} catch (error) {
+		if (code(error) === "ENOENT") return;
+		throw error;
+	}
 	try {
 		rmdirSync(lock);
 	} catch (error) {

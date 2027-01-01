@@ -12,7 +12,7 @@ import { LeaseLedger, PENDING_MS, REAP_MS, REFRESH_MS } from "../src/ci/lease-le
 import { closeSqliteCaches, openSqliteCaches } from "../src/sys/sqlite-caches";
 import { currentOwner } from "../src/sys/supervise";
 import { onTestEnd, tempDir } from "./fixture";
-import { config, hold, ids, queue, quote, request, start, stateOf, testLedger } from "./gate-shared";
+import { config, hold, ids, queue, quote, request, start, stateOf, testLedger, until } from "./gate-shared";
 
 afterEach(() => unstubAllGlobals());
 
@@ -63,6 +63,30 @@ test("leases queue in the order taken, whatever the clock says, and each connect
 	expect(ids(b)).toEqual([second, third]);
 });
 
+test("queue positions survive releases, and restoration cannot replace another holder at the same position", () => {
+	const first = testLedger();
+	const a = queue(first);
+	const b = queue(first);
+	first.release(b);
+	const c = queue(first);
+	expect(first.leases().map((row) => row.seq)).toEqual([1, 3]);
+	first.close();
+	rmSync(first.path);
+	const second = testLedger(undefined, stateOf(first));
+	const newHead = queue(second);
+	first.measure(a, 1);
+	start(first, a);
+	first.measure(c, 2);
+	expect(second.leases()).toMatchObject([
+		{ id: newHead, seq: 1, state: "queued" },
+		{ id: a, seq: 2, state: "running" },
+		{ id: c, seq: 3, state: "queued" },
+	]);
+	for (const id of [newHead, a, c]) second.release(id);
+	queue(second);
+	expect(second.leases()[0]!.seq).toBeGreaterThan(3);
+});
+
 test("a command with room starts without ever being seen to wait", () => {
 	const ledger = testLedger();
 	const seen: string[] = [];
@@ -107,7 +131,7 @@ test("a burst of processes never starts more commands than decided, and leaves n
 
 test("snapshot omits dead leases without reaping their scopes", () => {
 	const stopped: string[] = [];
-	const { ledger, other } = clocked((unit) => stopped.push(unit));
+	const { ledger, other } = clocked((unit) => void stopped.push(unit));
 	const dead = other();
 	hold(dead, { unit: "/slice/dead.scope" });
 	expect(ledger.snapshot()).toEqual([]);
@@ -187,7 +211,7 @@ test.if(process.platform === "linux")("a killed process's lease goes with it", a
 	});
 	await once(child.stdout, "data");
 	const stopped: string[] = [];
-	const ledger = testLedger(undefined, state, { stop: (unit) => stopped.push(unit) });
+	const ledger = testLedger(undefined, state, { stop: (unit) => void stopped.push(unit) });
 	expect(ledger.leases()).toMatchObject([{ state: "running", pid: child.pid }]);
 	expect(stopped).toEqual([]);
 	child.kill("SIGKILL");
@@ -196,14 +220,60 @@ test.if(process.platform === "linux")("a killed process's lease goes with it", a
 	expect(stopped).toEqual([join(state, "a.scope")]);
 });
 
+test("a killed SQLite writer cannot strand an enqueue when post-commit reaping encounters SQLITE_BUSY", async () => {
+	const said = stderr();
+	const state = tempDir();
+	let now = 0;
+	const dead = testLedger(() => now, state);
+	hold(dead, { unit: join(state, "gone.scope") });
+	const lock = new Database(dead.path);
+	lock.query("UPDATE leases SET pid = ?").run(gone());
+	lock.close();
+	const script = `
+		import { Database } from "bun:sqlite";
+		const writer = new Database(${quote(dead.path)});
+		for await (const _ of process.stdin) {
+			writer.run("BEGIN IMMEDIATE");
+			writer.run("DELETE FROM leases");
+			process.stdout.write("locked");
+		}`;
+	const child = spawn(process.execPath, [config, "-e", script], { stdio: ["pipe", "pipe", "inherit"] });
+	let stopping = true;
+	const ledger = testLedger(() => now, state, {
+		stop: async () => {
+			if (!stopping) return;
+			stopping = false;
+			await once(child.stdout, "data");
+		},
+	});
+	try {
+		const id = queue(ledger);
+		expect(ledger.snapshot()).toMatchObject([{ state: "reaping" }, { id, state: "queued" }]);
+		child.stdin.write("lock"); // Contend only with post-commit cleanup, never the enqueue transaction.
+		await until(() => said.some((line) => line.includes("cannot reap")));
+		expect(said.join("")).toContain("locked");
+		expect(ids(ledger)).toContain(id);
+		const exited = once(child, "exit");
+		child.kill("SIGKILL");
+		await exited;
+		ledger.release(id);
+		now += REAP_MS + 1;
+		ledger.leases();
+		await until(() => ids(ledger).length === 0);
+	} finally {
+		if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+	}
+});
+
 test("an owner no start time identifies keeps its leases, waiting or running, only while it refreshes them", () => {
+	const { clock, ledger, other } = clocked();
+	ledger.leases(); // Finish taking the initialization lock before intercepting the lease timers.
 	const beats: (() => void)[] = [];
 	stubGlobal("setInterval", (beat: () => void, delay: number) => {
 		expect(delay).toBe(REFRESH_MS);
 		beats.push(beat);
 		return setTimeout(() => {}, 0);
 	});
-	const { clock, ledger, other } = clocked();
 	const { host, pid } = currentOwner();
 	const mac = other({ owner: { host, pid } });
 	const held = [queue(mac), hold(mac)];
@@ -229,6 +299,14 @@ test("an owner no start time identifies keeps its leases, waiting or running, on
 	mac.release(held[0]!);
 	for (const beat of beats) beat();
 	expect(ids(ledger)).toEqual([held[1]!]);
+});
+
+test("a PID without a start time cannot hold a lease across a backward clock step", () => {
+	const { ledger, clock, other } = clocked();
+	const { host, pid } = currentOwner();
+	queue(other({ owner: { host, pid } }));
+	clock.now -= 3 * REFRESH_MS;
+	expect(ids(ledger)).toEqual([]);
 });
 
 test("an admitted agent's lease lasts a while, whichever way the clock moves, and becomes one command's", () => {

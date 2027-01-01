@@ -18,6 +18,7 @@ test("the agent environment holds no session credentials or harness state", () =
 		QUEST_GATE_LEASE: "cmd-1",
 		QUEST_GATE_ADMIT_LEASE: "agent-1",
 		QUEST_GATE_PRIORITY: "1",
+		QUEST_GATE_NESTING: "/tmp/quest-scope-marker",
 		QUEST_GATE_SCOPE: "/sys/fs/cgroup/background.slice/quest-gate-1.scope",
 		MBX_SCHEDULER_PRIORITY: "normal",
 		OP_SERVICE_ACCOUNT_TOKEN: "t",

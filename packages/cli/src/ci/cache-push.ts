@@ -42,7 +42,7 @@ export interface Nix {
 	/** Every path in the closure of `paths`. */
 	closure(paths: string[]): Promise<PathInfo[]>;
 	/** `path`'s NAR, which throws once its bytes end if Nix failed to write all of them. */
-	dump(path: string): AsyncIterable<Uint8Array>;
+	dump(path: string, signal: AbortSignal): AsyncIterable<Uint8Array>;
 }
 
 /** What a push runs with. */
@@ -169,16 +169,17 @@ interface Dumped {
 }
 
 /** Dumps `info`'s NAR, compressed with zstd, into `dir`, checking it against the size and hash Nix recorded. */
-async function dump(nix: Nix, info: PathInfo, dir: string): Promise<Dumped> {
+async function dump(nix: Nix, info: PathInfo, dir: string, signal: AbortSignal): Promise<Dumped> {
 	const file = join(dir, `${hashOf(info.path)}.nar.zst`);
 	const nar = createHash("sha256");
 	const compressed = createHash("sha256");
 	let narSize = 0;
 	let fileSize = 0;
 	await pipeline(
-		nix.dump(info.path),
+		nix.dump(info.path, signal),
 		async function* (chunks: AsyncIterable<Uint8Array>) {
 			for await (const chunk of chunks) {
+				signal.throwIfAborted();
 				nar.update(chunk);
 				narSize += chunk.length;
 				yield chunk;
@@ -219,7 +220,7 @@ async function dump(nix: Nix, info: PathInfo, dir: string): Promise<Dumped> {
 
 /**
  * Runs `work` over `items`, at most `limit` at once, in order. The first failure aborts the signal every item got,
- * starts no other item, and throws at once without waiting for the rest to settle.
+ * starts no other item, and waits for all workers to release their files before reporting that failure.
  */
 async function each<T, R>(items: T[], limit: number, work: (item: T, signal: AbortSignal) => Promise<R>): Promise<R[]> {
 	const out: R[] = new Array(items.length);
@@ -231,13 +232,13 @@ async function each<T, R>(items: T[], limit: number, work: (item: T, signal: Abo
 			try {
 				out[i] = await work(items[i] as T, abort.signal);
 			} catch (error) {
-				// Only the first failure aborts, and every worker throws it, whichever rejects first.
-				if (!abort.signal.aborted) abort.abort(error);
-				throw abort.signal.reason;
+				abort.abort(error);
+				return;
 			}
 		}
 	};
-	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+	await Promise.allSettled(Array.from({ length: Math.min(limit, items.length) }, worker));
+	abort.signal.throwIfAborted();
 	return out;
 }
 
@@ -470,7 +471,6 @@ function manifestOutputs(root: string): { top: string; outputs: string[] } {
  */
 async function buildOutputs(io: PushIO, top: string, outputs: string[], work: string): Promise<string[]> {
 	const system = await io.nix.system();
-	const builds: Promise<string[]>[] = [];
 	const build = async (entry: string, link: string, signal: AbortSignal) => {
 		const attr = flakeAttribute(entry, system);
 		io.stderr(`quest: building ${attr}\n`);
@@ -478,17 +478,10 @@ async function buildOutputs(io: PushIO, top: string, outputs: string[], work: st
 			? [await io.nix.develop(top, attr, link, signal)]
 			: io.nix.build(top, attr, link, signal);
 	};
-	try {
-		const roots = await each([...outputs.entries()], BUILDS, ([i, entry], signal) => {
-			// Rooted in the work directory, so a garbage collection while the push runs keeps them.
-			const running = build(entry, join(work, `root-${i}`), signal);
-			builds.push(running);
-			return running;
-		});
-		return roots.flat();
-	} finally {
-		await Promise.allSettled(builds);
-	}
+	const roots = await each([...outputs.entries()], BUILDS, ([i, entry], signal) =>
+		build(entry, join(work, `root-${i}`), signal),
+	);
+	return roots.flat();
 }
 
 /**
@@ -519,7 +512,7 @@ export async function push(root: string, io: PushIO, paths: string[] = []): Prom
 
 		let uploaded = 0;
 		for (const round of chunks(pending, ROUND)) {
-			const dumped = await each(round, DUMPS, (info) => dump(io.nix, info, work));
+			const dumped = await each(round, DUMPS, (info, signal) => dump(io.nix, info, work, signal));
 			await upload(io, token, cache, dumped);
 			await narinfos(io, token, cache, dumped);
 			for (const nar of dumped) rmSync(nar.file, { force: true });
@@ -577,19 +570,24 @@ export const realNix: Nix = {
 		return realpathSync(profile);
 	},
 	closure: async (paths) => parsePathInfo(await nix(["path-info", "--recursive", "--json", ...paths])),
-	dump: async function* (path) {
+	dump: async function* (path, signal) {
+		signal.throwIfAborted();
 		const child = spawn("nix", ["store", "dump-path", path], { stdio: ["ignore", "pipe", "inherit"] });
 		const closed = new Promise<number | null>((resolve, reject) => {
 			child.on("error", reject);
 			child.on("close", resolve);
 		});
+		const stop = () => child.kill();
+		signal.addEventListener("abort", stop, { once: true });
+		let code: number | null;
 		try {
 			yield* child.stdout;
 		} finally {
-			// A consumer that stopped early, such as on a failed write, leaves nothing running.
+			signal.removeEventListener("abort", stop);
 			if (child.exitCode === null) child.kill();
+			code = await closed;
 		}
-		const code = await closed;
+		signal.throwIfAborted();
 		if (code !== 0) throw new Error(`nix store dump-path ${path} exited with ${code}`);
 	},
 };
