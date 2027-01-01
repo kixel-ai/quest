@@ -45,6 +45,22 @@ describe("the watcher's own queue", () => {
 		expect(await pass()).toEqual([]);
 	});
 
+	test("a candidate clear failure keeps the settled landing in queue state", async () => {
+		const { forge, queue, pass } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		const tested = queued(forge)!;
+		report(forge, "SUCCESS");
+		const hook = refuseRef(forge.origin, "refs/heads/quest-queue/main/candidate", "exit 1");
+		await expect(pass()).rejects.toThrow("deleting");
+		expect(one.merged).toBe(true);
+		expect(existsSync(join(queue.state, "queue.json"))).toBe(true);
+		expect(git(forge.origin, "show-ref", "refs/heads/quest-queue/main/candidate")).toContain(tested);
+		rmSync(hook, { force: true });
+		expect(await pass()).toEqual([]);
+		expect(existsSync(join(queue.state, "queue.json"))).toBe(false);
+	});
+
 	test("a restart between recording a landing and its fast-forward lands the candidate as it stands", async () => {
 		const { forge, pass, hooks } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });

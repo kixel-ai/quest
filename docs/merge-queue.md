@@ -595,10 +595,12 @@ PR body as GitHub holds them now (`security-pass clear`), and checks again just
 before landing it; a bot's head in the base repository needs none.
 
 A candidate of several picks that fails, or still runs after `--timeout`
-minutes (60), is bisected at no cost to its picks: they become suspects, its
-first half builds next, later picks wait so picks land in order, and a passing
-half lands while the rest, implied to hold the failure, go straight to their
-own first half. A runner that failed before any of the candidate's code ran,
+minutes (60), is bisected at no cost to its picks unless every job was still
+waiting for a runner. A never-started timeout gets one intact retry. Otherwise
+they become suspects, its first half builds next, later picks wait so picks land
+in order, and a passing half lands while the rest, implied to hold the failure,
+go straight to their own first half. A runner that failed before any of the
+candidate's code ran,
 or shut down mid-step, or a transient infrastructure failure, gets one intact retry first. A pick is dropped only once a candidate of it
 alone fails, which is also the flake check: after a flaky failure every
 suspect lands. A failed or timed-out candidate of one pick, or a pick that

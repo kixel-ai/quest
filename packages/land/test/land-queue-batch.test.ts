@@ -7,7 +7,7 @@ import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import { queueReporter } from "../src/land-events";
 import { readRemoval } from "../src/land-recovery";
 import { drain, picks } from "./land-queue-helpers";
-import { git, members, QUEST, questOnPath, queued, queueSetup, report } from "./land-shared";
+import { git, members, pickFiles, QUEST, questOnPath, queued, queueSetup, report } from "./land-shared";
 
 questOnPath();
 
@@ -22,6 +22,16 @@ describe("a batch whose members change or conflict", () => {
 		expect(await pass(60)).toEqual(["removed 1", "building 2", "handback 1"]);
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 		expect(readRemoval(queue.state, 2)).toBeUndefined();
+	});
+
+	test("a timed-out batch whose jobs never started is retried intact", async () => {
+		const { forge, pass } = queueSetup({ batch: 2, timeout: 30 });
+		picks(forge, 2);
+		await pass();
+		report(forge, null);
+		const run = forge.repo.actionRuns!.at(-1)!;
+		run.jobs![0]!.status = "queued";
+		expect(await pass(30)).toEqual(["retrying 1,2", "building 1,2"]);
 	});
 
 	test("a pick finishes one quest and moves another while the base adds links to both", async () => {
@@ -77,6 +87,41 @@ describe("a batch whose members change or conflict", () => {
 		const tip = commits[1]!;
 		expect(git(forge.origin, "ls-tree", "-r", "--name-only", tip, "--", "quest/m0/group")).toBe("");
 		expect(git(forge.origin, "show", "-s", "--format=%B", tip)).toContain("Removed the emptied epics");
+	});
+
+	test("scans a nested quest tree when a later pick adds to an emptied epic", async () => {
+		const { forge, pass } = queueSetup({ batch: 2 });
+		forge.advance({
+			"example/quest/README.md": "# Quests\n\n## Goal\n\nNested root.\n",
+			"example/quest/m0/README.md": "# M0\n\n## Goal\n\nNested milestone.\n",
+			"example/quest/m0/group/README.md": "# Group\n\n## Goal\n\nGroup.\n\n## Related\n\n- [source](/src/)\n",
+			"example/quest/m0/group/x.md": QUEST("X"),
+			"example/src/index.ts": "export {};\n",
+		});
+		pickFiles(forge.pull("Finish nested X", { "example/quest/m0/group/x.md": null }));
+		pickFiles(forge.pull("Add nested Y", { "example/quest/m0/group/y.md": QUEST("Y") }));
+
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(git(forge.origin, "ls-tree", "-r", "--name-only", "main", "--", "example/quest/m0/group/README.md")).toBe(
+			"example/quest/m0/group/README.md",
+		);
+		expect(await pass()).toEqual(["building 2"]);
+	});
+
+	test("ignores Markdown outside a nested quest tree when scanning an emptied epic", async () => {
+		const { forge, pass } = queueSetup({ batch: 2 });
+		forge.advance({
+			"example/quest/README.md": "# Quests\n\n## Goal\n\nNested root.\n",
+			"example/quest/m0/README.md": "# M0\n\n## Goal\n\nNested milestone.\n",
+			"example/docs/sub/group/README.md": "# Group\n\n## Goal\n\nDocs.\n",
+			"example/docs/sub/group/old.md": QUEST("Old"),
+		});
+		pickFiles(forge.pull("Finish docs", { "example/docs/sub/group/old.md": null }));
+		pickFiles(forge.pull("Add nested quest", { "example/quest/m0/new.md": QUEST("New") }));
+
+		expect(await pass()).toEqual(["building 1,2"]);
 	});
 
 	test("a pick conflicting with the base is dropped, and one conflicting only with an earlier pick is skipped", async () => {

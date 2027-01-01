@@ -64,6 +64,7 @@ import { authenticatedRead, Maintenance, pushTokens } from "./land-git";
 import { pruneLogs, pruneRecords, reapTransient } from "./land-prune";
 import { COLLECTION_ATTEMPTS, carriedOf, post, quoted } from "./land-publish";
 import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
+import { unlistedProgress, unsaidProgress } from "./land-queue-kernel";
 import {
 	advanceRemovals,
 	announceDrop,
@@ -193,7 +194,7 @@ interface Progress {
 	/** Per open PR, the armed pick GitHub refused to enqueue on the last pass, so each refusal is reported once. */
 	refused?: Record<number, string>;
 	/**
-	 * Per PR the watcher took out of the queue for a signal or an unsettled `AFK (unsure)` decision, the comment saying
+	 * Per PR the watcher took out of the queue for a blocker, the comment saying
 	 * why that GitHub has not taken yet.
 	 */
 	unsaid?: Record<
@@ -203,7 +204,7 @@ interface Progress {
 			pick: string;
 			head: string;
 			text: string;
-			reason: "unanswered_signal" | "afk_unsure";
+			reason: "unanswered_signal" | "afk_unsure" | "changes_requested" | "maintainer_wait" | "caused_by";
 			failures: number;
 			failedAt?: number;
 		}
@@ -246,7 +247,7 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 				commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts {
 					totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
 				} } } } }
-				removals: timelineItems(since: $since, first: 20, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { ${REMOVALS} }
+				removals: timelineItems(since: $since, first: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT]) { ${REMOVALS} }
 			}
 		}
 	}
@@ -352,9 +353,11 @@ async function pickOf(
  */
 async function enqueueArmed(
 	github: GitHub,
+	repository: Repository,
 	base: string,
 	pulls: ObjectValue[],
 	progress: Progress,
+	state: string,
 	note: (text: string) => void,
 ): Promise<string[]> {
 	const output: string[] = [];
@@ -385,6 +388,15 @@ async function enqueueArmed(
 			isHeld(now)
 		)
 			continue;
+		const carried = carriedOf(state, [now]).get(number);
+		const lateRead = await readSignals(
+			github,
+			repository,
+			[number],
+			carried ? new Map([[number, carried]]) : undefined,
+		);
+		const late = lateRead.get(number);
+		if (pickEnds(now, late?.head === head ? late.signals : [])) continue;
 		try {
 			await github.graphql(
 				`mutation($id: ID!, $sha: GitObjectID!) {
@@ -409,8 +421,16 @@ async function enqueueArmed(
 }
 
 /** Whether a pick of `pull` ends for `signals` on its head, or for an unsettled `AFK (unsure)` decision that waits on /quest-back. */
-const pickEnds = (pull: ObjectValue, signals: Signal[]): boolean =>
-	pickBlockers(pull, { signals }).some(({ code }) => code === "signal" || code === "afk_unsure");
+type EndingCode = "signal" | "afk_unsure" | "changes_requested" | "maintainer_wait" | "caused_by";
+type EndingBlocker = Omit<ReturnType<typeof pickBlockers>[number], "code"> & { code: EndingCode };
+const endingBlocker = (pull: ObjectValue, signals: Signal[]): EndingBlocker | undefined => {
+	const blocker = pickBlockers(pull, { signals }).find(({ code }) =>
+		["signal", "afk_unsure", "changes_requested", "maintainer_wait", "caused_by"].includes(code),
+	);
+	return blocker as EndingBlocker | undefined;
+};
+
+export const pickEnds = (pull: ObjectValue, signals: Signal[]): boolean => endingBlocker(pull, signals) !== undefined;
 
 /** Cached clean signal check for one deep queued PR in GitHub's merge queue. */
 interface CleanSignalEntry {
@@ -605,10 +625,13 @@ async function dequeueSignaled(
 		if (!pickEnds(now, signals)) continue;
 		const pick = pickedAt(now);
 		if (pick === null) continue;
+		const blocker = endingBlocker(now, signals)!;
 		const why =
-			signals.length > 0
+			blocker.code === "signal"
 				? `its head ${head} is held by ${describe(signals)}. Push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again.`
-				: "its `## Decisions` holds an unsettled `AFK (unsure)` decision. Settle it with /quest-back, then land it again.";
+				: blocker.code === "afk_unsure"
+					? "its `## Decisions` holds an unsettled `AFK (unsure)` decision. Settle it with /quest-back, then land it again."
+					: (blocker.detail ?? `its pick is blocked by ${blocker.code}. Fix it, then land it again.`);
 		// The ejection ends a paused pick, which any enqueue would otherwise continue; ended before GitHub is
 		// asked, so a crash after it cannot keep the pick.
 		const own = requeuedHeads(state, number);
@@ -621,7 +644,7 @@ async function dequeueSignaled(
 			pick,
 			head,
 			text: `quest land watch: ended this pull request's pick, ${[now.mergeQueueEntry != null ? "taking it out of the queue" : "", now.autoMergeRequest != null ? "disarming its auto-merge" : ""].filter(Boolean).join(" and ")}, since ${why}`,
-			reason: signals.length > 0 ? "unanswered_signal" : "afk_unsure",
+			reason: blocker.code === "signal" ? "unanswered_signal" : blocker.code,
 			failures: 0,
 		};
 		saveProgress();
@@ -662,9 +685,13 @@ async function dequeueSignaled(
 				continue;
 			}
 		}
-		output.push(
-			`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${signals.length > 0 ? `${signals.length} signals` : "afk-unsure"}`,
-		);
+		const label =
+			blocker.code === "signal"
+				? `${signals.length} signals`
+				: blocker.code === "afk_unsure"
+					? "afk-unsure"
+					: blocker.code;
+		output.push(`${now.mergeQueueEntry != null ? "dequeued" : "disarmed"} ${number} ${head} ${label}`);
 	}
 	output.push(...(await sayUnsaid(github, repository, progress, saveProgress, now)));
 	return output;
@@ -696,11 +723,19 @@ async function sayUnsaid(
 		};
 		const pull = await readPull(github, entry.id);
 		const pick = pickedAt(pull);
-		if (pull.state !== "OPEN" || string(pull.headRefOid) !== entry.head || (pick !== null && pick !== entry.pick)) {
+		const decision = unsaidProgress(
+			pull.state === "OPEN",
+			string(pull.headRefOid) === entry.head,
+			pick !== null,
+			pick === entry.pick,
+			entry.failures,
+			COLLECTION_ATTEMPTS,
+		);
+		if (decision === "drop") {
 			drop();
 			continue;
 		}
-		if (pick !== null) continue;
+		if (decision === "wait") continue;
 		try {
 			await post(
 				github,
@@ -949,7 +984,7 @@ async function handle(
 	const enqueued = first.queued ?? first.pick.at;
 	const known = await headBefore(github, pull, Date.parse(enqueued), `the head ${number} was enqueued at`, note);
 	// An unknown head never authorizes the watcher: wait for GitHub to list the push, then end the pick.
-	if (known === null && github.serverNow() - Date.parse(at) < UNLISTED) return null;
+	if (unlistedProgress(known !== null, github.serverNow() - Date.parse(at), UNLISTED) === "wait") return null;
 	const head = known ?? current;
 	// A hold recorded for this removal, as before a crash, ends the pick even once it clears.
 	const prior = readRemoval(state, number);
@@ -1111,6 +1146,14 @@ export async function watchPass(
 
 	github.deps.signal?.throwIfAborted();
 	const started = new Date(github.serverNow(before)).toISOString();
+	// The queue observer keeps a synchronous snapshot API for the daemon, so hydrate every timeline page before it
+	// compares candidates.
+	if (observe)
+		for (const pull of pulls) {
+			if (pull.removals == null || object(object(pull.removals).pageInfo).hasNextPage !== true) continue;
+			const nodes = await removalsOf(github, pull, since);
+			pull.removals = { nodes, pageInfo: { hasNextPage: false, endCursor: null } };
+		}
 	const failed = observe?.(pulls, github);
 	const output: string[] = [];
 	const open = new Set<number>(pulls.map((pull) => Number(pull.number)));
@@ -1169,7 +1212,9 @@ export async function watchPass(
 	github.deps.signal?.throwIfAborted();
 	if (recovery?.dependabot) output.push(...(await recovery.dependabot.pass(deps)));
 	github.deps.signal?.throwIfAborted();
-	output.push(...(await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text))));
+	output.push(
+		...(await enqueueArmed(github, repository, ref, pulls, progress, options.state, (text) => output.push(text))),
+	);
 	// The next pass reads from SETTLE before this one's start; nothing older can come back.
 	const kept = new Date(Date.parse(started) - SETTLE).toISOString();
 	for (const [number, handled] of Object.entries(progress.handled)) {

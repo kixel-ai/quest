@@ -125,8 +125,20 @@ describe("the watcher's own batch-and-bisect queue", () => {
 		await pass();
 		const outage = "QUEST_TRANSIENT_INFRA: cache offline\n##[error]Process completed with exit code 1.";
 		report(forge, "FAILURE", outage);
-		expect(await pass(1)).toEqual(["retrying 1,2", "building 1,2"]);
+		expect(await pass(1)).toEqual([]);
+		expect(await pass(2)).toEqual(["retrying 1,2", "building 1,2"]);
 		report(forge, "FAILURE", outage);
-		expect(await pass(2)).toEqual(["bisecting 1,2", "building 1"]);
+		expect(await pass(3)).toEqual(["bisecting 1,2", "building 1"]);
+	});
+
+	test("a transient failure does not spend its retry during the same cooldown window", async () => {
+		const { forge, pass } = queueSetup({ batch: 2 });
+		picks(forge, 2);
+		await pass();
+		const first = queued(forge)!;
+		report(forge, "FAILURE", "QUEST_TRANSIENT_INFRA: cache offline\n##[error]Process completed with exit code 1.");
+		expect(await pass()).toEqual([]);
+		expect(queued(forge)).toBe(first);
+		expect(await pass(1)).toEqual(["retrying 1,2", "building 1,2"]);
 	});
 });

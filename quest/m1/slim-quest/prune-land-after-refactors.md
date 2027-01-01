@@ -16,10 +16,6 @@ Decided 2026-12-30 (maintainer, `/quest-plan` after 24h PR audit) and amended 20
   - Keep all state-machine model checks (`land-model.test.ts`) and `packages/land/test/` suites green under `just gate`.
   - Report exact before/after `packages/land/src/` production LOC in `## Validation`.
 
-## Required
-
-- [Lift land-queue, land-recovery, and land-watch into a pure state machine and model check](/quest/m0/land-pure-state-machine-and-model-check.md) - rewrites `land-queue.ts`, `land-watch.ts`, and `land-recovery.ts` into the pure reducer
-
 ## Related
 
 - [Prune superseded review layers after the active refactor wave](/quest/m1/slim-quest/prune-review-after-refactors.md) - sibling deletion pass for `packages/cli/src/review/`

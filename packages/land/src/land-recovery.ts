@@ -48,7 +48,14 @@ import {
 	quoted,
 	saveCarry,
 } from "./land-publish";
-import { awaitsRunner, noteFault, type RunnerHealth } from "./land-queue-kernel";
+import {
+	awaitsRunner,
+	noteFault,
+	type RunnerHealth,
+	removalRecoveryDecision,
+	timedOutBeforeStart,
+	transitionQueue,
+} from "./land-queue-kernel";
 import { regeneratedFrom } from "./land-regenerate";
 import type { Removal } from "./land-watch";
 import { runnerShutdown } from "./land-watch-flaky";
@@ -191,8 +198,6 @@ function repaired(root: string, base: string, tree: string): boolean {
 const unrepaired = (base: Base) => `merging ${base.ref} at ${base.sha} still leaves quest check findings`;
 
 const MERGER = "quest land watch";
-/** A job's status while it waits for a runner, which `failingJobs` reports as its conclusion. */
-const NOT_STARTED = ["queued", "waiting", "pending", "requested"];
 type Base = { ref: string; sha: string };
 
 async function repair(
@@ -215,17 +220,19 @@ async function repair(
 	const base = conflict ? current : built;
 	// Only jobs that never started leave an expired run transient. A job that ran out of time, still running or
 	// cancelled at its limit, is a hang as much as a reported failure is, so it is never retried on a guess.
-	const timeout =
-		removal.reason === "checks_timed_out" &&
-		removal.jobs.length > 0 &&
-		removal.jobs.every((job) => NOT_STARTED.includes(job.conclusion));
+	const timeout = removal.reason === "checks_timed_out" && timedOutBeforeStart(removal.jobs);
 	const fault = runner?.failure ?? runnerShutdown(removal.jobs) ?? removal.transient;
-	if (!conflict && (fault || timeout)) {
-		if (record.retried) throw new Handback("the unchanged retry also failed");
-		// Give an outage a pass's time to clear before spending the one retry on it.
-		if (fault && fault === removal.transient && now - Date.parse(removal.at) < IDLE_DELAY) return;
-		return { kind: "retry", head, reason: fault ?? "queue checks timed out" };
-	}
+	const decision = removalRecoveryDecision(
+		conflict,
+		timeout,
+		fault !== undefined,
+		fault !== undefined && fault === removal.transient,
+		now - Date.parse(removal.at) >= IDLE_DELAY,
+		record.retried,
+	);
+	if (decision === "handback") throw new Handback("the unchanged retry also failed");
+	if (decision === "wait") return;
+	if (decision === "retry") return { kind: "retry", head, reason: fault ?? "queue checks timed out" };
 	if (entry.branch === PROMOTION && entry.repository?.toLowerCase() === repository.toLowerCase())
 		throw new Handback(
 			`only the promotion refresh job may write to ${PROMOTION}, so resolve this on the merge branch first and let the job refresh it`,
@@ -317,9 +324,13 @@ export async function announceDrop(
 		);
 	} catch (error) {
 		github.deps.signal?.throwIfAborted();
-		const attempts = (removal.failed?.attempts ?? 0) + (transient(error) ? 0 : 1);
-		if (state && removal.failure && attempts < COLLECTION_ATTEMPTS) {
-			removal.failed = { attempts, at: now };
+		const reduced = transitionQueue(
+			{ suspects: [], recovery: removal.failed },
+			{ type: "recovery_failure", outage: transient(error), now, maxAttempts: COLLECTION_ATTEMPTS },
+		);
+		removal.failed = reduced.state.recovery;
+		const exhausted = reduced.effects.some((effect) => effect.type === "recovery_handback");
+		if (state && removal.failure && !exhausted) {
 			save(removalPath(state, number), removal);
 			warn(`quest-land: will retry drop comment on PR ${number}: ${String(error)}`);
 			return;
@@ -354,8 +365,11 @@ export async function advanceRemovals(
 		const removal = readRemoval(state, number)!;
 		if (!removal.failure || (removal.taken && !removal.announcement)) continue;
 		const { failed } = removal;
-		const elapsed = failed && deps.now() - failed.at;
-		if (elapsed !== undefined && elapsed >= 0 && elapsed < IDLE_DELAY) continue;
+		const cooldown = transitionQueue(
+			{ suspects: [], recovery: failed },
+			{ type: "recovery_wait", now: deps.now(), cooldown: IDLE_DELAY },
+		).effects[0];
+		if (cooldown?.type === "recovery_wait") continue;
 		const path = join(state, file);
 		if (removal.notice) {
 			await announceDrop(github, repository, state, removal, deps.now(), (line) => deps.warn(line));
@@ -370,7 +384,10 @@ export async function advanceRemovals(
 			if (!removal.taken) {
 				await recover(removal, removal.failure, path);
 				if (!removal.taken) continue;
-				delete removal.failed;
+				removal.failed = transitionQueue(
+					{ suspects: [], recovery: removal.failed },
+					{ type: "recovery_clear" },
+				).state.recovery;
 				save(path, removal);
 			}
 			if (removal.announcement) {
@@ -392,9 +409,13 @@ export async function advanceRemovals(
 			github.deps.signal?.throwIfAborted();
 			// An outage is no evidence against this pull request, so only GitHub's refusals run out its attempts.
 			const outage = transient(error);
-			const attempts = (removal.failed?.attempts ?? 0) + (outage ? 0 : 1);
-			removal.failed = { attempts, at: deps.now() };
-			const exhausted = attempts >= COLLECTION_ATTEMPTS;
+			const reduced = transitionQueue(
+				{ suspects: [], recovery: removal.failed },
+				{ type: "recovery_failure", outage, now: deps.now(), maxAttempts: COLLECTION_ATTEMPTS },
+			);
+			removal.failed = reduced.state.recovery;
+			const attempts = removal.failed?.attempts ?? 0;
+			const exhausted = reduced.effects.some((effect) => effect.type === "recovery_handback");
 			if (exhausted && !removal.taken) {
 				// Recovery itself kept failing: hand back, giving the comment attempts of its own.
 				endPick(state, number, entry.enabledAt);

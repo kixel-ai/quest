@@ -4,12 +4,19 @@ import { type EnqueueFacts, evaluatePr } from "@kixel-ai/quest-core/pr-policy";
 import * as fc from "fast-check";
 import {
 	awaitsRunner,
-	candidateFailure,
+	emptiedSplits,
 	nextPicks,
 	noteFault,
+	type QueueMachineHead,
 	RUNNER_PAUSE,
 	type RunnerFault,
 	type RunnerHealth,
+	removalRecoveryDecision,
+	singletons,
+	timedOutBeforeStart,
+	transitionQueue,
+	unlistedProgress,
+	unsaidProgress,
 } from "../src/land-queue-kernel";
 
 /** What a PR's code does to a build that runs it: `conflict` never merges onto the base. */
@@ -19,7 +26,7 @@ type Cause = "conflict" | "checks" | "infrastructure" | { runner: string };
 interface Pr {
 	truth: Truth;
 	/** `waiting` is the maintainer's or author's to act on, which `why` told them. */
-	at: "armed" | "dropped" | "waiting" | "landed";
+	at: "armed" | "dropped" | "waiting" | "landed" | "quarantined";
 	why?: "handed_back" | "dequeued" | "pushed" | "restore_refused";
 	/** The current pick, and how many a person has made. */
 	enabledAt: string;
@@ -33,12 +40,26 @@ interface Pr {
 
 interface State {
 	prs: Pr[];
-	active?: { members: number[]; retried: boolean; landing: boolean };
+	active?: {
+		members: number[];
+		retried: boolean;
+		landing: boolean;
+		/** The base push has not happened, happened, or the landing began restoring after it was refused. */
+		outcome: "pending" | "succeeded" | "failed";
+		heads?: QueueMachineHead[];
+		settled?: number[];
+		lostPushes?: number;
+		lostStalled?: boolean;
+	};
 	suspects: { number: number; enabledAt: string }[];
+	ended: number[];
+	recovery?: { attempts: number; at: number };
 	health: RunnerHealth;
 	now: number;
 	/** How much more the world may interfere: faults, flakes, pushes, dequeues, refusals, and re-arms. */
 	budget: number;
+	/** A daemon restart snapshot, which must preserve every reducer-held landing field. */
+	restarted: boolean;
 }
 
 interface Step {
@@ -106,13 +127,32 @@ const initial = (truths: Truth[], budget: number): State => ({
 		retried: false,
 	})),
 	suspects: [],
+	ended: [],
 	health: { seen: {} },
 	now: 0,
 	budget,
+	restarted: false,
 });
 
 function steps(state: State): Step[] {
 	const found: Step[] = [];
+	const reduce = (next: State, event: Parameters<typeof transitionQueue>[1]) => {
+		const result = transitionQueue(
+			{
+				active: next.active && { ...next.active },
+				suspects: next.suspects,
+				ended: next.ended,
+				recovery: next.recovery,
+			},
+			event,
+		);
+		next.suspects = result.state.suspects;
+		const outcome = next.active?.outcome ?? state.active?.outcome ?? "pending";
+		next.active = result.state.active && { ...result.state.active, outcome };
+		next.ended = result.state.ended ?? [];
+		next.recovery = result.state.recovery;
+		return result.effects;
+	};
 	const step = (name: string, own: boolean, change: (next: State) => void) => {
 		if (!own && state.budget === 0) return;
 		// Changes replace `suspects`, `health`, and a removal whole, so only these need a copy.
@@ -120,6 +160,8 @@ function steps(state: State): Step[] {
 			...state,
 			prs: state.prs.map((pr) => ({ ...pr })),
 			active: state.active && { ...state.active },
+			ended: [...state.ended],
+			recovery: state.recovery && { ...state.recovery },
 			budget: own ? state.budget : state.budget - 1,
 		};
 		change(to);
@@ -136,7 +178,11 @@ function steps(state: State): Step[] {
 		pr.why = why;
 		pr.removal = undefined;
 		// `ownPass` abandons a candidate one of whose picks ended, and `giveUp` one it cannot land.
-		if (next.active?.members.includes(number)) next.active = undefined;
+		if (next.active?.members.includes(number)) {
+			for (const member of next.active.members)
+				if (next.prs[member]!.at === "quarantined") next.prs[member]!.at = "waiting";
+			next.active = undefined;
+		}
 	};
 	const { active, now } = state;
 
@@ -153,47 +199,147 @@ function steps(state: State): Step[] {
 					// One behind another pick waits to lead a later candidate, which proves whom it conflicts with.
 					else if (members.length === 0) drop(next, number, "conflict");
 				}
-				if (members.length > 0) next.active = { members, retried: false, landing: false };
+				if (members.length > 0) {
+					reduce(next, { type: "build", members });
+					next.active!.outcome = "pending";
+				}
 			});
 	} else if (active.landing) {
-		step("land", true, (next) => {
-			for (const number of active.members) next.prs[number]!.at = "landed";
-			next.active = undefined;
-		});
-		for (const number of active.members)
+		// Each durable landing operation is its own edge. This exposes a restart after one head moved or one restore
+		// refusal instead of hiding the sequence inside an atomic model step.
+		for (const number of active.members) {
+			if (
+				active.outcome === "failed" ||
+				state.prs[number]!.at === "quarantined" ||
+				active.heads?.some((head) => head.number === number)
+			)
+				continue;
+			step(`head move ${number}`, true, (next) =>
+				reduce(next, { type: "head_move", head: { number, ref: `topic-${number}`, from: "from", to: "to" } }),
+			);
+		}
+		if (active.outcome === "pending" && (active.heads?.length ?? 0) === active.members.length)
+			step("base push", true, (next) => {
+				reduce(next, { type: "base_push", reached: true });
+				next.active!.outcome = "succeeded";
+			});
+		for (const number of active.members) {
+			if (
+				state.prs[number]!.at !== "armed" ||
+				!active.heads?.some((head) => head.number === number) ||
+				(active.outcome !== "pending" && active.outcome !== "failed")
+			)
+				continue;
 			step(`restore refused ${number}`, false, (next) => {
-				wait(next, number, "restore_refused");
+				reduce(next, { type: "restore_refused", number });
+				next.active!.outcome = "failed";
+				next.prs[number]!.at = "quarantined";
+				next.prs[number]!.why = "restore_refused";
 				next.prs[number]!.unlanded = true;
+			});
+		}
+		for (const number of active.members) {
+			if (
+				active.outcome !== "succeeded" ||
+				state.prs[number]!.at !== "armed" ||
+				!active.heads?.some((head) => head.number === number)
+			)
+				continue;
+			if (active.settled?.includes(number)) continue;
+			step(`settle member ${number}`, true, (next) => {
+				reduce(next, { type: "settle_member", number });
+				next.prs[number]!.at = "landed";
+			});
+		}
+		for (const head of active.heads ?? [])
+			if (active.outcome !== "succeeded")
+				step(`head restore ${head.number}`, true, (next) => {
+					reduce(next, { type: "base_push", reached: false });
+					reduce(next, { type: "head_restore", number: head.number });
+					next.active!.outcome = "failed";
+				});
+		if (
+			active.outcome === "succeeded" &&
+			active.members.every((number) => ["landed", "quarantined"].includes(state.prs[number]!.at))
+		)
+			step("settle", true, (next) => {
+				for (const number of active.members)
+					if (next.prs[number]!.at === "quarantined") next.prs[number]!.at = "waiting";
+				reduce(next, { type: "abandon" });
+			});
+		if (!state.restarted)
+			step("restart landing", true, (next) => {
+				next.restarted = true;
+				next.ended = JSON.parse(JSON.stringify(next.ended));
+				const reached = state.active?.outcome === "succeeded";
+				reduce(next, { type: "restart", reached });
+				if (next.active) next.active.outcome = reached ? "succeeded" : "failed";
+			});
+		if (
+			active.outcome === "failed" &&
+			(active.heads?.length ?? 0) === 0 &&
+			active.members.some((number) => state.prs[number]!.at === "armed" || state.prs[number]!.at === "quarantined")
+		)
+			step("resume landing", true, (next) => {
+				reduce(next, { type: "resume" });
+				expect(next.active?.landing).toBe(false);
+				if (next.active) next.active.outcome = "pending";
+				if (next.prs.some((pr) => pr.at === "quarantined")) {
+					for (const pr of next.prs) if (pr.at === "quarantined") pr.at = "waiting";
+					reduce(next, { type: "abandon" });
+				}
 			});
 	} else {
 		const fail = (next: State, cause: Cause) => {
-			const decision = candidateFailure(active.members.length, cause !== "checks", active.retried);
-			if (decision === "retry") {
-				next.active!.retried = true;
+			next.active = { members: [...active.members], retried: active.retried, landing: false, outcome: active.outcome };
+			const [effect] = reduce(next, {
+				type: "fail",
+				infrastructure: cause !== "checks",
+				suspects: active.members.map((number) => ({ number, enabledAt: state.prs[number]!.enabledAt })),
+			});
+			if (effect?.type === "retry") {
 				return;
 			}
-			next.active = undefined;
-			if (decision === "drop") drop(next, active.members[0]!, cause);
-			else next.suspects = active.members.map((number) => ({ number, enabledAt: state.prs[number]!.enabledAt }));
+			if (effect?.type === "drop") drop(next, active.members[0]!, cause);
+			else if (effect?.type === "bisect")
+				next.suspects = active.members.map((number) => ({ number, enabledAt: state.prs[number]!.enabledAt }));
 		};
 		if (active.members.every((number) => state.prs[number]!.truth === "pass"))
 			step("pass", true, (next) => {
-				next.active!.landing = true;
+				reduce(next, { type: "pass" });
+				next.active!.outcome = "pending";
 			});
 		else step("fail", true, (next) => fail(next, "checks"));
 		step("flake", false, (next) => fail(next, "checks"));
 		step("infrastructure", false, (next) => fail(next, "infrastructure"));
 		for (const runner of ["ci-1", "ci-2"]) step(`fault ${runner}`, false, (next) => fail(next, { runner }));
+		if ((active.lostPushes ?? 0) < 2)
+			step("lost push", false, (next) => reduce(next, { type: "lost_push", pushes: (active.lostPushes ?? 0) + 1 }));
+		else if (!active.lostStalled)
+			step("lost stall", true, (next) =>
+				reduce(next, { type: "lost_push", pushes: active.lostPushes!, stalled: true }),
+			);
+		else step("lost recovered", false, (next) => reduce(next, { type: "lost_recovered", pushes: active.lostPushes! }));
 	}
 
 	for (const [number, pr] of state.prs.entries()) {
 		const { removal } = pr;
 		if (removal && !awaitsRunner(state.health, removal.requeuing, now)) {
-			if (removal.requeuing)
+			if (removal.requeuing) {
+				step(`requeue failure ${number}`, false, (next) => {
+					const [effect] = reduce(next, {
+						type: "recovery_failure",
+						outage: false,
+						now: next.now,
+						maxAttempts: 3,
+					});
+					expect(effect?.type).toBe("recovery_retry");
+				});
 				step(`requeue ${number}`, true, (next) => {
 					Object.assign(next.prs[number]!, { at: "armed", removal: undefined, enabledAt: `${pr.enabledAt}+` });
+					reduce(next, { type: "recovery_clear" });
 				});
-			else
+			} else
 				step(`recover ${number}`, true, (next) => {
 					const { cause } = removal;
 					if (typeof cause === "object") {
@@ -202,7 +348,16 @@ function steps(state: State): Step[] {
 						next.health = noted.health;
 						if (noted.called) return;
 					}
-					if (cause === "conflict" || cause === "checks" || pr.retried) return wait(next, number, "handed_back");
+					const decision = removalRecoveryDecision(
+						cause === "conflict",
+						false,
+						typeof cause === "object",
+						false,
+						true,
+						pr.retried,
+					);
+					if (decision === "handback" || decision === "repair") return wait(next, number, "handed_back");
+					if (decision === "wait") return;
 					next.prs[number]!.retried = true;
 					next.prs[number]!.removal = { ...removal, requeuing: true };
 				});
@@ -293,9 +448,16 @@ function verify(graph: Graph, seen: Set<string>): void {
 			const building = active?.members.includes(number) ?? false;
 			if ((pr.at === "landed" || (building && active!.landing)) && pr.truth !== "pass")
 				refuse(id, `#${number} lands without passing its gates`);
-			if (building && pr.at !== "armed") refuse(id, `#${number} builds without a pick`);
-			if (pr.unlanded && pr.at !== "waiting") refuse(id, `#${number} came back before its branch moved`);
-			if ((pr.at === "dropped") !== (pr.removal !== undefined) || (pr.at === "waiting") !== (pr.why !== undefined))
+			if (building && !["armed", "quarantined", "landed"].includes(pr.at))
+				refuse(id, `#${number} builds without a pick`);
+			if (pr.unlanded && !["waiting", "quarantined"].includes(pr.at))
+				refuse(id, `#${number} came back before its branch moved`);
+			if (pr.at === "quarantined" && !graph.states[id]!.ended.includes(number))
+				refuse(id, `#${number} was quarantined without being retained in ended state`);
+			if (
+				(pr.at === "dropped") !== (pr.removal !== undefined) ||
+				["waiting", "quarantined"].includes(pr.at) !== (pr.why !== undefined)
+			)
 				refuse(id, `#${number} is out of the queue with no record of why`);
 		}
 		const paused = health.paused !== undefined && Date.parse(health.paused.until) > now;
@@ -320,7 +482,9 @@ function verify(graph: Graph, seen: Set<string>): void {
 		const ends = settles(graph, ({ prs }) => ["landed", "waiting"].includes(prs[number]!.at));
 		for (const [id, { prs }] of graph.states.entries()) {
 			const { at, truth } = prs[number]!;
-			if (at === "armed" && truth === "pass" && !lands.has(id)) refuse(id, `#${number} is stranded in the queue`);
+			if (at === "armed" && truth === "pass" && !lands.has(id)) {
+				refuse(id, `#${number} is stranded in the queue`);
+			}
 			if (!ends.has(id)) refuse(id, `#${number} is silently lost`);
 		}
 	}
@@ -343,21 +507,30 @@ test("no reachable queue state strands a pick, lands an unproven one, or requeue
 	expect([...seen].sort()).toEqual(
 		[
 			"arm",
+			"base push",
 			"build",
 			"dequeue",
 			"fail",
 			"fault ci-1",
 			"fault ci-2",
 			"flake",
+			"head move",
+			"head restore",
 			"infrastructure",
-			"land",
-			"land while paused",
+			"lost push",
+			"lost recovered",
+			"lost stall",
 			"pass",
 			"push",
 			"recover",
 			"requeue",
+			"requeue failure",
 			"requeuing while paused",
+			"restart landing",
 			"restore refused",
+			"resume landing",
+			"settle",
+			"settle member",
 			"tick",
 		].sort(),
 	);
@@ -370,6 +543,104 @@ test("a dequeued or dropped suspect never holds up the picks behind it", () => {
 	expect(nextPicks([eligible[1]!], suspects)).toEqual({ suspects: [], picks: [eligible[1]!] });
 	// Armed again, it is another pick, which the failed batch never tested.
 	expect(nextPicks([{ number: 1, enabledAt: "later" }, eligible[1]!], suspects).suspects).toEqual([]);
+});
+
+test("watcher progress keeps late removals and unsaid comments restart-safe", () => {
+	const window = 8;
+	const attempts = 3;
+	expect(unlistedProgress(false, 7, window)).toBe("wait");
+	expect(unlistedProgress(false, 8, window)).toBe("handle");
+	expect(unsaidProgress(true, true, true, true, 0, attempts)).toBe("wait");
+	expect(unsaidProgress(true, true, true, false, 0, attempts)).toBe("drop");
+	expect(unsaidProgress(true, true, false, false, 0, attempts)).toBe("post");
+	expect(unsaidProgress(true, true, false, false, attempts, attempts)).toBe("drop");
+});
+
+test("the production queue reducer emits retry, bisect, and landing effects", () => {
+	const state = { suspects: [] as { number: number; enabledAt: string }[] };
+	let result = transitionQueue(state, { type: "build", members: [1, 2] });
+	expect(result.effects).toEqual([]);
+	result = transitionQueue(result.state, { type: "fail", infrastructure: true });
+	expect(result.effects).toEqual([{ type: "retry", numbers: [1, 2] }]);
+	expect(result.state.active?.retried).toBe(true);
+	result = transitionQueue(result.state, { type: "fail", infrastructure: true });
+	expect(result.effects).toEqual([{ type: "bisect", numbers: [1, 2] }]);
+	expect(result.state.active).toBeUndefined();
+	result = transitionQueue(
+		{ active: { members: [3], retried: false, landing: false }, suspects: [] },
+		{ type: "pass" },
+	);
+	expect(result.effects).toEqual([{ type: "land", numbers: [3] }]);
+	result = transitionQueue(result.state, {
+		type: "head_move",
+		head: { number: 3, ref: "topic-3", from: "a", to: "b" },
+	});
+	expect(transitionQueue(result.state, { type: "restart", reached: false }).effects).toEqual([
+		{ type: "restore", numbers: [3] },
+	]);
+	expect(transitionQueue(result.state, { type: "restart", reached: true }).effects).toEqual([
+		{ type: "settle", numbers: [3] },
+	]);
+});
+
+test("landing progress is restart-safe and only settles recorded members", () => {
+	let state = transitionQueue(
+		{ active: { members: [1, 2], retried: false, landing: false }, suspects: [] },
+		{ type: "pass" },
+	).state;
+	state = transitionQueue(state, { type: "head_move", head: { number: 1, ref: "topic-1", from: "a", to: "b" } }).state;
+	const beforePush = transitionQueue(state, { type: "settle_member", number: 1 }).state;
+	expect(beforePush.active?.settled).toEqual([]);
+	state = transitionQueue(state, { type: "base_push", reached: true }).state;
+	state = transitionQueue(state, { type: "settle_member", number: 1 }).state;
+	// A process restart rehydrates this exact reducer state and can continue with member 2.
+	const restarted = JSON.parse(JSON.stringify(state)) as typeof state;
+	expect(restarted.active?.landing).toBe(true);
+	expect(restarted.active?.heads).toEqual([{ number: 1, ref: "topic-1", from: "a", to: "b" }]);
+	expect(restarted.active?.settled).toEqual([1]);
+	const restored = transitionQueue(restarted, { type: "head_restore", number: 1 }).state;
+	expect(restored.active?.heads).toEqual([]);
+	expect(restored.active?.members).toEqual([1, 2]);
+	const refused = transitionQueue(restarted, { type: "restore_refused", number: 1 }).state;
+	expect(refused.ended).toContain(1);
+	const refusedAfterRestart = JSON.parse(JSON.stringify(refused)) as typeof refused;
+	expect(refusedAfterRestart.ended).toContain(1);
+});
+
+test("lost pushes are reducer state across retry, stall, and recovery", () => {
+	let state = transitionQueue({ suspects: [] }, { type: "build", members: [1], lostPushes: 0 }).state;
+	state = transitionQueue(state, { type: "lost_push", pushes: 1 }).state;
+	expect(state.active).toMatchObject({ lostPushes: 1, lostStalled: false });
+	state = transitionQueue(state, { type: "lost_push", pushes: 1, stalled: true }).state;
+	expect(state.active).toMatchObject({ lostPushes: 1, lostStalled: true });
+	state = transitionQueue(state, { type: "lost_recovered", pushes: 1 }).state;
+	expect(state.active).toMatchObject({ lostPushes: 1, lostStalled: false });
+});
+
+test("recovery retry attempts and cooldown are reducer state", () => {
+	let state = transitionQueue({ suspects: [] }, { type: "recovery_failure", outage: false, now: 0, maxAttempts: 3 });
+	expect(state.effects).toEqual([{ type: "recovery_retry", numbers: [] }]);
+	state = transitionQueue(state.state, { type: "recovery_failure", outage: true, now: 1, maxAttempts: 3 });
+	expect(state.state.recovery).toEqual({ attempts: 1, at: 1 });
+	expect(state.effects).toEqual([{ type: "recovery_retry", numbers: [] }]);
+	expect(transitionQueue(state.state, { type: "recovery_wait", now: 1, cooldown: 2 }).effects).toEqual([
+		{ type: "recovery_wait", numbers: [] },
+	]);
+	state = transitionQueue(state.state, { type: "recovery_failure", outage: false, now: 2, maxAttempts: 3 });
+	state = transitionQueue(state.state, { type: "recovery_failure", outage: false, now: 3, maxAttempts: 3 });
+	expect(state.effects).toEqual([{ type: "recovery_handback", numbers: [] }]);
+});
+
+test("batch, emptied-tree, and never-started timeout decisions are pure", () => {
+	const picks = [{ number: 1 }, { number: 2 }, { number: 3 }];
+	expect(singletons(picks, ({ number }) => number === 3)).toEqual(picks.slice(0, 2));
+	expect(
+		emptiedSplits(["app/quest/m0/README.md"], ["app/quest/m0/child.md"], (readme, path) =>
+			path.startsWith(readme.slice(0, -"README.md".length)),
+		),
+	).toBe(true);
+	expect(timedOutBeforeStart([{ conclusion: "queued" }, { conclusion: "requested" }])).toBe(true);
+	expect(timedOutBeforeStart([{ conclusion: "queued" }, { conclusion: "failure" }])).toBe(false);
 });
 
 test("two PRs' faults on one runner pause recovery in whichever order they are noted", () => {
@@ -400,7 +671,7 @@ test("two PRs' faults on one runner pause recovery in whichever order they are n
 				[b, a],
 			] as const) {
 				const { health, called } = note(first, second);
-				expect(called !== undefined).toBe(pair && recent(first));
+				expect(called !== undefined).toBe(pair && recent(first) && recent(second));
 				if (!called) continue;
 				paused++;
 				expect(awaitsRunner(health, false, now)).toBe(true);
@@ -425,4 +696,41 @@ test("an older fault noted late neither hides the newer one nor forgets another 
 		"ci-2": { number: 9, event: "9", at: at(44) },
 	});
 	expect(note(health, "ci-1", 3, 45).called?.numbers).toEqual([1, 3]);
+});
+
+test("a stale incoming runner fault cannot renew a pause", () => {
+	const at = (minute: number) => iso(minute * 60_000);
+	const now = 60 * 60_000;
+	const first = noteFault({ seen: {} }, { runner: "ci-1", failure: "setup", number: 1, event: "one", at: at(50) }, now);
+	const second = noteFault(
+		first.health,
+		{ runner: "ci-1", failure: "setup", number: 2, event: "two", at: at(20) },
+		now,
+	);
+	expect(second.called).toBeUndefined();
+});
+
+test("a fault on another runner is not suppressed by an existing pause", () => {
+	const now = 10 * 60_000;
+	let health = noteFault(
+		{ seen: {} },
+		{ runner: "ci-1", failure: "setup", number: 1, event: "one", at: iso(8 * 60_000) },
+		now,
+	).health;
+	health = noteFault(
+		health,
+		{ runner: "ci-2", failure: "setup", number: 8, event: "eight", at: iso(8 * 60_000) },
+		now,
+	).health;
+	health = noteFault(
+		health,
+		{ runner: "ci-1", failure: "setup", number: 2, event: "two", at: iso(9 * 60_000) },
+		now,
+	).health;
+	const other = noteFault(
+		health,
+		{ runner: "ci-2", failure: "setup", number: 3, event: "three", at: iso(11 * 60_000) },
+		12 * 60_000,
+	);
+	expect(other.called?.runner).toBe("ci-2");
 });

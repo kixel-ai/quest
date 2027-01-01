@@ -121,6 +121,8 @@ describe("a head branch GitHub refuses to restore", () => {
 			await expect(pass(minute)).rejects.toThrow("restoring topic-1");
 		expect(refusals()).toBe(0);
 		rmSync(lock(forge.origin));
+		// GitHub can lag after the restore push. The queue must retain the head until this read catches up.
+		forge.lag = 2;
 		expect(await pass(10)).toEqual(["rebuilding 1,2", "building 1,2"]);
 		expect(forge.ref("upstream/project", "refs/heads/topic-1")).toBe(pins[0]!);
 		expect([raised, one.comments]).toEqual([[], undefined]);
