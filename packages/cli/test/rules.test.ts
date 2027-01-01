@@ -2,14 +2,13 @@
 
 import { beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import type { ShellSyntax } from "@kixel-ai/quest-core/command";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import {
 	broken as brokenIn,
-	CHECKED_CONTEXT,
 	callSyntax,
 	GLOBAL_INSTALL,
 	POWERSHELL_USER_ASKED,
@@ -20,7 +19,6 @@ import {
 	UNKNOWN_DIRECTORY,
 	USER_ASKED,
 } from "../src/quest/rules";
-import { CONTEXT } from "../src/quest/skills";
 import { configure, initRepository, tempDir } from "./fixture";
 
 const askable = (rule: string) =>
@@ -779,12 +777,6 @@ test("stress-ng and stress are blocked, while help and lookups pass", () => {
 	expect(bash("command -p -v stress-ng")).toEqual([]);
 	expect(bash("command -p stress-ng --cpu 4")).toEqual([RULES.load]);
 	expect(bash("stress-ng --help")).toEqual([]);
-});
-
-test("docs/context.md is the rules `quest context` prints in any checkout to an unhooked agent, for agents without the CLI", () => {
-	expect(readFileSync(join(import.meta.dirname, "../../../docs/context.md"), "utf8")).toBe(
-		`${CONTEXT}\n${CHECKED_CONTEXT}`,
-	);
 });
 
 test("a command substitution's commands are checked, and quoted text runs nothing", () => {

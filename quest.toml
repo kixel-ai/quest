@@ -11,12 +11,9 @@ ci = false
 decisions = "orchestrator"
 # What every test reads without a path of its own: the runtime's config. A change to this table runs every test too, and
 # one to a task's own table runs that task and those after it.
-# The JavaScript package suites use coarse whole-workspace keys, so every tracked file they could read invalidates each
-# package pass. Package scope requires an explicit unit_scope = "package" and complete unit_inputs declarations.
 invalidate_all = ["bunfig.toml"]
-# The dev shells read the top-level Nix files and hooks. Only the package tests read nix/checks/,
-# whose tryEval assertions would disable caching of the shell derivations.
-shell = ["nix/*.nix", "nix/*.sh"]
+# The named task shells never load node-modules-hook.sh. Only the default development shell does.
+shell = ["nix/*.nix", "nix/mbx-shell-hook.sh"]
 # The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest weekly and when a dev shell input
 # changes. Other matching main pushes publish only packages.default and its bundle, which the workflow names itself.
 cache = ["devShells.default", "devShells.js", "devShells.lint", "devShells.test", "devShells.server", "devShells.cache", "packages.default", "packages.default.bundle"]
@@ -68,33 +65,7 @@ dev_shell = "js"
 tier = "gate"
 phase = "fast"
 run = """
-bun -e '
-import { tests } from "./quest.toml";
-import { unitMatches } from "@kixel-ai/quest-core/manifest-plan";
-for (const [name, { tags = [] }] of Object.entries(tests)) {
-    if (tags.includes("check") === tags.includes("test")) {
-        console.error("quest.toml: [tests." + name + "] must have exactly one of check or test");
-        process.exitCode = 1;
-    }
-}
-const { workspaces } = JSON.parse(await Bun.file("package.json").text());
-const manifests = [];
-for (const pattern of workspaces) {
-    for await (const path of new Bun.Glob(pattern + "/package.json").scan(".")) manifests.push(path);
-}
-const units = [];
-for (const path of manifests) units.push(JSON.parse(await Bun.file(path).text()).name);
-const packageTasks = ["test-packages", "test-server-packages"].map((name) => tests[name]);
-for (const unit of units) {
-    const count = packageTasks.filter(({ exclude_units = [] }) =>
-        exclude_units.some((pattern) => unitMatches(pattern, unit))
-    ).length;
-    if (count !== 1) {
-        console.error("quest.toml: " + unit + " must be excluded from exactly one package test task");
-        process.exitCode = 1;
-    }
-}
-'
+bun test --timeout 300000 ./scripts/manifest.test.ts
 bun run --silent quest check
 bun run --silent quest --root examples/export check
 """
@@ -123,9 +94,9 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh .github/scripts/*.sh nix
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = [".github/workflows/release.yml", ".github/workflows/rollback-release.yml", "scripts/release/", "scripts/shell.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/nix-cache.test.ts", "scripts/setup-mbx.test.ts", "scripts/bisect.test.ts", ".github/scripts/", ".github/workflows/bisect.yml", ".github/workflows/nix-cache.yml", ".github/workflows/nix-cache-publish.yml", ".github/actions/setup-mbx/", "scripts/package-test.ts"]
+paths = [".github/workflows/release.yml", ".github/workflows/rollback-release.yml", "scripts/release/", "scripts/shell.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/nix-cache.test.ts", "scripts/node-modules-hook.test.ts", "nix/node-modules-hook.sh", "scripts/setup-mbx.test.ts", "scripts/bisect.test.ts", ".github/scripts/", ".github/workflows/bisect.yml", ".github/workflows/nix-cache.yml", ".github/workflows/nix-cache-publish.yml", ".github/actions/setup-mbx/", "scripts/package-test.ts"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
-run = "bun scripts/package-test.ts ./scripts/ --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs,ci-alert,audit-messages,demo,mise-pins,queue-build}.test.ts' --path-ignore-patterns 'scripts/{nightly,records}/**'"
+run = "bun scripts/package-test.ts ./scripts/ --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs,docs-drift,manifest,ci-alert,audit-messages,demo,mise-pins,queue-build}.test.ts' --path-ignore-patterns 'scripts/{nightly,records}/**'"
 
 # The scripts' tests that import the packages' sources, check paths against them, as queue-build's does, or run the CLI
 # from source, which imports its assets, as the nightly tests and the export example's demo do. Apart, so an edit to the
@@ -150,14 +121,13 @@ exclude = ["packages/cli/assets/**/*.md"]
 inputs = ["package.json", "bun.lock"]
 run = "bun test --timeout 300000 ./scripts/boundaries.test.ts"
 
-# The docs' and the CLI's links and anchors, and llms.txt against the CLI's commands and schemas. A link can name any file,
-# so any change runs it (1s).
+# Public docs and shipped instructions against the CLI. A link can name any file, so any change runs this check.
 [tests.docs]
 tags = ["check"]
 dev_shell = "js"
 tier = "gate"
 phase = "fast"
-run = "bun test --timeout 300000 ./scripts/docs.test.ts"
+run = "bun test --timeout 300000 ./scripts/docs.test.ts ./scripts/docs-drift.test.ts"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled binary.
 [tests.lifecycle-js]
@@ -234,7 +204,7 @@ run = 'nix build --no-eval-cache --no-link --print-build-logs ".#checks.$(nix co
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["test/fixtures/mk-flake/", "nix/checks/mk-flake.nix", "nix/arbitre.nix", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh", "flake.nix", "flake.lock", "quest.toml"]
+paths = ["test/fixtures/mk-flake/", "nix/checks/mk-flake.nix", "nix/arbitre.nix", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh", "nix/node-modules-hook.sh", "flake.nix", "flake.lock", "quest.toml"]
 run = """
 nix build --no-eval-cache --no-link --print-build-logs ".#checks.$(nix config show system).mk-flake"
 nix flake check --no-eval-cache --no-build
@@ -278,19 +248,25 @@ after = ["cache-install"]
 paths = ["packages/cache/", "packages/protocol/", "scripts/bun-run.test.ts"]
 run = "bun test scripts/bun-run.test.ts && bun run --cwd packages/cache test"
 
-# Every member package's own suite, its `test` script, uses a coarse whole-workspace key. A change runs every package,
-# and each cache miss runs at once in a run of its own, so a failing package costs the passing ones nothing on the next
-# run. Bun's test preload, which bunfig.toml names, is no source's import.
+# Run each package's test script against its dependency closure and the files it reads outside the workspace.
+# The Bun preload lives in test-support. The CLI and land share scripts/test.ts, which lists the server tests to skip.
 [tests.test-packages]
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
 workspace = "js"
-inputs = ["packages/test-support/src/"]
+unit_scope = "package"
+paths = ["packages/"]
+exclude = ["packages/cache/"]
+inputs = ["packages/test-support/src/", "scripts/package-test.ts"]
 exclude_units = ["@kixel-ai/quest-server", "@kixel-ai/quest-e2e"]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
-# JavaScript package tasks intentionally use the coarse whole-workspace key.
+[tests.test-packages.unit_inputs]
+"@kixel-ai/quest-cli" = [
+	"scripts/test.ts", "packages/server/test/", ".claude/skills/", ".agents/skills/",
+	"justfile", "quest.toml", "mise.toml", "mise.lock", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh",
+]
 
 # The server and end-to-end suites, which need ClickHouse from the server shell, remain a separate task so the other
 # six workspace packages do not hash or build that shell.

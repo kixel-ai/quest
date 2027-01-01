@@ -10,6 +10,9 @@ import type { Nodes } from "mdast";
 
 import { createCli } from "../packages/cli/src/commands/cli";
 import { main, registerCommands } from "../packages/cli/src/main";
+import { CHECKED_CONTEXT } from "../packages/cli/src/quest/rules";
+import { CONTEXT, VISION } from "../packages/cli/src/quest/skills";
+import { initRepository, run } from "../packages/cli/test/fixture";
 import { markdown, rendered } from "../packages/core/src/doc";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
@@ -173,6 +176,24 @@ test("every link in the docs and the CLI's help leads somewhere", () => {
 	const read = (path: string) => readFileSync(resolve(ROOT, path), "utf8");
 	expect(listed.filter((path) => PAGE.test(path))).toContain("llms.txt");
 	expect(brokenLinks({ paths: new Set(listed), read })).toEqual([]);
+});
+
+// The CLI's skills.test.ts checks the budgets on every platform. Check the published copies here.
+test("always-loaded context and all primary language packs stay under budget and sync docs/context.md", () => {
+	const docs = readFileSync(resolve(ROOT, "docs/context.md"), "utf8");
+	expect(docs).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+});
+
+test("shared base vision stays under budget, fits in planning skills, and syncs docs/vision.md", () => {
+	const docs = readFileSync(resolve(ROOT, "docs/vision.md"), "utf8");
+	expect(docs).toBe(VISION);
+});
+
+test("docs/context.md is the rules `quest context` prints in any checkout to an unhooked agent, for agents without the CLI", async () => {
+	// An empty checkout adds neither language packs nor repository-specific rules.
+	const out = await run("--root", initRepository(), "context");
+	expect(out.code, out.stderr).toBe(0);
+	expect(readFileSync(resolve(ROOT, "docs/context.md"), "utf8")).toBe(out.stdout);
 });
 
 test("llms.txt names exactly the CLI's commands and schemas", async () => {

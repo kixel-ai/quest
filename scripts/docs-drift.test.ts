@@ -3,11 +3,10 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Command } from "commander";
-import { createCli } from "../src/commands/cli";
-import { registerCommands } from "../src/main";
+import { type Cli, createCli } from "../packages/cli/src/commands/cli";
+import { registerCommands } from "../packages/cli/src/main";
 
-const ROOT = join(import.meta.dirname, "../../..");
+const ROOT = join(import.meta.dirname, "..");
 const FILES = [
 	"README.md",
 	"SETUP.md",
@@ -27,7 +26,7 @@ const FILES = [
 /** Names of GitHub checks, which read like commands. */
 const CHECKS = ["land", "queue"];
 
-function program(): Command {
+function program(): Cli["program"] {
 	const cli = createCli([], { stdout() {}, stderr() {} });
 	registerCommands(cli);
 	return cli.program;
@@ -42,7 +41,7 @@ function named(text: string): string[] {
 }
 
 /** The first word of `line` that is no subcommand of the command before it, or null when all are. */
-function unknown(line: string, root: Command): string | null {
+function unknown(line: string, root: Cli["program"]): string | null {
 	const words = line.split(/\s+/).slice(1);
 	if (words[0] === "--root") words.splice(0, 2);
 	let at = root;

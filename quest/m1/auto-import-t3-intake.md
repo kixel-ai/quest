@@ -22,7 +22,7 @@ Decided 2026-12-29 (maintainer, transcript audit): ✅ bypass GitHub issues for 
   - `packages/cli/assets/AGENTS.md` (lines 3 and 40): match `CONTEXT.md` — GitHub issues remain the untrusted inbox for external contributors, alerts, and unconfigured hosts, while internal agent follow-ups use host-configured intake where present.
   - `quest/m1/mistake-audit.md` (Goal and the December 13 decision): explicitly supersede the December 13 decision for internal follow-ups so the weekly mistake audit routes internal recurring classes through host-configured intake where configured, keeping GitHub issues for hosts/repositories without one and for external repositories.
   - Align the guidance in `packages/cli/src/pr/landed.ts`, `packages/cli/assets/skills/plan.md`, and `docs/quest-log.md`. For confirmed intake delivery, record a public-safe summary and the handoff outcome under `## Follow-ups` without exposing private links. Keep the issue link for issue-based delivery.
-- **Verification**: `quest check`, `bun test packages/cli/test/skills.test.ts` (confirming `CONTEXT.md` stays within its budget, `docs/context.md` sync, and every composed skill within inline limits), plus `just check && just test`.
+- **Verification**: `quest check`, `bun test packages/cli/test/skills.test.ts scripts/docs.test.ts` (confirming `CONTEXT.md` stays within its budget, `docs/context.md` sync, and every composed skill within inline limits), plus `just check && just test`.
 
 ## Waiting
 

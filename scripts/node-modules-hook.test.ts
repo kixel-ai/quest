@@ -7,11 +7,11 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { tempDir } from "./fixture";
+import { tempDir } from "../packages/test-support/src/teardown";
 
 // The hook and the stubs are shell scripts.
 const posix = process.platform !== "win32";
-const HOOK = fileURLToPath(new URL("../../../nix/node-modules-hook.sh", import.meta.url));
+const HOOK = fileURLToPath(new URL("../nix/node-modules-hook.sh", import.meta.url));
 
 /**
  * A quest checkout with no node_modules, and a PATH directory whose `bun` logs and installs, or fails on $BUN_FAIL, or

@@ -7,7 +7,6 @@ import { SKILL_DIRS } from "@kixel-ai/quest-core/init";
 import { ACTIONS } from "../src/pr/next/action";
 import { CONTEXT_PACKS, contextPack, contextPacks } from "../src/quest/context";
 import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
-import { CHECKED_CONTEXT } from "../src/quest/rules";
 import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill, VISION } from "../src/quest/skills";
 
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s frontmatter is complete", (_, skill) => {
@@ -148,7 +147,7 @@ test("the guide splits at its own headings, not the format example's", () => {
 });
 
 /** Always-loaded rules plus every primary language pack fit together in one single hook with generous headroom. */
-test("always-loaded context and all primary language packs stay under budget and sync docs/context.md", () => {
+test("always-loaded context and all primary language packs stay under budget", () => {
 	expect(CONTEXT.length).toBeLessThanOrEqual(2_800);
 	const primary = CONTEXT_PACKS.filter((pack) => pack.manifests).map((pack) => pack.name);
 	expect(primary).toEqual(["nix", "python", "rust", "ts"]);
@@ -165,13 +164,10 @@ test("always-loaded context and all primary language packs stay under budget and
 	expect(() => contextPack("nope")).toThrow("no context pack named nope");
 	expect(() => contextPack("docs")).toThrow("no context pack named docs");
 	expect(() => contextPack("shell")).toThrow("no context pack named shell");
-
-	const docs = readFileSync(join(import.meta.dirname, "../../../docs/context.md"), "utf8");
-	expect(docs).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
 });
 
 /** The shared base vision stays short so planning skills leave room for a repository's VISION.md under INLINE_LIMIT. */
-test("shared base vision stays under budget, fits in planning skills, and syncs docs/vision.md", () => {
+test("shared base vision stays under budget and fits in planning skills", () => {
 	expect(VISION.trim()).not.toBe("");
 	expect(VISION.length).toBeLessThanOrEqual(1_800);
 	for (const s of SKILLS.filter((each) => each.loadsVision)) {
@@ -179,6 +175,4 @@ test("shared base vision stays under budget, fits in planning skills, and syncs 
 		const total = s.instructions.length + 2 + VISION.trim().length + echoed.length + 1;
 		expect(total, s.name).toBeLessThanOrEqual(INLINE_LIMIT - 10_000);
 	}
-	const docs = readFileSync(join(import.meta.dirname, "../../../docs/vision.md"), "utf8");
-	expect(docs).toBe(VISION);
 });

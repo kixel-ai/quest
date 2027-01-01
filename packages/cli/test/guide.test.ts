@@ -14,7 +14,7 @@ test("skill lists every skill", async () => {
 });
 
 test("skill prints what the skill builds on", async () => {
-	const out = await run("skill", "plan");
+	const out = await run("--root", initRepository(), "skill", "plan");
 	expect(out.code).toBe(0);
 	expect(out.stdout).toContain("\n# The grill skill\n");
 	expect(out.stdout).toContain("\n# Quest guide\n\n## Model\n");
