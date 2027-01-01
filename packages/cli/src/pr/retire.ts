@@ -199,6 +199,7 @@ export async function retiring(
 	{ url, branch, base, body }: { url: string; branch: string; base: string; body: string },
 	sha: string,
 	trunk: string,
+	strict = false,
 ): Promise<boolean> {
 	const needs = retirement(branch, base, trunk);
 	if (needs.kind !== "retirement") return false;
@@ -206,7 +207,7 @@ export async function retiring(
 		await merged(reader, pull, url, body, sha, needs.branch, base, trunk);
 		return true;
 	} catch (error) {
-		if (error instanceof Refusal) return false;
+		if (!strict && error instanceof Refusal) return false;
 		throw error;
 	}
 }

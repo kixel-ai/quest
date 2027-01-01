@@ -143,6 +143,7 @@ export function mergeMutations({ world, scope, writes, nextEvent, query, variabl
 						if (repo.queue && ready) return json({ errors: [{ message: "Pull request is in clean status" }] });
 						pull.landing = true;
 						pull.autoMerge = {
+							enabledBy: { login: world.app.slug, __typename: "Bot" },
 							enabledAt: new Date().toISOString(),
 							commitBody: typeof variables.body === "string" ? variables.body : "",
 						};

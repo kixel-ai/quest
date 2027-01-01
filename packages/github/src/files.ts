@@ -360,31 +360,19 @@ export async function headTreePaths(
 	base: string,
 	sha: string,
 ): Promise<string[] | null> {
-	const compared = object(
-		await (await github.request(`${repositoryPath(repository)}/compare/${encodeURIComponent(base)}...${sha}`)).json(),
-	);
-	const listed = array(compared.files);
-	const listedPaths = listed.flatMap((file) => [
-		string(file.filename),
-		...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
-	]);
-	if (listed.length < COMPARE_LIMIT) return listedPaths;
+	const files = await headFiles(github, repository, base, sha);
 	let baseSha = base;
-	if (!/^[a-f0-9]{40}$/i.test(base)) {
+	if (files === null && !/^[a-f0-9]{40}$/i.test(base)) {
 		const ref = object(
-			await (await github.request(`${repositoryPath(repository)}/git/ref/heads/${encodeURIComponent(base)}`)).json(),
+			await (
+				await github.request(
+					`${repositoryPath(repository)}/git/ref/heads/${base.split("/").map(encodeURIComponent).join("/")}`,
+				)
+			).json(),
 		);
 		baseSha = string(object(ref.object).sha);
 	}
-	try {
-		return (await diff(github, repository, sha, baseSha)).map(([path]) => path);
-	} catch (error) {
-		if (error instanceof DiffLimitError) return null;
-		// The compare rows remain useful for migration detection when a test double or an older GitHub response omits
-		// the commit counts needed to walk the tree. Callers still fail closed through the ordinary unlisted-file gate.
-		if (error instanceof Error && /no commit counts/.test(error.message)) return listedPaths;
-		throw error;
-	}
+	return (await headChanges(github, repository, base, baseSha, sha, files))?.paths ?? null;
 }
 
 /**
@@ -407,6 +395,7 @@ export async function headChanges(
 			previous: typeof file.previous_filename === "string" ? file.previous_filename : null,
 			change: fileChange(file.status),
 		}));
+		if (changes.some(({ change, previous }) => change === "renamed" && previous === null)) return null;
 		return {
 			paths: changes.flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous])),
 			changes,
@@ -419,7 +408,8 @@ export async function headChanges(
 			changes: entries.map(([path, change]) => ({ path, previous: null, change })),
 		};
 	} catch (error) {
-		if (error instanceof DiffLimitError) return null;
+		if (error instanceof DiffLimitError || (error instanceof Error && /no commit counts/.test(error.message)))
+			return null;
 		throw error;
 	}
 }

@@ -604,7 +604,20 @@ alone fails, which is also the flake check: after a flaky failure every
 suspect lands. A failed or timed-out candidate of one pick, or a pick that
 conflicts with the base, drops it as GitHub's queue removes a PR: the watcher
 records the drop and failing jobs, disarms auto-merge and comments with the
-log tails. Both queues use the same recovery rules. Only a promotion's refresh
+log tails. Both queues use the same recovery rules.
+
+Before requeueing, the watcher checks the gates again. A
+[landing comment](pull-requests/own.md#what-only-a-person-may-land) can clear
+only `decisions_pending`, `ask_first`, and `breaking`. For `agent_rules`,
+`quest_drop`, `repo_decisions`, and `destructive_migration`, the watcher needs
+the manual marker on an auto-merge request pinned to the dropped head and
+enabled by a human writer. It carries that pick only through a recorded retry
+or a repair it made itself. GitHub's native queue can leave no such request,
+including on direct enqueue. Without that evidence the watcher names the
+blocked changes on the PR. A writer can review the files and requeue the
+current head with `quest pr land <pr> <sha> --pick`.
+
+Only a promotion's refresh
 job writes to `quest-sync/main-to-stable`, so the watcher retries that branch
 unchanged after a runner fault or a transient infrastructure failure and otherwise hands it back.
 A re-enqueue arms auto-merge again, pinned to the head, which

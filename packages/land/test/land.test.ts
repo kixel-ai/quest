@@ -64,6 +64,21 @@ describe("quest land", () => {
 		expect(plan.queue.map(({ number }) => number)).toEqual([pull.number]);
 	});
 
+	test("a marker without a verified human writer cannot clear policy", async () => {
+		const forge = new Forge();
+		const pull = forge.pull("Rules", { "AGENTS.md": "changed" });
+		for (const enabledBy of [
+			null,
+			{ __typename: "Bot", login: "gate[bot]" },
+			{ __typename: "User", login: "reader" },
+		]) {
+			pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true), enabledBy };
+			expect((await resolveQueue(REPOSITORY, SQUASH, await forge.deps())).eject).toMatchObject([
+				{ reason: "agent_rules" },
+			]);
+		}
+	});
+
 	test("quest-drop PRs require a head-bound manual pick", async () => {
 		const forge = new Forge();
 		forge.advance({ "quest/m1/old.md": "# [S] Old quest\n\n## Goal\n\nOld.\n" });

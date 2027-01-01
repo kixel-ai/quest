@@ -3,15 +3,8 @@
 
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import { type LandingReceipt, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
-import {
-	autoMergeOptOut,
-	conventionalTitles,
-	MANIFEST_FILE,
-	manifestIncludes,
-	orchestratorDecisions,
-	TITLE_POLICY_FILES,
-} from "@kixel-ai/quest-core/manifest";
-import { destructiveMigrationReason, type EnqueueFacts, evaluatePr, titlePolicy } from "@kixel-ai/quest-core/pr-policy";
+import { autoMergeOptOut, conventionalTitles, TITLE_POLICY_FILES } from "@kixel-ai/quest-core/manifest";
+import { type EnqueueFacts, evaluatePr, titlePolicy } from "@kixel-ai/quest-core/pr-policy";
 import {
 	ALLOWS,
 	GitHub,
@@ -24,11 +17,12 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { changedFile, fileTexts, headFiles, repoDecisionChange } from "@kixel-ai/quest-github/files";
+import { changedFile, headFiles } from "@kixel-ai/quest-github/files";
 import { pullRequestStatus } from "@kixel-ai/quest-github/status";
 import { OWN_MERGE } from "../ci/own-build";
 import type { RepositoryReader } from "./hold";
 import { type LandRequest, land } from "./hold";
+import { baseDecisions, readLandingFacts } from "./landing-gates";
 import { readRoutine } from "./routine";
 
 /** Why `quest pr ready` leaves the PR for a pick, or null when it lands it. */
@@ -88,27 +82,23 @@ async function enqueueFacts(
 	if (status.head !== sha)
 		throw new Error(`the head of ${status.url} moved while it was read; run quest pr ready again`);
 	const files = rows?.map(changedFile) ?? null;
-	const destructiveMigration = files === null ? null : destructiveMigrationReason(files);
 	const inBase = head.repo != null && object(head.repo).id === object(base.repo).id;
 	const body = typeof pull.body === "string" ? pull.body : "";
-	const quest = `${prefix}${branchQuest(branch)}`;
+	const quest = branch.startsWith("quest/") ? `${prefix}${branchQuest(branch)}` : undefined;
 	const queue = needs.mergeQueue;
 	const landed = needs.landApps.length > 0;
 	const methods = Object.values(ALLOWS);
-	const read = await fileTexts(reader, pr, target, [...TITLE_POLICY_FILES, quest]);
-	const root = read.get(MANIFEST_FILE) ?? null;
-	const manifests = new Map([
-		[MANIFEST_FILE, root],
-		...(await fileTexts(reader, pr, target, root === null ? [] : manifestIncludes(root))),
-	]);
-	const readManifest = (path: string) => {
-		const text = manifests.get(path) ?? read.get(path) ?? null;
-		return text === null ? null : { kind: "file" as const, text };
-	};
-	const orchestrator = orchestratorDecisions(readManifest);
-	const repoDecisions = files?.some(({ path, previous }) => path === MANIFEST_FILE || previous === MANIFEST_FILE)
-		? await repoDecisionChange(reader, pr, target, sha)
-		: null;
+	const { orchestrator, readManifest } = await baseDecisions(
+		reader,
+		pr,
+		target,
+		quest ? [...TITLE_POLICY_FILES, quest] : TITLE_POLICY_FILES,
+	);
+	// A capped listing already blocks auto-enqueue, so no tree walk can clear it.
+	const policy =
+		rows === null
+			? null
+			: await readLandingFacts(reader, pr, { base: target, baseSha: string(base.sha), sha, branch }, { files: rows });
 	return {
 		...status,
 		title: string(pull.title),
@@ -118,11 +108,11 @@ async function enqueueFacts(
 		inBase,
 		optOut: autoMergeOptOut(readManifest),
 		orchestratorDecisions: orchestrator,
-		tracked: branch.startsWith("quest/") && read.get(quest) != null,
+		tracked: quest !== undefined && readManifest(quest) !== null,
 		routine: files === null ? null : await readRoutine(reader, pr, pull, files, prefix, orchestrator),
 		files,
-		destructiveMigration,
-		repoDecisions,
+		destructiveMigration: policy?.destructiveMigration,
+		repoDecisions: policy?.repoDecisions,
 		resolvesThreads: needs.resolvesThreads,
 		gated: queue || needs.checks.length > 0 || needs.workflows.length > 0,
 		queued: queue || landed,

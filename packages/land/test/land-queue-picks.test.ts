@@ -3,6 +3,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { BACK_SYNC } from "@kixel-ai/quest-core/manifest";
+import { retirementBody } from "@kixel-ai/quest-core/pr-body";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";
 import type { Pull } from "@kixel-ai/quest-test-support/github";
 import { saveCarry } from "../src/land-publish";
@@ -205,6 +206,52 @@ describe("the own queue's picks only a person may land", () => {
 		forge.pull("Drop", { "quest/m0/c.md": null }, { branch: "quest/m0/c" });
 		expect(await pass()).toEqual(["ejected 3", "building 1"]);
 		expect(forge.comment(3)).toContain("<!-- quest land: quest_drop -->");
+	});
+
+	test("a reviewed retirement that loses its backport while building cannot land", async () => {
+		const { forge, pass, intercept } = queueSetup();
+		const path = "quest/m0/a.md";
+		forge.advance({ [path]: "# [S] Old\n\n## Goal\n\nOld.\n" });
+		const base = forge.main();
+		const url = "https://github.com/upstream/project/pull/42";
+		const body = retirementBody(`https://github.com/upstream/project/blob/main/${path}`, path, url, "stable");
+		const pull = forge.pull(
+			"Retire",
+			{ [path]: null },
+			{ branch: "retire/quest/m0/a", pull: { body, reviewed: ", asks none" } },
+		);
+		intercept.push((endpoint, _real, init) => {
+			if (endpoint.endsWith("/commits/main")) return Promise.resolve(Response.json({ sha: base }));
+			if (endpoint.endsWith(`/git/trees/${base}?recursive=1`))
+				return Promise.resolve(
+					Response.json({ tree: [path, "quest/README.md"].map((path) => ({ type: "blob", path })) }),
+				);
+			if (endpoint.endsWith("/graphql") && String(init?.body).includes("query Backport("))
+				return Promise.resolve(
+					Response.json({
+						data: {
+							repository: {
+								pullRequest: {
+									number: 42,
+									url,
+									state: "MERGED",
+									headRefName: "quest/m0/a",
+									baseRefName: "stable",
+									headRefOid: "a".repeat(40),
+									mergeCommit: { oid: "b".repeat(40) },
+								},
+							},
+						},
+					}),
+				);
+		});
+		expect(await pass()).toEqual(["building 1"]);
+		pull.body = "";
+		report(forge, "SUCCESS");
+		expect(await pass()).toContain("refused 1");
+		expect(forge.main()).toBe(base);
+		expect(await pass()).toContain("ejected 1");
+		expect(forge.comment(1)).toContain("<!-- quest land: quest_drop -->");
 	});
 
 	test("a destructive migration is ejected until a maintainer picks its head", async () => {

@@ -1,11 +1,54 @@
 import { expect, test } from "bun:test";
 import * as fc from "fast-check";
 
-import { type EnqueueFacts, evaluatePr, idleReason, type LandFacts, type TriageFacts } from "../src/pr-policy";
+import {
+	type EnqueueFacts,
+	evaluatePr,
+	idleReason,
+	type LandFacts,
+	type QueueFacts,
+	type TriageFacts,
+} from "../src/pr-policy";
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
 const check = (name: string, required = true) => ({ name, required, result: "failure" as const, url: null });
+const stopReasons = [
+	"manual",
+	"manually_disabled",
+	"merge_conflict",
+	"failed_checks",
+	"checks_timed_out",
+	"changes_requested",
+	"unresolved_conversations",
+	"head_moved",
+	"restore_refused",
+	"not_pinned",
+	"tree_mismatch",
+	"merge_refused",
+	"fork_head",
+	"unanswered_signal",
+	"afk_unsure",
+	"unreviewed",
+	"security_pass",
+	"agent_rules",
+	"quest_drop",
+	"destructive_migration",
+	"protected_path",
+	"repo_decisions",
+	"caused_by",
+	"decisions_pending",
+	"ask_first",
+	"breaking",
+	"maintainer_wait",
+] as const;
+const stopArbitrary = fc.record({
+	reason: fc.constantFrom(...stopReasons),
+	actor: fc.constant("queue"),
+	at: fc.constant("2026-12-30T00:00:00Z"),
+	head: fc.constantFrom(HEAD, OLD, null),
+	rerun: fc.boolean(),
+});
 const base: Partial<LandFacts> = {
 	state: "open",
 	head: HEAD,
@@ -31,6 +74,8 @@ const base: Partial<LandFacts> = {
 	awaitingPick: false,
 	agentRules: null,
 	questDrop: null,
+	repoDecisions: null,
+	exempt: false,
 	destructiveMigration: null,
 	manualPick: false,
 	landPick: false,
@@ -49,7 +94,10 @@ type GeneratedFacts = {
 	abandoned: boolean;
 	waits: unknown[];
 	locked: boolean;
-	landingStopped: object | null;
+	landingStopped: EnqueueFacts["landingStopped"];
+	body: string;
+	branch: string;
+	repoDecisions: boolean;
 	autoMerge: { head: string | null } | null;
 	afkUnsure: number;
 	failed: boolean;
@@ -89,7 +137,15 @@ const factsArbitrary: fc.Arbitrary<GeneratedFacts> = fc.record({
 		[{ line: 1, party: "outside", text: "wait", kind: "prose" }],
 	),
 	locked: fc.boolean(),
-	landingStopped: fc.boolean().map((stopped) => (stopped ? {} : null)),
+	landingStopped: fc.option(stopArbitrary),
+	body: fc.constantFrom(
+		"",
+		"## Review\n\n- pick a.ts:12 ship it?",
+		"## Waiting\n\n- Maintainer: choose",
+		"## Summary\n\nDone",
+	),
+	branch: fc.constantFrom("quest/m0/work", "retire/quest/m0/old"),
+	repoDecisions: fc.boolean(),
 	autoMerge: fc.option(fc.record({ head: fc.option(fc.constantFrom(HEAD, OLD), { nil: null }) }), { nil: null }),
 	afkUnsure: fc.nat({ max: 1 }),
 	failed: fc.boolean(),
@@ -113,7 +169,7 @@ const factsArbitrary: fc.Arbitrary<GeneratedFacts> = fc.record({
 	mergeQueue: fc.boolean(),
 });
 
-function makeFacts(given: GeneratedFacts): LandFacts {
+function makeFacts(given: GeneratedFacts): LandFacts & QueueFacts {
 	return {
 		...base,
 		...given,
@@ -132,13 +188,16 @@ function makeFacts(given: GeneratedFacts): LandFacts {
 		agentRules: given.agentRules ? "it changes agent instructions" : null,
 		questDrop: given.questDrop ? "it drops a quest" : null,
 		destructiveMigration: given.destructiveMigration ? "it drops stored data" : null,
-	} as LandFacts;
+		repoDecisions: given.repoDecisions ? "changes decision owner" : null,
+	} as LandFacts & QueueFacts;
 }
 
 const codes = (verdict: { blockers: readonly { code: string }[] }) => verdict.blockers.map(({ code }) => code);
 
 const compatibleFacts = (given: GeneratedFacts): GeneratedFacts => ({
 	...given,
+	body: "",
+	repoDecisions: false,
 	state: "open",
 	head: HEAD,
 	picked: HEAD,
@@ -175,6 +234,12 @@ const compatibleFacts = (given: GeneratedFacts): GeneratedFacts => ({
 
 const blockerArbitrary = fc.uniqueArray(
 	fc.constantFrom(
+		"awaitingPick",
+		"repoDecisions",
+		"body",
+		"questDrop",
+		"agentRules",
+		"destructiveMigration",
 		"hold",
 		"failed",
 		"pending",
@@ -190,7 +255,7 @@ const blockerArbitrary = fc.uniqueArray(
 	{ maxLength: 2 },
 );
 
-function addBlockers(given: GeneratedFacts, blockers: readonly string[]): GeneratedFacts {
+function addBlockers(given: GeneratedFacts, blockers: readonly string[], seed: GeneratedFacts): GeneratedFacts {
 	const result = { ...given };
 	for (const blocker of blockers)
 		switch (blocker) {
@@ -213,13 +278,16 @@ function addBlockers(given: GeneratedFacts, blockers: readonly string[]): Genera
 				result.locked = true;
 				break;
 			case "landingStopped":
-				result.landingStopped = {
-					reason: "manual",
-					actor: "writer",
-					at: "2026-12-30T00:00:00Z",
-					head: HEAD,
-					rerun: false,
-				};
+				result.landingStopped = seed.landingStopped;
+				break;
+			case "body":
+				result.body = seed.body;
+				break;
+			case "repoDecisions":
+			case "agentRules":
+			case "questDrop":
+			case "destructiveMigration":
+				result[blocker] = true;
 				break;
 			case "signal":
 				result.signals = true;
@@ -282,8 +350,11 @@ test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance"
 	let enqueueAccepted = 0;
 	fc.assert(
 		fc.property(factsArbitrary, blockerArbitrary, (seed, blockers) => {
-			const facts = makeFacts(addBlockers(compatibleFacts(seed), blockers));
+			const facts = makeFacts(addBlockers(compatibleFacts(seed), blockers, seed));
 			const changedFiles = [
+				...(facts.repoDecisions
+					? [{ path: "quest.toml", previous: null, change: "modified", added: "decisions" }]
+					: []),
 				...(facts.questDrop ? [{ path: "quest/m0/old.md", previous: null, change: "removed", added: "" }] : []),
 				...(facts.agentRules ? [{ path: "AGENTS.md", previous: null, change: "modified", added: "rules" }] : []),
 				...(facts.destructiveMigration
@@ -308,6 +379,7 @@ test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance"
 			} as unknown as TriageFacts;
 			const triaged = evaluatePr(triageFacts, "triage");
 			const automatic = evaluatePr(facts, "auto_land");
+			const tick = evaluatePr(facts, "queue_tick");
 			if (triaged.action === "merge_candidate") {
 				triageAccepted++;
 				expect(automatic.action).toBe("land");
@@ -327,6 +399,7 @@ test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance"
 			const enqueued = evaluatePr(enqueueFacts as unknown as EnqueueFacts, "cli_auto_enqueue");
 			if (enqueued.action === "land") {
 				enqueueAccepted++;
+				expect(tick.action).toBe("land");
 				expect(automatic.action).toBe("land");
 			}
 		}),
@@ -341,6 +414,16 @@ test("unsafe contributor heads fail closed before automatic landing", () => {
 		fc.property(factsArbitrary, (given) => {
 			const facts = makeFacts(given);
 			const verdict = evaluatePr(facts, "auto_land");
+			const tick = evaluatePr(facts, "queue_tick");
+			const unpicked = !facts.manualPick || facts.head !== facts.picked;
+			for (const [gate, reason] of [
+				["repo_decisions", facts.repoDecisions],
+				["agent_rules", facts.agentRules],
+				["quest_drop", facts.questDrop],
+				["destructive_migration", facts.destructiveMigration],
+			] as const) {
+				expect(codes(tick).includes(gate)).toBe(unpicked && reason !== null);
+			}
 			if (
 				(!facts.landPick && (facts.askFirst?.includes("trust_boundary") || facts.askFirst?.includes("irreversible"))) ||
 				facts.uncleared !== null ||
@@ -452,4 +535,22 @@ test("every policy verdict reports the same idle reason as the standalone reduce
 		}),
 		{ seed: 2, numRuns: 1_000 },
 	);
+});
+
+test("each queue stop is judged on the same head and rerun evidence as triage", () => {
+	for (const reason of stopReasons)
+		for (const head of [HEAD, OLD, null])
+			for (const rerun of [false, true]) {
+				const facts = {
+					...triageBase,
+					landingStopped: { reason, head, rerun, actor: "queue", at: "now" },
+					checks: { failing: [], pending: [], expected: [], passed: 2, state: "success" },
+				};
+				const triage = evaluatePr(facts as unknown as TriageFacts, "triage");
+				const enqueue = evaluatePr(
+					{ ...facts, inBase: true, files: [] } as unknown as EnqueueFacts,
+					"cli_auto_enqueue",
+				);
+				expect(enqueue.action === "land").toBe(triage.action === "merge_candidate");
+			}
 });

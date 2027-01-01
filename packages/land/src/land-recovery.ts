@@ -2,7 +2,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { UNREFUSED } from "@kixel-ai/quest-cli/pr/hold";
-import { contains, enqueue, type RemoteRead } from "@kixel-ai/quest-cli/pr/land";
+import { contains, type RemoteRead } from "@kixel-ai/quest-cli/pr/land";
 import { PREEXISTING, treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { type LandingReceipt, Refusal } from "@kixel-ai/quest-core/forge";
 import { PROMOTION } from "@kixel-ai/quest-core/manifest";
@@ -17,17 +17,17 @@ import {
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
-import type { Reason } from "@kixel-ai/quest-github/land";
+import { pin, type Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, landUnreviewed, readSignals, tookOver } from "@kixel-ai/quest-github/signals";
 import {
 	ACTIVITY_GRACE_MS,
 	baseRemote,
-	described,
 	type Entry,
 	isHeld,
 	type LandMethod,
+	liveFacts,
 	mergeBase,
 	readPull,
 } from "./land";
@@ -64,6 +64,15 @@ class PickRefusal extends Handback {
 		message: string,
 	) {
 		super(message);
+	}
+}
+class FilePickRefusal extends PickRefusal {
+	constructor(
+		reason: Reason,
+		message: string,
+		readonly head: string,
+	) {
+		super(reason, message);
 	}
 }
 /** A hold ends the pick: it is said, but asks the author for nothing. */
@@ -431,13 +440,16 @@ export async function advanceRemovals(
 				plan.base.ref !== current.ref ||
 				pull.state !== "OPEN" ||
 				pull.baseRefName !== current.ref ||
-				(pull.headRefOid !== entry.head && pull.headRefOid !== removal.repair?.head) ||
-				(!removal.repair && queued(pull, removal.at))
+				(pull.headRefOid !== entry.head && pull.headRefOid !== removal.repair?.head)
 			) {
 				removal.taken = "ended";
 				return;
 			}
-			if (isHeld(pull)) throw new HeldRefusal(HELD);
+			await refuseHeld(github, entry.id, pull, current.ref, removal.at);
+			if (!removal.repair && queued(pull, removal.at)) {
+				removal.taken = "ended";
+				return;
+			}
 			if (!removal.repair) {
 				const running = context.running;
 				if (running?.number === number && running.event === removal.event) {
@@ -466,13 +478,19 @@ export async function advanceRemovals(
 			if (
 				live.state !== "OPEN" ||
 				live.baseRefName !== current.ref ||
-				(live.headRefOid !== entry.head && live.headRefOid !== head) ||
-				(!removal.requeuing && queued(live, removal.at))
+				(live.headRefOid !== entry.head && live.headRefOid !== head)
 			) {
 				removal.taken = "ended";
 				return;
 			}
-			if (isHeld(live)) throw new HeldRefusal(HELD);
+			await refuseHeld(github, entry.id, live, current.ref, removal.at);
+			// A workflow can queue our published repair while validation is unavailable. Still validate it.
+			const published =
+				head !== entry.head && live.headRefOid === head && carriedBy(state, number, head)?.heads.at(-1) === entry.head;
+			if (!published && !removal.requeuing && queued(live, removal.at)) {
+				removal.taken = "ended";
+				return;
+			}
 			if (!record.heads.includes(head)) record.heads.push(head);
 			if (kind === "retry") record.retried = true;
 			save(historyPath(state, number), record);
@@ -489,8 +507,6 @@ export async function advanceRemovals(
 					attribution: kind === "generate" ? "quest land generate" : MERGER,
 				});
 			}
-			removal.requeuing = true;
-			save(path, removal);
 			const result = await requeue(
 				github,
 				entry,
@@ -502,6 +518,7 @@ export async function advanceRemovals(
 				context.root,
 				deps.now(),
 				current.sha,
+				{ removal, path },
 			);
 			if (result === undefined) return;
 			removal.taken = result;
@@ -532,6 +549,10 @@ export async function advanceRemovals(
 							? error.reason
 							: failure.reason;
 			const action = reason === "unreviewed" ? "/quest-review" : "/quest-iterate";
+			const next =
+				error instanceof FilePickRefusal
+					? `A writer must review the file changes and run \`quest pr land ${number} ${error.head} --pick\` to requeue this head. A landing comment alone cannot approve files.`
+					: `Resolve it with ${action} before requesting another merge.`;
 			const output = error instanceof GenerateRefusal ? error.output : "";
 			// Each line is marked as quoted, so none can pass for the watcher's own.
 			if (error instanceof GenerateRefusal)
@@ -541,7 +562,7 @@ export async function advanceRemovals(
 			handBack(
 				removal,
 				failure,
-				`quest-land: handed back to the author. ${quoted(error.message)}. Resolve it with ${action} before requesting another merge.${outputBlock(output)}`,
+				`quest-land: handed back to the author. ${quoted(error.message)}. ${next}${outputBlock(output)}`,
 				reason,
 			);
 			lines.push(`handback ${number}`);
@@ -572,7 +593,7 @@ export async function unreviewedHead(
 
 async function requeue(
 	github: GitHub,
-	entry: Pick<Entry, "number" | "id" | "manualPick" | "enabledAt">,
+	entry: Pick<Entry, "number" | "id" | "enabledAt">,
 	head: string,
 	base: string,
 	dropped: string,
@@ -580,7 +601,8 @@ async function requeue(
 	state: string,
 	root: string,
 	now: number,
-	judgedBase = base,
+	judgedBase: string,
+	recovery?: { removal: Removal; path: string },
 ): Promise<LandingReceipt["outcome"] | undefined> {
 	const { id } = entry;
 	const carried = carriedBy(state, entry.number, head);
@@ -589,7 +611,8 @@ async function requeue(
 	if (string(pull.baseRefName) !== base) throw new Handback(`retargeted from ${base} before it was re-enqueued`);
 	if (string(pull.headRefOid) !== head) throw new Handback("head moved before it was re-enqueued");
 	if (pull.state === "MERGED") return "merged";
-	if (!queued(pull, dropped) && isHeld(pull)) throw new HeldRefusal(HELD);
+	if (pull.state !== "OPEN") throw new Handback("closed before it was re-enqueued");
+	await refuseHeld(github, id, pull, base, dropped);
 	// A finding or decision that arrived while the watcher worked holds the head as it would a writer's pick, even one a
 	// workflow already queued. The watcher's own commit, which read neither, answers none on the pick it replaces.
 	const [owner, repo] = string(object(pull.repository).nameWithOwner).split("/");
@@ -599,62 +622,99 @@ async function requeue(
 	).get(number)!;
 	if (held.head !== head) throw new Handback("head moved before it was re-enqueued");
 	const pr = { owner: owner!, repo: repo!, number, base };
-	const gates = await headGates(github, pr, head, judgedBase, state, root);
+	const gates = await headGates(github, pr, head, judgedBase, state, root, string(pull.headRefName));
 	const unreviewed = held.signals.length > 0 ? null : await unreviewedHead(github, pr, head, state, root, gates.exempt);
 	// Even a deterministic merge changes a contributor's head and needs a fresh security pass.
-	const uncleared = held.signals.length > 0 || unreviewed !== null ? null : gates.uncleared;
-	const { body } = described(pull);
-	const [blocked] = evaluatePr({ body, signals: held.signals, unreviewed, uncleared }, "queue_tick").blockers;
-	const needs = blocked !== undefined ? null : await unpicked(github, pr, pull, gates);
+	const uncleared = gates.uncleared;
+	const original = recovery?.removal.failure?.plan.queue[0];
+	// A landing comment covers only the review and title gates. File gates require the
+	// writer's pinned manual marker, verified when this exact queue entry was recorded.
+	const manualPick =
+		original?.manualPicker !== undefined &&
+		(original.head === head ? recovery?.removal.repair?.kind === "retry" : carried?.heads.at(-1) === original.head);
+	const needs = await unpicked(github, pr, pull, gates);
+	const { blockers } = evaluatePr(
+		{
+			...liveFacts(pull),
+			...gates,
+			head,
+			picked: head,
+			manualPick,
+			landPick: gates.landPick === true,
+			signals: held.signals,
+			unreviewed,
+			uncleared,
+		},
+		"queue_tick",
+	);
+	const [blocked] = blockers;
 	const activityUnlisted =
-		gates.exemption === "unlisted" && (blocked?.code === "unreviewed" || needs?.unattested === true);
+		gates.exemption === "unlisted" &&
+		(blocked?.code === "quest_drop" ||
+			blocked?.code === "unreviewed" ||
+			(blocked?.code === "ask_first" && needs?.unattested === true));
 	let activityLagExpired = false;
 	if (activityUnlisted) {
 		const enabledAt = Date.parse(entry.enabledAt);
 		if (Number.isFinite(enabledAt) && now - enabledAt < ACTIVITY_GRACE_MS) return undefined;
 		activityLagExpired = true;
 	}
-	if (blocked !== undefined || needs !== null) {
-		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
-		pull = await readPull(github, id);
-		if (string(pull.headRefOid) !== head) throw new Handback("head moved before it was re-enqueued");
-		// A pick on another base since is a maintainer's, judged by that base's rules, so leave it.
-		if (pull.state !== "OPEN" || string(pull.baseRefName) !== base)
-			throw new Handback(`retargeted from ${base}, or closed, before it was re-enqueued`);
-		if (pull.mergeQueueEntry != null) {
-			await github.graphql(WRITE.dequeuePullRequest, { id });
-			// Dequeuing can disarm auto-merge too, and GitHub refuses to disable a request that is gone.
-			pull = await readPull(github, id);
-		}
-		if (string(pull.headRefOid) === head && queued(pull, dropped) && pull.autoMergeRequest != null)
-			await github.graphql(
-				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
-				{ id },
-			);
+	if (blocked !== undefined) {
+		await disarm(github, id, head, base, dropped);
 		if (activityLagExpired)
 			throw new ReviewRefusal(
 				`GitHub push activity did not list this bot head within ${ACTIVITY_GRACE_MS / 60_000} minutes of auto-merge being enabled`,
 			);
-		if (needs !== null)
+		if (
+			needs !== null &&
+			(blocked.code === "ask_first" || blocked.code === "breaking" || blocked.code === "decisions_pending")
+		)
 			throw needs.reason === "unreviewed"
 				? new ReviewRefusal(needs.detail)
 				: new PickRefusal(needs.reason, needs.detail);
-		switch (blocked!.code) {
+		switch (blocked.code) {
 			case "signal":
 				throw new SignalRefusal(`its head is held by ${describe(held.signals)}`);
+			case "held":
+			case "afk_unsure":
+				throw new HeldRefusal(HELD);
+			case "changes_requested":
+				throw new PickRefusal("changes_requested", "a reviewer requested changes");
+			case "agent_rules":
+			case "quest_drop":
+			case "repo_decisions":
+			case "destructive_migration":
+				// File gates come last. Keep the instruction outside the bounded, quoted file details.
+				throw new FilePickRefusal(blocked.code, blockers.map(({ detail }) => detail).join("; "), head);
 			case "maintainer_wait":
 			case "caused_by":
-				throw new PickRefusal(blocked!.code, blocked!.detail!);
+				throw new PickRefusal(blocked.code, blocked.detail!);
 			default:
-				throw new ReviewRefusal(`its head ${blocked!.detail}`);
+				throw new ReviewRefusal(`its head ${blocked.detail}`);
 		}
 	}
 	if (!queued(pull, dropped)) {
+		const beforeMutation = () => {
+			if (!recovery) return;
+			recovery.removal.requeuing = true;
+			if (queue.kind === "own" && manualPick) recovery.removal.rearmedAt = "pending";
+			save(recovery.path, recovery.removal);
+		};
 		try {
 			if (queue.kind === "own")
-				return (await enqueue(github, id, head, queue.method, undefined, entry.manualPick)).outcome;
+				return (
+					await github.land({
+						action: "arm",
+						id,
+						head,
+						method: queue.method,
+						body: pin(head, manualPick),
+						beforeMutation,
+					})
+				).outcome;
 			return (
 				await queueHead(github, {
+					beforeMutation,
 					id,
 					head,
 					mergeState: string(pull.mergeStateStatus),
@@ -679,6 +739,37 @@ async function requeue(
 		}
 	}
 	return how(pull);
+}
+
+async function refuseHeld(github: GitHub, id: string, pull: ObjectValue, base: string, dropped: string) {
+	if (!isHeld(pull)) return;
+	if (queued(pull, dropped)) await disarm(github, id, string(pull.headRefOid), base, dropped);
+	throw new HeldRefusal(HELD);
+}
+
+async function disarm(github: GitHub, id: string, head: string, base: string, dropped: string) {
+	// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
+	let pull = await readPull(github, id);
+	if (string(pull.headRefOid) !== head) throw new Handback("head moved before it was re-enqueued");
+	// A pick on another base since is a maintainer's, judged by that base's rules, so leave it.
+	if (pull.state !== "OPEN" || string(pull.baseRefName) !== base)
+		throw new Handback(`retargeted from ${base}, or closed, before it was re-enqueued`);
+	if (pull.mergeQueueEntry != null) {
+		await github.graphql(WRITE.dequeuePullRequest, { id });
+		// Dequeuing can disarm auto-merge too, and GitHub refuses to disable a request that is gone.
+		pull = await readPull(github, id);
+	}
+	if (
+		pull.state === "OPEN" &&
+		pull.baseRefName === base &&
+		string(pull.headRefOid) === head &&
+		queued(pull, dropped) &&
+		pull.autoMergeRequest != null
+	)
+		await github.graphql(
+			"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+			{ id },
+		);
 }
 
 /**

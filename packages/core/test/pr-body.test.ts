@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import * as fc from "fast-check";
 import { refused } from "../src/caused";
 import { InputError, Refusal } from "../src/forge";
 import { issueReferences } from "../src/issues";
@@ -322,7 +323,9 @@ describe("validated PR-body writes", () => {
 		const problems = validatePrBodyWrite(malformed, { allowGovernanceBypass: true });
 		expect(problems.join("\n")).toContain("names 2 sizes");
 		expect(problems.join("\n")).toContain("Implementer");
-		expect(validatePrBodyWrite(malformed, { allowGovernanceBypass: true, section: "Summary" })).toEqual([]);
+		expect(
+			validatePrBodyWrite(malformed, { before: malformed, allowGovernanceBypass: true, section: "Summary" }),
+		).toEqual([]);
 	});
 
 	test("replaceSection preserves every byte outside the target and inserts Summary after the preamble", () => {
@@ -585,4 +588,84 @@ describe("patchPrBody", () => {
 		expect(patchPrBody("A", [note])).toBe("A\n\n## Review\n\nfixed\n");
 		expect(withoutHandBack("A\n\n## Waiting\n\n- x\n\n## B\n\nb\n\n## waiting\n")).toBe("A\n\n## B\n\nb");
 	});
+});
+
+test("section replacements cannot introduce top-level ATX or setext headings", () => {
+	fc.assert(
+		fc.property(
+			fc.constantFrom("# Waiting", "## Models", "Review\n===", "Waiting\n---"),
+			fc.integer({ min: 0, max: 3 }),
+			(heading, indent) => {
+				const text = `text\n\n${" ".repeat(indent)}${heading}`;
+				expect(() => patchPrBody("", [{ op: "replaceSection", section: "Validation", text }])).toThrow(Refusal);
+			},
+		),
+	);
+});
+
+test("replacing a section round trips literal examples and preserves its neighbors", () => {
+	fc.assert(
+		fc.property(fc.string(), fc.constantFrom("\n", "\r\n"), (value, eol) => {
+			const text = ["~~~", "## Review", JSON.stringify(value), "~~~"].join(eol);
+			const original = ["## Validation", "", "old", "", "## Models", "", "- Size: M", ""].join(eol);
+			const after = patchPrBody(original, [{ op: "replaceSection", section: "Validation", text }]);
+			expect(after).toBe(original.replace("old", () => text));
+			expect(patchPrBody(after, [{ op: "replaceSection", section: "Validation", text: "old" }])).toBe(original);
+		}),
+	);
+});
+
+test("a location cannot silently acquire a different question, even among duplicates", () => {
+	fc.assert(
+		fc.property(fc.nat(), fc.nat(), (line, value) => {
+			const question = `- pick a.ts:${line}: ship option ${value}?`;
+			const before = `## Review\n\n${question}\n${question}\n`;
+			const options = { before, allowGovernanceBypass: false };
+			expect(validatePrBodyWrite(before.replace("ship", "drop"), options).join(" ")).toContain("Review question");
+			expect(validatePrBodyWrite(before + question, options)).toEqual([]);
+		}),
+	);
+});
+
+test("a reviewer seat change preserves the cited question", () => {
+	const before = "## Review\n\n- pick a.ts:12 ship it?\n";
+	expect(
+		validatePrBodyWrite(before.replace("pick", "pick,second"), {
+			before,
+			section: "Review",
+			allowGovernanceBypass: false,
+		}),
+	).toEqual([]);
+});
+
+test("a reference definition elsewhere cannot hide part of a review question", () => {
+	const before = "## Summary\n\nOld\n\n## Review\n\n- pick a.ts:1 Should we [ship][only after approval]?\n";
+	const after = before.replace("Old", "[only after approval]: https://example.com");
+	expect(validatePrBodyWrite(after, { before, section: "Summary", allowGovernanceBypass: false }).join(" ")).toContain(
+		"Review question",
+	);
+});
+
+test.each(["[this proposal][proposal]", "![diagram][proposal]", "[proposal]"])(
+	"a scoped edit cannot redirect %s in a review question",
+	(reference) => {
+		const summary = "[proposal]: https://example.com/old\n[unused]: https://example.com/other";
+		const before = `## Summary\n\n${summary}\n\n## Review\n\n- pick a.ts:1 Adopt ${reference}?\n`;
+		const edit = (text: string) =>
+			validatePrBodyWrite(patchPrBody(before, [{ op: "replaceSection", section: "Summary", text }]), {
+				before,
+				section: "Summary",
+				allowGovernanceBypass: false,
+			});
+		expect(edit(summary.replace("/old", "/new")).join(" ")).toContain("Review question");
+		expect(edit(summary.replace("/other", "/new"))).toEqual([]);
+	},
+);
+
+test("a section edit validates every changed governance section", () => {
+	const before = "## Summary\n\nOld\n";
+	const after = `${before}\n## Models\n\n- Implementer: someone\n\n## Waiting\n\n- Human: decide\n`;
+	const reasons = validatePrBodyWrite(after, { before, section: "Summary", allowGovernanceBypass: true }).join(" ");
+	expect(reasons).toContain("Implementer");
+	expect(reasons).toContain("Human");
 });

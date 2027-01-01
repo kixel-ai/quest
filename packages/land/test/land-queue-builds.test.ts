@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { pin } from "@kixel-ai/quest-github/land";
 import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
 import { parseCandidateCheck } from "../src/land";
+import { save } from "../src/land-daemon";
 import { queueReporter } from "../src/land-events";
 import { LOST_PUSH_GRACE, LOST_PUSH_RETRIES } from "../src/land-queue";
-import { readRemoval } from "../src/land-recovery";
+import { readRemoval, removalPath } from "../src/land-recovery";
 import { git, members, questOnPath, queued, queueSetup, report, shown } from "./land-shared";
 import { EXIT, NIX_503, stepLog } from "./land-watch-shared";
 
@@ -223,17 +224,31 @@ describe("the watcher's own queue's builds", () => {
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 	});
 
-	test("recovery preserves a manual agent-rule pick marker", async () => {
-		const { forge, pass } = queueSetup({ timeout: 30 });
-		const pull = forge.pull("Rules", { "AGENTS.md": "new rules\n" });
-		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true) };
-		await pass();
-		report(forge, null);
-		const run = forge.repo.actionRuns![0]!;
-		run.jobs[0]!.status = "queued";
-		expect(await pass(30)).toEqual(["removed 1", "requeued 1"]);
-		expect(pull.autoMerge?.commitBody).toBe(pin(pull.head!, true));
-	});
+	test.each([false, true])(
+		"recovery preserves a manual agent-rule pick marker (interrupted %s)",
+		async (interrupted) => {
+			const { forge, queue, pass } = queueSetup({ timeout: 30 });
+			const pull = forge.pull("Rules", { "AGENTS.md": "new rules\n" });
+			pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true) };
+			await pass();
+			report(forge, null);
+			const run = forge.repo.actionRuns![0]!;
+			run.jobs[0]!.status = "queued";
+			expect(await pass(30)).toEqual(["removed 1", "requeued 1"]);
+			expect(pull.autoMerge?.commitBody).toBe(pin(pull.head!, true));
+			expect(pull.autoMerge?.enabledBy?.__typename).toBe("Bot");
+			const removal = readRemoval(queue.state, 1)!;
+			if (interrupted) delete removal.taken;
+			else {
+				// The host recorded the drop in the same second GitHub rearmed the pick.
+				removal.at = "2026-11-07T12:30:00.500Z";
+				pull.autoMerge!.enabledAt = "2026-11-07T12:30:00Z";
+			}
+			save(removalPath(queue.state, 1), removal);
+			expect(await pass(31)).toContain("building 1");
+			expect(readRemoval(queue.state, 1)?.rearmedAt).toBe(pull.autoMerge!.enabledAt);
+		},
+	);
 
 	test("a push with nothing reporting outlasts a shorter timeout, and an external status is no lost push", async () => {
 		const { forge, queue, pass } = queueSetup({ timeout: 3 });

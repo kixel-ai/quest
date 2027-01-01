@@ -358,6 +358,14 @@ const mechanicalFix = (line: string) => /^mechanical fix by .+: `.*` \(head [a-f
 /** Preserve even uncited leaves for write protection. Only standalone quest-land records are exempt. */
 function readReview(body: string) {
 	const places: string[] = [];
+	const questions: string[] = [];
+	const definitions = collectDefinitions(parsed(body), body);
+	const targets = (node: Nodes): string[] => {
+		const own =
+			node.type === "linkReference" || node.type === "imageReference" ? definitions.get(node.identifier) : undefined;
+		const nested = "children" in node ? node.children.flatMap(targets) : [];
+		return own ? [own.url, ...nested] : nested;
+	};
 	const invalid: string[] = [];
 	let count = 0;
 	const lines = (node: Nodes) =>
@@ -377,11 +385,20 @@ function readReview(body: string) {
 				count++;
 				const place = reviewPlace(item);
 				if (!place || /^:\d+(?:-\d+)?$/.test(place)) invalid.push(...lines(item.node));
-				else places.push(place);
+				else {
+					places.push(place);
+					// Seats can change between rounds. Protect both the source (including link targets)
+					// and the displayed question, which a definition elsewhere can change.
+					const source = oneLine(body.slice(...span(item.node)))
+						.replace(/^\S+\s+/, "")
+						.replace(REVIEW_SEATS, "");
+					const visible = oneLine(rendered(item.node)).replace(REVIEW_SEATS, "");
+					questions.push(JSON.stringify([place, source, visible, targets(item.node)]));
+				}
 			}
 		}
 	}
-	return { places, count, invalid };
+	return { places, questions, count, invalid };
 }
 
 /** Earlier rounds can leave decisions in the body that the latest passing review never saw. */
@@ -394,11 +411,9 @@ export function listsReview(body: string): boolean {
 export const invalidReviewLines = (body: string): string[] => readReview(body).invalid;
 
 /** Explain how to repair the section without telling agents to delete protected list items. */
-export function reviewRefused(body: string, unchangedFrom?: string): string | null {
+export function reviewRefused(body: string): string | null {
 	const { count, invalid } = readReview(body);
 	if (!invalid.length) return null;
-	// Editing a different section can introduce another ## Review heading or change a link reference.
-	if (unchangedFrom !== undefined && !missingFrom(invalid, invalidReviewLines(unchangedFrom)).length) return null;
 	const repair = count
 		? 'Cite each item and settle it in ## Decisions. Only a maintainer can clear obsolete bullets with QUEST_USER_ASKED=1 quest pr edit --section Review --body "" <pr>.'
 		: 'After moving the text, clear it with quest pr edit --section Review --body "" <pr>.';
@@ -541,14 +556,25 @@ const modelWriteProblems = (body: string): string[] => {
 
 const bodyWriteProblems = (body: string, before?: string, section?: EditableSection): string[] => {
 	const problems: string[] = [];
-	const review = reviewRefused(body, section && section !== "Review" ? before : undefined);
+	// A neighboring edit (including a link definition) may change how a section parses.
+	const content = (source: string, title: PrSection) =>
+		JSON.stringify(
+			sections(source, title).map(({ nodes }) => nodes),
+			(key, value) => (key === "position" ? undefined : value),
+		);
+	const changed = (title: PrSection) =>
+		section === undefined ||
+		section === title ||
+		before === undefined ||
+		content(before, title) !== content(body, title);
+	const review = changed("Review") && reviewRefused(body);
 	if (review) problems.push(review);
 	const caused = causedByRefused(body);
 	if (caused !== null) problems.push(caused);
-	if (section === undefined)
+	if (changed("Waiting"))
 		for (const item of handBackItems(body))
 			if (item.problems.length > 0) problems.push(...item.problems.map(({ message }) => message));
-	if (section === undefined || section === "Models") {
+	if (changed("Models")) {
 		if (models(body).implementers.length > 0)
 			problems.push("## Models cannot contain Implementer: lines; record the model size without naming an implementer");
 		problems.push(...modelWriteProblems(body));
@@ -604,6 +630,8 @@ export function validatePrBodyWrite(
 	const currentReview = readReview(after);
 	if (missingFrom(previousReview.places, currentReview.places).length > 0)
 		reasons.push("removing an already-cited ## Review location is forbidden");
+	else if (missingFrom(previousReview.questions, currentReview.questions).length > 0)
+		reasons.push("changing an already-cited ## Review question is forbidden; answer it in ## Decisions");
 	if (missingFrom(supersedesKeys(before), supersedesKeys(after)).length > 0)
 		reasons.push("removing a Supersedes: line is forbidden because it protects takeover and parked drafts");
 	if (currentReview.count < previousReview.count)
@@ -800,6 +828,8 @@ function replaceSection(body: string, title: "Summary" | "Validation" | "Review"
 	const found = sections(body, title);
 	const heading = new RegExp(`^\\s*##\\s+${title}\\s*(?:\\r?\\n|$)`, "i");
 	const content = text.replace(heading, "");
+	if (markdown(content).children.some((node) => node.type === "heading" && node.depth <= 2))
+		throw new Refusal(`## ${title} replacement cannot contain level-1 or level-2 headings`);
 	const block = (trailing: string) => {
 		if (content === "") return trailing;
 		const withTrailing = content.endsWith(trailing)

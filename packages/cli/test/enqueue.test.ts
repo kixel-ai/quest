@@ -78,7 +78,7 @@ test.each<[string, Given]>([
 	["one whose last pick failed in the queue", { checks: { failing: [check("quest queue", false)] } }],
 	[
 		"one the queue dropped for a cause since fixed",
-		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT, head: null, rerun: false } } },
+		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT, head: null, rerun: true } } },
 	],
 	[
 		"one a writer pushed to after its pick",
@@ -129,6 +129,11 @@ test.each<[string, Given, string]>([
 		"did not pick",
 	],
 	["an ambiguous merge method", { ambiguousMethod: true }, "several merge methods"],
+	[
+		"a failure with no evidence of repair",
+		{ status: { landingStopped: { reason: "failed_checks", actor: "queue", at: AT, head: null, rerun: false } } },
+		"failed_checks",
+	],
 	["a draft", { status: { draft: true } }, "a draft"],
 	["a merged PR", { status: { state: "merged" } }, "is merged"],
 	["a queued PR", { status: { mergeQueue: { state: "queued", position: 1, enqueuedAt: AT } } }, "already queued"],
@@ -216,6 +221,7 @@ test("a parked quest still waits on every gate but the review's", () => {
 
 /** Run `enqueue` against a quest's reviewed PR on GitHub, changed by the arguments; returns its result and mutations. */
 async function landing({
+	branch = "quest/m0/example",
 	push = true,
 	own = false,
 	manifest = null as string | null,
@@ -226,6 +232,7 @@ async function landing({
 	labels = [] as string[],
 } = {}) {
 	const mutations: string[] = [];
+	const reads: string[] = [];
 	const state = () =>
 		pull({
 			checks: page([]),
@@ -256,8 +263,8 @@ async function landing({
 				body: "Summary.",
 				user: { login: "maintainer", type: "User" },
 				author_association: "OWNER",
-				base: { ref: "main", repo: { id: 1 } },
-				head: { ref: "quest/m0/example", sha: A, repo: { id: 1 } },
+				base: { ref: "main", sha: B, repo: { id: 1 } },
+				head: { ref: branch, sha: A, repo: { id: 1 } },
 			});
 		// The PR's own list lags a push, so only the head's compare counts.
 		if (url.pathname.endsWith("/pulls/1/files")) return Response.json([]);
@@ -275,6 +282,7 @@ async function landing({
 			};
 			const blob = (at: string) => (texts[at] == null ? null : { text: texts[at], isTruncated: false });
 			const { owner: _owner, repo: _repo, ...files } = variables as Record<string, string>;
+			reads.push(...Object.values(files));
 			return Response.json({
 				data: { repository: Object.fromEntries(Object.entries(files).map(([name, at]) => [name, blob(at)])) },
 			});
@@ -308,7 +316,7 @@ async function landing({
 		picked: (_id: number, repo: string, head: string) => picks.push(`${repo} ${head}`),
 	};
 	const result = await enqueue(pr, options, { ...deps, token: "token", credentialSource: undefined });
-	return { result, mutations, picks };
+	return { result, mutations, picks, reads };
 }
 
 test("lands a clean quest PR through the base's merge queue, recording the pick", async () => {
@@ -347,4 +355,10 @@ test.each([
 	const { result, mutations, picks } = await landing(given);
 	expect(result).toEqual({ skipped: expect.stringContaining(why) });
 	expect([mutations, picks]).toEqual([[], []]);
+});
+
+test("non-quest branches never read an arbitrary Markdown path on the base", async () => {
+	const { reads, result } = await landing({ branch: "topic/example" });
+	expect(reads).toEqual(["main:quest.toml", "main:release-plz.toml", "main:.release-plz.toml"]);
+	expect(result).toHaveProperty("skipped");
 });

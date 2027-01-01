@@ -4,7 +4,7 @@
 
 import type { AskFirst } from "@kixel-ai/quest-protocol/constants";
 import { refused as causedByRefused } from "./caused";
-import { branchQuest, isQuest, retirement } from "./doc";
+import { branchQuest, isQuest } from "./doc";
 import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
 import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
@@ -192,6 +192,35 @@ export interface LandFacts extends IdleFacts {
 	/** Whether the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
 	orchestratorDecisions?: boolean;
 }
+
+/** A queue decision needs every gate, including explicit negative findings. */
+export type QueueFacts = Required<
+	Pick<
+		LandFacts,
+		| "head"
+		| "picked"
+		| "holds"
+		| "starterHold"
+		| "body"
+		| "title"
+		| "afkUnsure"
+		| "reviewDecision"
+		| "signals"
+		| "unreviewed"
+		| "uncleared"
+		| "decisions"
+		| "askFirst"
+		| "trusted"
+		| "exempt"
+		| "landPick"
+		| "orchestratorDecisions"
+		| "agentRules"
+		| "questDrop"
+		| "destructiveMigration"
+		| "manualPick"
+		| "repoDecisions"
+	>
+>;
 
 /** Everything any mode decides from. */
 export interface PrFacts
@@ -401,13 +430,12 @@ const replacesQuest = (added: string, removed: string): boolean => {
  * documentation (`docs/`, root `*.md`) can. Each quest it removes needs its own account: an added quest that moves or
  * splits it, each standing in for one removal, or, for the quest its `quest/*` branch claims and that quest's epic
  * READMEs, something the claim delivered. Edits to surviving quests deliver nothing, since `quest rm` makes them as it
- * drops links. A `retire/` branch is exempt.
+ * drops links. Only a separately verified exemption can clear a retirement.
  */
 export function questDropReason(
 	changes: readonly { path: string; previous?: string | null; change: FileChange }[],
 	branch?: string,
 ): string | null {
-	if (branch !== undefined && retirement(branch, "", null).kind === "retirement") return null;
 	const removed = changes.flatMap(({ path, previous, change }) => {
 		if (change === "removed") return questFolder(path) === null ? [] : [path];
 		// A rename out of the tree drops the quest it took.
@@ -453,7 +481,7 @@ export function needsFreshReview({ head, landingStopped: stop }: Pick<Status, "h
 	return (
 		stop !== null &&
 		(stop.reason === "unreviewed" || stop.reason === "security_pass") &&
-		(stop.head === null || stop.head === head) &&
+		(stop.head === null || sameHead(stop.head, head)) &&
 		!stop.rerun
 	);
 }
@@ -463,7 +491,18 @@ export function needsFreshReview({ head, landingStopped: stop }: Pick<Status, "h
  * nor a check of that commit repairs it, so `rerun` is ignored; only a push off it does.
  */
 function needsRestore({ head, landingStopped: stop }: Pick<Status, "head" | "landingStopped">): boolean {
-	return stop !== null && stop.reason === "restore_refused" && (stop.head === null || stop.head === head);
+	return stop !== null && stop.reason === "restore_refused" && (stop.head === null || sameHead(stop.head, head));
+}
+
+/** A live gate verifies some repairs directly. Other stops need a push or rerun. */
+function activeStop({ head, landingStopped: stop }: Pick<Status, "head" | "landingStopped">): boolean {
+	return (
+		stop !== null &&
+		!LIVE_STOPS.includes(stop.reason) &&
+		!MANUAL.includes(stop.reason) &&
+		(stop.head === null || sameHead(stop.head, head)) &&
+		!stop.rerun
+	);
 }
 
 /** The first of {@link IDLE_REASONS} that applies. A wait recording a reviewer outage counts only as `outage`. */
@@ -483,13 +522,14 @@ export function idleReason(facts: IdleFacts): IdleReason {
 	return IDLE_REASONS.find((reason) => applies[reason])!;
 }
 
+const sameHead = (head?: string, picked?: string) =>
+	head !== undefined && picked !== undefined && head.toLowerCase() === picked.toLowerCase();
+
 /** The gates landing a pick shares, whoever picked it. Each reads only its own facts, and passes one its caller has not read yet. */
 const LAND_GATES = {
 	not_open: ({ state }) => (state !== undefined && state !== "open" ? blocker("not_open", state) : null),
 	head_moved: ({ head, picked }) =>
-		head !== undefined && picked !== undefined && head.toLowerCase() !== picked.toLowerCase()
-			? blocker("head_moved", head)
-			: null,
+		head !== undefined && picked !== undefined && !sameHead(head, picked) ? blocker("head_moved", head) : null,
 	awaiting_pick: ({ awaitingPick }) => (awaitingPick ? blocker("awaiting_pick", AWAITING_PICK_LABEL) : null),
 	maintainer_wait: ({ body = "" }) =>
 		handedBack(body) ? blocker("maintainer_wait", "its body still has a ## Waiting section") : null,
@@ -536,19 +576,13 @@ const LAND_GATES = {
 			? blocker("breaking", "its title marks a breaking change")
 			: null,
 	repo_decisions: ({ repoDecisions = null, manualPick = false, head, picked }) =>
-		repoDecisions === null || (manualPick && head !== undefined && picked !== undefined && head === picked)
-			? null
-			: blocker("repo_decisions", repoDecisions),
+		repoDecisions === null || (manualPick && sameHead(head, picked)) ? null : blocker("repo_decisions", repoDecisions),
 	agent_rules: ({ agentRules = null, manualPick = false, head, picked }) =>
-		agentRules === null || (manualPick && head !== undefined && picked !== undefined && head === picked)
-			? null
-			: blocker("agent_rules", agentRules),
+		agentRules === null || (manualPick && sameHead(head, picked)) ? null : blocker("agent_rules", agentRules),
 	quest_drop: ({ questDrop = null, exempt, manualPick = false, head, picked }) =>
-		questDrop === null || exempt || (manualPick && head !== undefined && picked !== undefined && head === picked)
-			? null
-			: blocker("quest_drop", questDrop),
+		questDrop === null || exempt || (manualPick && sameHead(head, picked)) ? null : blocker("quest_drop", questDrop),
 	destructive_migration: ({ destructiveMigration = null, manualPick = false, head, picked }) =>
-		destructiveMigration === null || (manualPick && head !== undefined && picked !== undefined && head === picked)
+		destructiveMigration === null || (manualPick && sameHead(head, picked))
 			? null
 			: blocker("destructive_migration", destructiveMigration),
 } satisfies Record<string, (facts: Partial<LandFacts>) => PrBlocker | null>;
@@ -556,6 +590,46 @@ const LAND_GATES = {
 /** What of `facts` only a person's recorded pick of the head may land. */
 export const pickNeeded = (facts: Partial<LandFacts>): PrBlocker[] =>
 	PICK_CLEARS.flatMap((gate) => LAND_GATES[gate](facts) ?? []);
+
+const FILE_GATES = ["repo_decisions", "agent_rules", "quest_drop", "destructive_migration"] as const;
+const LIVE_QUEUE_GATES = [
+	"held",
+	"maintainer_wait",
+	"afk_unsure",
+	"changes_requested",
+	"caused_by",
+	"signal",
+	"unreviewed",
+	"security_pass",
+] as const;
+
+type FileFacts = Pick<
+	QueueFacts,
+	"agentRules" | "questDrop" | "repoDecisions" | "destructiveMigration" | "manualPick" | "head" | "picked" | "exempt"
+>;
+
+/** File policy applies both at admission and after a candidate's build, when an exemption can have changed. */
+export function fileBlockers(facts: FileFacts): PrBlocker[] {
+	return FILE_GATES.flatMap((gate) => LAND_GATES[gate](facts) ?? []);
+}
+
+/** Queue admission checks the pin and changed files before the watcher reads the live PR and review. */
+export function admissionBlockers(facts: FileFacts & Pick<QueueFacts, "reviewDecision" | "signals">): PrBlocker[] {
+	return [
+		...(["changes_requested", "signal"] as const).flatMap((gate) => LAND_GATES[gate](facts) ?? []),
+		...fileBlockers(facts),
+	];
+}
+
+/** Live vetoes between queue stages. This subset alone never authorizes a requeue. */
+export function liveBlockers(
+	facts: Pick<
+		QueueFacts,
+		"holds" | "starterHold" | "body" | "afkUnsure" | "reviewDecision" | "signals" | "unreviewed" | "uncleared"
+	>,
+): PrBlocker[] {
+	return LIVE_QUEUE_GATES.flatMap((gate) => LAND_GATES[gate](facts) ?? []);
+}
 
 /** Why the title of a PR its base requires a conventional one of blocks it, and how to fix it, or null. */
 export const titleRefused = (facts: Pick<LandFacts, "title" | "titlePolicy">): string | null =>
@@ -578,33 +652,9 @@ const PICK_GATES = [
 /** The gates each landing mode applies, in the order its caller reports them. */
 const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (keyof typeof LAND_GATES)[]> = {
 	manual_land: PICK_GATES,
-	auto_land: [
-		"not_open",
-		"head_moved",
-		"awaiting_pick",
-		...PICK_GATES.slice(2),
-		...PICK_CLEARS,
-		"repo_decisions",
-		"agent_rules",
-		"quest_drop",
-		"destructive_migration",
-	],
+	auto_land: ["not_open", "head_moved", "awaiting_pick", ...PICK_GATES.slice(2), ...PICK_CLEARS, ...FILE_GATES],
 	// The pick already passed the rest, or the queue's own required checks decide them.
-	queue_tick: [
-		"held",
-		"maintainer_wait",
-		"afk_unsure",
-		"changes_requested",
-		"caused_by",
-		"signal",
-		"unreviewed",
-		"security_pass",
-		...PICK_CLEARS,
-		"repo_decisions",
-		"agent_rules",
-		"quest_drop",
-		"destructive_migration",
-	],
+	queue_tick: [...LIVE_QUEUE_GATES, ...PICK_CLEARS, ...FILE_GATES],
 };
 
 /**
@@ -613,10 +663,8 @@ const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (k
  */
 export function evaluatePr(facts: TriageFacts, mode: "triage"): TriageVerdict;
 export function evaluatePr(facts: EnqueueFacts, mode: "cli_auto_enqueue"): PrVerdict<"land" | "refuse">;
-export function evaluatePr(
-	facts: Partial<LandFacts>,
-	mode: "manual_land" | "auto_land" | "queue_tick",
-): PrVerdict<"land" | "refuse">;
+export function evaluatePr(facts: QueueFacts, mode: "queue_tick"): PrVerdict<"land" | "refuse">;
+export function evaluatePr(facts: Partial<LandFacts>, mode: "manual_land" | "auto_land"): PrVerdict<"land" | "refuse">;
 export function evaluatePr(
 	facts: TriageFacts | EnqueueFacts | Partial<LandFacts>,
 	mode: PrMode,
@@ -682,6 +730,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	};
 	const gates: (PrBlocker | false)[] = [
 		facts.optOut !== null && blocker("auto_merge_off", facts.optOut),
+		LAND_GATES.awaiting_pick(facts) ?? false,
 		(facts.state !== "open" || facts.draft) &&
 			blocker("not_open", `the PR is ${facts.draft ? "a draft" : facts.state}`),
 		facts.mergeQueue !== null && blocker("queued", "it is already queued"),
@@ -715,6 +764,11 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		needsFreshReview(facts) && blocker("landing_stopped", "a fresh review is required after landing stopped"),
 		needsRestore(facts) &&
 			blocker("landing_stopped", "its branch must be restored from the queue's unlanded commit first"),
+		landingStopped !== null &&
+			!needsRestore(facts) &&
+			!needsFreshReview(facts) &&
+			activeStop(facts) &&
+			blocker("landing_stopped", `landing stopped for ${landingStopped.reason} on this head`),
 		!parks && unattested(),
 		flagged &&
 			!(reviewOrch && settlesReview(body, { orchestrator: true })) &&
@@ -924,13 +978,7 @@ function triage(facts: TriageFacts): Triage {
 	// A manual exit ends the pick. Resolve independent waits, repairs and reviews before asking for a new one.
 	const manual = stopped !== null && MANUAL.includes(stopped.reason);
 	if (freshReview) return freshReview;
-	if (
-		stopped &&
-		!LIVE_STOPS.includes(stopped.reason) &&
-		!manual &&
-		(stopped.head === null || stopped.head === facts.head) &&
-		!stopped.rerun
-	) {
+	if (stopped && activeStop(facts)) {
 		const stop = blocker("landing_stopped", detail);
 		if (stopped.reason === "failed_checks" || stopped.reason === "checks_timed_out") return iterate(stop);
 		return ask(stop);

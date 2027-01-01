@@ -759,10 +759,23 @@ describe("merge --land", () => {
 		expect(warnings).toEqual([`${URL_} lands through quest land, which applies its own merge method`]);
 	});
 
-	test("upgrades an already armed unmarked request when a person picks the same head", async () => {
+	test("a writer can enqueue protected files directly without posting a landing comment", async () => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.files = ["AGENTS.md"];
+		pull.mergeState = "CLEAN";
+		expect(await land(PR, { sha: HEAD, auto: false, check: clean }, pull.deps())).toMatchObject({ outcome: "queued" });
+		expect(pull.comments).toEqual([]);
+	});
+
+	test.each([false, true])("upgrades a bot request when a person picks the same head (marker %s)", async (marked) => {
 		const pull = new FakePull();
 		pull.required = ["test", "quest land"];
-		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: `Quest-Land-Head: ${HEAD}` };
+		pull.autoMerge = {
+			enabledAt: "2026-10-21T11:30:00Z",
+			enabledBy: { __typename: "Bot", login: "robot" },
+			commitBody: `Quest-Land-Head: ${HEAD}${marked ? "\n<!-- quest land: manual-pick -->" : ""}`,
+		};
 		pull.headRepository = "writer/fork";
 		const read: string[] = [];
 		await land(PR, { sha: HEAD, auto: false, check: clean }, pull.deps(), undefined, async ({ owner, repo }) => {

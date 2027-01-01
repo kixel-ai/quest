@@ -32,6 +32,20 @@ export async function canPush(
 	return result.kind === "write";
 }
 
+/** A manual queue marker counts only when GitHub identifies its enabler as a human writer. */
+export async function manualPicker(
+	client: GitHubReader,
+	repository: Repository,
+	actor: unknown,
+): Promise<string | undefined> {
+	if (actor == null || object(actor).__typename !== "User") return;
+	const name = login(actor);
+	if (!name || name.endsWith("[bot]")) return;
+	return (await canPush(client, repository, { login: name, bot: false, association: null }, "unverified"))
+		? name
+		: undefined;
+}
+
 const associationRank = (association: unknown): number =>
 	association === "OWNER" ? 2 : association === "MEMBER" || association === "COLLABORATOR" ? 1 : 0;
 

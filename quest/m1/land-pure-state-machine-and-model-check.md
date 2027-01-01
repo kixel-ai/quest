@@ -21,10 +21,6 @@ Decided 2026-12-31 (maintainer, `/quest-plan` after codebase bug hunt): ✅ lift
   - Update `packages/land/test/land-model.test.ts` to drive the actual production reducer across partial multi-PR head moves, crashes/restarts mid-restore, `requeue()` transient failures, already-paused `RunnerHealth` across multiple runners, `singletons()`, `emptied` splits, `NOT_STARTED` timeouts, and `land-watch.ts` `SETTLE`/`UNLISTED`/`unsaid` recovery.
 - **Verification:** `just gate` passes with zero regressions in `land-model.test.ts` and all `packages/land/test/` suites.
 
-## Required
-
-- [Close PR policy, landing recovery, and body governance gate bypasses](/quest/m0/close-pr-policy-and-land-recovery-gates.md) - closes the policy and recovery gate bypasses before lifting them into the pure reducer
-
 ## Related
 
 - [Prune superseded review and land layers after the active refactor wave](/quest/m1/slim-quest/prune-review-and-land-after-refactors.md) - complementary dead-code pruning pass

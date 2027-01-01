@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
-import type { Exemption } from "@kixel-ai/quest-cli/pr/landing-gates";
+import { type Exemption, readLandingFacts } from "@kixel-ai/quest-cli/pr/landing-gates";
 import { isolated } from "@kixel-ai/quest-cli/quest/driver";
 import { fixEdits } from "@kixel-ai/quest-cli/quest/move";
 import { mergeChanges, pruneQuests, prunesEmptyEpics } from "@kixel-ai/quest-cli/quest/prune";
@@ -10,14 +10,8 @@ import { isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
-import { afkUnsure } from "@kixel-ai/quest-core/pr-body";
-import {
-	destructiveMigrationReason,
-	evaluatePr,
-	type LandFacts,
-	MIGRATION,
-	type PrBlocker,
-} from "@kixel-ai/quest-core/pr-policy";
+import { afkUnsure, handedBack } from "@kixel-ai/quest-core/pr-body";
+import { admissionBlockers, liveBlockers, type PrBlocker, type QueueFacts } from "@kixel-ai/quest-core/pr-policy";
 import {
 	type CheckSpec,
 	commitCheckContexts,
@@ -46,16 +40,15 @@ import {
 	string,
 	unanswered,
 } from "@kixel-ai/quest-github/client";
-import { changedFile, headChanges, headFiles, headTreePaths, repoDecisionChange } from "@kixel-ai/quest-github/files";
+import { headFiles } from "@kixel-ai/quest-github/files";
 import { LAND_CHECK, manualPicked, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance, REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
-import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
+import { type Carried, describe, manualPicker, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
-import { policyReasons } from "./land-gates";
 import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
-	number title body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt commitBody }
+	number title body isDraft repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt commitBody enabledBy { __typename login } }
 	labels(first: 100) { nodes { name } }
 	headRefName headRepository { nameWithOwner }
 	commits(last: 1) { nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") { state description } } } } }
@@ -77,22 +70,26 @@ export function described({ title, body }: ObjectValue): { title: string; body: 
 	return { title, body };
 }
 
-/** Why the pick of a live `pull` no longer stands, most pressing first, by what it says and what `read` adds. */
-export function pickBlockers(pull: ObjectValue, read: Partial<LandFacts> = {}): PrBlocker[] {
+/** The same live vetoes apply on a queue pass and when recovering a dropped PR. */
+export function liveFacts(pull: ObjectValue) {
 	const { title, body } = described(pull);
-	return evaluatePr(
-		{
-			holds: array(object(pull.labels).nodes)
-				.map(({ name }) => ({ label: string(name) }))
-				.filter(({ label }) => isHoldLabel(label)),
-			title,
-			body,
-			afkUnsure: afkUnsure(body),
-			reviewDecision: decisionOf(pull),
-			...read,
-		},
-		"queue_tick",
-	).blockers;
+	return {
+		holds: array(object(pull.labels).nodes)
+			.map(({ name }) => ({ label: string(name) }))
+			.filter(({ label }) => isHoldLabel(label)),
+		starterHold: pull.isDraft === true && !handedBack(body) ? {} : null,
+		title,
+		body,
+		afkUnsure: afkUnsure(body),
+		reviewDecision: decisionOf(pull),
+	};
+}
+
+export function pickBlockers(
+	pull: ObjectValue,
+	read: Partial<Pick<QueueFacts, "signals" | "unreviewed" | "uncleared">> = {},
+): PrBlocker[] {
+	return liveBlockers({ ...liveFacts(pull), signals: [], unreviewed: null, uncleared: null, ...read });
 }
 
 /**
@@ -158,8 +155,8 @@ export interface Entry {
 	/** The pinned head, which the chain builds and the merge API must match. */
 	head: string;
 	approved: string;
-	/** Whether the active auto-merge request carries a person's manual land marker. */
-	manualPick?: boolean;
+	/** The verified writer who armed the manual pick, including on watcher repairs. */
+	manualPicker?: string;
 	/** The repository holding its head branch, or null once a fork was deleted. */
 	repository: string | null;
 	branch: string;
@@ -229,7 +226,7 @@ const QUEUE = `query($owner: String!, $name: String!, $base: String!, $qualified
 				id number url title isDraft headRefOid headRefName reviewDecision
 				headRepository { nameWithOwner }
 				maintainerCanModify
-				autoMergeRequest { enabledAt commitBody }
+				autoMergeRequest { enabledAt commitBody enabledBy { __typename login } }
 				commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { ${ROLLUP_CONTEXT_FIELDS()} } } } } }
 			}
 		}
@@ -394,6 +391,8 @@ export function admissionChecks(
 
 /** How `resolveQueue` reads its picks beyond what GitHub says. */
 interface QueueOptions {
+	/** Original writer for this exact request re-armed by the watcher, from its own recovery record. */
+	rearmed?(number: number, head: string, enabledAt: string, bot: string): string | undefined;
 	/** What PR `number`'s `head` carries from a pick the watcher replaced. */
 	carried?: (number: number, head: string) => Carried | undefined;
 	/**
@@ -526,7 +525,15 @@ export async function resolveQueue(
 		const head = string(node.headRefOid);
 		const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
 		const body = typeof request.commitBody === "string" ? request.commitBody : "";
-		const manualPick = pinned(body) === approved && manualPicked(body);
+		let picker: string | undefined;
+		if (approved === head && manualPicked(body)) {
+			const actor = request.enabledBy == null ? null : object(request.enabledBy);
+			picker =
+				actor?.__typename === "Bot"
+					? options.rearmed?.(Number(node.number), head, string(request.enabledAt), string(actor.login))
+					: await manualPicker(github, repository, actor);
+		}
+		const manualPick = picker !== undefined;
 		const entry: Entry = {
 			id: string(node.id),
 			number: Number(node.number),
@@ -535,53 +542,35 @@ export async function resolveQueue(
 			enabledAt: string(request.enabledAt),
 			head,
 			approved: approved ?? head,
-			manualPick,
+			manualPicker: picker,
 			maintainerCanModify: node.maintainerCanModify === true,
 			repository: node.headRepository === null ? null : string(object(node.headRepository).nameWithOwner),
 			branch: string(node.headRefName),
 		};
 		const signals = held.get(entry.number)?.head === head ? held.get(entry.number)!.signals : [];
-		const ruleKey = `${head} ${sha} ${approved ?? ""} ${manualPick}`;
+		const ruleKey = `${entry.branch} ${head} ${sha} ${approved ?? ""} ${manualPick}`;
 		const cached = agentRules?.[String(entry.number)];
 		const cachedForHead =
 			cached?.key === ruleKey && cached.repoDecisions !== undefined && cached.destructiveMigration !== undefined;
 		let rules = cachedForHead ? cached.reason : null;
 		let drop = cachedForHead ? cached.questDrop : null;
 		let repoDecisions = cachedForHead ? (cached.repoDecisions ?? null) : null;
-		let destructiveMigration = cachedForHead ? cached.destructiveMigration : null;
+		let destructiveMigration = cachedForHead ? (cached.destructiveMigration ?? null) : null;
 		let activity: Exemption | undefined;
-		if (!cachedForHead) {
-			if (approved !== null && approved === head && !manualPick) {
-				const files = await headFiles(github, repository, ref, approved);
-				const changed = await headChanges(github, repository, ref, sha!, approved, files);
-				const reasons =
-					changed === null
-						? {
-								agentRules: "it changes more files than GitHub lists",
-								questDrop: null,
-								repoDecisions: null,
-								destructiveMigration: destructiveMigrationReason(files?.map(changedFile) ?? null),
-							}
-						: policyReasons(files, entry.branch, changed.changes);
-				if (changed?.changes.some(({ path, previous }) => path === "quest.toml" || previous === "quest.toml")) {
-					reasons.repoDecisions = await repoDecisionChange(github, repository, ref, approved);
-				}
-
-				rules = reasons.agentRules;
-				drop = reasons.questDrop;
-				repoDecisions = reasons.repoDecisions;
-				destructiveMigration = reasons.destructiveMigration;
-				if (files === null) {
-					const paths = await headTreePaths(github, repository, ref, approved);
-					if (paths !== null && !paths.some((path) => MIGRATION.test(path))) destructiveMigration = null;
-				}
-			}
+		if (!cachedForHead && approved === head && !manualPick) {
+			const files = await headFiles(github, repository, ref, approved);
+			const reasons = await readLandingFacts(
+				github,
+				repository,
+				{ base: ref, baseSha: sha!, sha: approved, branch: entry.branch },
+				{ files },
+			);
+			rules = reasons.agentRules;
+			drop = reasons.questDrop;
+			repoDecisions = reasons.repoDecisions;
+			destructiveMigration = reasons.destructiveMigration;
 		}
-		if (approved !== null && approved === head && !manualPick && drop !== null && exempt !== undefined) {
-			activity = await exempt(entry, sha!);
-			if (activity === "exempt") drop = null;
-		}
-		if (agentRules && activity !== "unlisted" && !cachedForHead)
+		if (agentRules && !cachedForHead)
 			agentRules[String(entry.number)] = {
 				key: ruleKey,
 				reason: rules,
@@ -589,20 +578,21 @@ export async function resolveQueue(
 				repoDecisions,
 				destructiveMigration,
 			};
-		const { blockers } = evaluatePr(
-			{
-				reviewDecision: decisionOf(node),
-				signals,
-				agentRules: rules,
-				questDrop: drop,
-				repoDecisions,
-				destructiveMigration,
-				manualPick,
-				head,
-				picked: approved ?? undefined,
-			},
-			"queue_tick",
-		);
+		if (approved !== null && approved === head && !manualPick && drop !== null && exempt !== undefined) {
+			activity = await exempt(entry, sha!);
+		}
+		const blockers = admissionBlockers({
+			exempt: activity === "exempt",
+			reviewDecision: decisionOf(node),
+			signals,
+			agentRules: rules,
+			questDrop: drop,
+			repoDecisions,
+			destructiveMigration,
+			manualPick,
+			head,
+			picked: approved ?? head,
+		});
 		const blocked = (code: PrBlocker["code"]) => blockers.some((blocker) => blocker.code === code);
 		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
 		if (approved === null) {

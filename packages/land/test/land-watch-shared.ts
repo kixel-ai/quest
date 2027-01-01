@@ -64,6 +64,7 @@ export interface Pull {
 	removals: Removed[];
 	enqueues: Added[];
 	state?: string;
+	draft?: boolean;
 	/** `mergeStateStatus`, CLEAN by default. */
 	mergeState?: string;
 	/** `reviewDecision`, null by default: the base requires no review. */
@@ -76,6 +77,7 @@ export interface Pull {
 	queueState?: string;
 	/** When auto-merge was armed, while it is. */
 	armed?: string;
+	arm?: { commitBody: string; enabledBy: { __typename: string; login: string } };
 	body?: string;
 	title?: string;
 	/** Its head branch, `branch-<number>` by default. */
@@ -480,12 +482,14 @@ export function deps(world: World): GitHubDependencies {
 								body: pull.body ?? "",
 								repository: { nameWithOwner: "upstream/project" },
 								state: pull.state ?? "OPEN",
+								isDraft: !!pull.draft,
 								baseRefName: pull.base ?? "main",
+								headRefName: branchOf(pull),
 								headRefOid: headOf(world, pull),
 								mergeStateStatus: pull.mergeState ?? "CLEAN",
 								reviewDecision: pull.reviewDecision ?? null,
 								mergeQueueEntry: pull.queued ? { enqueuedAt: pull.queued } : null,
-								autoMergeRequest: pull.armed ? { enabledAt: pull.armed } : null,
+								autoMergeRequest: pull.armed ? { enabledAt: pull.armed, ...pull.arm } : null,
 								labels: labelsOf(pull),
 							},
 						},
@@ -515,7 +519,9 @@ export function deps(world: World): GitHubDependencies {
 								headRepository: { nameWithOwner: pull.fork ?? "upstream/project" },
 								merged: pull.state === "MERGED",
 								mergeQueueEntry: pull.queued ? { id: `MQE_${pull.number}` } : null,
-								autoMergeRequest: pull.armed ? { enabledAt: pull.armed, mergeMethod: "MERGE", commitBody: "" } : null,
+								autoMergeRequest: pull.armed
+									? { enabledAt: pull.armed, mergeMethod: "MERGE", commitBody: "", ...pull.arm }
+									: null,
 								isMergeQueueEnabled: true,
 							},
 						},
@@ -560,7 +566,7 @@ export function deps(world: World): GitHubDependencies {
 														enqueuedAt: pull.queued,
 													}
 												: null,
-											autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "" } : null,
+											autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "", ...pull.arm } : null,
 											commits: {
 												nodes: [
 													{

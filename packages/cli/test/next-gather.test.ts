@@ -513,8 +513,17 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		renamedFrom: ["AGENTS.md"],
 		changes: [{ path: "docs/old.md", previous: "AGENTS.md" }],
 	});
+	const decisions = spyOn(files, "repoDecisionChange").mockResolvedValue("decision owner changed");
+	headChangesSpy.mockResolvedValueOnce({
+		paths: ["docs/old.md", "quest.toml"],
+		changes: [{ path: "docs/old.md", previous: "quest.toml", change: "renamed" }],
+	});
+	expect((await naming(1)).pulls[0]!.repoDecisions).toBe("decision owner changed");
+	expect(decisions).toHaveBeenCalledTimes(1);
 	headChangesSpy.mockResolvedValueOnce(null);
-	expect((await naming(1)).pulls[0]!.renamedFrom).toBeNull();
+	const unknown = (await naming(1)).pulls[0]!;
+	expect(unknown.renamedFrom).toBeNull();
+	expect(unknown.repoDecisions).toContain("maintainer pick");
 	sweeps[0]!.files = previousFiles;
 	sweeps[0]!.changes = previousChanges;
 	headChangesSpy.mockClear();

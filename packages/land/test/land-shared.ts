@@ -296,7 +296,11 @@ export class Forge {
 			runs: [{ name: "test", conclusion: "SUCCESS", url: "https://ci.test/1" }],
 			review: null,
 			landing: true,
-			autoMerge: { enabledAt: `2026-10-26T00:00:0${number}Z`, commitBody: pin(head) },
+			autoMerge: {
+				enabledBy: { login: "maintainer", __typename: "User" },
+				enabledAt: `2026-10-26T00:00:0${number}Z`,
+				commitBody: pin(head),
+			},
 			contributor: options.contributor,
 			maintainerCanModify: options.edits,
 			// A contributor's pick reached the queue through `quest pr land`, which a security pass cleared.
@@ -665,7 +669,11 @@ export function queueSetup(
 	/** Requests GitHub refuses, each once. */
 	const refuse: ((url: string, init?: RequestInit) => boolean)[] = [];
 	/** GitHub's answer to a request in place of the fake's, given the fake's, or nothing to keep it. */
-	const intercept: ((url: string, real: () => Promise<Response>) => Promise<Response> | undefined)[] = [];
+	const intercept: ((
+		url: string,
+		real: () => Promise<Response>,
+		init?: RequestInit,
+	) => Promise<Response> | undefined)[] = [];
 	/** Warnings the queue logged, the pauses its retries took, and each scoped token's `workflows` grant. */
 	const warnings: string[] = [];
 	const pauses: number[] = [];
@@ -690,7 +698,7 @@ export function queueSetup(
 				if (/\/pulls\/\d+\/merge$/.test(String(input)) && init?.method === "PUT" && latest !== undefined)
 					scopes.push(latest);
 				for (const answer of intercept) {
-					const response = answer(String(input), () => forged.fetch(input, init));
+					const response = answer(String(input), () => forged.fetch(input, init), init);
 					if (response) return response;
 				}
 				const index = refuse.findIndex((matches) => matches(String(input), init));

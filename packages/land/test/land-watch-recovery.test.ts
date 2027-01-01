@@ -123,6 +123,54 @@ describe("the watcher's recovery of a failed build", () => {
 		expect(github.mutations).toEqual([`enqueuePullRequest 5 ${head}`]);
 	});
 
+	test.each([
+		"held",
+		"draft",
+		"closed",
+		"changes_requested",
+		"unreadable",
+		"preflight",
+		"destructive_migration",
+		"agent_rules",
+	])("a retry stops before enqueue when validation finds %s", async (reason) => {
+		const { repo, state, context } = recoverySetup();
+		const path =
+			reason === "destructive_migration"
+				? "db/migrations/remove.sql"
+				: reason === "agent_rules"
+					? "AGENTS.md"
+					: "feature";
+		const head = repo.pull(5, { [path]: "DROP TABLE old" });
+		const github = world([dropped(5, head)], [waitingRun(5, repo.main())]);
+		github.origin = repo.origin;
+		github.now = Date.parse(at(6));
+		let reads = 0;
+		github.onPull = (pull) => {
+			// The PR changes after repair selection and the pre-publish read.
+			if (++reads !== 3) return;
+			if (reason === "held") {
+				pull.labels = ["quest:active"];
+				pull.queued = at(6);
+			}
+			if (reason === "draft") pull.draft = true;
+			if (reason === "preflight")
+				github.onLandingState = () => {
+					github.unreadable = () => true;
+				};
+			if (reason === "closed") pull.state = "CLOSED";
+			if (reason === "changes_requested") pull.reviewDecision = "CHANGES_REQUESTED";
+			if (reason === "unreadable") github.unreadable = () => true;
+		};
+		await watchPass(REPOSITORY, { state }, deps(github), context);
+		expect(github.mutations).toEqual(reason === "held" ? ["dequeuePullRequest 5"] : []);
+		const removal = readRemoval(state, 5)!;
+		expect(removal.requeuing).toBeUndefined();
+		if (reason === "unreadable" || reason === "preflight") expect(removal.failed).toBeDefined();
+		else if (reason === "held" || reason === "draft") expect(removal.taken).toBe("ended");
+		else if (reason === "closed") expect(removal.taken).toBe("handback");
+		else expect(EJECTED.exec(github.comments[5].at(-1)!.body)?.[1]).toBe(reason);
+	});
+
 	test("recovery that keeps failing hands the PR back with its reason", async () => {
 		const { repo, state, context } = recoverySetup();
 		const head = repo.pull(5, { feature: "new" });

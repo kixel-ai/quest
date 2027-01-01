@@ -490,11 +490,10 @@ describe("quest pr decide and caused-by", () => {
 		expect(orch.comments).toEqual(["Orchestrator decision: ship w"]);
 	});
 
-	test("validates full and scoped Review writes, including headings inserted through other sections", async () => {
+	test("validates full and scoped Review writes", async () => {
 		for (const args of [
 			["--body", "## Review\n\n- passed"],
 			["--section", "Review", "--body", "- passed"],
-			["--section", "Validation", "--body", "OK\n\n## Review\n\n- passed"],
 		]) {
 			stubEnv("QUEST_USER_ASKED", "1");
 			const result = await run("", ["edit", ...args], { agent: true });
@@ -503,6 +502,15 @@ describe("quest pr decide and caused-by", () => {
 			expect(result.stderr).toContain("## Validation");
 		}
 	});
+
+	test.each(["## Review\n\n- passed", "## Review\n\n- pick a.ts:1 keep it?", "## Models\n\n- Size: M"])(
+		"refuses a heading inserted through Validation even when the injected section is valid: %s",
+		async (injected) => {
+			const result = await run("", ["edit", "--section", "Validation", "--body", `OK\n\n${injected}`], { agent: true });
+			expect(result).toMatchObject({ code: 3, writes: 0 });
+			expect(result.stderr).toContain("## Validation replacement cannot contain level-1 or level-2 headings");
+		},
+	);
 
 	test("agents can edit around legacy prose and clear it, but cannot drop a review bullet", async () => {
 		const edit = (body: string, section: string, text: string) =>

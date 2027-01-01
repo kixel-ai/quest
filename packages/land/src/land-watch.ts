@@ -22,7 +22,7 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { manualPicked, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval } from "@kixel-ai/quest-github/merge";
-import { type Carried, describe, readSignals } from "@kixel-ai/quest-github/signals";
+import { type Carried, describe, manualPicker, readSignals } from "@kixel-ai/quest-github/signals";
 import type { QueueFailure as ProtocolQueueFailure } from "@kixel-ai/quest-protocol/queue";
 import type { BotRules } from "./bot";
 import {
@@ -165,6 +165,8 @@ export interface Removal {
 	notice?: { text: string; blocks: string[] };
 	repair?: Repair;
 	requeuing?: boolean;
+	/** Pending until the queue observes the watcher arm, then bound to its exact enabledAt. */
+	rearmedAt?: string;
 	runner?: RunnerFailure;
 	/** The transient infrastructure failure that failed its build, which is no evidence against the runner. */
 	transient?: string;
@@ -236,11 +238,11 @@ const OPEN = `query($owner: String!, $name: String!, $base: String!, $qualified:
 		pullRequests(states: OPEN, baseRefName: $base, first: 50, after: $after) {
 			pageInfo { hasNextPage endCursor }
 			nodes {
-				id number url title body updatedAt headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
+				id number url title body isDraft updatedAt headRefOid headRefName maintainerCanModify mergeStateStatus reviewDecision
 				headRepository { nameWithOwner }
 				labels(first: 100) { nodes { name } }
 				mergeQueueEntry { id state enqueuedAt }
-				autoMergeRequest { enabledAt commitBody }
+				autoMergeRequest { enabledAt commitBody enabledBy { __typename login } }
 				commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts {
 					totalCount checkRunCountsByState { state count } statusContextCountsByState { state count }
 				} } } } }
@@ -996,6 +998,7 @@ async function handle(
 			: "";
 	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
 	const commitBody = autoMerge?.commitBody;
+	const [owner, repo] = repository.split("/");
 	const entry: Entry = {
 		id: string(pull.id),
 		number,
@@ -1004,7 +1007,10 @@ async function handle(
 		enabledAt: pick.at,
 		head,
 		approved: head,
-		manualPick: typeof commitBody === "string" && pinned(commitBody) === head && manualPicked(commitBody),
+		manualPicker:
+			typeof commitBody === "string" && pinned(commitBody) === head && manualPicked(commitBody)
+				? await manualPicker(github, { owner: owner!, repo: repo! }, autoMerge?.enabledBy)
+				: undefined,
 		repository: pull.headRepository == null ? null : string(object(pull.headRepository).nameWithOwner),
 		branch: string(pull.headRefName),
 		maintainerCanModify: pull.maintainerCanModify === true,

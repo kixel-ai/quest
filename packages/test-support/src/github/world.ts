@@ -105,7 +105,7 @@ export type Pull = Issue & {
 	/** Its merge queue entry's state, `QUEUED` by default, and its merge group's check runs, while `queued`. */
 	group?: { state: string; runs: NonNullable<Pull["runs"]> };
 	/** The enabled auto-merge's time and commit body; `quest land` reads its queue from them. */
-	autoMerge?: { enabledAt: string; commitBody: string };
+	autoMerge?: { enabledAt: string; commitBody: string; enabledBy?: { login: string; __typename: string } | null };
 	/** A fork's head branch accepts pushes from the upstream's maintainers. */
 	maintainerCanModify?: boolean;
 };

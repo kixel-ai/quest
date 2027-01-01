@@ -87,9 +87,10 @@ quest is accounted for:
   in for no other. A claim that only deletes, even with the link edits `quest rm`
   makes, abandons its quest.
 
-`retire/` branches and PRs exempt from review, such as promotions, syncs, and
-an unmixed bot's, are exempt. The gate reads paths, not intent, so a PR that
-also changes code is left to review.
+A retirement qualifies only when it deletes just its claimed quest on the
+default branch and the backport it names has merged into the specified base.
+Other verified review exemptions include promotions, syncs, and an unmixed
+bot's PR. Review judges PRs that also change code.
 
 ### What only a person may land
 
@@ -110,6 +111,12 @@ It picks that head and any the watcher proves it only
 [regenerated](../merge-queue.md#signals-that-hold-a-head) from it, and no later push. It clears these
 three refusals alone, never a missing review of the current head, a security
 pass, a `## Waiting` section, or a [signal](../merge-queue.md#signals-that-hold-a-head).
+
+A landing comment never approves changes to agent instructions, dropped
+quests, the repository decision owner, or destructive migrations. A writer
+reviews those files and runs `quest pr land <pr> <sha> --pick` for that head.
+The [watcher](../merge-queue.md) can retry that pick only with evidence of
+the separate authorization. A direct GitHub queue entry alone provides none.
 
 For an urgent hotfix or revert, a maintainer can run
 `QUEST_USER_ASKED=1 quest pr land <pr> <sha> --allow-unreviewed`. It records

@@ -49,7 +49,3 @@ Decided 2026-12-31 (orchestrator, `/quest-import` triage of [kixel-ai/quest#3040
 ## Closes
 
 - [kixel-ai/quest#3040](https://github.com/kixel-ai/quest/issues/3040) - add append-only decision settlement for unpicked choices on plan and import PRs
-
-## Related
-
-- [Close PR policy, landing recovery, and body governance gate bypasses](/quest/m0/close-pr-policy-and-land-recovery-gates.md) - also updates `pr-policy.ts` and `pr-body.ts` governance checks

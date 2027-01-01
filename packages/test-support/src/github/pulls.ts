@@ -21,7 +21,11 @@ export const mergeState = (pull: Pull) => pull.merge ?? (pull.draft ? "DRAFT" : 
 
 export function autoMergeRequest(pull: Pull) {
 	return pull.landing
-		? { enabledAt: pull.autoMerge?.enabledAt ?? updatedAt, commitBody: pull.autoMerge?.commitBody ?? "" }
+		? {
+				enabledBy: pull.autoMerge?.enabledBy,
+				enabledAt: pull.autoMerge?.enabledAt ?? updatedAt,
+				commitBody: pull.autoMerge?.commitBody ?? "",
+			}
 		: null;
 }
 
@@ -220,6 +224,7 @@ export function pullNodes({ world, scope, writes, query, variables }: Query): Re
 									: null,
 								repository: { nameWithOwner: `${repo.owner}/${repo.name}` },
 								state: pull.merged ? "MERGED" : pull.closed ? "CLOSED" : "OPEN",
+								isDraft: !!pull.draft,
 								baseRefName: pull.base ?? defaultOf(repo),
 								headRefOid: headOf(repo, pull),
 								headRefName: pull.branch,

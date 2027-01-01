@@ -19,7 +19,15 @@ import {
 import { type Activity, bodyFindings, isBot, login, readActivity, reviewerOf } from "./online-review";
 import { canPush, type UnreadableAccess, writersOf } from "./signal-gates";
 
-export { canPush, landPicked, landUnreviewed, tookOver, type UnreadableAccess, writersOf } from "./signal-gates";
+export {
+	canPush,
+	landPicked,
+	landUnreviewed,
+	manualPicker,
+	tookOver,
+	type UnreadableAccess,
+	writersOf,
+} from "./signal-gates";
 
 /** The picked heads whose signals a later commit carries unread, and when the pick was made. */
 export interface Carried {

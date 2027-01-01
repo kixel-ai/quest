@@ -1,19 +1,12 @@
 // Which picks only a person's may land, as `quest pr land` judges them, on the heads the watcher itself regenerates.
 
 import { contains } from "@kixel-ai/quest-cli/pr/land";
-import { type Gates, readGates } from "@kixel-ai/quest-cli/pr/landing-gates";
+import { type Gates, readGates, readLandingFacts } from "@kixel-ai/quest-cli/pr/landing-gates";
 import type { PullRequest } from "@kixel-ai/quest-core/forge";
-import { instructionReason } from "@kixel-ai/quest-core/paths";
-import {
-	destructiveMigrationReason,
-	MIGRATION,
-	type PrBlocker,
-	pickNeeded,
-	questDropReason,
-	UNATTESTED,
-} from "@kixel-ai/quest-core/pr-policy";
+import { instructionHits } from "@kixel-ai/quest-core/paths";
+import { destructiveMigrationReason, type PrBlocker, pickNeeded, UNATTESTED } from "@kixel-ai/quest-core/pr-policy";
 import type { GitHub, ObjectValue } from "@kixel-ai/quest-github/client";
-import { changedFile, headFiles, headTreePaths } from "@kixel-ai/quest-github/files";
+import { changedFile, headFiles } from "@kixel-ai/quest-github/files";
 import type { Reason } from "@kixel-ai/quest-github/land";
 import { contributorClearance } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
@@ -25,37 +18,11 @@ import { regeneratedFrom } from "./land-regenerate";
 import { readLanding } from "./land-watch-landing";
 import { readRed } from "./land-watch-red";
 
-/** Policy findings derived from a PR's listed files. The watcher and CLI use this single protected policy surface. */
-export function policyReasons(
-	files: readonly ObjectValue[] | null,
-	branch: string,
-	changes?: readonly { path: string; previous: string | null; change: "added" | "modified" | "removed" | "renamed" }[],
-): {
+/** What {@link headGates} reads of a head, which only its base and its reviews change. */
+export interface HeadGates extends Gates {
 	agentRules: string | null;
 	questDrop: string | null;
 	repoDecisions: string | null;
-	destructiveMigration: string | null;
-} {
-	if (files === null && changes === undefined)
-		return {
-			agentRules: "it changes more files than GitHub lists",
-			questDrop: null,
-			repoDecisions: null,
-			destructiveMigration: destructiveMigrationReason(null),
-		};
-	const rows = files?.map(changedFile) ?? [];
-	return {
-		agentRules: instructionReason(
-			(changes ?? rows).flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous])),
-		),
-		questDrop: questDropReason(changes ?? rows, branch),
-		repoDecisions: null,
-		destructiveMigration: destructiveMigrationReason(files === null ? null : rows),
-	};
-}
-
-/** What {@link headGates} reads of a head, which only its base and its reviews change. */
-export interface HeadGates extends Gates {
 	/** Whether its author's `## Decisions` are to be believed. */
 	trusted: boolean;
 	/** Why a contributor's security pass does not clear this head, or null when it does. */
@@ -77,6 +44,7 @@ export async function headGates(
 	at: string,
 	state: string,
 	root: string,
+	branch: string,
 ): Promise<HeadGates> {
 	const heads = [head];
 	const carry = (from: string) => heads.push(...[...(carriedBy(state, pr.number, from)?.heads ?? [])].reverse());
@@ -85,12 +53,12 @@ export async function headGates(
 		headFiles(github, pr, at, head),
 		contributorClearance(github, pr, head),
 	]);
-	let destructiveMigration = files === null ? null : destructiveMigrationReason(files.map(changedFile));
-	if (files === null) {
-		const paths = await headTreePaths(github, pr, at, head);
-		destructiveMigration =
-			paths === null || paths.some((path) => MIGRATION.test(path)) ? destructiveMigrationReason(null) : null;
-	}
+	const { changed, agentRules, questDrop, repoDecisions, destructiveMigration } = await readLandingFacts(
+		github,
+		pr,
+		{ base: at, baseSha: at, sha: head, branch },
+		{ files },
+	);
 	const own = [...readRed(state).filings, ...readLanding(state).filings].some((filing) => filing.head === head);
 	const localBase = tryGit(root, ["cat-file", "-e", `${at}^{commit}`]).status === 0;
 	const read = (regenerated = generatedBy(state, pr.number, head)) =>
@@ -116,8 +84,16 @@ export async function headGates(
 			gates = await read(replayed);
 		}
 	}
+	// The shared policy reports the first hit. Name the other affected files in recovery's handback too.
+	const rules = agentRules && changed ? instructionHits(changed.paths) : [];
+	const migrations =
+		destructiveMigration && files ? files.flatMap((file) => destructiveMigrationReason([changedFile(file)]) ?? []) : [];
 	return {
 		...gates,
+		agentRules: rules.length > 1 ? `it changes agent instructions in ${rules.join(", ")}` : agentRules,
+		destructiveMigration: migrations.length > 1 ? migrations.join("; ") : gates.destructiveMigration,
+		questDrop,
+		repoDecisions,
 		trusted: clearance.trusted,
 		uncleared: clearance.trusted ? null : clearance.uncleared,
 		heads,

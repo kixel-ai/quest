@@ -633,6 +633,7 @@ export class FakePull {
 
 	private landing(): ObjectValue {
 		return {
+			repository: { nameWithOwner: "example/project" },
 			headRefOid: this.head,
 			headRefName: this.branch,
 			headRepository: { nameWithOwner: this.reportedHeadRepository },

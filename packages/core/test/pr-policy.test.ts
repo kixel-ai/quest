@@ -95,8 +95,26 @@ const enqueue = (given: Changes = {}, files = ["src/a.ts"], title = "feat: x") =
 		},
 		"cli_auto_enqueue",
 	);
-const land = (mode: "manual_land" | "auto_land" | "queue_tick", given: Changes = {}) =>
-	evaluatePr({ ...clean, unreviewed: null, uncleared: null, trusted: true, ...given }, mode);
+const land = (mode: "manual_land" | "auto_land" | "queue_tick", given: Changes = {}) => {
+	const facts = { ...clean, unreviewed: null, uncleared: null, trusted: true, ...given };
+	return mode === "queue_tick"
+		? evaluatePr(
+				{
+					agentRules: null,
+					questDrop: null,
+					repoDecisions: null,
+					destructiveMigration: null,
+					exempt: false,
+					manualPick: false,
+					landPick: false,
+					askFirst: [],
+					orchestratorDecisions: false,
+					...facts,
+				},
+				mode,
+			)
+		: evaluatePr(facts, mode);
+};
 const codes = ({ blockers }: { blockers: { code: string }[] }) => blockers.map(({ code }) => code);
 
 test("a clean PR passes every mode", () => {
@@ -436,7 +454,12 @@ test.each<[string, Changes, string, [string | null, string | null, string | null
 		["held", "held", "held", "held"],
 	],
 	["a moved head", { picked: OLD }, "wait head_moved", ["head_moved", "head_moved", null, null]],
-	["a PR nobody picked", { awaitingPick: true }, "ask_human awaiting_pick", [null, "awaiting_pick", null, null]],
+	[
+		"a PR nobody picked",
+		{ awaitingPick: true },
+		"ask_human awaiting_pick",
+		[null, "awaiting_pick", null, "awaiting_pick"],
+	],
 	[
 		"a settled ## Waiting section",
 		{ body: "## Waiting\n\n- [x] Maintainer: which?\n" },
@@ -666,8 +689,7 @@ function checkNesting(cases: readonly Changes[], files: string[]): number {
 		// Triage's candidates are what a coordinator picks with --auto, so its pick never refuses one.
 		if (candidate) expect(auto).toBe(true);
 		// `quest pr ready` also arms one whose required checks still run, and `land` reads the label itself.
-		if (ready && !given.awaitingPick)
-			expect([auto, candidate || codes(triaged)[0] === "checks_pending"]).toEqual([true, true]);
+		if (ready) expect([auto, candidate || codes(triaged)[0] === "checks_pending"]).toEqual([true, true]);
 		if (auto) expect(manual).toBe(true);
 		// The queue refuses only what a manual pick records itself for, which clears it there.
 		const unsettled = (given.decisions === "pending" || given.body === LISTED) && given.body !== SETTLED;
@@ -1042,7 +1064,7 @@ test("a PR that only drops quests needs a person, whatever branch it comes from"
 	expect(drops(undefined, "-quest/a.md", "-quest/b.md", "-quest/c.md", "-quest/d.md")).toBe(
 		"it drops 4 quests (quest/a.md, quest/b.md, quest/c.md, ...)",
 	);
-	expect(drops("retire/quest/m1/old", "-quest/m1/old.md")).toBeNull();
+	expect(drops("retire/quest/m1/old", "-quest/m1/old.md")).toBe(old);
 	expect(drops(undefined)).toBeNull();
 	expect(drops(undefined, "~quest/m1/parked.md")).toBeNull();
 	expect(drops(undefined, "-quest/m1/old.md", "~src/app.ts")).toBeNull();
@@ -1162,4 +1184,16 @@ test("only a quest.toml [repo] decisions edit needs a manual pick", () => {
 			"land",
 		);
 	}
+});
+
+test("manual pins use the same SHA comparison as head movement", () => {
+	const given = {
+		manualPick: true,
+		picked: HEAD.toUpperCase(),
+		agentRules: "rules",
+		repoDecisions: "owner",
+		questDrop: "drop",
+		destructiveMigration: "migration",
+	};
+	for (const mode of UNPICKED) expect(land(mode, given).action).toBe("land");
 });

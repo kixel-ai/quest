@@ -27,8 +27,6 @@ import {
 } from "@kixel-ai/quest-core/hold";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
 import { landPickComment } from "@kixel-ai/quest-core/land-pick";
-import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
-import { instructionReason } from "@kixel-ai/quest-core/paths";
 import {
 	afkUnsure,
 	handedBack,
@@ -44,7 +42,6 @@ import {
 	type PrBlocker,
 	pickNeeded,
 	QUEUE_CHECK,
-	questDropReason,
 	REVIEW_CONTEXT,
 	titlePolicy,
 	titleRefused,
@@ -65,7 +62,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { headChanges, headFiles, repoDecisionChange } from "@kixel-ai/quest-github/files";
+import { headFiles } from "@kixel-ai/quest-github/files";
 import {
 	ago,
 	type LabelEvent,
@@ -82,7 +79,7 @@ import { patchBody } from "./body";
 import { gitHubWriteToken } from "./github";
 import { enqueue } from "./land";
 import type { LandingCheck, LandingHead } from "./landed";
-import { baseDecisions, baseTitles, readGates } from "./landing-gates";
+import { baseDecisions, baseTitles, needsFilePick, readGates, readLandingFacts } from "./landing-gates";
 import { retire } from "./retire";
 import type { SessionHold, SessionRecord } from "./session-holds";
 
@@ -576,7 +573,18 @@ export async function land(
 	await unsignaled(snapshot);
 	const target = { ...pr, base: snapshot.base, baseSha: snapshot.baseSha };
 	const compared = await headFiles(labels.reader, pr, snapshot.base, sha);
+	const policy =
+		auto || snapshot.queue
+			? await readLandingFacts(
+					labels.reader,
+					pr,
+					{ base: snapshot.base, baseSha: snapshot.baseSha, sha, branch: snapshot.branch },
+					{ files: compared },
+				)
+			: undefined;
 	const gates = await readGates(labels.reader, target, {
+		destructiveMigration: policy?.destructiveMigration,
+		strictRetirement: auto && policy?.questDrop != null,
 		sha,
 		at: snapshot.base,
 		baseSha: snapshot.baseSha,
@@ -612,15 +620,8 @@ export async function land(
 	}
 	/** What of the PR as `fresh` shows it only a person's recorded pick of the head may land. */
 	const needed = (fresh: Snapshot) => pickNeeded({ ...facts, ...gates, title: fresh.title, body: fresh.body });
-	if (auto) {
-		const changed = await headChanges(labels.reader, pr, snapshot.base, snapshot.baseSha, sha, compared);
-		const agentRules = changed === null ? "it changes more files than GitHub lists" : instructionReason(changed.paths);
-		const questDrop = changed === null ? null : questDropReason(changed.changes, snapshot.branch);
-		let repoDecisions: string | null = null;
-		if (changed?.changes.some(({ path, previous }) => path === MANIFEST_FILE || previous === MANIFEST_FILE)) {
-			repoDecisions = await repoDecisionChange(labels.reader, pr, snapshot.base, sha);
-		}
-
+	if (auto && policy) {
+		const { agentRules, questDrop, repoDecisions } = policy;
 		const picked = needed(snapshot).length > 0 && (await landPicked(labels.reader, pr, pr.number, [sha]));
 		try {
 			permit(snapshot, { ...gates, agentRules, questDrop, repoDecisions, landPick: picked });
@@ -638,18 +639,21 @@ export async function land(
 	/** Record a person's pick of what only they may land, so every later gate, such as the queue's, honors it. */
 	const recordPick = async (fresh: Snapshot) => {
 		const asks = auto ? [] : needed(fresh);
-		if (asks.length === 0 || (await landPicked(labels.reader, pr, pr.number, [sha]))) return;
+		const files = !auto && fresh.queue && !gated && policy && needsFilePick(policy, gates.exempt);
+		const comment = asks.length > 0 && !(await landPicked(labels.reader, pr, pr.number, [sha]));
+		if (!files && !comment) return;
 		// Only a person picks a head, so a bot's comment would arm what the queue then ejects.
 		if ((await labels.commenter()).endsWith("[bot]"))
 			throw new Refusal(
 				`${fresh.url} needs a person's pick, and this token is a bot's; run QUEST_USER_ASKED=1 quest pr land --pick with a person's token`,
 			);
+		// A native enqueue picks the files directly. Never broaden a landing comment to cover them.
+		if (!comment) return;
 		// Never repost quoted PR body text as the picker's comment.
-		const why = asks
-			.map(({ code, detail }) =>
-				code === "decisions_pending" ? "its review flagged decisions nobody settled" : detail,
-			)
-			.join("; ");
+		const reasons = asks.map(({ code, detail }) =>
+			code === "decisions_pending" ? "its review flagged decisions nobody settled" : detail,
+		);
+		const why = reasons.join("; ");
 		await labels.comment(landPickComment(sha, `Picked with \`quest pr land --pick\`, although ${why}.`));
 	};
 	const findings = await request.check(head);

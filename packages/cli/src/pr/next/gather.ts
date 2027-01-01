@@ -21,19 +21,17 @@ import {
 	reviewGuard,
 } from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
-import { destructiveMigrationReason, MIGRATION, PICK_CLEARS } from "@kixel-ai/quest-core/pr-policy";
+import { PICK_CLEARS } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
 import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
 import { GitHubGraphQLError, type GitHubReader, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
 import {
-	changedFile,
 	fileTexts,
-	headChanges,
+	type headChanges,
 	headFiles,
 	namedPullFiles,
 	openPullFilesAndPulls,
-	repoDecisionChange,
 } from "@kixel-ai/quest-github/files";
 import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
@@ -45,7 +43,7 @@ import { type PrStateDependencies, pullStates, type PullState as RecordedPull } 
 import { type ClaimDependencies, held, same, type Upstream, upstreamTip } from "../claims";
 import { gitHubWriteToken } from "../github";
 import { landingCheck } from "../landed";
-import { exempt } from "../landing-gates";
+import { exempt, readLandingFacts } from "../landing-gates";
 import { checkWaits } from "../liveness";
 import { PARKING, parkedLanding, type Routine, routine, supersededDraft } from "../routine";
 import { classify } from "./classify";
@@ -302,35 +300,22 @@ export async function gather(
 			}),
 		),
 	);
-	const renamed = new Map(
+	const landing = new Map(
 		await Promise.all(
 			unsettled.map(async (sweep) => {
-				if (!Object.values(sweep.changes).includes("renamed")) return [sweep.number, undefined] as const;
-				const tip = required.get(sweep.base!)?.tip;
-				if (tip === undefined) return [sweep.number, null] as const;
-				return [sweep.number, await headChanges(reader, repository, sweep.base!, tip, sweep.headSha!)] as const;
-			}),
-		),
-	);
-	const destructive = new Map(
-		await Promise.all(
-			unsettled.map(async (sweep) => {
-				const previous = renamed.get(sweep.number);
-				const paths = [...sweep.files, ...(previous?.paths ?? [])];
-				if (!paths.some((path) => MIGRATION.test(path))) return [sweep.number, undefined] as const;
-				const statusHead = status.get(sweep.number)?.head;
-				if (statusHead === undefined) return [sweep.number, destructiveMigrationReason(null)] as const;
-				const rows = await headFiles(reader, repository, sweep.base!, statusHead);
-				return [sweep.number, destructiveMigrationReason(rows?.map(changedFile) ?? null)] as const;
-			}),
-		),
-	);
-	const repoDecisions = new Map(
-		await Promise.all(
-			unsettled.map(async (sweep) => {
-				const head = status.get(sweep.number)?.head ?? sweep.headSha;
-				if (head === undefined || !sweep.files.includes(MANIFEST_FILE)) return [sweep.number, null] as const;
-				return [sweep.number, await repoDecisionChange(reader, repository, sweep.base!, head)] as const;
+				const base = sweep.base!;
+				const policy = await readLandingFacts(
+					reader,
+					repository,
+					{
+						base,
+						baseSha: required.get(base)!.tip,
+						sha: sweep.headSha!,
+						branch: byNumber.get(sweep.number)!.branch,
+					},
+					{ sweep },
+				);
+				return [sweep.number, policy] as const;
 			}),
 		),
 	);
@@ -345,7 +330,8 @@ export async function gather(
 		prefix,
 		pulls: pulls.map((sweep) => {
 			const at = required.get(sweep.base!);
-			const previous = renamed.get(sweep.number);
+			const policy = landing.get(sweep.number);
+			const previous = Object.values(sweep.changes).includes("renamed") ? policy?.changed : undefined;
 			return {
 				sweep,
 				...(previous === null && { renamedFrom: null }),
@@ -367,8 +353,8 @@ export async function gather(
 				routine: routines.get(sweep.number) ?? null,
 				recorded: records.get(sweep.number) ?? null,
 				stall: stalls.get(sweep.number) ?? null,
-				destructiveMigration: destructive.get(sweep.number) ?? null,
-				repoDecisions: repoDecisions.get(sweep.number) ?? null,
+				destructiveMigration: policy?.destructiveMigration ?? null,
+				repoDecisions: policy?.repoDecisions ?? null,
 			};
 		}),
 		waiting: waiting.filter(({ pr }) => pr === null),
@@ -397,7 +383,7 @@ export async function gather(
 				status.reviewRecord?.askFirst == null &&
 				verdict?.reasons.some(({ code }) => code === "ask_first" || code === "decisions_pending");
 			if (
-				(needsReview || needsBotPick) &&
+				(needsReview || needsBotPick || verdict?.reasons.some(({ code }) => code === "quest_drop")) &&
 				pull.head?.toLowerCase() === name.toLowerCase() &&
 				(branch === PROMOTION ||
 					branch === BACK_SYNC ||

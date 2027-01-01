@@ -9,6 +9,7 @@ import { requestSignal } from "@kixel-ai/quest-protocol/request";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
 import { LAND_CHECK, manualPicked, pinned } from "./land-markers";
+import { manualPicker } from "./signal-gates";
 
 const API = "https://api.github.com";
 const MAX_SLEEP = 2_147_483_647;
@@ -1101,7 +1102,7 @@ export class GitHub extends GitHubReader {
 
 	/** Verify any existing auto-merge request, then report the pinned landing outcome. */
 	async land(
-		{ id, head, ...pick }: LandingMutation,
+		{ id, head, beforeMutation, ...pick }: LandingMutation,
 		reader: GitHubReader = this,
 		repositoryReader: RepositoryReader = async () => reader,
 	): Promise<LandingReceipt> {
@@ -1129,13 +1130,13 @@ export class GitHub extends GitHubReader {
 			if (body !== undefined && (typeof commitBody !== "string" || pinned(commitBody) !== head))
 				throw new Refusal(`the existing auto-merge request lacks the Quest queue pin for ${head}; ${hint}`);
 			if (pick.action === "arm") {
-				// A manual pick must be durable. Upgrade an older unmarked request at this exact head instead of
-				// reporting success while leaving quest-land unable to distinguish it from an unattended pick.
-				if (
-					body === undefined ||
-					!manualPicked(body) ||
-					manualPicked(typeof commitBody === "string" ? commitBody : "")
-				) {
+				// A manual pick must be durable. Replace both unmarked and unverified requests.
+				const verified = async () => {
+					if (typeof commitBody !== "string" || !manualPicked(commitBody)) return false;
+					const [owner, repo] = string(object(pull.repository).nameWithOwner).split("/");
+					return manualPicker(reader, { owner: owner!, repo: repo! }, object(pull.autoMergeRequest).enabledBy);
+				};
+				if (body === undefined || !manualPicked(body) || (await verified())) {
 					if (!armedMethod(pull, pick))
 						throw new Refusal(
 							`auto-merge was enabled with ${String(object(pull.autoMergeRequest).mergeMethod)}, but the pick is for ${pick.method.toUpperCase()}; ${hint}`,
@@ -1162,6 +1163,7 @@ export class GitHub extends GitHubReader {
 			undefined,
 			reader,
 		);
+		beforeMutation?.();
 		const data = await this.operate(
 			query,
 			variables,
@@ -1343,13 +1345,13 @@ export const WRITE = {
 };
 
 /** The head and method of a landing mutation, with a custom commit body for a Quest queue signal. */
-type LandingMutation = { id: string; head: string } & LandingPick;
+type LandingMutation = { id: string; head: string; beforeMutation?: () => void } & LandingPick;
 
 const QUEUE_ENTRY = "mergeQueueEntry { id }";
 const ARMED_FIELDS = `merged ${QUEUE_ENTRY} autoMergeRequest { mergeMethod commitBody } isMergeQueueEnabled`;
 const LANDING_STATE = `query LandingState($id: ID!) { node(id: $id) { ... on PullRequest {
 	headRefOid headRefName headRepository { nameWithOwner }
-	merged ${QUEUE_ENTRY} autoMergeRequest { enabledAt mergeMethod commitBody } isMergeQueueEnabled
+	repository { nameWithOwner } merged ${QUEUE_ENTRY} autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { __typename login } } isMergeQueueEnabled
 } } }`;
 const LAND_MUTATIONS = {
 	enqueue: {

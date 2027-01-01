@@ -9,6 +9,7 @@ import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { holds, isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { BACK_SYNC, PROMOTION } from "@kixel-ai/quest-core/manifest";
+import { fileBlockers } from "@kixel-ai/quest-core/pr-policy";
 import { ACTIONS_APP, appOf, formatCheckSpec } from "@kixel-ai/quest-github/checks";
 import { landedComment } from "@kixel-ai/quest-github/claims";
 import {
@@ -1068,9 +1069,22 @@ class Queue {
 		// the commit a head moves to has none, so the verdict on the tested head carries to it.
 		for (const member of active.members) {
 			this.queue.stop?.throwIfAborted();
+			// The retirement's backport reference can change without moving its head.
+			// Judge file policy and review against the same fresh exemption before moving any branch.
+			const { entry } = member;
+			const gates = await this.gates(entry, active.base, true);
+			if (
+				fileBlockers({
+					...gates,
+					head: entry.head,
+					picked: entry.approved,
+					manualPick: entry.manualPicker !== undefined,
+				}).length
+			)
+				return this.giveUp(entry);
 			const [stands, review] = await Promise.all([
-				this.standsAt(member, member.entry.approved, resolvesThreads, true),
-				this.unreviewed(member.entry, active.base, true),
+				this.standsAt(member, entry.approved, resolvesThreads, gates),
+				this.unreviewed(entry, active.base, gates),
 			]);
 			if (!stands || review.why !== null) return this.giveUp(member.entry);
 		}
@@ -1139,14 +1153,14 @@ class Queue {
 	 * Whether `member` may still land with GitHub showing its PR at `head`: open, armed by the same request, with no
 	 * changes requested, no failed review, unanswered signal, or, when the base `resolvesThreads`, unresolved thread,
 	 * unheld, cleared, waiting on nothing, needing no person's pick it lacks, linking the issues its commit closes, and,
-	 * landing as a merge commit in a squash queue, still from the sync branch it was built from. `again` reads anew what
-	 * only {@link unpicked} keeps.
+	 * landing as a merge commit in a squash queue, still from the sync branch it was built from. `fresh` supplies the gates
+	 * reread before moving the head.
 	 */
 	async standsAt(
 		{ entry, closes, method }: Member,
 		head: string,
 		resolvesThreads: boolean,
-		again = false,
+		fresh?: HeadGates,
 	): Promise<boolean> {
 		const pull = await readPull(this.github, entry.id);
 		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
@@ -1156,7 +1170,8 @@ class Queue {
 			string(request.enabledAt) !== entry.enabledAt ||
 			string(pull.headRefOid) !== head ||
 			pickBlockers(pull, { unreviewed: failedReview(pull, entry.approved) }).length > 0 ||
-			(method !== this.queue.method && (isFork(pull, this.name) || pull.headRefName !== entry.branch))
+			pull.headRefName !== entry.branch ||
+			(method !== this.queue.method && isFork(pull, this.name))
 		)
 			return false;
 		// A moved head's own commit is newer than any comment it left unanswered, so it carries the pick's.
@@ -1172,7 +1187,7 @@ class Queue {
 			// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
 			this.uncleared(entry),
 			this.closing(entry),
-			this.unpicked(entry, pull, this.data.active!.base, again),
+			this.unpicked(entry, pull, this.data.active!.base, fresh),
 		]);
 		const read = held.get(entry.number)!;
 		return (
@@ -1577,12 +1592,12 @@ class Queue {
 
 	/**
 	 * Why `entry`'s pinned head on commit `base` lacks required review coverage, as
-	 * {@link unreviewedHead} says; null when it may land. A review that covered it holds until a landing asks `again`.
+	 * {@link unreviewedHead} says; null when it may land. A review that covered it holds until a landing supplies fresh gates.
 	 */
 	async unreviewed(
 		entry: Entry,
 		base: string,
-		again = false,
+		fresh?: HeadGates,
 	): Promise<{ why: string | null; exemption: HeadGates["exemption"] }> {
 		const { number, approved } = entry;
 		this.queue.reviewed ??= new Map();
@@ -1594,9 +1609,9 @@ class Queue {
 			known = { key, covered: false };
 			reviewed.set(number, known);
 		}
-		// Coverage is deliberately sticky between head/base changes. Before a landing, `again` forces a fresh read.
-		if (known.covered && !again) return { why: null, exemption: "not_exempt" };
-		const gates = await this.gates(entry, base, again);
+		// Coverage is deliberately sticky between head/base changes. Landing supplies fresh gates.
+		if (known.covered && !fresh) return { why: null, exemption: "not_exempt" };
+		const gates = fresh ?? (await this.gates(entry, base));
 		const { exempt } = gates;
 		const why = await unreviewedHead(this.github, pr, approved, state, root, exempt);
 		// An unlisted activity result is transient evidence. Do not turn it into a sticky negative cache entry.
@@ -1614,27 +1629,27 @@ class Queue {
 
 	/**
 	 * Why landing `entry`, as the live `pull` shows it, on commit `base` still takes a person's pick, as {@link unpicked}
-	 * says; null when it may land. What its reviews attest and who picked it hold until a landing asks `again`.
+	 * says; null when it may land. What its reviews attest and who picked it hold until a landing supplies fresh gates.
 	 */
-	async unpicked(entry: Entry, pull: ObjectValue, base: string, again = false) {
+	async unpicked(entry: Entry, pull: ObjectValue, base: string, fresh?: HeadGates) {
 		const pr = { ...this.repository, number: entry.number, base: this.base };
-		const gates = await this.gates(entry, base, again);
+		const gates = fresh ?? (await this.gates(entry, base));
 		const result = await unpicked(this.github, pr, pull, gates);
 		return result === null ? null : { ...result, exemption: gates.exemption };
 	}
 
-	/** The {@link headGates} of `entry`'s pinned head on commit `base`, which hold until a landing asks `again`. */
-	async gates({ number, approved, enabledAt }: Entry, base: string, again = false): Promise<HeadGates> {
+	/** The {@link headGates} of `entry`'s pinned head on commit `base`, which hold until a landing supplies fresh gates. */
+	async gates({ number, approved, enabledAt, branch }: Entry, base: string, again = false): Promise<HeadGates> {
 		this.queue.gates ??= new Map();
 		const { gates, state, root } = this.queue;
 		// A pick made again may follow a comment this one lacked.
-		const key = `${enabledAt} ${base} ${approved}`;
+		const key = `${enabledAt} ${base} ${approved} ${branch}`;
 		let known = gates.get(number);
 		if (known?.key !== key || again) {
 			await this.fetchHead(base);
 			await this.fetchHead(approved);
 			const pr = { ...this.repository, number, base: this.base };
-			known = { key, gates: await headGates(this.github, pr, approved, base, state, root) };
+			known = { key, gates: await headGates(this.github, pr, approved, base, state, root, branch) };
 			if (known.gates.exemption !== "unlisted") gates.set(number, known);
 		}
 		return known.gates;
@@ -1772,6 +1787,21 @@ export async function ownPass(
 		},
 		{
 			carried: (number, head) => carriedBy(state, number, head),
+			rearmed: (number, head, enabledAt, bot) => {
+				if (account(bot) !== app) return;
+				const removal = readRemoval(state, number);
+				if (!removal?.requeuing || removal.repair?.head !== head || (removal.taken && removal.taken !== "armed"))
+					return;
+				const original = removal.failure?.plan.queue[0];
+				if (!original?.manualPicker) return;
+				// Bind the first observed arm even after a crash. Compare GitHub timestamps only,
+				// since the host clock that recorded the removal can run ahead of GitHub.
+				if (removal.rearmedAt === "pending" && Date.parse(enabledAt) >= Date.parse(original.enabledAt)) {
+					removal.rearmedAt = enabledAt;
+					save(removalPath(state, number), removal);
+				}
+				if (removal.rearmedAt === enabledAt) return original.manualPicker;
+			},
 			candidateChecks: queue.candidateChecks,
 			agentRules: queue.agentRules,
 			exempt: async (entry, sha) => (await own.gates(entry, sha)).exemption,
@@ -1882,6 +1912,7 @@ export async function ownPass(
 				item.number === entry.number &&
 				item.enabledAt === entry.enabledAt &&
 				item.approved === entry.approved &&
+				item.manualPicker === entry.manualPicker &&
 				!own.ended.has(item.number) &&
 				!held.has(item.number),
 		);

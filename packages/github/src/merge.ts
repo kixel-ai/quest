@@ -34,6 +34,7 @@ interface QueuePick {
 	unapproved: boolean;
 	/** The auto-merge method GitHub requires, though the queue applies its own. */
 	method: Method;
+	beforeMutation?: () => void;
 }
 
 /**
@@ -50,11 +51,11 @@ export async function queueHead(
 	reader: GitHubReader = github,
 	repositoryReader: RepositoryReader = async () => reader,
 ): Promise<LandingReceipt> {
-	const { id, head, mergeState, method } = pick;
-	const enqueue = () => github.land({ action: "enqueue", id, head }, reader, repositoryReader);
+	const { id, head, mergeState, method, beforeMutation } = pick;
+	const enqueue = () => github.land({ action: "enqueue", id, head, beforeMutation }, reader, repositoryReader);
 	if (!pick.unapproved && !PENDING.includes(mergeState)) return enqueue();
 	try {
-		return await github.land({ action: "arm", id, head, method }, reader, repositoryReader);
+		return await github.land({ action: "arm", id, head, method, beforeMutation }, reader, repositoryReader);
 	} catch (error) {
 		// An UNKNOWN state GitHub finished computing as ready: nothing is left to wait for.
 		if (pick.unapproved || !cleanAutoMergeRefusal(error instanceof Error ? error.message : null)) throw error;

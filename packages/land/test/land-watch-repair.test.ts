@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { closeSync, openSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CACHED_FLAKE } from "@kixel-ai/quest-cli/test/fixture";
-import { EJECTED } from "@kixel-ai/quest-github/land";
+import { EJECTED, pin } from "@kixel-ai/quest-github/land";
 import { bodyDigest, reviewTarget } from "@kixel-ai/quest-github/review-trust";
 import { carriedBy } from "../src/land-publish";
 import { watchPass } from "../src/land-watch";
@@ -558,6 +558,54 @@ exit 1
 		expect(await regenerated(picked, "pivot")).toMatchObject({ requeued: true });
 		expect(await regenerated(() => picked("e".repeat(40)), "pivot")).toEqual({ requeued: false, ejected: "ask_first" });
 	});
+
+	test("a landing comment cannot authorize protected files on a regenerated head", async () => {
+		const files = { "AGENTS.md": "new rules\n" };
+		expect(await regenerated(picked, "none", files)).toEqual({ requeued: false, ejected: "agent_rules" });
+		expect(await regenerated(() => ({}), "none", files)).toEqual({ requeued: false, ejected: "agent_rules" });
+	});
+
+	test.each(["comment", "writer", "stale", "reader", "bot", "unmarked", "unprotected"])(
+		"native queue recovery checks the file pick independently of the landing comment (%s)",
+		async (scenario) => {
+			const { repo, state, context } = recoverySetup();
+			const files: Record<string, string> =
+				scenario === "unprotected"
+					? { feature: "new" }
+					: {
+							"AGENTS.md": "new rules",
+							"nested/CLAUDE.md": "more rules",
+							"db/migrations/remove.sql": "DROP TABLE old",
+						};
+			const head = repo.pull(5, files);
+			const pull = { ...dropped(5, head), ...picked(head) };
+			if (scenario !== "comment" && scenario !== "unprotected") {
+				pull.armed = at(1);
+				pull.arm = {
+					commitBody: pin(scenario === "stale" ? repo.main() : head, scenario !== "unmarked"),
+					enabledBy: {
+						__typename: scenario === "bot" ? "Bot" : "User",
+						login: scenario === "reader" ? "reader" : "maintainer",
+					},
+				};
+			}
+			const github = { ...world([pull], [waitingRun(5, repo.main())]), origin: repo.origin, now: Date.parse(at(6)) };
+			const result = await watchPass(REPOSITORY, { state }, deps(github), context);
+			if (scenario === "writer" || scenario === "unprotected") {
+				expect(result).toContain(`requeued 5 ${head}`);
+				expect(github.mutations).toEqual([`enqueuePullRequest 5 ${head}`]);
+			} else {
+				expect(result).toContain("handback 5");
+				expect(github.mutations).toEqual([]);
+				const message = github.comments[5].at(-1)!.body;
+				expect(EJECTED.exec(message)?.[1]).toBe("agent_rules");
+				expect(message).toContain("AGENTS.md");
+				expect(message).toContain("nested/CLAUDE.md");
+				expect(message).toContain("db/migrations/remove.sql");
+				expect(message).toContain(`quest pr land 5 ${head} --pick`);
+			}
+		},
+	);
 
 	test("recovery honors an emergency override only for an unprotected regenerated head", async () => {
 		const emergency = (sha: string) => picked(sha, true);
