@@ -10,6 +10,8 @@ install:
 
 
 # Run affected tests and their prerequisites, optionally filtered by tag.
+# Run just check, just test, and just gate directly. They delegate to quest test,
+# which checks the diff and cache before gating each task itself.
 # Pass --all to ignore the diff or --base <ref> to change its base.
 # Without Nix, the contributor's own tools run each test uncached.
 [private]

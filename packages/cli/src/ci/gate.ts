@@ -517,8 +517,8 @@ export function commandName(command: string[]): string {
 	return [`${name} ${sub}`, name].find(isCommandName) ?? "?";
 }
 
-/** Quest's own subcommands that mostly wait, on models or the forge, or finish quickly, so none needs a reservation. */
-const UNGATED = new Set(["review", "check", "wait"]);
+/** These subcommands mostly wait, finish quickly, or gate their own work. */
+const UNGATED = new Set(["review", "check", "wait", "test"]);
 
 /** The `quest` subcommand in `command` that runs without admission, if it is one. */
 function ungatedSubcommand(command: string[]): string | undefined {
@@ -551,6 +551,8 @@ interface GateOptions {
 /** How a longer run, such as `quest test`, gates one of its commands in its own process. */
 export interface GateRun extends Required<Placement> {
 	env: NodeJS.ProcessEnv;
+	/** Claim a turn in the run's heavy queue if the final reservation rules out backfill. */
+	heavy?(): Promise<void> | undefined;
 	/** The run's cancellation of this command. The run follows signals and its parent itself. */
 	cancel: Canceller;
 	/** Prints one of the gate's own lines. */
@@ -594,7 +596,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	// does not hold, as in a sandbox with process IDs of its own, stands alone.
 	const enclosing = env[LEASE] ? ledger.running(env[LEASE])?.id : undefined;
 	const nested = enclosing !== undefined;
-	const started = Date.now();
+	let started = Date.now();
 	const consent = nested ? undefined : hostMetricsConsent(env);
 	const waits = !nested && envSessions(env).length > 0;
 	const measure = !nested && (consent !== undefined || waits);
@@ -625,6 +627,16 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 				() => new MemoryProfile(env, directory, command, options.profileKey, source?.repository),
 			);
 		const { baseline, reservation } = sized(options, profile, say);
+		const turn = reservation.light ? undefined : options.run?.heavy?.();
+		if (turn) {
+			// A whole suite can turn out heavier than declared. Reopen on use instead of holding two
+			// database connections for every batch waiting behind the one in the host queue.
+			ledger.close();
+			if (profile) profiling(say, profile.close);
+			await turn;
+			// The log counts from asking the host for room, as for a batch that has yet to start.
+			started = Date.now();
+		}
 		// The enclosing monitor already counts a nested standalone gate. A test batch has its own task identity.
 		const learn = profile !== undefined && (!nested || options.run !== undefined);
 		status = await gated(command, options, {
@@ -697,15 +709,22 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	return status;
 }
 
-/** Run Quest's own `sub` at once, owned and bounded as any gated command, but with no lease, profile, or log. */
+/** Supervise Quest's own `sub` at once, with no lease, profile, or log. */
 async function ungated(command: string[], options: GateOptions, sub: string): Promise<number> {
 	const { env = process.env, say = toStderr } = options.run ?? {};
-	say(`quest gate: running \`quest ${sub}\` ungated (not CPU-bound)`);
+	const reason = sub === "test" ? "each task gates itself" : "not CPU-bound";
+	say(`quest gate: running \`quest ${sub}\` ungated (${reason})`);
 	const own = options.run ? undefined : interrupts();
 	try {
 		const cancel = options.run?.cancel ?? own!;
 		// Only the ledger could tell an enclosing gate that is gone, which this never opens.
-		return await gated(command, options, { env, cancel, nested: Boolean(env[LEASE]), unit: scopeUnit(env) });
+		// For test, leave both the default deadline and the niceness adjustment to the individual task gates.
+		return await gated(command, options, {
+			env,
+			cancel,
+			nested: Boolean(env[LEASE]) || sub === "test",
+			unit: scopeUnit(env),
+		});
 	} finally {
 		own?.close();
 	}
@@ -713,7 +732,7 @@ async function ungated(command: string[], options: GateOptions, sub: string): Pr
 
 /** What `gate` settled before running its command. */
 interface Gated extends Pick<GateRun, "env" | "cancel"> {
-	/** Whether a gate around this one already bounds the command. */
+	/** Whether another gate handles the default deadline and priority. */
 	nested: boolean;
 	unit?: string;
 	/** How the command waits for room and is logged, or absent for one that runs at once. */
@@ -790,7 +809,10 @@ async function gated(
 		if (!nested) timeout ??= DEFAULT_TIMEOUT;
 		if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
 		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(grant) };
-		if (lease !== undefined) inner[LEASE] = lease;
+		if (lease !== undefined) {
+			inner[LEASE] = lease;
+			inner.QUEST_GATE_COMMAND = commandName(command).split(" ")[0];
+		}
 		// mbx otherwise takes its configured priority, which agents' hosts may lower.
 		if (priority) inner.MBX_SCHEDULER_PRIORITY ??= "normal";
 		const status = await tailed(tail, (output) =>

@@ -16,6 +16,7 @@ test("the agent environment holds no session credentials or harness state", () =
 		ANTHROPIC_API_KEY: "sk-session",
 		ANTHROPIC_BASE_URL: "https://proxy",
 		QUEST_GATE_LEASE: "cmd-1",
+		QUEST_GATE_COMMAND: "just",
 		QUEST_GATE_ADMIT_LEASE: "agent-1",
 		QUEST_GATE_PRIORITY: "1",
 		QUEST_GATE_NESTING: "/tmp/quest-scope-marker",

@@ -24,7 +24,7 @@ test.each([
 	const transcript = join(tempDir(), "agent.jsonl");
 	writeFileSync(
 		transcript,
-		["b1", "b4", "b5", "b7", "b8", "b9", "b10", "b11", "c1", "c2", "c3", "c4", "c6"]
+		["b1", "b4", "b5", "b7", "b8", "b9", "b10", "b11", "c1", "c2", "c3", "c4", "c6", "c7"]
 			.map((id) => `{"content":"Command running in background with ID: ${id}. Output is being written to: x"}\n`)
 			.join(""),
 	);
@@ -38,6 +38,8 @@ test.each([
 	const escaped = shell("c4", "/bin/bash -lc 'quest gate -- status'");
 
 	const pinned = shell("c6", "taskset -c 0 quest gate just test");
+	// It gates its own tasks.
+	const tested = shell("c7", "cd repo && quest --root . test --all");
 	const stop = {
 		hook_event_name: event,
 		cwd,
@@ -65,6 +67,7 @@ test.each([
 			loop,
 			escaped,
 			pinned,
+			tested,
 			{ id: "a1", type: "subagent", status: "running", description: "review" },
 		],
 	};
@@ -81,6 +84,7 @@ test.each([
 		`- ${loop.command}`,
 		`- ${escaped.command}`,
 		`- ${pinned.command}`,
+		`- ${tested.command}`,
 	]);
 	// Without a transcript, every running gate counts as the agent's, but no wait does.
 	const unowned = JSON.parse(hook({ ...stop, [key]: "" }, deps)).reason;
@@ -88,14 +92,15 @@ test.each([
 	expect(unowned).toContain(nested.command);
 	expect(unowned).toContain(loop.command);
 	expect(unowned).toContain(pinned.command);
+	expect(unowned).toContain(tested.command);
 	for (const task of [admit, wait, rooted]) expect(unowned).not.toContain(task.command);
-	const gates = new Set(["b1", "b2", "c2", "c3", "c4", "c6"]);
+	const gates = new Set(["b1", "b2", "c2", "c3", "c4", "c6", "c7"]);
 	const ungated = { ...stop, background_tasks: stop.background_tasks.filter((task) => !gates.has(task.id)) };
 	expect(hook({ ...ungated, [key]: "" }, deps)).toBe("");
 	// A running wait alone still holds the agent that started it.
 	expect(JSON.parse(hook(ungated, deps)).reason).toContain(wait.command);
 	// It lets the turn end once they end, and outside a repository that uses Quest.
-	const owned = new Set(["b1", "b5", "b9", "c2", "c3", "c4", "c6"]);
+	const owned = new Set(["b1", "b5", "b9", "c2", "c3", "c4", "c6", "c7"]);
 	expect(hook({ ...stop, background_tasks: stop.background_tasks.filter((task) => !owned.has(task.id)) }, deps)).toBe(
 		"",
 	);

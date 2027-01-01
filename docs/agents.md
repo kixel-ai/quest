@@ -219,7 +219,7 @@ reached, and queue its record, which `token-max` prices from the
 conversation's transcript.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
-while a gated command (other than `quest gate status`) or `quest wait` (other
+while a gated command (other than `quest gate status`), `quest test`, or `quest wait` (other
 than `quest wait decisions`) it started still runs in the background. The hook names each command so the
 agent can wait for it through the harness or stop it if it no longer needs
 the result. Claude Code stops a subagent's background commands when it ends,

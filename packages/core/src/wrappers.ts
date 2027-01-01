@@ -238,7 +238,8 @@ function nixCommand(args: string[], legacy: boolean): number {
 export const GATE_OPTIONS = {
 	timeout: {
 		value: "duration",
-		description: "Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
+		description:
+			"Time from admission, such as 90m, 2h, or 250ms (default 55m, none for nested gates or ungated quest test)",
 	},
 	cpus: {
 		value: "count",

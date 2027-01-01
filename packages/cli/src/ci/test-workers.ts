@@ -5,7 +5,13 @@ import { JS_WORKER_CAP } from "./workers";
 
 /** One task's units, run as one process. `cpus` is requested while waiting and replaced with the actual grant at admission.
  * Its `weight` is the declared CPU count, test-file count, or default used to divide spare workers. */
-export type WorkerBatch = { task: Pick<ManifestTask, "cpus" | "run" | "workspace">; cpus: number; weight: number };
+export type WorkerBatch = {
+	task: Pick<ManifestTask, "cpus" | "run" | "workspace">;
+	cpus: number;
+	weight: number;
+	/** Whether the batch can ask beside a waiting build, subject to its learned memory peak. */
+	backfill: boolean;
+};
 
 /** Workers at launch, sharing the lease budget with admitted and ready batches. */
 export function leasedWorkers(
@@ -41,10 +47,15 @@ export function leasedWorkers(
 	};
 	for (const batch of admitted) include(batch);
 	let free = cpuBudget - total;
-	// `ask()` queues one batch at a time. Nothing behind the first batch that cannot fit starts in this wave.
+	// After a build that cannot fit, only quick checks can still start in this wave.
+	let blocked = false;
 	for (const batch of ready) {
+		if (blocked && !batch.backfill) continue;
+		if (reserved(batch) > free) {
+			blocked = true;
+			continue;
+		}
 		free -= reserved(batch);
-		if (free < 0) break;
 		include(batch);
 	}
 	// The just-admitted batch contributes its weight, even when it gets only its reservation.

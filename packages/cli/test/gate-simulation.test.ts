@@ -322,6 +322,7 @@ function wave(
 		task: { cpus, run: "", workspace: null },
 		cpus: Math.min(cpus ?? COMMAND_CPUS, cpuBudget),
 		weight: cpus ?? (i % 2 ? 20 : 4),
+		backfill: false,
 	}));
 	const admitted: typeof ready = [];
 	const counts: number[] = [];

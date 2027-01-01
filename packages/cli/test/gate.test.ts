@@ -4,7 +4,7 @@ import { afterEach, describe, expect, mock, test, vi } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
+import { getPriority, hostname } from "node:os";
 import { join } from "node:path";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
 import { GATE_OPTIONS } from "@kixel-ai/quest-core/wrappers";
@@ -484,6 +484,7 @@ async function reserves(
 	options: { cpus?: number; memory?: number },
 	host = testHost({ commands: 8 }),
 	command = [process.execPath, "-e", "0"],
+	heavy?: () => Promise<void>,
 ) {
 	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 	let held: Lease[] = [];
@@ -498,6 +499,7 @@ async function reserves(
 			return {};
 		},
 		tree: () => null,
+		heavy,
 	};
 	try {
 		expect(await gate(command, { ...options, host, run })).toBe(0);
@@ -535,8 +537,11 @@ test("a gate that declares more than the host has says so once, and reserves all
 });
 
 // The stubs are shell scripts, which Windows cannot start by name.
-describe.skipIf(process.platform === "win32")("Quest's own subcommands that need no CPU", () => {
-	const notice = (sub: string) => `quest gate: running \`quest ${sub}\` ungated (not CPU-bound)`;
+describe.skipIf(process.platform === "win32")("Quest's own subcommands that need no outer reservation", () => {
+	const notice = (sub: string) =>
+		sub === "test"
+			? "quest gate: running `quest test` ungated (each task gates itself)"
+			: `quest gate: running \`quest ${sub}\` ungated (not CPU-bound)`;
 
 	/** Puts programs running `script` first on PATH, for a gate standing alone. */
 	function stubs(script: string) {
@@ -558,6 +563,8 @@ describe.skipIf(process.platform === "win32")("Quest's own subcommands that need
 		["check", ["bun", "run", "--silent", "quest", "check"]],
 		["check", ["env", "A=b", "quest", "check"]],
 		["wait", ["quest", "wait", "pr", "1"]],
+		["test", ["quest", "test", "check"]],
+		["test", ["bun", "run", "--silent", "quest", "--root", "elsewhere", "test", "--all"]],
 	])("run `quest %s` without admission, a log, or any state: %j", (sub, command) => {
 		stubs('echo "$@"; echo last; exit 7');
 		stubEnv("CLAUDE_CODE_SESSION_ID", "session");
@@ -574,18 +581,50 @@ describe.skipIf(process.platform === "win32")("Quest's own subcommands that need
 		expect(await reserves({}, undefined, check)).toEqual({ held: [], said: [notice("check")] });
 		expect((await reserves({ cpus: 2 }, undefined, check)).held).toMatchObject([{ cpus: 2 }]);
 		expect((await reserves({ memory: GiB }, undefined, check)).held).toMatchObject([{ predictedBytes: GiB }]);
+		expect((await reserves({ cpus: 2 }, undefined, ["quest", "test"])).held).toMatchObject([{ cpus: 2 }]);
 		for (const command of [
 			["cargo", "test"],
 			["cargo", "check"],
 			["just", "gate"],
 			["bun", "test"],
 			["bun", "run", "check"],
-			["quest", "test", "check"],
 			["quest"],
 			["sh", "-c", "quest check && cargo test"],
 		]) {
 			const { held, said } = await reserves({}, undefined, command);
 			expect([command, held.length, said]).toEqual([command, 1, []]);
+		}
+	});
+
+	test("pass only the enclosing program alongside its lease, even for a known recipe", async () => {
+		stubs('test -n "$QUEST_GATE_LEASE" && test "$QUEST_GATE_COMMAND" = just');
+		stubEnv("QUEST_GATE_COMMAND", "git");
+		for (const recipe of ["check", "test", "gate"])
+			expect(await gate(["env", "A=b", "just", recipe], { host: testHost() })).toBe(0);
+	});
+
+	test("quest test has no outer default deadline but still stops at an explicit one", async () => {
+		// Force the nice(1) path. Only the inner task gates should lower their priority.
+		stubEnv("QUEST_GATE_SCOPE", join(tempDir(), "absent.scope"));
+		stubs(
+			`exec ${quote(process.execPath)} -e 'process.exit(require("node:os").getPriority() === ${getPriority()} ? 3 : 4)'`,
+		);
+		const standard = 55 * 60_000;
+		const timers = holdTimers(standard, HOUR);
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			expect(await gate(["quest", "test"])).toBe(3);
+			expect(timers.armed(standard)).toBe(false);
+			const ready = join(tempDir(), "ready");
+			stubs(`echo $$ > ${quote(ready)}; exec sleep 1000`);
+			const started = pipeReceipt(ready);
+			const result = main(["gate", "--timeout", "1h", "quest", "test"], { stdout: () => {}, stderr: () => {} });
+			await started;
+			timers.fire(HOUR);
+			expect(await result).toBe(124);
+			expect(kept()).toBe(false);
+		} finally {
+			stderr.mockRestore();
 		}
 	});
 
@@ -611,11 +650,11 @@ describe.skipIf(process.platform === "win32")("Quest's own subcommands that need
 		}
 	});
 
-	test("stop once the gate's parent exits", async () => {
+	test.each(["wait", "test"])("stop quest %s once the gate's parent exits", async (sub) => {
 		const ready = join(tempDir(), "ready");
 		stubs(`echo $$ > ${quote(ready)}; exec sleep 1000`);
 		const started = pipeReceipt(ready);
-		const args = JSON.stringify([config, bin, "gate", "quest", "wait"]);
+		const args = JSON.stringify([config, bin, "gate", "quest", sub]);
 		const script = `require("node:child_process").spawn(process.execPath, ${args}, { stdio: "ignore" });`;
 		const parent = spawn(process.execPath, ["-e", script], { stdio: "ignore" });
 		const pid = Number(await started);
@@ -688,6 +727,23 @@ test("a gate held by CPU pressure says so and logs the wait", async () => {
 	if (logged?.kind !== "gate") throw new Error("expected a gate run");
 	expect(logged.waited!.load).toBeGreaterThan(0);
 	expect(logged).toMatchObject({ waitReason: "load", waited: { memory: 0, queue: 0 } });
+});
+
+test("a gate logs its start once its turn in the run's heavy queue comes", async () => {
+	const { logs } = hostMetricsConfig(true);
+	const asked = Date.now();
+	let turn = asked;
+	const heavy = async () => {
+		while (turn === asked) {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			turn = Date.now();
+		}
+	};
+	await reserves({}, undefined, undefined, heavy);
+	expect(turn).toBeGreaterThan(asked);
+	const [logged] = hostRuns(logs);
+	if (logged?.kind !== "gate") throw new Error("expected a gate run");
+	expect(Date.parse(logged.start)).toBeGreaterThanOrEqual(turn);
 });
 
 /** Isolate both the recording location and consent from the developer's configuration. */

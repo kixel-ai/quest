@@ -99,7 +99,7 @@ async function run(dir: string, env: NodeJS.ProcessEnv = {}, options: Partial<Te
 const together = (name: string, names: string[]) =>
 	`touch out/${name}; while ! { ${names.map((each) => `[ -e out/${each} ]`).join(" && ")}; }; do sleep 0.01; done`;
 
-test.if(posix)("a run holds one waiting lease at a time, however many tasks are ready", async () => {
+test.if(posix)("a run holds one waiting heavy lease at a time, however many tasks are ready", async () => {
 	const names = ["a", "b", "c", "d"];
 	const dir = repository({ "quest.toml": names.map((name) => task(name, `echo ${name}`)).join("") });
 	const state = tempDir();
@@ -115,6 +115,149 @@ test.if(posix)("a run holds one waiting lease at a time, however many tasks are 
 	expect(out.started).toEqual(names);
 	expect(Math.max(...waiting)).toBe(1);
 	expect(ids(ledger)).toEqual([]);
+});
+
+for (const declared of [true, false])
+	test.if(posix)(
+		`a light check ready from the start passes a ${declared ? "declared" : "profiled"} heavy check`,
+		async () => {
+			const fast = 'phase = "fast"';
+			const dir = repository({
+				"quest.toml": task("large", "true", declared ? `${fast}\nmemory = "2G"` : fast) + task("small", "true", fast),
+			});
+			const ledger = testLedger();
+			let available = LIGHT_MEMORY;
+			thisHost.memory = () => ({ total: 64 * 2 ** 30, available });
+			let waiting = false;
+			const out = await run(dir, { XDG_STATE_HOME: stateOf(ledger) }, {}, (command, options) => {
+				if (options!.profileKey === "task:large") {
+					// Raise the reservation at sizing if the manifest did not. The next poll always fits,
+					// so a regression reports the wrong order instead of waiting forever.
+					const result = gate(command, declared ? options : { ...options, memory: 2 * LIGHT_MEMORY });
+					setImmediate(() => {
+						available = Infinity;
+					});
+					return result;
+				}
+				waiting = ledger.leases().some((lease) => lease.state === "queued" && !lease.light);
+				return gate(command, options);
+			});
+			expect(out.code, out.stderr).toBe(0);
+			expect(waiting).toBe(true);
+			expect(out.started).toEqual(["small", "large"]);
+			expect(ids(ledger)).toEqual([]);
+		},
+	);
+
+test.if(posix)("a newly ready quick check backfills beside a waiting build and can cancel it", async () => {
+	const fast = 'phase = "fast"\nafter = ["prepare"]';
+	const dir = repository({
+		"quest.toml":
+			task("prepare", "true", 'phase = "fast"') +
+			task("build", "true") +
+			task("next", "true") +
+			task("wide", "true", `${fast}\ncpus = 2`) +
+			task("big", "true", `${fast}\nmemory = "2G"`) +
+			task("profiled", "true", fast) +
+			task("another", "true", fast) +
+			task("lint", "echo $QUEST_WORKERS; exit 3", fast) +
+			task("fmt", "true", fast),
+	});
+	const ledger = testLedger();
+	// Only one light check fits in memory. The build is in admit() when prepare releases the checks.
+	Object.defineProperty(thisHost, "cpuBudget", { value: COMMAND_CPUS, configurable: true });
+	thisHost.memory = () => ({ total: 64 * 2 ** 30, available: LIGHT_MEMORY });
+	const requests: string[] = [];
+	const out = await run(dir, { XDG_STATE_HOME: stateOf(ledger) }, { failFast: true }, (command, options) => {
+		requests.push(options!.profileKey!);
+		if (options!.profileKey === "task:profiled" || options!.profileKey === "task:another")
+			return gate(command, { ...options, memory: LIGHT_MEMORY + 1 });
+		if (options!.profileKey === "task:lint") expect(ledger.leases()).toMatchObject([{ state: "queued", light: false }]);
+		return gate(command, options);
+	});
+	expect(out.code, out.stderr).toBe(1);
+	expect(requests).toEqual(["task:prepare", "task:build", "task:profiled", "task:another", "task:lint", "task:fmt"]);
+	expect(out.started).toEqual(["prepare", "lint"]);
+	// Build needs all four CPUs. The two eligible checks share them even though build is ahead.
+	expect(out.stdout).toMatch(/lint +\| 2\n/);
+	expect(out.stderr).toContain("quest: lint failed in 0.0s: exit 3");
+	expect(ids(ledger)).toEqual([]);
+});
+
+test.if(posix)("a quick check sized above the light limit waits before taking a second heavy lease", async () => {
+	const dir = repository({
+		"quest.toml":
+			task("prepare", "true", 'phase = "fast"') +
+			task("build", "true") +
+			task("lint", "true", 'phase = "fast"\nafter = ["prepare"]'),
+	});
+	const ledger = testLedger();
+	let held: string[] | undefined;
+	const out = await run(dir, { XDG_STATE_HOME: stateOf(ledger) }, {}, async (command, options) => {
+		if (options!.profileKey === "task:lint") {
+			// Simulate a peak that raises the gate's reservation after the scheduler sent the check.
+			const result = gate(command, { ...options, memory: LIGHT_MEMORY + 1 });
+			held = ids(ledger);
+			return result;
+		}
+		if (options!.profileKey === "task:build") await new Promise<void>((resolve) => setImmediate(resolve));
+		options!.run!.admitted();
+		return 0;
+	});
+	expect(out.code, out.stderr).toBe(0);
+	expect(held).toEqual([]);
+	expect(out.started).toEqual(["prepare", "build", "lint"]);
+});
+
+test.each(["heavy", "quick"])(
+	"when %s is admitted first, the other waiter still counts toward workers",
+	async (first) => {
+		const dir = repository({
+			"quest.toml":
+				task("prepare", "true", 'phase = "fast"') +
+				task("heavy", "true") +
+				task("next", "true") +
+				task("quick", "true", 'phase = "fast"\nafter = ["prepare"]'),
+		});
+		const requests: string[] = [];
+		const shares = new Map<string, string | undefined>();
+		const out = await run(dir, { QUEST_WORKERS: "18" }, {}, async (_, options) => {
+			const name = options!.profileKey!.slice("task:".length);
+			requests.push(name);
+			// Let prepare finish and quick ask before admitting either waiter.
+			if (name === "heavy" || (name === "quick" && first === "heavy"))
+				await new Promise<void>((resolve) => setImmediate(resolve));
+			shares.set(name, options!.run!.admitted().QUEST_WORKERS);
+			return 0;
+		});
+		expect(out.code, out.stderr).toBe(0);
+		expect(requests).toEqual(["prepare", "heavy", "quick", "next"]);
+		expect(out.started).toEqual(["prepare", first, first === "heavy" ? "quick" : "heavy", "next"]);
+		// 18 workers divided by the two builds' weights of 4 and the quick check's 1.
+		expect(shares.get(first)).toBe(first === "heavy" ? "8" : "2");
+	},
+);
+
+test("only a just recipe inside a lease gets one notice before its tasks start", async () => {
+	const dir = repository({ "quest.toml": task("a", "true") + task("b", "true") });
+	const inside = admittedEnv();
+	const notices = async (env: NodeJS.ProcessEnv, query: Partial<TestOptions> = {}) => {
+		const out = await run(dir, env, query, async (_, options) => {
+			options!.run!.admitted();
+			return 0;
+		});
+		expect(out.code, out.stderr).toBe(0);
+		return out.stderr.split("\n").filter((line) => line.includes("quest gate just"));
+	};
+	const just = { ...inside, QUEST_GATE_COMMAND: "just" };
+	expect(await notices(just, { json: true })).toEqual([]);
+	expect(await notices(just, { explainKey: "a" })).toEqual([]);
+	expect(await notices(just)).toEqual([
+		expect.stringMatching(/before cache lookups.*only runs .*quest test.*already gates each task/),
+	]);
+	expect(await notices({ ...inside, QUEST_GATE_COMMAND: "git" })).toEqual([]);
+	expect(await notices({ QUEST_GATE_COMMAND: "just" })).toEqual([]);
+	expect(await notices(inside)).toEqual([]);
 });
 
 test.if(posix)("a saturated host runs one of the run's tasks at a time", async () => {

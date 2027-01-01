@@ -1,5 +1,5 @@
 // The scheduling state contains no promises, signals or clocks. A wave first scans every unit in
-// dependency order (including synchronous replays), then offers just one batch to the gate.
+// dependency order (including synchronous replays), then offers batches to the gate one at a time.
 import type { ManifestTask } from "@kixel-ai/quest-core/manifest-types";
 import type { SchedulePlan, Unit } from "./test-plan";
 import type { WorkerBatch } from "./test-workers";
@@ -20,14 +20,18 @@ export interface Scheduler {
 	readonly outcomes: ReadonlyMap<Unit, Outcome>;
 	readonly active: ReadonlySet<Unit>;
 	readonly ready: readonly Batch[];
-	readonly waiting: Batch | null;
+	/**
+	 * Batches asking the host for room, in order: heavy ones, of which only the first holds a waiting lease, then at most
+	 * one that can backfill beside it.
+	 */
+	readonly waiting: readonly Batch[];
 	readonly admitted: readonly Batch[];
 	readonly stopping: boolean;
 	readonly failFast: boolean;
 }
 
 export function scheduler(failFast: boolean): Scheduler {
-	return { outcomes: new Map(), active: new Set(), ready: [], waiting: null, admitted: [], stopping: false, failFast };
+	return { outcomes: new Map(), active: new Set(), ready: [], waiting: [], admitted: [], stopping: false, failFast };
 }
 
 /** A main unit also waits on the entire fast phase. A failed prerequisite skips its dependents
@@ -61,20 +65,27 @@ export function enqueue(state: Scheduler, batch: Batch): Scheduler {
 	return { ...state, ready, active };
 }
 
-/** A second waiter would reserve resources needed by the first. */
+/**
+ * Have one more batch ask for room, or return `state` itself when none may. A second heavy waiter would reserve what the
+ * first needs, so only a batch that can backfill asks beside one. The gate may size that batch as heavy once it asks,
+ * which clears its `backfill` and lets the next light one ask.
+ */
 export function ask(state: Scheduler): Scheduler {
-	if (state.waiting !== null || state.ready.length === 0) return state;
-	return { ...state, waiting: state.ready[0]!, ready: state.ready.slice(1) };
+	const { ready, waiting } = state;
+	const last = waiting.at(-1);
+	if (last?.backfill) return state;
+	const next = last === undefined ? ready[0] : ready.find((batch) => batch.backfill);
+	if (next === undefined) return state;
+	return { ...state, waiting: [...waiting, next], ready: ready.filter((each) => each !== next) };
 }
 export function admit(state: Scheduler, batch: Batch): Scheduler {
-	if (state.waiting !== batch) throw new Error("unexpected gate admission");
-	return { ...state, waiting: null, admitted: [...state.admitted, batch] };
+	if (!state.waiting.includes(batch)) throw new Error("unexpected gate admission");
+	return { ...release(state, batch), admitted: [...state.admitted, batch] };
 }
 /** A gate may exit before it grants a lease. */
 export function release(state: Scheduler, batch: Batch): Scheduler {
-	return state.waiting === batch
-		? { ...state, waiting: null }
-		: { ...state, admitted: state.admitted.filter((each) => each !== batch) };
+	const others = (batches: readonly Batch[]) => batches.filter((each) => each !== batch);
+	return { ...state, waiting: others(state.waiting), admitted: others(state.admitted) };
 }
 
 /** On an interrupt even the queued gates receive the signal and return their cancellation status.

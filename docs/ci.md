@@ -257,7 +257,10 @@ unless that task also depends on a step using the Rust shell. `[repo] shell`
 still selects every Nix task when the flake's inputs change.
 
 Each task runs through [`quest gate`](gate.md) in `quest test`'s process. The run
-asks for room one task at a time. Quick tasks go first, in declaration order.
+asks for room one task at a time, except that a newly ready quick task can
+ask alongside a waiting build to use spare capacity. Its reservation must
+still be light after accounting for declared resources and learned peak memory.
+Quick tasks go first, in declaration order.
 These are `fast` checks outside Cargo workspaces and JS batches with at most
 16 test files, excluding tasks that use the `mbx` cache. They default to 1 CPU
 and 1 GiB. The rest go in descending order of JS test-file count, falling back
@@ -274,8 +277,9 @@ tasks scale their reservations down proportionally, with at least one worker.
 
 Each other process running non-light commands counts once when dividing
 spare capacity. All running reservations count, including light commands.
-The run sets aside CPUs for ready batches in order up to the first that
-cannot fit. Spare workers are assigned once and can overlap later arrivals.
+The run sets aside CPUs for ready batches in order. After a batch that cannot
+fit, it still budgets for quick checks that can pass it. Spare workers are
+assigned once and can overlap later arrivals.
 
 Set `QUEST_WORKERS` to a positive integer to divide that budget among all
 running and ready batches regardless of leases or worker caps. Admission

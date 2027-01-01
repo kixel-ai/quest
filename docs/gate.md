@@ -16,15 +16,20 @@ calls, such as `quest review`, long-running servers, and quick tools such as
 formatters out of the gate: the first two wait rather than compute, a server
 would hold its CPUs for its lifetime, and a quick tool would only wait for room
 it barely uses. Unless given `--cpus` or `--memory`, `quest gate` runs
-`quest review`, `quest check`, and `quest wait` at once and says so on stderr,
-with no reservation, log entry, or repeated-failure notice; the deadline,
-`--tail`, cancellation, and cleanup below still apply.
+`quest review`, `quest check`, `quest wait`, and `quest test` at once and says so
+on stderr, with no outer reservation, log entry, or repeated-failure notice.
+`--tail`, cancellation, and cleanup still apply.
+
+Run this repository's `just check`, `just test`, and `just gate` directly.
+They delegate to [`quest test`](ci.md), which gates each task after checking
+the diff and cache. Wrapping a recipe in `quest gate just` queues it before
+those checks, so `quest test` prints a reminder when it sees that wrapper
+on a run. Queries such as `--json` print no reminder.
 
 Arguments, working directory, environment, terminal streams, and the exit
 status pass through. Quest never loads the working directory's `.env` files, as
 Bun otherwise would, so a repository's `.env.development` cannot override the
-variables a gated build was given. [`quest test`](ci.md) gates each of its tasks
-itself, so `just check` and `just test` need no gate around them.
+variables a gated build was given.
 
 A nested gate, inside an already admitted command, runs on that command's
 reservation, at once, one at a time. Any beside it, such as the tasks of a
@@ -46,7 +51,7 @@ ssh -S none host 'cd <dir> && exec quest gate cargo test'
 With cmd.exe or PowerShell, run plain `quest gate` as the session's last
 command. The local SSH client runs outside the gate. If the SSH server leaves
 the gate's parent running after disconnect, the deadline still bounds the
-remote command.
+remote command. For an ungated `quest test`, pass `--timeout` to set that deadline.
 
 ## Reservations
 
@@ -172,8 +177,10 @@ compiles ahead of lower-priority builds.
 
 ## Deadline
 
-A command gets 55 minutes from admission, or what `--timeout` allows; a nested
-gate has a deadline only when given one. Gate exits 124 once it expires, and
+A command gets 55 minutes from admission, or what `--timeout` allows. A nested
+gate or an ungated `quest test` has a deadline only when given one. This lets
+each test task wait for room before its own 55 minutes begin.
+Gate exits 124 once it expires, and
 also passes through a 124 the command returns. At expiry, or when the gate's
 parent exits, the gate asks the command to stop and kills what remains two
 seconds later. Windows ends the job at once.
@@ -220,10 +227,13 @@ Quest. How far ownership reaches depends on the host:
   own session; only a process that asks another service manager to start it
   escapes. A nested gate's scope ends with the enclosing one. A gate that is
   killed outright leaves its scope running until the next gate reads the ledger or,
-  at the latest, a minute past the deadline. One around an ungated `quest`
-  subcommand, which the ledger never holds, ends only by the latter.
+  at the latest, a minute past the deadline. An ungated subcommand has no
+  ledger entry, so if its gate is killed outright, only a deadline can stop
+  its scope. Without `--timeout`, an ungated `quest test` can keep running.
 - macOS, and Linux without such a user manager (as in most containers and on
-  Ubuntu 22.04), run the command under `nice -n 10` and own its process group,
+  Ubuntu 22.04), run the command under `nice -n 10`. An ungated `quest test`
+  keeps its inherited priority so only its task gates apply that adjustment.
+  The gate owns the command's process group,
   those of a nested gate, and any other group a member's descendants started,
   unless their parent already exited. A gate that is killed outright leaves the command
   running.

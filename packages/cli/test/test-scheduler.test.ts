@@ -27,12 +27,14 @@ const dag = fc.array(
 		parents: fc.array(fc.boolean()),
 		fails: fc.boolean(),
 		hit: fc.boolean(),
-		cpus: fc.integer({ min: 1, max: 8 }),
+		cpus: fc.integer({ min: 1, max: 4 }),
+		/** Whether the gate sizes it as heavy once it asks, whatever it declares. */
+		peaks: fc.boolean(),
 	}),
 	{ minLength: 1, maxLength: 12 },
 );
 
-test("DAG waves obey phases and one gate waiter, and drain on failure or interrupt", () => {
+test("DAG waves obey phases, queue heavy requests in order beside one light one, and drain on failure or interrupt", () => {
 	fc.assert(
 		fc.property(
 			dag,
@@ -106,14 +108,24 @@ after=${JSON.stringify(after[i])}
 							state = enqueue(state, planBatch(job.units, null));
 						}
 					}
-					state = ask(state);
-					// Another command completing during a wait must not start a second request.
-					expect(ask(state)).toBe(state);
-					expect(
-						new Set(
-							[...state.admitted, ...state.ready, ...(state.waiting ? [state.waiting] : [])].flatMap((b) => b.units),
-						),
-					).toEqual(launched);
+					const before = state.waiting.length;
+					for (let next = ask(state); next !== state; next = ask(state)) {
+						expect(next.waiting.slice(0, -1)).toEqual([...state.waiting]);
+						state = next;
+						const asked = state.waiting.at(-1)!;
+						// Only one that could backfill asks beside another.
+						expect(state.waiting.length === 1 || asked.backfill).toBe(true);
+						if (nodes[units.indexOf(asked.units[0]!)]!.peaks) asked.backfill = false;
+					}
+					// A light request is always the last, and the only one.
+					expect(state.waiting.slice(0, -1).some((b) => b.backfill)).toBe(false);
+					// Nothing that may ask is left behind, and nothing asked beside a light request already out.
+					if (!state.waiting.at(-1)?.backfill) expect(state.ready.some((b) => b.backfill)).toBe(false);
+					if (!state.waiting.length) expect(state.ready).toHaveLength(0);
+					if (before > state.waiting.length) throw new Error("asking dropped a request");
+					expect(new Set([...state.admitted, ...state.ready, ...state.waiting].flatMap((b) => b.units))).toEqual(
+						launched,
+					);
 					expect(state.active).toEqual(launched);
 					expect(state.outcomes).toEqual(ended);
 					if (!launched.size) break;
@@ -123,11 +135,13 @@ after=${JSON.stringify(after[i])}
 					}
 					const choice = choices[step++] ?? 0;
 					if (step > 2 * nodes.length) throw new Error("no progress");
-					if (state.waiting && !stopped && (state.admitted.length === 0 || choice % 2 === 0)) {
-						state = admit(state, state.waiting);
+					// The host holds a lease only for the first heavy request and the light one.
+					const held = state.waiting.filter((b, i) => i === 0 || b.backfill);
+					if (held.length && !stopped && (state.admitted.length === 0 || choice % 2 === 0)) {
+						state = admit(state, held[(choice >> 1) % held.length]!);
 						continue;
 					}
-					const batch = state.admitted.length ? state.admitted[choice % state.admitted.length]! : state.waiting!;
+					const batch = state.admitted.length ? state.admitted[choice % state.admitted.length]! : state.waiting[0]!;
 					const unit = batch.units[0]!;
 					const outcome = stopped ? "cancelled" : nodes[units.indexOf(unit)]!.fails ? "failed" : "passed";
 					ended.set(unit, outcome);
@@ -143,7 +157,7 @@ after=${JSON.stringify(after[i])}
 					state = finish(release(state, batch), unit, outcome);
 					expect(state.stopping).toBe(stopped);
 				}
-				expect(state.waiting).toBeNull();
+				expect(state.waiting).toHaveLength(0);
 				expect(state.ready).toHaveLength(0);
 				expect(state.admitted).toHaveLength(0);
 				if (!stopped) expect(ended.size).toBe(nodes.length);

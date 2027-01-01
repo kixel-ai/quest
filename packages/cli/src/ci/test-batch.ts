@@ -18,14 +18,16 @@ export function planBatch(units: Unit[], listed: string[] | null): Batch {
 		(task.phase === "fast" && task.workspace !== "cargo" && !task.caches.includes("mbx")) ||
 		(files !== null && files <= SMALL_SUITE && !task.caches.includes("mbx"));
 	const base = quick ? LIGHT_CPUS : COMMAND_CPUS;
+	// A small memory declaration also defaults to one CPU in sized().
+	const cpus = task.cpus ?? (task.memory !== null && task.memory <= LIGHT_MEMORY ? LIGHT_CPUS : base);
 	return {
 		units,
 		task,
 		weight: task.cpus ?? files ?? base,
 		order: files ?? task.cpus ?? base,
-		// A small memory declaration also defaults to one CPU in sized().
-		cpus: task.cpus ?? (task.memory !== null && task.memory <= LIGHT_MEMORY ? LIGHT_CPUS : base),
+		cpus,
 		quick,
+		backfill: quick && cpus <= LIGHT_CPUS && (task.memory ?? LIGHT_MEMORY) <= LIGHT_MEMORY,
 	};
 }
 /** The most test files of a suite that goes first: this repository's of 15 takes under a second. */
@@ -97,7 +99,7 @@ function prefixed(
 	};
 }
 
-/** Run one batch. Admission releases the waiter before the command completes. */
+/** Run one batch. Admission releases the waiter before the command completes. A heavy one first waits for `turn`. */
 export async function runBatch(
 	top: string,
 	io: TestIO,
@@ -105,6 +107,7 @@ export async function runBatch(
 	queued: Batch,
 	cancel: Canceller,
 	workers: number | undefined,
+	turn: Promise<void> | undefined,
 	onAdmit: () => Scheduler,
 	request: () => void,
 ) {
@@ -127,6 +130,12 @@ export async function runBatch(
 		run: {
 			cwd: top,
 			env,
+			heavy: () => {
+				// Sizing happens before gate's first await. A learned peak can move this request into the heavy queue,
+				// leaving the light slot free for the next one to ask.
+				queued.backfill = false;
+				return turn;
+			},
 			...(process.platform === "win32" && !("develop" in runtime) ? { childEnv: task.environment } : {}),
 			cancel,
 			tree: () => worktree(top),
@@ -143,11 +152,18 @@ export async function runBatch(
 				if (grant) queued.cpus = grant.grantedCpus;
 				const state = onAdmit();
 				const { admitted } = state;
-				const ready = [...state.ready];
+				const pending = [...state.waiting, ...state.ready];
 				const share =
 					workers === undefined
-						? leasedWorkers(queued, admitted, ready, io.cpus ?? availableParallelism(), grant, io.env.QUEST_GATE_LEASE)
-						: workerShare(workers, queued, [...admitted, ...ready]);
+						? leasedWorkers(
+								queued,
+								admitted,
+								pending,
+								io.cpus ?? availableParallelism(),
+								grant,
+								io.env.QUEST_GATE_LEASE,
+							)
+						: workerShare(workers, queued, [...admitted, ...pending]);
 				started = io.now();
 				io.stderr(`quest: ${label} started\n`);
 				request();

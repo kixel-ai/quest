@@ -281,6 +281,10 @@ function selectionFor(options: TestOptions, io: TestIO) {
 /** Run, or with `json` or `explainKey` print about, the tasks `options` picks, returning the exit status. */
 export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const explained = options.explainKey;
+	if (!options.json && explained === undefined && io.env.QUEST_GATE_LEASE && io.env.QUEST_GATE_COMMAND === "just")
+		io.stderr(
+			"quest test: `quest gate just` queues before cache lookups. If this recipe only runs `quest test`, run it directly because Quest already gates each task.\n",
+		);
 	if (explained !== undefined) options = { ...options, only: [explained] };
 
 	const selected = selectionFor(options, io);
@@ -381,6 +385,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 
 	let state = scheduler(options.failFast);
 	const signals = new Map<Batch, Canceller>();
+	/** Settles once a batch that asked for room has it or gives up, when the next heavy one may ask. */
+	const turns = new Map<Batch, ReturnType<typeof Promise.withResolvers<void>>>();
 	// A run inside another's task, or under a caller's own limit, divides what it was given.
 	const workers = explicitWorkers(io.env.QUEST_WORKERS);
 	/** How each unit that passed or ran got its outcome, for the summary: a cached pass, or its run's seconds. */
@@ -519,13 +525,21 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				state = enqueue(state, batch);
 			};
 			const request = () => {
-				const next = ask(state);
-				if (next === state) return;
-				state = next;
-				run(next.waiting!).catch(fail);
+				// Asking sizes a batch at once, which decides whether another may ask beside it.
+				for (let next = ask(state); next !== state; next = ask(state)) {
+					const ahead = state.waiting.at(-1);
+					const queued = next.waiting.at(-1)!;
+					state = next;
+					turns.set(queued, Promise.withResolvers());
+					run(queued, ahead && turns.get(ahead)!.promise).catch(fail);
+				}
+			};
+			const asked = (queued: Batch) => {
+				turns.get(queued)?.resolve();
+				turns.delete(queued);
 			};
 			/** Gate `queued` in this process, then record how it ended. */
-			const run = async (queued: Batch): Promise<void> => {
+			const run = async (queued: Batch, turn?: Promise<void>): Promise<void> => {
 				const { units: batch, task } = queued;
 
 				const first = batch[0]!;
@@ -536,11 +550,17 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					queued,
 					signals.get(queued)!,
 					workers,
-					() => (state = admit(state, queued)),
+					turn,
+					() => {
+						asked(queued);
+						state = admit(state, queued);
+						return state;
+					},
 					request,
 				);
 				signals.delete(queued);
 				state = release(state, queued);
+				asked(queued);
 				if (started === undefined) request();
 				const seconds = started === undefined ? 0 : (io.now() - started) / 1000;
 				for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);

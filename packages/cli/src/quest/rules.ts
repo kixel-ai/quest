@@ -151,7 +151,7 @@ export interface StopInput {
 }
 
 /**
- * The `quest gate <command>` and `quest wait` commands still running in the
+ * The `quest gate <command>`, `quest test` (which gates its own tasks), and `quest wait` commands still running in the
  * background that the agent ending its turn started, in a repository that uses
  * Quest, for a turn whose background commands end with it, as a subagent's or a
  * headless session's do, so ending on one loses its result (a session someone
@@ -169,7 +169,7 @@ export function runningTasks(input: StopInput): string[] {
 	const running = (input.background_tasks ?? []).flatMap((task) => {
 		if (task.type !== "shell" || typeof task.command !== "string") return [];
 		const calls = questCalls(task.command);
-		const gate = calls.some((call) => call[0] === "gate" && gateBoundary(call, 1) !== null);
+		const gate = calls.some((call) => call[0] === "test" || (call[0] === "gate" && gateBoundary(call, 1) !== null));
 		const blocking = calls.some((call) => {
 			if (call[0] !== "wait") return false;
 			const args = questCommand(call.slice(1));
