@@ -4,7 +4,7 @@
 
 Replace PR `#3081` (`aeac2646d`)'s 32-char SHA-256 decision IDs, AST link/footnote definition hashing, and `[settles <32-hex>]` PR body syntax with a single unified index-based settlement flow (`quest pr decide <pr> --settle [<index>] --by <maintainer|orchestrator> [--text <text>]`) that relabels the chosen `## Decisions` entry in place across plan PRs, writer PRs, and contributor PRs.
 
-Non-goals: editing `packages/cli/assets/skills/run.md` or `back.md` in this PR (owned by `/quest/m1/run-skill-settle-decisions.md` after rollout) or breaking `back.md`'s existing `--settle-afk --index <n>` invocation before skills roll over.
+Non-goals: editing `packages/cli/assets/skills/run.md` or `back.md` in this PR (owned by `/quest/m1/update-coordinator-skills-post-rollout.md` after rollout) or breaking `back.md`'s existing `--settle-afk --index <n>` invocation before skills roll over.
 
 ## Plan
 

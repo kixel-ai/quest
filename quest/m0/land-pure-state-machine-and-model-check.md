@@ -4,7 +4,7 @@
 
 Fix the verified runner-pause, batch-timeout, crash-restore, and GitHub-queue watcher bugs in `packages/land/src/` (`land-queue-kernel.ts`, `land-queue.ts`, `land-recovery.ts`, `land-watch.ts`), and replace the thin 93-LOC `land-queue-kernel.ts` + 2-edge shadow model in `packages/land/test/land-model.test.ts` with a pure `(state, event) => { state, effects }` transition reducer driven directly by exhaustive model checks and `fast-check` property tests.
 
-Non-goals: dead-code deletion of retired compat layers (tracked in `/quest/m1/slim-quest/prune-review-and-land-after-refactors.md`), or changing GitHub Actions queue workflows.
+Non-goals: dead-code deletion of retired compat layers (tracked in `/quest/m1/slim-quest/prune-land-after-refactors.md`), or changing GitHub Actions queue workflows.
 
 ## Plan
 
@@ -23,4 +23,4 @@ Decided 2026-12-31 (maintainer, `/quest-plan` after codebase bug hunt): ✅ lift
 
 ## Related
 
-- [Prune superseded review and land layers after the active refactor wave](/quest/m1/slim-quest/prune-review-and-land-after-refactors.md) - complementary dead-code pruning pass
+- [Prune superseded land layers after the state-machine refactor](/quest/m1/slim-quest/prune-land-after-refactors.md) - complementary dead-code pruning pass

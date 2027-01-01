@@ -48,7 +48,7 @@ true.
   branch, `stable` release branch); custom fleet CI and `quest run` were
   cancelled in [2026-12-27-scope-reset-and-routing-config.md](/docs/decisions/2026-12-27-scope-reset-and-routing-config.md).
 - **Milestones:** they [rank work and gate nothing](/docs/decisions/2026-12-01-milestones.md);
-  `m0` holds urgent breakage, visibility, and CI velocity.
+  `m0` holds urgent breakage, trust-boundary and pre-release fixes, and CI velocity.
 - **Hosts:** they are [trusted](/docs/decisions/2026-11-08-trusted-hosts.md), with
   no sandbox per job and one build cache each.
 

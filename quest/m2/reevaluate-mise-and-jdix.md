@@ -42,4 +42,4 @@ Recurrence & exit criteria:
 
 ## Related
 
-- [Adopt mise-backed Windows tasks and remote cache after rollout](/quest/m0/ci/mise-windows-toolchain-cache.md) - existing `mise` Windows toolchain rollout
+- [Adopt mise-backed Windows tasks and remote cache after rollout](/quest/m1/mise-windows-toolchain-cache.md) - existing `mise` Windows toolchain rollout

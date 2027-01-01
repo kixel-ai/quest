@@ -34,10 +34,11 @@ Implementation notes:
   - Wire a workflow on every push to `stable`, App bypass pushes included, to check exact tip-tree equality (`stable^{tree} == main^{tree}`) and run the decisive trial merge (`git merge-tree --write-tree main stable` against `main^{tree}`, with no `git diff --quiet` precheck so submodule bumps are never skipped): open/update a low-risk `quest-sync/stable-to-main -> main` merge-commit PR if it conflicts or differs, or close any stale open back-sync PR otherwise.
   - Exercise the [back-sync decision](https://github.com/kixel-ai/quest/pull/1978#issuecomment-7677219460) on the bot branch. Carry published crate versions into merged manifests, keep unreleased notes and add each released `CHANGELOG.md` entry once, then regenerate the lockfile and derived hashes. Repeat against the same tips to verify identical output. A competing manifest edit or code conflict must reach `/quest-iterate` without a partial push.
   - Exercise all four paths on real PRs/commits: (1) green nightly -> `main -> stable` promotion, (2) a scheduled publish of a patch and of a breaking bump, plus one whose bump push loses a race with a landing, (3) manual cherry-pick backport past a breaking commit on `main`, and (4) automated `stable -> main` back-sync.
-- Record measured timings, cache hit rates, and any edge cases in [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) and open a follow-up decision on retiring `moq-dev/moq`'s `version.json` `phase` lock.
+- Record measured timings, cache hit rates, and any edge cases in [Reusable release-plz scheduled publish workflow on stable](/quest/m0/ci/shared-release-plz-publish.md) and open a follow-up decision on retiring `moq-dev/moq`'s `version.json` `phase` lock.
 
 Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
 
 ## Related
 
-- [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) - generalizes the validated `rind` workflow into Quest's shared contract
+- [Uniform main/stable back-sync workflow, opt-out, and preview gate](/quest/m0/ci/release-check-target.md) - shared `stable` back-sync workflow and preview freshness check
+- [Reusable release-plz scheduled publish workflow on stable](/quest/m0/ci/shared-release-plz-publish.md) - generalizes the validated `rind` `release-plz` publish workflow into Quest's shared contract

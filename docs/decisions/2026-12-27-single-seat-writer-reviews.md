@@ -17,4 +17,4 @@ Decided 2026-12-27 (maintainer, interactive): ✅ Claude Opus 5.6 alone reviews 
 
 A writer's protected-path PR keeps its other gates: it lands only once a review of its own diff passes, its `trust_boundary` and `agent_rules` holds still wait for the maintainer's pick, and `quest review accept --orchestrator` still refuses its findings.
 
-The decision ends `review-m-single-opus` on 2026-12-27, before its mature readout: `M` now runs its treatment arm. Its recorded arms stay on the dashboard, and [the readout](/quest/m1/experiments/m-single-opus-readout.md) checks the decision against them.
+The decision ends `review-m-single-opus` on 2026-12-27, before its mature readout: `M` now runs its treatment arm. Its recorded arms stay on the dashboard, and [the readout](https://github.com/kixel-ai/quest/blob/20ff48b39/quest/m1/experiments/m-single-opus-readout.md) checks the decision against them.

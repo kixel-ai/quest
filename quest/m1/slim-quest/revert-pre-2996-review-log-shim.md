@@ -4,7 +4,7 @@
 
 Revert PR `#3017` (`95a954842`) by deleting the pre-`#2996` mutable review state compatibility layer (`legacy.ts`, `kind: "legacy"` in `reducer.ts`, and `.json`/`.json.last` fallbacks in `state.ts`), bumping the local review state filename from `.v2.json` to `.v3.json` so any post-`#3017` `.v2.json` containing a `legacy` record does not trap `quest review` behind `--new`, and restoring `AGENTS.md`'s zero-shim rule for single-repo local CLI state.
 
-Non-goals: changing the `RoundRecord` log semantics beyond dropping `legacy`, removing cross-host Kixel Quest hydration, or pruning unrelated review/land code (owned by `/quest/m1/slim-quest/prune-review-and-land-after-refactors.md`).
+Non-goals: changing the `RoundRecord` log semantics beyond dropping `legacy`, removing cross-host Kixel Quest hydration, or pruning unrelated review code (owned by `/quest/m1/slim-quest/prune-review-after-refactors.md`).
 
 ## Plan
 

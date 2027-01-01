@@ -16,4 +16,4 @@ Once T3 Code ships an async question MCP tool (and any `dismiss`/`cancel` action
 
 ## Waiting
 
-- pingdotgg/t3code: a provider-agnostic non-blocking (`message`-mode) question tool on T3 Code's MCP server ([pingdotgg/t3code#41128](https://github.com/pingdotgg/t3code/discussions/41128)). Check with `gh api graphql` on discussion #41128 and T3 Code's MCP toolkits (`apps/server/src/mcp/toolkits/`).
+- pingdotgg/t3code: a provider-agnostic non-blocking (`message`-mode) question tool on T3 Code's MCP server ([T3 Code discussion 41128](https://github.com/pingdotgg/t3code/discussions/41128)). Check with `gh api graphql` on discussion 41128 and T3 Code's MCP toolkits (`apps/server/src/mcp/toolkits/`).

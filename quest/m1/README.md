@@ -1,9 +1,9 @@
-# m1: visibility follow-ups, metrics, and polish
+# m1: telemetry, pruning, and polish
 
 ## Goal
 
-Ship what doesn't block urgent breakage, `m0` CI/merge-queue/cache/gate velocity work, or the active `kixel.quest` cutover (`m0`), highest priority first: post-cutover visibility and telemetry follow-ups, session and review telemetry and the metrics and experiments read from it, CLI simplification, and non-velocity polish. Then refresh the model routing tables and sandbox checks, and land deferred CLI polish.
+Ship what doesn't block urgent breakage or `m0` trust-boundary, merge-queue, and CI velocity work, highest priority first: CLI and server surface pruning (`slim-quest/`), monolith decompositions and coordinator-skill upgrades (`cli-redesign/`), telemetry contraction and recurring audits (`mistake-audit.md`, `model-check.md`), external compatibility verification, and non-urgent follow-ups.
 
 ## Plan
 
-m1 takes non-breakage, post-cutover quests, and measurement- or spike-gated velocity bets ahead of its polish (urgent breakage, `visibility/`, and `ci/` plus immediate CI/merge-queue/cache/gate velocity quests stay in `m0`). It doesn't require m0, which refills with every filed regression; a quest that should wait for the current `m0` set requires `/quest/m0/README.md` itself, which holds it only until m0 first empties, since `quest check` then removes links to a finished milestone.
+m1 takes non-breakage pruning, verification, and post-rollout follow-ups ahead of polish (urgent breakage, trust-boundary gaps, pre-release regressions, and `ci/` velocity quests stay in `m0`). It doesn't require m0, which refills with every filed regression; a quest that should wait for the current `m0` set requires `/quest/m0/README.md` itself, which holds it only until m0 first empties, since `quest check` then removes links to a finished milestone.

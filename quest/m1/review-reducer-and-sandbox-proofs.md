@@ -4,7 +4,7 @@
 
 Unify Quest's split-brain review stall detection (`reducer.ts` vs `stall.ts` vs `review.ts`) into one canonical stall reducer, centralize per-run reviewer temporary directories and `.owner` cleanup across Claude, Codex, and Antigravity, fix remaining review ref/env leaks, and prove the review reducer, sizing floor, and state-lock invariants with `fast-check` stateful model checks.
 
-Non-goals: dead-code deletion of superseded pre-`#2996`/`#2994` helpers (tracked in `/quest/m1/slim-quest/prune-review-and-land-after-refactors.md`), or changing model ladders (`packages/cli/src/review/models.ts`).
+Non-goals: dead-code deletion of superseded pre-`#2996`/`#2994` helpers (tracked in `/quest/m1/slim-quest/prune-review-after-refactors.md`), or changing model ladders (`packages/cli/src/review/models.ts`).
 
 ## Plan
 
@@ -24,4 +24,4 @@ Decided 2026-12-31 (maintainer, `/quest-plan` after codebase bug hunt): ✅ repl
 
 ## Related
 
-- [Prune superseded review and land layers after the active refactor wave](/quest/m1/slim-quest/prune-review-and-land-after-refactors.md) - complementary deletion pass
+- [Prune superseded review layers after the active refactor wave](/quest/m1/slim-quest/prune-review-after-refactors.md) - complementary deletion pass
