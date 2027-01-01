@@ -1,3 +1,6 @@
+import { CMD_SCRIPT, cmdScript } from "./cmd";
+import type { ScriptSyntax } from "./command";
+
 /** Quest's dev-shell shim forwards its positional arguments without shifting them. */
 export const SHIM_FIRST = 'export PATH="$MBX_CARGO_SHIM_DIR:$PATH"; exec "$@"';
 
@@ -16,7 +19,7 @@ export function assigns([variable = "", operator = ""]: string[]): boolean {
 }
 
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const KEYWORDS = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do"]);
+const KEYWORDS = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do", "coproc"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 const POWERSHELL_SHELLS = new Set(["pwsh", "powershell"]);
 const PREFIXES = new Set(["command", "exec", "nohup", "setsid", "time", "builtin", "env", "nice", "sudo"]);
@@ -30,6 +33,41 @@ const OPTION_VALUES: Record<string, string[]> = {
 	timeout: ["-s", "-k", "--signal", "--kill-after"],
 };
 
+/** PowerShell's options that take a value: a pattern of each one's aliases and of the prefixes that stand for it. */
+const POWERSHELL_VALUES = prefixes(
+	"ex|ecutionpolicy",
+	"w|indowstyle",
+	"inp|utformat",
+	"o|utputformat",
+	"wo|rkingdirectory",
+	"con|figurationname",
+	"configurationf|ile",
+	"cu|stompipename",
+	"se|ttingsfile",
+	"p|sconsolefile",
+	"e|ncodedcommand",
+	"encodeda|rguments",
+	"v|ersion",
+	"ep|",
+	"if|",
+	"of|",
+	"wd|",
+	"ec|",
+	"ea|",
+);
+const POWERSHELL_COMMAND = prefixes("c|ommand", "cwa|", "commandw|ithargs");
+const POWERSHELL_FILE = prefixes("f|ile");
+
+/** Every word each of `names` can be cut to, no shorter than its part before the `|`. */
+function prefixes(...names: string[]): ReadonlySet<string> {
+	return new Set(
+		names.flatMap((name) => {
+			const [least, rest] = name.split("|") as [string, string];
+			return Array.from({ length: rest.length + 1 }, (_, length) => least + rest.slice(0, length));
+		}),
+	);
+}
+
 /** Windows shells consume the rest of the command line, POSIX shells take one script argument. */
 export function shellScript(argv: string[]): string | undefined {
 	const name = programName(argv[0] ?? "");
@@ -38,28 +76,46 @@ export function shellScript(argv: string[]): string | undefined {
 	for (let i = 1; i < argv.length; i++) {
 		const option = argv[i]!;
 		if (name === "cmd") {
-			if (/^\/{1,2}[ck]$/i.test(option)) return argv.slice(i + 1).join(" ");
+			if (CMD_SCRIPT.test(option)) return cmdScript(argv.slice(i));
 			if (!option.startsWith("/")) break;
 			continue;
 		}
-		if (!option.startsWith("-") || option === "--" || option === "-") break;
 		if (powershell) {
-			if (/^--?(?:command|c)$/i.test(option)) return argv.slice(i + 1).join(" ");
-			if (/^-(?:file|f)$/i.test(option)) break;
-			if (/^-(?:executionpolicy|ep|windowstyle|inputformat|outputformat|workingdirectory|wd|version)$/i.test(option))
-				i++;
-		} else {
-			if (/^-[a-z]*c[a-z]*$/.test(option)) return argv[i + 1];
-			if (/^-[a-z]*[oO]$/.test(option) || option === "--rcfile" || option === "--init-file") i++;
+			const [, word, attached] = /^(?:--?|\/)([a-z]+)(?::(.*))?$/is.exec(option) ?? [];
+			const key = word?.toLowerCase();
+			// Only Windows PowerShell takes a bare operand as a command, not a script file.
+			if (key === undefined) return name === "powershell" ? argv.slice(i).join(" ") : undefined;
+			if (POWERSHELL_FILE.has(key)) return undefined;
+			if (POWERSHELL_COMMAND.has(key)) return attached ?? argv.slice(i + 1).join(" ");
+			// Alone, this one means `-Interactive` to PowerShell 7.
+			const input = name === "powershell" && (key === "i" || key === "in");
+			if (attached === undefined && (input || POWERSHELL_VALUES.has(key))) i++;
+			continue;
 		}
+		if ((!option.startsWith("-") && !option.startsWith("+")) || option === "--" || option === "-") break;
+		if (/^-[a-z]*c[a-z]*$/i.test(option)) {
+			const cluster = option.slice(1).toLowerCase();
+			i += cluster.split("").filter((flag) => flag === "o").length;
+			for (let at = i + 1; at < argv.length; at++) {
+				const next = argv[at]!;
+				if (next === "--" || next === "-") return argv[at + 1];
+				if (/^[+-][a-z]/i.test(next)) {
+					if (/^[+-][a-z]*o$/i.test(next) || next === "--rcfile" || next === "--init-file") at++;
+					continue;
+				}
+				return next;
+			}
+			return undefined;
+		}
+		if (/^[+-][a-z]*[oO]$/.test(option) || option === "--rcfile" || option === "--init-file") i++;
 	}
 	return undefined;
 }
 
-/** Windows paths keep their backslashes in both PowerShell and cmd. */
-export function shellScriptSyntax(argv: string[]): "posix" | "powershell" {
+/** The syntax of the script `shellScript` finds. */
+export function shellScriptSyntax(argv: string[]): ScriptSyntax {
 	const name = programName(argv[0] ?? "");
-	return POWERSHELL_SHELLS.has(name) || name === "cmd" ? "powershell" : "posix";
+	return name === "cmd" ? "cmd" : POWERSHELL_SHELLS.has(name) ? "powershell" : "posix";
 }
 
 /** The installable `nix run` runs `quest` from: this repository's flake at any revision, or a flake's `quest` output. */
@@ -92,7 +148,29 @@ export function unwrap(
 			args.slice(0, args.length - dropOptions(args).length).some((arg) => /^-p*[vV]/.test(arg))
 		)
 			return { argv: [] };
-		else if (PREFIXES.has(name) && args.length) {
+		else if (name === "env" && args.length) {
+			let splitAt = -1;
+			for (let at = 0; at < args.length; at++) {
+				const arg = args[at]!;
+				if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) continue;
+				if (SPLIT_STRING.test(arg)) {
+					splitAt = at;
+					break;
+				}
+				if (arg === "--") break;
+				if (!arg.startsWith("-")) break;
+				if (["-u", "-C", "--unset", "--chdir"].includes(arg)) at++;
+			}
+			if (splitAt >= 0) {
+				const attached = SPLIT_STRING.exec(args[splitAt]!)![1] || undefined;
+				const split = attached ?? args[splitAt + 1];
+				if (split === undefined) break;
+				const parsed = splitEnvString(split);
+				if (!parsed.length) break;
+				// The string can start with options and assignments of `env`'s own.
+				rest = [path, ...parsed, ...args.slice(splitAt + (attached === undefined ? 2 : 1))];
+			} else rest = dropOptions(args, OPTION_VALUES[name]);
+		} else if (PREFIXES.has(name) && args.length) {
 			rest = dropOptions(args, OPTION_VALUES[name]);
 		} else if (name === "timeout" && args.length) rest = dropOptions(args, OPTION_VALUES.timeout).slice(1);
 		else if (name === "taskset" && args.length) {
@@ -103,10 +181,10 @@ export function unwrap(
 		else if (name === "direnv" && args[0] === "exec" && args.length >= 3) rest = args.slice(2);
 		else if (
 			name === "bun" &&
-			args[0] === "run" &&
-			programName(dropOptions(args.slice(1), OPTION_VALUES.bun)[0] ?? "") === "quest"
+			dropOptions(args, OPTION_VALUES.bun)[0] === "run" &&
+			programName(dropOptions(dropOptions(args, OPTION_VALUES.bun).slice(1), OPTION_VALUES.bun)[0] ?? "") === "quest"
 		)
-			rest = dropOptions(args.slice(1), OPTION_VALUES.bun);
+			rest = dropOptions(dropOptions(args, OPTION_VALUES.bun).slice(1), OPTION_VALUES.bun);
 		else if (name === "nix" && (args[0] === "develop" || args[0] === "shell")) {
 			const at = nixCommand(args, false);
 			if (at < 0 || args[at + 1] === undefined) break;
@@ -195,6 +273,51 @@ function dropOptions(args: string[], values: string[] = []): string[] {
 		i += values.includes(args[i]!) ? 2 : 1;
 	}
 	return args.slice(i);
+}
+
+/** `env`'s `-S`, alone or after options that take no value, and a string attached to it. */
+const SPLIT_STRING = /^(?:-[iv0]*S|--split-string(?:=|$))(.*)$/s;
+
+/** What a backslash makes of these letters in `env -S`; before any other but the punctuation below, `env` refuses it. */
+const ENV_ESCAPES: Record<string, string> = { f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", _: " " };
+
+/**
+ * The words `env -S` splits its string into, none when it refuses the string and so runs nothing. It is no shell: an
+ * operator is text, and `$` only starts a `${NAME}`, which stays as written here.
+ */
+function splitEnvString(input: string): string[] {
+	const words: string[] = [];
+	let word: string | null = null;
+	let quote = "";
+	for (let i = 0; i < input.length; i++) {
+		const c = input[i]!;
+		const next = input[i + 1] ?? "";
+		if (quote === "'" && c !== "'") {
+			// Single quotes escape only themselves and a backslash.
+			if (c === "\\" && /['\\]/.test(next)) i++;
+			word += input[i]!;
+		} else if (c === quote) quote = "";
+		else if (c === "\\") {
+			i++;
+			if (next === "c" && !quote) break;
+			if (next === "_" && !quote) {
+				if (word !== null) words.push(word);
+				word = null;
+			} else if (/["#$'\\]/.test(next)) word = (word ?? "") + next;
+			else if (ENV_ESCAPES[next] !== undefined) word = (word ?? "") + ENV_ESCAPES[next];
+			else return [];
+		} else if (c === "$" && !/^\$\{[A-Za-z_]\w*\}/.test(input.slice(i))) return [];
+		else if (!quote && (c === "'" || c === '"')) {
+			quote = c;
+			word ??= "";
+		} else if (!quote && /\s/.test(c)) {
+			if (word !== null) words.push(word);
+			word = null;
+		} else if (!quote && c === "#" && word === null) break;
+		else word = (word ?? "") + c;
+	}
+	if (quote) return [];
+	return word === null ? words : [...words, word];
 }
 
 /** The launched command in `taskset [options] <mask|cpu-list> <cmd> [args...]`, or empty when targeting a PID or help. */

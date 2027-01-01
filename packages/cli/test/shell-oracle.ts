@@ -44,7 +44,12 @@ export interface Oracle {
 	run(line: string, cwd: string): Promise<Invocation[]>;
 }
 
-const STUBS = `git gh quest pkill killall stress stress-ng npm apt apt-get dnf brew nix pip sudo direnv`.split(" ");
+const STUBS = `git gh quest bun pkill killall stress stress-ng npm apt apt-get dnf brew nix pip sudo direnv`.split(" ");
+/**
+ * The names the grammar's lines look up that no sandbox should have: a function whose definition `||` skipped, a line's
+ * stray refspec, and the keywords PowerShell takes for programs after `&&` or inside parentheses.
+ */
+const UNDEFINED = new Set(["f", "HEAD", "if", "try", "foreach", "function"]);
 /** The harmless system programs that commands here run stubs through. */
 const SYSTEM = ["cat", "env", "nice", "nohup", "timeout", "true", "xargs"];
 
@@ -56,9 +61,16 @@ sudo) [ "$1" = -u ] && shift 2 ;;
 direnv) [ "$1" = exec ] || exit 0; shift 2 ;;
 quest)
 	[ "$1" = --root ] && shift 2
-	[ "$1" = gate ] || exit 0
-	shift
-	[ "$1" = --tail ] && shift 2 ;;
+	if [ "$1" = gate ]; then
+		shift
+		[ "$1" = --tail ] && shift 2
+	else
+		exit 0
+	fi ;;
+bun)
+	while [ "$1" = --silent ] || [ "$1" = --no-install ] || [ "$1" = --bun ] ; do shift; done
+	[ "$1" = run ] || exit 0
+	shift ;;
 *) exit 0 ;;
 esac
 [ "$1" = -- ] && shift
@@ -77,15 +89,23 @@ class Stub { static void Main(string[] args) {
 	File.AppendAllText(Path.Combine(Path.GetDirectoryName(self), "..", "trace"), text.ToString());
 } }`;
 
-/** Runs each base64 line from a loopback socket, its input being a nested shell's to read, as a script, as \`pwsh -Command\` would, without paying for a start each time. */
+/**
+ * Runs each base64 line from a loopback socket, its input being a nested shell's to read, as a script, as `pwsh -Command`
+ * would, without paying for a start each time. No `try` may hold the line, since inside one a statement that fails
+ * ends the line instead of going on to the next. Replies with the programs PowerShell could not find.
+ */
 const POWERSHELL_SERVER = `$stream = [Net.Sockets.TcpClient]::new('127.0.0.1', [int]$args[0]).GetStream()
 $requests = [IO.StreamReader]::new($stream)
 while ($null -ne ($line = $requests.ReadLine())) {
 	$cwd, $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)) -split "\\0", 2
 	Set-Location -LiteralPath $cwd
 	$env:QUEST_USER_ASKED = $null
-	try { & ([scriptblock]::Create($text)) *> $null } catch {}
-	$stream.WriteByte(10)
+	$Error.Clear()
+	$script = $null
+	try { $script = [scriptblock]::Create($text) } catch {}
+	if ($script) { & $script *> $null }
+	$missing = @($Error | Where-Object FullyQualifiedErrorId -eq CommandNotFoundException | ForEach-Object TargetObject)
+	$stream.Write([Text.Encoding]::UTF8.GetBytes(($missing -join "\`0") + "\`n"))
 }`;
 
 /** The shell that reads `syntax` here, or null when this host has none. Windows' own \`bash.exe\` can start WSL. */
@@ -122,6 +142,8 @@ export async function startOracle(syntax: ShellSyntax, shell: string): Promise<O
 		const compiler = join(process.env.SystemRoot!, "Microsoft.NET/Framework64/v4.0.30319/csc.exe");
 		execFileSync(compiler, ["/nologo", `/out:${join(root, "stub.exe")}`, source]);
 		for (const name of STUBS) copyFileSync(join(root, "stub.exe"), join(bin, `${name}.exe`));
+		// The real `cmd`, which lines hand scripts to; System32 holds too much else to put on PATH.
+		copyFileSync(join(process.env.SystemRoot!, "System32/cmd.exe"), join(bin, "cmd.exe"));
 	} else {
 		const bash = which("bash", process.env)!;
 		for (const name of STUBS) {
@@ -178,9 +200,16 @@ export async function startOracle(syntax: ShellSyntax, shell: string): Promise<O
 		ended.catch(() => {});
 		const [socket] = await Promise.race([connected, ended]);
 		run = async (line, cwd) => {
-			const reply = once(socket, "data");
+			const reply = once(socket, "data") as Promise<[Buffer]>;
 			socket.write(`${Buffer.from(`${cwd}\0${line}`).toString("base64")}\n`);
-			await Promise.race([reply, ended]);
+			const [names] = await Promise.race([reply, ended]);
+			// A program the sandbox lacks runs nothing, which would pass for a line that calls nothing.
+			const missing = names
+				.toString()
+				.trim()
+				.split("\0")
+				.filter((name) => name && !UNDEFINED.has(name));
+			if (missing.length) throw new Error(`the sandbox has no ${missing.join(", ")}, run by ${JSON.stringify(line)}`);
 		};
 		stop = async () => {
 			socket.end();

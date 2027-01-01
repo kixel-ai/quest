@@ -1,0 +1,185 @@
+{
+	"ghVersion": "2.108.0",
+	"commands": {
+		"pr create": {
+			"value": [
+				"-R",
+				"--repo",
+				"-a",
+				"--assignee",
+				"-B",
+				"--base",
+				"-b",
+				"--body",
+				"-F",
+				"--body-file",
+				"-H",
+				"--head",
+				"-l",
+				"--label",
+				"-m",
+				"--milestone",
+				"-p",
+				"--project",
+				"-r",
+				"--reviewer",
+				"-T",
+				"--template",
+				"-t",
+				"--title"
+			],
+			"boolean": [
+				"-d",
+				"--draft",
+				"--dry-run",
+				"-e",
+				"--editor",
+				"-f",
+				"--fill",
+				"--fill-first",
+				"--fill-verbose",
+				"--no-maintainer-edit",
+				"-w",
+				"--web"
+			]
+		},
+		"pr edit": {
+			"value": [
+				"-R",
+				"--repo",
+				"--add-assignee",
+				"--add-label",
+				"--add-project",
+				"--add-reviewer",
+				"-B",
+				"--base",
+				"-b",
+				"--body",
+				"-F",
+				"--body-file",
+				"-m",
+				"--milestone",
+				"--remove-assignee",
+				"--remove-label",
+				"--remove-project",
+				"--remove-reviewer",
+				"-t",
+				"--title"
+			],
+			"boolean": ["--remove-milestone"]
+		},
+		"pr review": {
+			"value": ["-R", "--repo", "-b", "--body", "-F", "--body-file"],
+			"boolean": ["-a", "--approve", "-c", "--comment", "-r", "--request-changes"]
+		},
+		"pr merge": {
+			"value": [
+				"-R",
+				"--repo",
+				"-t",
+				"--subject",
+				"-b",
+				"--body",
+				"-F",
+				"--body-file",
+				"-A",
+				"--author-email",
+				"--match-head-commit"
+			],
+			"boolean": ["--admin", "--auto", "--delete-branch", "--disable-auto", "--merge", "--rebase", "--squash"]
+		},
+		"pr close": { "value": ["-R", "--repo", "-c", "--comment"], "boolean": ["-d", "--delete-branch"] },
+		"pr comment": {
+			"value": ["-R", "--repo", "-b", "--body", "-F", "--body-file"],
+			"boolean": ["--create-if-none", "--delete-last", "--edit-last", "-e", "--editor", "-w", "--web", "--yes"]
+		},
+		"issue create": {
+			"value": [
+				"-R",
+				"--repo",
+				"-a",
+				"--assignee",
+				"--blocked-by",
+				"--blocking",
+				"-b",
+				"--body",
+				"-F",
+				"--body-file",
+				"-l",
+				"--label",
+				"-m",
+				"--milestone",
+				"-p",
+				"--project",
+				"--parent",
+				"-T",
+				"--template",
+				"-t",
+				"--title",
+				"--type"
+			],
+			"boolean": ["-e", "--editor", "-w", "--web"]
+		},
+		"issue edit": {
+			"value": [
+				"-R",
+				"--repo",
+				"--add-assignee",
+				"--add-blocked-by",
+				"--add-blocking",
+				"--add-label",
+				"--add-project",
+				"--add-sub-issue",
+				"-b",
+				"--body",
+				"-F",
+				"--body-file",
+				"-m",
+				"--milestone",
+				"--parent",
+				"--remove-assignee",
+				"--remove-blocked-by",
+				"--remove-blocking",
+				"--remove-label",
+				"--remove-project",
+				"--remove-sub-issue",
+				"-t",
+				"--title",
+				"--type"
+			],
+			"boolean": ["--remove-milestone", "--remove-parent", "--remove-type"]
+		},
+		"issue close": { "value": ["-R", "-c", "--comment", "-r", "--reason", "--duplicate-of"], "boolean": [] },
+		"issue comment": {
+			"value": ["-R", "--repo", "-b", "--body", "-F", "--body-file"],
+			"boolean": ["--create-if-none", "--delete-last", "--edit-last", "-e", "--editor", "-w", "--web", "--yes"]
+		},
+		"run view": {
+			"value": ["-R", "--repo", "-j", "--job", "-a", "--attempt", "--json", "-q", "--jq", "-t", "--template"],
+			"boolean": ["--exit-status", "--log", "--log-failed", "-v", "--verbose", "-w", "--web"]
+		},
+		"api": {
+			"value": [
+				"-R",
+				"--repo",
+				"-F",
+				"--field",
+				"-H",
+				"--header",
+				"--hostname",
+				"--input",
+				"-q",
+				"--jq",
+				"--method",
+				"-p",
+				"--preview",
+				"-f",
+				"--raw-field",
+				"-t",
+				"--template",
+				"--cache"
+			],
+			"boolean": ["--allow-escape-sequences", "-i", "--include", "--paginate", "--silent", "--slurp", "--verbose"]
+		}
+	}
+}

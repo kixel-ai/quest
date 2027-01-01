@@ -3,6 +3,7 @@
 // name holds no argument: only a program and, from older senders, one of the fixed `VERBS`.
 
 import { COMMAND_LIMIT } from "@kixel-ai/quest-protocol/constants";
+import { cmdCommands } from "./cmd";
 
 export { COMMAND_LIMIT } from "@kixel-ai/quest-protocol/constants";
 
@@ -115,6 +116,9 @@ function ansiC(script: string, from: number): [string, number] {
 
 /** The shell a command line is written for: a POSIX shell such as Bash, or PowerShell. */
 export type ShellSyntax = "posix" | "powershell";
+
+/** What a script one of them hands to another shell is written for, which can also be Windows' `cmd`. */
+export type ScriptSyntax = ShellSyntax | "cmd";
 
 /** What a backtick makes of these characters in PowerShell; any other stands for itself. */
 const BACKTICK_ESCAPES: Record<string, string> = {
@@ -274,6 +278,8 @@ export interface SimpleCommand {
 	depth: number;
 	/** Its last stdin redirection: a file `<` names, or text a here-document or here-string gives; none when inherited. */
 	stdin?: { file: string } | "text";
+	/** The files its output is redirected to, if any. */
+	writes?: string[];
 }
 
 /**
@@ -281,9 +287,10 @@ export interface SimpleCommand {
  * dropped; text inside `$(…)`, `<(…)`, `>(…)`, or backticks counts as commands of its own, listed before the command holding it (after
  * it, from a here-document the shell expands), and a substitution's output stands as a NUL character no real argument can contain. This reads common scripts, not
  * every shell grammar. In PowerShell, script blocks hold commands like any others, and an assignment's variable and
- * operator are words of their own before its value, however they are spaced.
+ * operator are words of their own before its value, however they are spaced. `cmdCommands` reads `cmd`'s grammar.
  */
-export function simpleCommands(script: string, syntax: ShellSyntax = "posix"): SimpleCommand[] {
+export function simpleCommands(script: string, syntax: ScriptSyntax = "posix"): SimpleCommand[] {
+	if (syntax === "cmd") return cmdCommands(script);
 	return readCommands(script, syntax, (at) => at, 0);
 }
 
@@ -300,6 +307,7 @@ function readCommands(
 	let current: string[] = [];
 	let end = 0;
 	let stdin: SimpleCommand["stdin"];
+	let writes: string[] = [];
 	let word: string | null = null;
 	const heredocs: Heredoc[] = [];
 	const endWord = () => {
@@ -312,8 +320,21 @@ function readCommands(
 	};
 	const endCommand = () => {
 		endWord();
-		if (current.length) commands.push({ argv: current, end, depth, ...(stdin !== undefined && { stdin }) });
+		if (current.length)
+			commands.push({
+				argv: current,
+				end,
+				depth,
+				...(stdin !== undefined && { stdin }),
+				...(writes.length > 0 && { writes }),
+			});
+		else {
+			// A redirection after a group, such as `(a; b) > file`, takes what its commands write.
+			const last = commands.at(-1);
+			if (last && writes.length) last.writes = [...(last.writes ?? []), ...writes];
+		}
 		current = [];
+		writes = [];
 		stdin = undefined;
 	};
 	let i = 0;
@@ -328,32 +349,45 @@ function readCommands(
 		word = `${word ?? ""}\0`;
 		i = stop + 1;
 	};
-	/** Read the substitution or arithmetic at `i`, if one starts there. */
-	const expansion = (inQuotes: boolean): boolean => {
+	/** `substitute` for text the shell reads once before running it, when it drops each character `drops` matches and keeps the next. */
+	const resubstitute = (from: number, close: number, drops: (at: number) => boolean) => {
+		const stop = close === -1 ? n : close;
+		let text = "";
+		const origins: number[] = [];
+		for (let at = from; at < stop; at++) {
+			if (at + 1 < stop && drops(at)) at++;
+			text += script[at];
+			origins.push(at);
+		}
+		commands.push(...readCommands(text, syntax, (at) => place(at === 0 ? from : origins[at - 1]! + 1), depth + 1));
+		word = `${word ?? ""}\0`;
+		i = stop + 1;
+	};
+	/** Read the substitution or arithmetic at `i`, if one starts there, perhaps inside `quoted` text. */
+	const expansion = (quoted: Expandable | null): boolean => {
 		if (!powershell && script[i] === "`") {
-			const from = i + 1;
-			const close = backtick(script, from);
-			const stop = close === -1 ? n : close;
-			// Backslashes the backticks themselves take are gone before the text inside is read.
-			let text = "";
-			const origins: number[] = [];
-			for (let at = from; at < stop; at++) {
-				if (script[at] === "\\" && at + 1 < stop && (inQuotes ? '\\`$"' : "\\`$").includes(script[at + 1]!)) at++;
-				text += script[at];
-				origins.push(at);
-			}
-			commands.push(...readCommands(text, syntax, (at) => place(at === 0 ? from : origins[at - 1]! + 1), depth + 1));
-			word = `${word ?? ""}\0`;
-			i = stop + 1;
+			const escapable = quoted ? '\\`$"' : "\\`$";
+			resubstitute(i + 1, backtick(script, i + 1), (at) => script[at] === "\\" && escapable.includes(script[at + 1]!));
 			return true;
 		}
 		if (script[i] !== "$" || script[i + 1] !== "(") return false;
+		if (powershell && quoted) {
+			// The string's own escape of a quote is gone before the text inside is read, so `\`"` there opens a string.
+			const double = QUOTES.powershell.double;
+			resubstitute(
+				i + 2,
+				balanced(script, i + 2),
+				(at) =>
+					quoted.doubled && (script[at] === "`" || isQuote(script, at, double)) && isQuote(script, at + 1, double),
+			);
+			return true;
+		}
 		const sum = powershell ? -1 : arithmetic(script, i);
 		// Arithmetic runs only its substitutions.
 		if (sum !== -1) {
 			substitute(i + 3, sum, true);
 			i++;
-		} else substitute(i + 2, closing(script, i + 2, syntax));
+		} else substitute(i + 2, scan(script, i + 2, syntax));
 		return true;
 	};
 	/** Whether the character at `at` inside double quotes escapes the next. */
@@ -364,7 +398,7 @@ function readCommands(
 		word ??= "";
 		i = quoted.from;
 		while (i < n && !quoted.closes(i)) {
-			if (expansion(true)) continue;
+			if (expansion(quoted)) continue;
 			if (!powershell && script[i] === "\\" && pastBreak(script, i + 1) > i + 1) i = pastBreak(script, i + 1);
 			else if (powershell && script[i] === "`") {
 				const [text, next] = verbatim(script, i, syntax)!;
@@ -381,7 +415,7 @@ function readCommands(
 	/** Read a redirection's target from `i`, running what it substitutes. */
 	const target = (): string => {
 		while (script[i] === " " || script[i] === "\t") i++;
-		if (/[<>]/.test(script[i] ?? "") && script[i + 1] === "(") substitute(i + 2, closing(script, i + 2, syntax));
+		if (/[<>]/.test(script[i] ?? "") && script[i + 1] === "(") substitute(i + 2, scan(script, i + 2, syntax));
 		while (i < n && !(powershell ? /[\s;&|()<>{}]/ : /[\s;&|()<>]/).test(script[i]!)) {
 			const literal = verbatim(script, i, syntax);
 			const quoted = expandable(script, i, syntax);
@@ -389,7 +423,7 @@ function readCommands(
 				word = (word ?? "") + (literal[0] ?? "");
 				i = literal[1];
 			} else if (quoted !== null) expand(quoted);
-			else if (!expansion(false)) word = (word ?? "") + script[i++];
+			else if (!expansion(null)) word = (word ?? "") + script[i++];
 		}
 		const text = word ?? "";
 		word = null;
@@ -442,7 +476,7 @@ function readCommands(
 			endWord();
 		} else if ((c === "<" || c === ">") && script[i + 1] === "(") {
 			// A process substitution stands as a file name in its word.
-			substitute(i + 2, closing(script, i + 2, syntax));
+			substitute(i + 2, scan(script, i + 2, syntax));
 		} else if (c === "<" || c === ">" || (c === "&" && script[i + 1] === ">")) {
 			// A redirection: a file descriptor before it, its operator, and its target are no part of the command.
 			let fd = 0;
@@ -452,8 +486,13 @@ function readCommands(
 				word = null;
 			}
 			endWord();
-			let op = "";
-			while (i < n && /[<>&|-]/.test(script[i]!) && op.length < 3) op += script[i++];
+			// Redirection operators are a small, ordered grammar. Consuming arbitrary punctuation here makes
+			// `2>&- git` look like a redirection whose file is `git`, dropping the command from the hook view.
+			const op =
+				["<<<", "<<-", ">>", ">|", "<>", ">&", "<&", "&>", "<<", ">", "<"].find((candidate) =>
+					script.startsWith(candidate, i),
+				) ?? "";
+			i += op.length;
 			if (op === "<<<") {
 				target();
 				if (fd === 0) stdin = "text";
@@ -462,13 +501,24 @@ function readCommands(
 				const delimiter = target();
 				heredocs.push({ tabs: op === "<<-", delimiter, literal: /['"\\]/.test(script.slice(from, i)) });
 				if (fd === 0) stdin = "text";
-			} else if (op.endsWith("&") && /\d|-/.test(script[i] ?? "")) {
-				while (/[\d-]/.test(script[i] ?? "")) i++;
+			} else if (op === ">&" || op === "<&") {
+				// Duplication targets are digits or the close-fd marker. A close marker has no filename,
+				// and the next word is a new command argument rather than redirection data.
+				while (script[i] === " " || script[i] === "\t") i++;
+				if (script[i] === "-") i++;
+				else {
+					const start = i;
+					while (/\d/.test(script[i] ?? "")) i++;
+					if (i === start) writes.push(target());
+					else if (script[i] === "-") i++;
+				}
 			} else {
 				const file = target();
-				if (op === "<" && fd === 0) stdin = { file };
+				if (op === "<") {
+					if (fd === 0) stdin = { file };
+				} else writes.push(file);
 			}
-		} else if (expansion(false)) {
+		} else if (expansion(null)) {
 			// Read as part of its word.
 		} else if ((powershell ? ";&|(){}" : ";&|()").includes(c)) {
 			endCommand();
@@ -483,14 +533,14 @@ function readCommands(
 }
 
 /** Text after which a Bash word is a command's first. */
-const COMMAND = /(?:^|[;&|(){\n]|(?:^|\s)(?:if|then|elif|else|while|until|do|!))\s*$/;
+const COMMAND = /(?:^|[;&|(){\n]|(?:^|\s)(?:if|then|elif|else|while|until|do|!|time|coproc))\s*$/;
 
 /**
- * The index of the `)` closing the substitution whose text starts at `from`, past nested ones, quotes, comments, and
+ * The index of the delimiter closing the substitution whose text starts at `from`, past nested ones, quotes, comments, and
  * here-document bodies, where a parenthesis is data; or -1. In arithmetic mode, it reads
  * arithmetic, where `<<` shifts and `#` names a base. `sums` keeps what `arithmetic` found so far.
  */
-function closing(
+function scan(
 	script: string,
 	from: number,
 	syntax: ShellSyntax,
@@ -515,9 +565,17 @@ function closing(
 					(quoted.doubled && isQuote(script, i, QUOTES[syntax].double))
 				)
 					i++;
-				else if (script[i] === "$" && script[i + 1] === "(") {
+				else if (syntax === "posix" && script[i] === "`") {
+					const close = backtick(script, i + 1);
+					if (close === -1) {
+						i = script.length;
+						break;
+					}
+					i = close;
+				} else if (script[i] === "$" && script[i + 1] === "(") {
 					const nestedSum = syntax === "posix" ? arithmetic(script, i, sums) : -1;
-					i = nestedSum !== -1 ? nestedSum + 1 : closing(script, i + 2, syntax, sums);
+					if (syntax === "powershell") i = balanced(script, i + 2);
+					else i = nestedSum !== -1 ? nestedSum + 1 : scan(script, i + 2, syntax, sums);
 					if (i === -1) return -1;
 				}
 			}
@@ -526,7 +584,7 @@ function closing(
 			i = pastBlockComment(script, i) - 1;
 		} else if (sum !== -1) i = sum + 1;
 		else if (inArithmetic && c === "$" && script[i + 1] === "(" && script[i + 2] !== "(") {
-			i = closing(script, i + 2, syntax, sums);
+			i = scan(script, i + 2, syntax, sums);
 			if (i === -1) return -1;
 		} else if (inArithmetic && c !== "(" && c !== ")") {
 			// A number, name, or operator.
@@ -554,7 +612,10 @@ function closing(
 		)
 			cases.push(depth);
 		else if (cases.length && wordStart && /^esac(?![^\s;&|()])/.test(script.slice(i, i + 5))) cases.pop();
-		else if (c === ")" && cases.at(-1) === depth) continue;
+		else if (syntax === "posix" && c === "`") {
+			i = backtick(script, i + 1);
+			if (i === -1) return -1;
+		} else if (c === ")" && cases.at(-1) === depth) continue;
 		else if (c === "(") depth++;
 		else if (c === ")" && --depth === 0) return i;
 	}
@@ -569,7 +630,7 @@ function arithmetic(script: string, at: number, sums = new Map<number, number>()
 	if (!script.startsWith("$((", at)) return -1;
 	const known = sums.get(at);
 	if (known !== undefined) return known;
-	const close = closing(script, at + 3, "posix", sums, true);
+	const close = scan(script, at + 3, "posix", sums, true);
 	const sum = close !== -1 && script[close + 1] === ")" ? close : -1;
 	sums.set(at, sum);
 	return sum;
@@ -581,7 +642,17 @@ function pastBlockComment(script: string, at: number): number {
 	return close === -1 ? script.length : close + 2;
 }
 
-/** The index of the backtick closing the substitution whose text starts at `from`, or -1. */
+/** The index of the `)` closing a substitution inside a PowerShell string, which counts even those in quotes or comments, or -1. */
+function balanced(script: string, from: number): number {
+	let depth = 1;
+	for (let i = from; i < script.length; i++) {
+		if (script[i] === "(") depth++;
+		else if (script[i] === ")" && --depth === 0) return i;
+	}
+	return -1;
+}
+
+/** The first unescaped backtick closing a Bash command substitution. */
 function backtick(script: string, from: number): number {
 	for (let i = from; i < script.length; i++) {
 		if (script[i] === "\\") i++;

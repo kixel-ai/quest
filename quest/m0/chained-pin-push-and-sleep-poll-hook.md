@@ -43,7 +43,3 @@ Amended 2026-12-31 (orchestrator, `/quest-import` `#3027` + `#3029`): ✅ fold `
 
 - [#3027](https://github.com/kixel-ai/quest/issues/3027)
 - [#3029](https://github.com/kixel-ai/quest/issues/3029)
-
-## Related
-
-- [Close PreToolUse hook bypasses](/quest/m0/harden-hook-shell-and-gh-parsers.md) - touches `packages/cli/src/quest/rules.ts` and shell differential tests

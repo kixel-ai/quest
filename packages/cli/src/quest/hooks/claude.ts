@@ -1,7 +1,7 @@
 // Claude Code's hooks and settings.
 
 import { join } from "node:path";
-import { type ShellSyntax, simpleCommands } from "@kixel-ai/quest-core/command";
+import { type ScriptSyntax, simpleCommands } from "@kixel-ai/quest-core/command";
 import { programName, questCommand, shellScript, shellScriptSyntax, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { callSyntax } from "../rules";
 import { home, SESSION } from "./shared";
@@ -87,7 +87,7 @@ export function claudeRoute(value: Partial<HookInput>) {
 }
 
 /** Where the arguments of each `quest records route` that `line` runs end, null for one in an `sh -c` script. */
-export function routeCalls(line: string, syntax: ShellSyntax): (number | null)[] {
+export function routeCalls(line: string, syntax: ScriptSyntax): (number | null)[] {
 	const found: (number | null)[] = [];
 	for (const simple of simpleCommands(line, syntax)) {
 		const { argv } = unwrap(simple.argv);

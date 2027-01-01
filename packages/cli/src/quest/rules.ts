@@ -2,9 +2,9 @@
 // agent's tool calls and turn ends by `quest hook` instead of read as prose.
 // Each check judges only what the call or stop itself shows.
 
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, posix, resolve } from "node:path";
-import { type ShellSyntax, type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
+import { existsSync, readFileSync } from "node:fs";
+import { basename, dirname, join, posix, resolve } from "node:path";
+import { type ScriptSyntax, type ShellSyntax, type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
 import { isReference, lines } from "@kixel-ai/quest-core/init";
 import { maintainerDecision } from "@kixel-ai/quest-core/land-pick";
 import {
@@ -18,7 +18,19 @@ import {
 } from "@kixel-ai/quest-core/wrappers";
 import { GitError, git as runGit } from "../sys/git";
 import { checkoutRoot } from "../sys/path";
-import { externalGhWrite, externalOwner, externalQuestWrite, parseGhArguments } from "./github-writes";
+import { type CommandInput, locate, namedText, STDIN_FILES } from "./command-input";
+import {
+	apiGraphqlText,
+	apiInput,
+	externalGhWrite,
+	externalOwner,
+	externalQuestWrite,
+	ghFields,
+	ghHasOption,
+	ghOptionValues,
+	parseGhArguments,
+	UNREADABLE_FILE,
+} from "./github-writes";
 
 /**
  * The prefix with which an agent attests that the user asked, in their own words, for a force-push, rebase, push to the default branch, single job log,
@@ -180,7 +192,7 @@ export function runningTasks(input: StopInput): string[] {
  * runs in turn. Words are matched once the shell's quoting is removed, so a
  * quoted argument, such as a `grep` pattern, runs nothing.
  */
-function questCalls(line: string, syntax: ShellSyntax = "posix"): string[][] {
+function questCalls(line: string, syntax: ScriptSyntax = "posix"): string[][] {
 	const calls: string[][] = [];
 	for (const simple of simpleCommands(line, syntax)) {
 		const command = unwrap(simple.argv, { quest: (args) => calls.push(args) });
@@ -278,10 +290,15 @@ function shellCall({ tool, input, syntax = callSyntax(tool) }: ToolCall, cwd: st
 }
 
 /** The programs that change directory in each shell. */
-const CHANGES_DIRECTORY: Record<ShellSyntax, readonly string[]> = {
+const CHANGES_DIRECTORY: Record<ScriptSyntax, readonly string[]> = {
 	posix: ["cd"],
 	powershell: ["cd", "chdir", "sl", "set-location"],
+	cmd: ["cd", "chdir"],
 };
+
+/** An option of those programs, which names no directory. */
+const isDirectoryOption = (arg: string, syntax: ScriptSyntax) =>
+	syntax === "cmd" ? /^\/d$/i.test(arg) : arg.startsWith("-");
 
 /**
  * The root of the first checkout using Quest that `call`, made from a directory `cwd` outside any, enters or names with
@@ -305,7 +322,12 @@ export function reachedRoot(call: ToolCall, cwd: string): string | null {
  * Add each directory `line`, run from `cwd`, enters or names to `targets`, and whether it runs `git`, `gh`, or `quest`.
  * A `cd` in a subshell also moves the commands after it, but every directory entered counts, so none is lost.
  */
-function collectTargets(line: string, syntax: ShellSyntax, cwd: string, targets: { dirs: Set<string>; runs: boolean }) {
+function collectTargets(
+	line: string,
+	syntax: ScriptSyntax,
+	cwd: string,
+	targets: { dirs: Set<string>; runs: boolean },
+) {
 	for (const simple of simpleCommands(line, syntax)) {
 		const { argv } = unwrap(simple.argv, {
 			quest: (_, all) => {
@@ -326,7 +348,7 @@ function collectTargets(line: string, syntax: ShellSyntax, cwd: string, targets:
 		const program = programName(name);
 		if (CHANGES_DIRECTORY[syntax].includes(program)) {
 			// `cd -` and other options name no directory; a bare `cd` goes home.
-			cwd = within(cwd, args.find((arg) => !arg.startsWith("-")) ?? (args.length > 0 ? "." : "~"));
+			cwd = within(cwd, args.find((arg) => !isDirectoryOption(arg, syntax)) ?? (args.length > 0 ? "." : "~"));
 			targets.dirs.add(cwd);
 		} else if (program === "git") {
 			targets.runs = true;
@@ -379,6 +401,27 @@ export function broken(
 
 type Rule = keyof typeof RULES;
 
+/** Find a help option while skipping operands of command-line options that consume the next word. */
+function hasOptionValueAwareHelp(
+	args: readonly string[],
+	wanted: readonly string[],
+	values: ReadonlySet<string> = new Set(),
+) {
+	const options = new Set(wanted);
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") break;
+		if (options.has(arg)) return true;
+		const long = /^(--[^=]+)(?:=.*)?$/.exec(arg)?.[1];
+		if (long !== undefined) {
+			if (values.has(long) && !arg.includes("=")) i++;
+			continue;
+		}
+		if (values.has(arg)) i++;
+	}
+	return false;
+}
+
 /** The global-install denial for `dirs`, pointing at Nix only when every checkout has a `flake.nix`. */
 function globalInstall(dirs: readonly string[]): string {
 	return dirs.every((dir) => existsSync(join(checkoutRoot(dir), "flake.nix")))
@@ -393,22 +436,30 @@ function globalInstall(dirs: readonly string[]): string {
  */
 function shell(
 	line: string,
-	syntax: ShellSyntax,
+	syntax: ScriptSyntax,
 	found: Set<Rule>,
 	start: string,
-	context: { repo: string; external: (owner: string) => boolean; globalInstallDirs: string[] },
+	context: {
+		repo: string;
+		external: (owner: string) => boolean;
+		globalInstallDirs: string[];
+		written?: ReadonlySet<string>;
+	},
 	ghRepo: string | undefined,
 	inherited?: boolean,
 	entered = "",
 ) {
 	const { repo, external, globalInstallDirs } = context;
 	// Only a call's own command line can hold a push that `pinPush` reads, never a script's inside it.
-	let pinned = inherited === undefined ? pinPush(line, start, syntax) : null;
+	let pinned = inherited === undefined && syntax !== "cmd" ? pinPush(line, start, syntax) : null;
 	// PowerShell's statement attesting that the user asked for the command right after it.
 	let attested: SimpleCommand | null = null;
 	// The directory the last command entered at each depth of substitution, "" when it entered none.
 	const directories = [entered];
-	for (const simple of simpleCommands(line, syntax)) {
+	const commands = simpleCommands(line, syntax);
+	const written = new Set(context.written);
+	for (const { writes = [] } of commands) for (const file of writes) written.add(basename(file));
+	for (const simple of commands) {
 		const env = new Set<string>();
 		// A substitution's commands are listed before the command holding it, which the statement is for.
 		const substituted = attested !== null && simple.depth > attested.depth;
@@ -433,6 +484,7 @@ function shell(
 			.slice(0, simple.depth + 1)
 			.filter((dir) => dir !== undefined)
 			.at(-1)!;
+		const input: CommandInput = { dir: locate(start, cwd), stdin: simple.stdin, line, written };
 		let target = ghRepo;
 		for (const word of env) if (word.startsWith("GH_REPO=")) target = word.slice("GH_REPO=".length);
 		if (argv[0] === "export") {
@@ -442,11 +494,11 @@ function shell(
 		const own = [...env].filter((word) => word.startsWith("QUEST_USER_ASKED=")).at(-1);
 		const asked = own === undefined ? inherited === true : own === USER_ASKED;
 		if (!asked && quests.some((args) => externalQuestWrite(args, external))) found.add("externalOrg");
-		if (!asked && quests.some((args) => questLandPick(args, simple.stdin, line, locate(start, cwd))))
-			found.add("landPick");
+		if (!asked && quests.some((args) => questLandPick(args, input))) found.add("landPick");
 		const next = CHANGES_DIRECTORY[syntax].includes(programName(argv[0] ?? "")) ? enteredDirectory(argv, syntax) : "";
 		directories.length = simple.depth;
-		directories[simple.depth] = next;
+		// PowerShell's `$x = 'a' + 'b'` reads like a command's output kept in a variable, but moves nothing.
+		directories[simple.depth] = next || (syntax === "powershell" && assigns(simple.argv) ? cwd : "");
 		const script = shellScript(argv);
 		if (script !== undefined) {
 			const nestedDir = cwd === "" ? start : locate(start, cwd);
@@ -456,7 +508,7 @@ function shell(
 				shellScriptSyntax(argv),
 				found,
 				known ? nestedDir : start,
-				context,
+				{ ...context, written },
 				target,
 				asked,
 				known ? nestedDir : cwd,
@@ -466,19 +518,22 @@ function shell(
 		const [name, ...args] = argv;
 		if (name === undefined) continue;
 		const program = programName(name);
-		const help = (...flags: string[]) => args.some((arg) => ["--help", "-h", ...flags].includes(arg));
+		const help = (...flags: string[]) =>
+			program === "gh"
+				? ghHasOption(args, ["--help", "-h", ...flags])
+				: hasOptionValueAwareHelp(args, ["--help", "-h", ...flags]);
 		if (["pkill", "killall"].includes(program)) {
 			if (!help()) found.add("pkill");
 		} else if (["stress", "stress-ng"].includes(program)) {
 			if (!help("--version", "-V")) found.add("load");
 		} else if (program === "gh") {
 			if (help()) continue;
-			if (!asked && externalGhWrite(args, commandDirectory(start, cwd, repo), target, external))
+			if (!asked && externalGhWrite(args, commandDirectory(start, cwd, repo), target, external, input))
 				found.add("externalOrg");
 			if (!asked && ghJobLogs(args)) found.add("ghJobLogs");
-			if (!asked && ghLandPick(args, simple.stdin, line, locate(start, cwd))) found.add("landPick");
+			if (!asked && ghLandPick(args, input)) found.add("landPick");
 			// `xargs` reads the redirected stdin itself, for arguments.
-			const directPrEdit = ghPrEdit(args, locate(start, cwd), simple.stdin, line);
+			const directPrEdit = ghPrEdit(args, input);
 			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin) && (asked || !directPrEdit))
 				found.add("ghBodyFile");
 			if (!asked && directPrEdit) found.add("ghPrEdit");
@@ -509,7 +564,8 @@ function commandDirectory(start: string, cwd: string, repo: string): string {
  */
 function runsNothing(argv: string[]): boolean {
 	if (argv.length === 1) return /^\[[\w.[\]]+\]$/.test(argv[0]!);
-	return assigns(argv) && (argv.length <= 3 || argv[3]!.startsWith("+"));
+	if (!assigns(argv)) return false;
+	return argv.length <= 3 || (argv.length === 4 && argv[3]!.startsWith("+"));
 }
 
 /** Whether a PowerShell assignment is `POWERSHELL_USER_ASKED`; Windows ignores a variable's case. */
@@ -524,8 +580,8 @@ function attests(argv: string[]): boolean {
 }
 
 /** The directory a `cd` names, or "" for none. PowerShell may name its parameter first, as in `-LiteralPath C:\a`. */
-function enteredDirectory(argv: string[], syntax: ShellSyntax): string {
-	return (syntax === "posix" ? argv[1] : argv.slice(1).find((arg) => !arg.startsWith("-"))) ?? "";
+function enteredDirectory(argv: string[], syntax: ScriptSyntax): string {
+	return (syntax === "posix" ? argv[1] : argv.slice(1).find((arg) => !isDirectoryOption(arg, syntax))) ?? "";
 }
 
 /** Options of the package managers below that take the next word and can precede a subcommand. */
@@ -594,15 +650,6 @@ function within(cwd: string, path: string): string {
 	return (share ? "/" : "") + posix.normalize(joined);
 }
 
-/** The directory a shell in `start` reads `path` as, with a leading home directory, or Git Bash's `/c/` drive on Windows, resolved. */
-function locate(start: string, path: string): string {
-	const expanded = path.replace(
-		/^(?:~|\$HOME|\$\{HOME\}|\$env:USERPROFILE)(?=[\\/]|$)/i,
-		(tilde) => process.env.HOME ?? process.env.USERPROFILE ?? tilde,
-	);
-	return resolve(start, process.platform === "win32" ? expanded.replace(/^\/([a-z])(?=\/|$)/i, "$1:/") : expanded);
-}
-
 /** `git clone` and `gh repo clone` options that take the next word. */
 const CLONE_VALUE_OPTIONS = new Set(
 	`-b -c -j -o -u --branch --bundle-uri --config --depth --filter --jobs --origin --ref-format --reference
@@ -622,23 +669,17 @@ function clonesToTemp(args: string[], cwd: string): boolean {
 }
 
 function ghJobLogs(args: string[]): boolean {
-	// gh accepts options before either subcommand. Skip their values when identifying run view.
-	const commands = [];
-	let job = false;
-	let log = false;
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i]!;
-		if (arg === "--") break;
-		if (/^--job(=|$)|^-[vw]*j/.test(arg)) job = true;
-		else if (/^--log(-failed)?(=(1|t|T|true|True|TRUE))?$/.test(arg)) log = true;
-		else if (!arg.startsWith("-")) commands.push(arg);
-		if (/^(--(repo|job|attempt|jq|json|template)|-[vw]*[Rjaqt])$/.test(arg)) i++;
-	}
-	return commands[0] === "run" && commands[1] === "view" && job && log;
+	const [group, command] = parseGhArguments(args).words;
+	return (
+		group === "run" &&
+		command === "view" &&
+		ghHasOption(args, ["--job", "-j"]) &&
+		ghHasOption(args, ["--log", "--log-failed"])
+	);
 }
 
 /** Whether a Quest command exercises a maintainer override or posts a maintainer decision. */
-function questLandPick(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
+function questLandPick(args: string[], input: CommandInput): boolean {
 	const [group, ...tail] = args;
 	const [command, ...rest] = questCommand(tail);
 	if (rest.includes("--help") || rest.includes("-h")) return false;
@@ -650,76 +691,26 @@ function questLandPick(args: string[], stdin: SimpleCommand["stdin"], line: stri
 		if (rest.includes("--settle-afk")) return rest.some((arg) => /^--index(?:=|$)/.test(arg));
 		return optionValues(rest, /^--by$/, /^--by=(.*)$/).includes("maintainer");
 	}
-	return command === "comment" && postsDecision(rest, stdin, line, dir);
-}
-
-/** Read a bounded file named by an API field, or null when it cannot be inspected safely. */
-function apiFile(file: string, dir: string): string | null {
-	try {
-		const path = resolve(dir, file);
-		const { size } = statSync(path);
-		if (size === 0 || size > BODY_LIMIT) return null;
-		return readFileSync(path, "utf8");
-	} catch {
-		return null;
-	}
-}
-
-const STDIN_FILES = new Set(["-", "/dev/stdin", "/dev/fd/0"]);
-
-function apiInput(file: string, dir: string, stdin: SimpleCommand["stdin"], line: string): string | null {
-	if (!STDIN_FILES.has(file)) return apiFile(file, dir);
-	if (stdin === "text" || stdin === undefined) return line;
-	return apiFile(stdin.file, dir);
+	if (command !== "comment") return false;
+	const operands = rest.filter((_, i) => !/^(?:-b|--body)$/.test(rest[i - 1] ?? ""));
+	return postsDecision(rest, optionValues(operands, /^(?:-F|--body-file)$/, /^(?:-F=?|--body-file=)(.+)$/s), input);
 }
 
 function graphqlEndpoint(arg: string): boolean {
 	return /^(?:https:\/\/api\.github\.com)?\/?graphql(?:[/?]|$)/i.test(arg);
 }
 
-/** The query and input text a raw GraphQL call supplies, including `-F query=@file`. */
-function apiGraphqlText(args: string[], dir: string, stdin?: SimpleCommand["stdin"], line = ""): string[] {
-	const values = parseGhArguments(args).fields;
-	const text: string[] = [];
-	for (const { name, value } of values) {
-		if (value.startsWith("@")) {
-			const file = apiInput(value.slice(1), dir, stdin, line);
-			if (file !== null && name !== "body") text.push(file);
-		} else if (name === "query") text.push(value);
-	}
-	for (const file of optionValues(args, /^(?:--input)$/, /^(?:--input=)(.+)$/s)) {
-		const value = apiInput(file, dir, stdin, line);
-		if (value !== null) text.push(value);
-	}
-	if (values.some(({ name, value }) => name === "query" && value === "@-") || args.some((arg) => arg.includes("\0")))
-		text.push(stdin === "text" || stdin === undefined ? line : (apiFile(stdin.file, dir) ?? line));
-	return text;
-}
-
-function apiInputBody(
-	args: string[],
-	dir: string | undefined,
-	stdin: SimpleCommand["stdin"] | undefined,
-	line: string,
-): boolean {
-	let file: string | undefined;
-	let present = false;
-	for (let i = 0; i < args.length; i++) {
-		const match = /^(?:--input)(?:=(.*))?$/.exec(args[i]!);
-		if (!match) continue;
-		present = true;
-		file = match[1] ?? args[++i];
-		break;
-	}
-	if (!present) return false;
-	if (file === undefined || dir === undefined) return true;
+function apiInputBody(args: string[], input: CommandInput): boolean {
+	const { stdin, line } = input;
+	const file = ghOptionValues(args, ["--input"])[0];
+	if (file === undefined) return ghHasOption(args, ["--input"]);
 	if (stdin === "text") {
 		// Here-documents and here-strings are represented by the complete shell line,
 		// not their expanded stdin text. A body key is enough to deny the edit. An
 		// unresolved here-string expansion could contain one, so deny that too.
 		return /\bbody(?:\[\])?\b/i.test(line) || /<<<\s*(?:["'][^"']*\$|\$\{?\w+)/.test(line);
 	}
-	const text = STDIN_FILES.has(file) && stdin === undefined ? null : apiInput(file, dir, stdin, line);
+	const text = STDIN_FILES.has(file) && stdin === undefined ? null : apiInput(file, input);
 	if (text === null) return true;
 	try {
 		const value = JSON.parse(text);
@@ -735,13 +726,7 @@ function apiInputBody(
 }
 
 /** Whether a raw API call names the REST endpoint and method in `kind`. */
-function apiRestMutation(
-	args: string[],
-	kind: "merge" | "body",
-	dir?: string,
-	stdin?: SimpleCommand["stdin"],
-	line = "",
-): boolean {
+function apiRestMutation(args: string[], kind: "merge" | "body", input: CommandInput): boolean {
 	const parsed = parseGhArguments(args);
 	const path = parsed.words[1];
 	const method = (parsed.method ?? (parsed.hasBody ? "POST" : "GET")).toUpperCase();
@@ -754,66 +739,39 @@ function apiRestMutation(
 	if (method !== "PATCH") return false;
 	if (/^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/?(?:\?.*)?$/i.test(path)) return true;
 	if (!/^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/issues\/[^/]+\/?(?:\?.*)?$/i.test(path)) return false;
-	return parsed.fields.some(({ name }) => /^body(?:\[\])?$/i.test(name)) || apiInputBody(args, dir, stdin, line);
+	return parsed.fields.some(({ name }) => /^body(?:\[\])?$/i.test(name)) || apiInputBody(args, input);
 }
 
 /** Whether a raw GraphQL call contains one of the protected mutation names. */
-function apiGraphqlMutation(
-	args: string[],
-	dir: string,
-	names: readonly string[],
-	stdin?: SimpleCommand["stdin"],
-	line = "",
-): boolean {
-	const graphql = args.some(graphqlEndpoint);
+function apiGraphqlMutation(args: string[], names: readonly string[], input: CommandInput): boolean {
 	return (
-		graphql &&
-		apiGraphqlText(args, dir, stdin, line).some((text) => names.some((name) => new RegExp(`\\b${name}\\b`).test(text)))
+		args.some(graphqlEndpoint) &&
+		apiGraphqlText(args, input).some(
+			(text) => text === UNREADABLE_FILE || names.some((name) => new RegExp(`\\b${name}\\b`).test(text)),
+		)
 	);
 }
 
 /** Whether `--disable-auto` is a real merge flag, rather than another option's value. */
 function mergeDisableAuto(args: string[]): boolean {
-	const values = new Set([
-		"-R",
-		"--repo",
-		"--subject",
-		"--body",
-		"--body-file",
-		"--author-email",
-		"--match-head-commit",
-		"-t",
-		"-b",
-		"-F",
-		"-A",
-	]);
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i]!;
-		if (arg === "--") break;
-		if (values.has(arg)) {
-			i++;
-			continue;
-		}
-		if (arg === "--disable-auto") return true;
-	}
-	return false;
+	return ghHasOption(args, ["--disable-auto"]);
 }
 
 /** Whether gh merges a PR or posts a maintainer decision. */
-function ghLandPick(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
-	const repo = /^(?:-R|--repo)$/;
-	const [group, command] = args.filter((arg, i) => !arg.startsWith("-") && !repo.test(args[i - 1] ?? ""));
+function ghLandPick(args: string[], input: CommandInput): boolean {
+	const [group, command] = parseGhArguments(args).words;
 	if (group === "pr" && command === "merge") return !mergeDisableAuto(args);
 	if (group === "api") {
-		if (apiRestMutation(args, "merge")) return true;
-		if (apiGraphqlMutation(args, dir, ["mergePullRequest", "enablePullRequestAutoMerge"], stdin, line)) return true;
+		if (apiRestMutation(args, "merge", input)) return true;
+		if (apiGraphqlMutation(args, ["mergePullRequest", "enablePullRequestAutoMerge"], input)) return true;
 	}
 	const comments =
 		group === "api"
-			? args.some((arg) => /(?:^|\/)comments(?:[/?]|$)/.test(arg) || graphqlEndpoint(arg))
+			? args.some((arg) => /(?:^|\/)comments(?:[/?]|$)/.test(arg)) || args.some(graphqlEndpoint)
 			: (group === "pr" || group === "issue") && command === "comment";
 	if (!comments) return false;
-	return args.some((arg) => arg.startsWith("query=") && writtenDecision(arg)) || postsDecision(args, stdin, line, dir);
+	const files = ghOptionValues(args, group === "api" ? ["--input"] : ["--body-file", "-F"]);
+	return args.some((arg) => arg.startsWith("query=") && writtenDecision(arg)) || postsDecision(args, files, input);
 }
 
 /** A quoted string or the first line of a here-document may supply the body. */
@@ -850,56 +808,36 @@ const commentDecision = (text: string): boolean => {
 	}
 };
 
-/** The most UTF-8 bytes of a comment's body, which GitHub cuts off at 65,536 characters. */
-const BODY_LIMIT = 4 * 65_536;
-
-function postsDecision(args: string[], stdin: SimpleCommand["stdin"], line: string, dir: string): boolean {
+/** Whether a command posts a maintainer decision: in `args`, in a body file of `bodyFiles`, or in what stdin gives it. */
+function postsDecision(args: string[], bodyFiles: string[], input: CommandInput): boolean {
+	const { stdin, line } = input;
 	const field = /^(?:-[a-zA-Z]|--[a-z-]+=)?(?:body=)?/;
 	if (args.some((arg) => maintainerDecision(arg.replace(field, "")))) return true;
-	const files: string[] = [];
+	const files = [...bodyFiles];
 	const queryFiles = new Set<string>();
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i]!;
-		let fieldValue: string | undefined;
-		if (["-f", "-F", "--field", "--raw-field"].includes(arg)) fieldValue = args[++i];
-		else if (/^-(?:f|F)=?/.test(arg)) fieldValue = arg.replace(/^-\w=?/, "");
-		else if (/^--(?:field|raw-field)=/.test(arg)) fieldValue = arg.slice(arg.indexOf("=") + 1);
-		const [, name, value] = /^([^=]+)=(.*)$/s.exec(fieldValue ?? "") ?? [];
-		if (name === undefined || value === undefined) continue;
-		if (value.startsWith("@") && (name === "body" || args.some(graphqlEndpoint))) {
+	for (const { name, value, typed } of ghFields(args)) {
+		if (value.startsWith("@") && typed && (name === "body" || args.some(graphqlEndpoint))) {
 			files.push(value.slice(1));
 			if (name === "query") queryFiles.add(value.slice(1));
 		} else if (name === "query" ? writtenDecision(value) : maintainerDecision(value)) return true;
 	}
-	const api = args[0] === "api";
-	const fieldFiles = optionValues(args, /^-F$/, /^-F=?(.+)$/s);
-	const named = [
-		...optionValues(args, /^(?:--body-file|--input)$/, /^(?:--body-file=|--input=)(.+)$/s),
-		...fieldFiles.filter((file) => !api || !file.includes("=")),
-		...files,
-		...args.flatMap((arg) => /(?:^|-F|=)body=@(.+)$/s.exec(arg)?.[1] ?? []),
-	];
-	if ((stdin === "text" || named.some((file) => STDIN_FILES.has(file))) && writtenDecision(line)) return true;
-	return [...named, ...(stdin === undefined || stdin === "text" ? [] : [stdin.file])].some((file) => {
-		let text: string;
-		try {
-			const path = resolve(dir, file);
-			const { size } = statSync(path);
-			// A device or pipe reports no size, and could block the hook; GitHub takes no body of more bytes than this.
-			if (size === 0 || size > BODY_LIMIT) return false;
-			text = readFileSync(path, "utf8");
-		} catch {
-			return false;
-		}
-		// `gh api --input` reads JSON.
-		return queryFiles.has(file) ||
-			(stdin !== undefined &&
-				stdin !== "text" &&
-				file === stdin.file &&
-				[...queryFiles].some((name) => STDIN_FILES.has(name)))
-			? writtenDecision(text)
-			: commentDecision(text);
-	});
+	const readsStdin = files.some((file) => STDIN_FILES.has(file));
+	if ((stdin === "text" || readsStdin) && writtenDecision(line)) return true;
+	const redirected = typeof stdin === "object" && !STDIN_FILES.has(stdin.file) ? stdin.file : undefined;
+	return [...files.filter((file) => !STDIN_FILES.has(file)), ...(redirected === undefined ? [] : [redirected])].some(
+		(file) => {
+			// GitHub takes no comment that is empty or over the limit.
+			const text = namedText(file, input, "");
+			// A file the hook cannot read could hold a decision, but not when `gh` ignores the stdin it comes from, which
+			// has a rule of its own.
+			if (text === null)
+				return !(["pr", "issue"].includes(args[0]!) && args[1] === "comment" && ghIgnoresStdin(args, stdin));
+			const query =
+				queryFiles.has(file) || (file === redirected && [...queryFiles].some((name) => STDIN_FILES.has(name)));
+			// `gh api --input` reads JSON.
+			return query ? writtenDecision(text) : commentDecision(text);
+		},
+	);
 }
 
 /** The values of the option `flag` matches alone, or `joined` captures with its value attached, in `args`. */
@@ -915,64 +853,21 @@ function optionValues(args: string[], flag: RegExp, joined: RegExp): string[] {
 function ghIgnoresStdin(args: string[], stdin: SimpleCommand["stdin"]): boolean {
 	// Redirecting from `/dev/null` closes stdin on purpose and loses nothing.
 	if (stdin === undefined || (stdin !== "text" && stdin.file === "/dev/null")) return false;
-	let group: string | undefined;
-	let file: string | undefined;
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i]!;
-		if (arg === "--") break;
-		// `-F` may follow the switches `-d`, `-e`, `-f`, and `-w` in one word, and its value may be attached.
-		const attached = /^(?:--body-file=|-[defw]*F=?)(.+)$/s.exec(arg)?.[1];
-		if (attached !== undefined) file = attached;
-		else if (/^(--body-file|-[defw]*F)$/.test(arg)) file = args[++i];
-		else if (/^(--(body|title|repo)|-[btR])$/.test(arg)) i++;
-		else if (!arg.startsWith("-")) group ??= arg;
-	}
+	const [group] = parseGhArguments(args).words;
+	const file = ghOptionValues(args, ["--body-file", "-F"]).at(-1);
 	// Elsewhere `-F` is another option, such as `gh api`'s field.
 	if (group !== "pr" && group !== "issue") return false;
 	return file !== undefined && !["-", "/dev/stdin", "/dev/fd/0"].includes(file);
 }
 
 /** Whether a PR body edit bypasses Quest's governance checks. */
-function ghPrEdit(args: string[], dir: string, stdin?: SimpleCommand["stdin"], line = ""): boolean {
+function ghPrEdit(args: string[], input: CommandInput): boolean {
 	const positions = parseGhArguments(args).words;
 	if (positions[0] === "api") {
-		return (
-			apiRestMutation(args, "body", dir, stdin, line) ||
-			apiGraphqlMutation(args, dir, ["updatePullRequest"], stdin, line)
-		);
+		return apiRestMutation(args, "body", input) || apiGraphqlMutation(args, ["updatePullRequest"], input);
 	}
 	if (positions[0] !== "pr" || positions[1] !== "edit") return false;
-	const values = new Set([
-		"--title",
-		"--base",
-		"--head",
-		"--milestone",
-		"--assignee",
-		"--reviewer",
-		"--project",
-		"--add-label",
-		"--remove-label",
-		"--add-assignee",
-		"--remove-assignee",
-		"--add-reviewer",
-		"--remove-reviewer",
-		"--add-project",
-		"--remove-project",
-		"-t",
-		"-B",
-		"-H",
-		"-a",
-		"-m",
-		"-R",
-		"--repo",
-	]);
-	for (let i = 0; i < args.length; i++) {
-		const arg = args[i]!;
-		if (arg === "--") break;
-		if (/^--(?:body|body-file)(?:=|$)/.test(arg) || /^-(?:b|F)/.test(arg)) return true;
-		if (values.has(arg)) i++;
-	}
-	return false;
+	return ghHasOption(args, ["--body", "--body-file", "-b", "-F"]);
 }
 
 /** Options of `git` itself that take the next word. */
@@ -1008,8 +903,8 @@ function git(
 ) {
 	const { cwd, rest } = gitDirectory(argv, from);
 	const [sub, ...args] = rest;
-	// A help flag anywhere passes, even as an option's value: a missed nudge is cheaper than per-subcommand grammars.
-	if (argv.some((arg) => arg === "--help" || arg === "-h")) return;
+	// Help is an option, never a value passed to `--push-option` or another value-taking flag.
+	if (hasOptionValueAwareHelp(argv, ["--help", "-h"], PUSH_VALUE_OPTIONS)) return;
 	if (sub === "push") {
 		push(args, asked, found, commandDirectory(start, cwd, repo), pinned);
 	} else if (sub === "clone") {

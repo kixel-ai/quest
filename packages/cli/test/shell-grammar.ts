@@ -14,6 +14,7 @@ const GUARDED: string[][] = [
 	["git", "-C", "sub", "rebase", "main"],
 	["git", "pull", "--rebase"],
 	["git", "push", "--force", "origin", "a:a"],
+	["git", "push", "--push-option", "-h", "origin", "main"],
 	["git", "push", "origin", "+a:a"],
 	["git", "push", "origin", "main"],
 	["git", "push", "origin", "HEAD:main"],
@@ -29,6 +30,7 @@ const GUARDED: string[][] = [
 	["npm", "install", "-g", "x"],
 	["brew", "install", "x"],
 	["quest", "pr", "land", "1", "--pick"],
+	["bun", "--silent", "run", "quest", "pr", "land", "1", "--pick"],
 ];
 
 /** Calls no rule covers, though most name a guarded one. */
@@ -90,9 +92,45 @@ export const posixWord = (text: string): Text => {
 	return /^[\w./:@+=-]+$/.test(text) ? fc.oneof({ weight: 3, arbitrary: fc.constant(text) }, styled) : styled;
 };
 
+/** One word `env -S`, which has quoting of its own, splits out as `text`. */
+const envWord = (text: string): Text => {
+	const styled = fc.constantFrom(
+		`'${text.replace(/['\\]/g, "\\$&")}'`,
+		`"${text.replace(/["\\$]/g, "\\$&")}"`,
+		`"${text
+			.replace(/["\\$]/g, "\\$&")
+			.replaceAll(" ", "\\_")
+			.replaceAll("\n", "\\n")}"`,
+	);
+	return /^[\w./:@+=-]+$/.test(text) ? fc.oneof({ weight: 3, arbitrary: fc.constant(text) }, styled) : styled;
+};
+
+/** A Bash line handing `env -S` one of `calls`, perhaps after options and assignments in the string itself. */
+const envLine = (calls: string[][]): Text =>
+	fc
+		.tuple(
+			fc.constantFrom("", "", "FOO=1 ", "-u FOO ", "QUEST_USER_ASKED=1 "),
+			fc.constantFrom(...calls).chain((words) => chain(words, envWord, fc.constantFrom(" ", " ", "  ", "\t", "\\_"))),
+			fc.constantFrom("", "", " # git rebase main", "\\c git rebase main"),
+		)
+		.chain((parts) => posixWord(parts.join("")))
+		.chain((script) => fc.constantFrom(`env -S ${script}`, `env -S${script}`, `env --split-string=${script}`));
+
 const posixGap = fc.oneof(
 	{ weight: 6, arbitrary: fc.constant(" ") },
-	fc.constantFrom("  ", "\t", " \\\n", " \\\n\t", " 2>&1 ", " >out ", " </dev/null ", " 2>/dev/null "),
+	fc.constantFrom(
+		"  ",
+		"\t",
+		" \\\n",
+		" \\\n\t",
+		" 2>&1 ",
+		" 2>&- ",
+		" >&- ",
+		" <&- ",
+		" >out ",
+		" </dev/null ",
+		" 2>/dev/null ",
+	),
 );
 
 const posixCall = (words: string[]): Text =>
@@ -166,12 +204,14 @@ const POSIX_NESTS: ((inner: string) => string)[] = [
 	(s) => `while ${s}\ndo break; done`,
 	(s) => `case x in x) ${s}\n;; esac`,
 	(s) => `case a in a) case x in x) ${s}\n;; esac;; z) true;; esac`,
+	(s) => `time case x in x) ${s}\n;; esac`,
 	(s) => `echo $((\n1 << 2\n))\n${s}`,
 	(s) => `echo $((16#ff + $(${line(s)})0 << 1))`,
 	(s) => `cat <<EOF\n\\$(git rebase main) \\\`git rebase main\\\`\nEOF\n${s}`,
 	(s) => `f() { ${s}\n}; f`,
 	(s) => `echo $(${line(s)})`,
 	(s) => `echo "a $(${line(s)}) b"`,
+	(s) => `echo $(echo "${ticks(line(s))}")`,
 	(s) => `echo "$(echo "$(${line(s)})")"`,
 	(s) => `x=$(${line(s)})`,
 	(s) => `echo \${x:-$(${line(s)})}`,
@@ -201,13 +241,22 @@ export function posixLine(calls: string[][]): Text {
 			{ maxDepth: 2, withCrossShrink: true },
 			{ weight: 3, arbitrary: leaf },
 			{ weight: 2, arbitrary: wrapped },
+			envLine(calls),
 			...(calls === INERT ? [] : [posixCall(CLONE_HERE).map((clone) => `(cd /tmp && ${clone}\n)`)]),
 			{ weight: 3, arbitrary: fc.tuple(fc.constantFrom(...POSIX_NESTS), tie("statement")).map(([nest, s]) => nest(s)) },
 			{
 				weight: 2,
 				arbitrary: fc
 					.tuple(
-						fc.constantFrom("bash -c ", "sh -c ", "bash -ec ", "env bash -c ", "QUEST_USER_ASKED=1 bash -c "),
+						fc.constantFrom(
+							"bash -c ",
+							"sh -c ",
+							"bash -ec ",
+							"bash +e -c ",
+							"bash -c -- ",
+							"env bash -c ",
+							"QUEST_USER_ASKED=1 bash -c ",
+						),
 						tie("statement").chain((s) => posixWord(unixBreaks(s))),
 					)
 					.map((parts) => parts.join("")),
@@ -283,6 +332,13 @@ const powershellCall = (words: string[]): Text =>
 		// A cast takes an expression, not a command.
 		.map(([before, call, after]) => (before === "[void]" ? `[void](${call}${after})` : before + call + after));
 
+/**
+ * `inner` in a substitution inside the string `write` makes, which takes one level of quoting off it before reading it.
+ * PowerShell 7 cuts words at the wrong offsets when a string in there holds a substitution too, so that one stays bare.
+ */
+const inString = (write: (inner: string) => string) => (inner: string) =>
+	/["“”„].*\$\(/s.test(inner) ? `echo $(${inner})` : write(inner.replace(/["“”„]/g, "`$&"));
+
 const POWERSHELL_NESTS: ((inner: string) => string)[] = [
 	(s) => `(${s})`,
 	(s) => `& { ${s} }`,
@@ -294,15 +350,79 @@ const POWERSHELL_NESTS: ((inner: string) => string)[] = [
 	(s) => `function f { ${s} }; f`,
 	(s) => `echo $(${s})`,
 	(s) => `echo @(${s})`,
-	(s) => `echo "a $(${s}) b"`,
-	(s) => `echo “a $(${s}) b”`,
+	inString((s) => `echo "a $(${s}) b"`),
+	inString((s) => `echo “a $(${s}) b”`),
 	(s) => `echo @"\n$(${s})\n"@`,
-	(s) => `$x = "$(${s})"`,
-	(s) => `echo x > "$(${s})out"`,
+	inString((s) => `$x = "$(${s})"`),
+	inString((s) => `echo x > "$(${s})out"`),
 	(s) => `$env:FOO = '1'; ${s}`,
 	(s) => `git commit -m @'\ngit rebase main; it's "x"\n'@; ${s}`,
 	(s) => `<# git rebase main #> ${s} # pkill node\n`,
+	(s) => `pwsh -com ${psSingle(s)}`,
 ];
+
+// Windows' cmd.
+
+const cmdEscaped = (text: string) => text.replace(/[&|<>()^"]/g, "^$&");
+/** `text` in quotes, where each quote it holds, escaped for the program alone, turns cmd's own quoting off or back on. */
+const cmdQuoted = (text: string) =>
+	`"${text
+		.split('"')
+		.map((part, at) => (at % 2 ? cmdEscaped(part) : part))
+		.join('\\"')}"`;
+
+const CMD_STYLES = [cmdQuoted, (text: string) => `^"${cmdEscaped(text.replaceAll('"', '\\"'))}^"`];
+
+/** One word a program that `cmd` starts reads as `text`. */
+const cmdWord = (text: string): Text => {
+	const styled = fc.constantFrom(...CMD_STYLES).map((style) => style(text));
+	if (!/^[\w./:@+=-]+$/.test(text)) return styled;
+	return fc.oneof(
+		{ weight: 4, arbitrary: fc.constant(text) },
+		styled,
+		halves(text).map(([a, b]) => a + cmdQuoted(b)),
+		fc.constant(text.replace(/\w/g, "^$&")),
+	);
+};
+
+const cmdGap = fc.oneof(
+	{ weight: 6, arbitrary: fc.constant(" ") },
+	fc.constantFrom("  ", "\t", " 2>&1 ", ">out ", " 2> nul "),
+);
+
+/** PowerShell lines that hand `cmd` a script of `calls`, or one call's words, which PowerShell quotes for it. */
+const cmdLine = (calls: string[][]): Text => {
+	const call = fc
+		.tuple(
+			fc.constantFrom("", "", "", "@", ">out "),
+			fc.constantFrom(...calls).chain((words) => chain(words, cmdWord, cmdGap)),
+		)
+		.map((parts) => parts.join(""));
+	const group = fc.oneof(
+		{ weight: 4, arbitrary: call },
+		call.map((s) => `(${s})`),
+	);
+	const script = fc.oneof(
+		group,
+		fc.tuple(group, fc.constantFrom(" & ", "&", " && ", " || ", " | "), group).map((parts) => parts.join("")),
+	);
+	// PowerShell quotes the whole word `/c` starts, whose closing quote `cmd` leaves on the script's last argument.
+	const shell = fc.constantFrom(
+		["cmd /c", " & echo "],
+		["cmd /k", " & echo "],
+		["cmd /c ", ""],
+		["cmd.exe /d /s /C ", ""],
+	);
+	return fc.oneof(
+		{
+			weight: 3,
+			arbitrary: fc
+				.tuple(shell, fc.constantFrom(psDouble, psDoubled, psSingle), script)
+				.map(([[prefix, tail], quote, s]) => prefix + quote(s + tail)),
+		},
+		fc.constantFrom(...calls).chain((words) => chain(["cmd", "/c", ...words], powershellWord, fc.constant(" "))),
+	);
+};
 
 /** PowerShell lines that nest and join `calls`; `shells` also hands some to a nested shell, which is slow to start. */
 export function powershellLine(calls: string[][], shells: string[]): Text {
@@ -311,11 +431,14 @@ export function powershellLine(calls: string[][], shells: string[]): Text {
 		statement: fc.oneof(
 			{ maxDepth: 2, withCrossShrink: true },
 			{ weight: 6, arbitrary: leaf },
+			...(process.platform === "win32" ? [cmdLine(calls)] : []),
 			...(calls === INERT ? [] : [powershellCall(CLONE_HERE).map((clone) => `cd /tmp; ${clone}; cd $HOME`)]),
 			{
 				weight: 6,
 				arbitrary: fc.tuple(fc.constantFrom(...POWERSHELL_NESTS), tie("statement")).map(([nest, s]) => nest(s)),
 			},
+			// Without that level, only the shell can say what runs.
+			...(calls === INERT ? [] : [leaf.map((s) => `echo "$(${s})"`)]),
 			{
 				weight: 4,
 				arbitrary: fc

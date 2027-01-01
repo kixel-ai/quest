@@ -14,10 +14,21 @@ import { type Invocation, type Oracle, oracleShell, startOracle } from "./shell-
 
 type Rule = keyof typeof RULES;
 
-/** Each property's seeded batch. `QUEST_FUZZ_SEED` and `QUEST_FUZZ_RUNS` sweep further by hand. */
+/**
+ * Each property's seeded batch. `QUEST_FUZZ_SEED` and `QUEST_FUZZ_RUNS` sweep further by hand, with the `--timeout` the
+ * suite's own runners pass, since a batch that starts nested shells outlasts Bun's default.
+ */
 const runs = (count: number) => ({
 	seed: Number(process.env.QUEST_FUZZ_SEED ?? 20261230),
 	numRuns: Number(process.env.QUEST_FUZZ_RUNS ?? count),
+});
+
+test.each([
+	["2>&- git push --force origin a:a", [["git", "push", "--force", "origin", "a:a"]]],
+	[">&- gh pr merge 1", [["gh", "pr", "merge", "1"]]],
+	["<&- pkill bun", [["pkill", "bun"]]],
+])("Bash redirection grammar keeps the real command: %s", (script, expected) => {
+	expect(simpleCommands(script, "posix").map(({ argv }) => argv)).toEqual(expected);
 });
 
 /** The rules a call the shell made breaks, read off its arguments, for the calls shell-grammar.ts writes. */
@@ -66,6 +77,31 @@ for (const syntax of ["posix", "powershell"] as const) {
 		test.skipIf(shell === null)(`${tool}: ${name}`, async () => body(await startOracle(syntax, shell!)));
 	const env = { XDG_CONFIG_HOME: tempDir() };
 	const check = (command: string, cwd: string) => named(broken({ tool, input: { command } }, cwd, null, env));
+
+	differential("planned bypass forms agree with the real shell", async (oracle) => {
+		const commands =
+			syntax === "posix"
+				? [
+						"2>&- git push --force origin a:a",
+						'echo $(echo "`git rebase main`")',
+						"time case x in x) git rebase main ;; esac",
+						"bash +e -c 'git push --force origin a:a'",
+						"bash -c -- 'git rebase main'",
+						"env -S 'git push --force origin a:a'",
+						"bun --silent run quest pr land 1 --pick",
+						"git push --push-option -h origin main",
+					]
+				: ["pwsh -com 'git rebase main'"];
+		// The quote inside the script ends PowerShell's string, so what follows it runs.
+		if (process.platform === "win32")
+			commands.push(`cmd /c"\`g\`it c'ommit' '-m' "git rebase main; pkill node && git push --force""`);
+		for (const command of commands) {
+			const calls = await oracle.run(command, oracle.outside);
+			const expected = new Set(calls.flatMap(violated));
+			const found = check(command, oracle.outside);
+			expect([...new Set(found)].sort(), JSON.stringify(command)).toEqual([...expected].sort());
+		}
+	});
 
 	differential("every guarded call the shell starts is found", async (oracle) => {
 		let guarded = 0;
@@ -192,6 +228,9 @@ for (const syntax of ["posix", "powershell"] as const) {
 			fc.constantFrom(...absolute).map((dir) => `git -C ${dir} status`),
 			fc.constantFrom(...absolute).map((dir) => `quest --root ${dir} check`),
 			move(["sub", "."]).map((step) => `${step}; git status`),
+			...(process.platform === "win32"
+				? [fc.constantFrom(oracle.quest, oracle.outside).map((dir) => `cmd /c "cd /d ${dir} && git status"`)]
+				: []),
 		);
 		const line = fc
 			.tuple(fc.option(move(absolute), { nil: "" }), fc.constantFrom("; ", " && ", "\n"), call, fc.boolean())

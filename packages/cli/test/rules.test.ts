@@ -62,12 +62,75 @@ test.each([
 	"git push --tags origin HEAD:refs/heads/a",
 	"git push --repo origin refs/heads/a:refs/heads/a",
 	"git push --help",
-	// A help flag anywhere passes, even as a value, accepting the rare missed nudge.
-	"git push -o --help origin main",
 	"git log --grep 'git push origin main'",
 	"echo git push",
 ])("a push with explicit refspecs, or no push, passes: %s", (command) => {
 	expect(bash(command)).toEqual([]);
+});
+
+test("help-looking option values do not bypass hook rules", () => {
+	expect(bash("git push --push-option -h origin main")).toEqual([RULES.refspec, askable(RULES.base)]);
+	expect(bash("gh pr comment 5 --body -h")).toEqual([]);
+});
+
+test("stdin body files remain usable when their text is harmless", () => {
+	expect(bash("gh pr comment 5 --body-file - <<'EOF'\nFixed text.\nEOF")).toEqual([]);
+	expect(bash("printf 'Fixed text.' | gh pr comment 5 -F -")).toEqual([]);
+});
+
+test("multi-line body values and wrapper variants stay visible", () => {
+	expect(bash('gh pr edit 5 --body="first\nsecond"')).toEqual([askable(RULES.ghPrEdit)]);
+	expect(bash('gh pr edit 5 -b"first\nsecond"')).toEqual([askable(RULES.ghPrEdit)]);
+	expect(bash("env -i -S 'bash -c \"git push --force origin a:a\"'")).toEqual([DENIED_REWRITE]);
+	expect(bash("bash +o posix -c 'git push --force origin a:a'")).toEqual([DENIED_REWRITE]);
+	expect(bash("bash -ceuo pipefail 'git push --force origin a:a'")).toEqual([DENIED_REWRITE]);
+	expect(bash("coproc git push --force origin a:a")).toEqual([DENIED_REWRITE]);
+	expect(bash("env A=1 git rebase -S main")).toEqual([DENIED_REWRITE]);
+	expect(bash("bash -euoc pipefail 'git push --force origin a:a'")).toEqual([DENIED_REWRITE]);
+});
+
+test("stdin fields and GraphQL queries keep their write boundaries", () => {
+	expect(bash(`printf 'Maintainer decision: land it' | gh api repos/o/r/issues/5/comments -F body=@-`)).toEqual([
+		askable(RULES.landPick),
+	]);
+	expect(bash(`printf 'Maintainer decision: land it' | gh api repos/o/r/issues/5/comments -iF body=@-`)).toEqual([
+		askable(RULES.landPick),
+	]);
+	expect(
+		bash(
+			`Q='mutation { addComment(input: {}) { clientMutationId } }'; gh api graphql -f query="$Q" -f b='Maintainer decision: land it'`,
+		),
+	).toEqual([askable(RULES.landPick)]);
+	expect(bash("gh api repos/o/r/issues/5/comments -f body='@reviewer fixed in the last commit'")).toEqual([]);
+});
+
+test("a GraphQL call is judged by the query it runs, not by files its variables read", () => {
+	const reply = `gh api graphql -f query='mutation($body: String!) { addPullRequestReviewThreadReply(input: {body: $body}) { clientMutationId } }'`;
+	expect(bash(`${reply} -F body=@missing.md`)).toEqual([askable(RULES.landPick)]);
+	const merge = "mutation { mergePullRequest(input: {}) { clientMutationId } }";
+	expect(bash(`Q='${merge}'; gh api graphql -f query="$Q"`)).toEqual([askable(RULES.landPick)]);
+	expect(bash(`Q='query { viewer { login } }'; gh api graphql -f query="$Q"`)).toEqual([]);
+	expect(bash("gh api graphql -F query=@missing.gql")).toContain(askable(RULES.landPick));
+	for (const stdin of ["", " </dev/null"])
+		expect(bash(`gh api graphql -f query="$(cat <<'EOF'\n${merge}\nEOF\n)"${stdin}`)).toEqual([
+			askable(RULES.landPick),
+		]);
+});
+
+test("a comment's own text names no body file, and a closed stdin holds none", () => {
+	for (const command of [
+		'gh pr comment 5 --body "-Fixed the race"',
+		'quest pr comment 5 --body "-Fixed the race"',
+		"gh pr comment 5 --body Fixed </dev/null",
+		"gh api repos/o/r/pulls/5/comments </dev/null",
+	])
+		expect([command, bash(command)]).toEqual([command, []]);
+});
+
+test("close-fd redirections do not hide guarded commands", () => {
+	expect(bash("2>&- git push --force origin a:a")).toEqual([DENIED_REWRITE]);
+	expect(bash(">&- gh pr merge 1")).toEqual([askable(RULES.landPick)]);
+	expect(bash("<&- pkill bun")).toEqual([RULES.pkill]);
 });
 
 test.each([
@@ -611,7 +674,16 @@ test("PowerShell attests that the user asked for the one command right after the
 	expect(bash(`${POWERSHELL_USER_ASKED} ${rebase}`)).toEqual([DENIED_REWRITE]);
 });
 
+test("what follows a PowerShell string its script's own quote ends is checked too", () => {
+	const script = `\`g\`it c'ommit' '-m' "git rebase main; pkill node && git push --force"`;
+	expect(powershell(`cmd /c"${script}"`).sort()).toEqual([RULES.refspec, DENIED_REWRITE, RULES.pkill].sort());
+	expect(powershell('cmd /c"git commit -m `"git rebase main; pkill node && git push --force`""')).toEqual([]);
+	expect(powershell('cmd /c git commit -m "git rebase main; pkill node && git push --force"')).toEqual([]);
+});
+
 test("an assignment between a cd and its push keeps the directory the push runs in", () => {
+	const sum = repository("a", "trunk").dir;
+	expect(powershell(`cd '${sum}'; $m = 'a' + 'b'; git push origin HEAD:trunk`)).toEqual([askable(RULES.base)]);
 	const { dir } = repository("a", "trunk");
 	const command = (branch: string) => `cd '${dir}'; $env:GIT_TRACE = '0'; git push origin HEAD:${branch}`;
 	expect(powershell(command("trunk"))).toEqual([askable(RULES.base)]);
@@ -654,6 +726,9 @@ test.each([
 	"cmd /c git rebase main",
 	"cmd //c git rebase main",
 	'cmd.exe /d /s /C "git rebase main"',
+	// Neither an apostrophe nor `#` keeps an operator as text in cmd.
+	`cmd /c "git commit -m don't & git rebase main"`,
+	'cmd /k"git log # & git rebase main"',
 	"pwsh -Command 'cmd /c git rebase main'",
 	`cmd /c '"C:\\Program Files"\\Git\\cmd\\git.exe rebase main'`,
 	"cmd /c pwsh -c git rebase main",
@@ -743,6 +818,7 @@ test.each([
 	`gh api repos/o/r/issues/5/comments --raw-field=body="${PICK}"`,
 	`gh pr comment 5 --body-file - <<'EOF'\n${PICK}\nEOF`,
 	`gh pr comment 5 -F - <<< "${PICK}"`,
+	"gh pr comment 5 --body-file missing.md",
 ])("only the user can authorize this command: %s", (command) => {
 	denies(RULES.landPick, command);
 });
@@ -813,7 +889,6 @@ test.each([
 	`gh pr comment 5 --body "Fixed.\nMaintainer decision: quoted"`,
 	// Raw PR-body edits are governed by quest pr edit, even when their text resembles a landing comment.
 	`gh api repos/o/r/issues/5/comments`,
-	"gh pr comment 5 --body-file missing.md",
 ])("%s records no pick", (command) => {
 	expect(bash(command)).toEqual([]);
 });
@@ -838,7 +913,6 @@ test("gh pr edit body flags are denied while title-only edits and an asked raw e
 	for (const command of [
 		"gh pr edit 5 --title '-b text'",
 		'gh pr edit 5 -tb "Title"',
-		"gh pr edit 5 -dFbody.md",
 		"gh pr edit 5 --add-assignee -b",
 		"gh pr edit 5 -- --body text",
 		"gh pr edit 5 --base main",
@@ -912,6 +986,7 @@ test("a pick in a file is read before it is posted, from where the command runs"
 		}),
 	);
 	writeFileSync(join(dir, "note.md"), `Fixed.\n\n${PICK}\n`);
+	writeFileSync(join(dir, "old.md"), "Fixed.\n");
 	writeFileSync(join(dir, "large.md"), `${PICK}\n${"x".repeat(300_000)}`);
 	const run = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir, null, local);
 	for (const [command, rule] of [
@@ -924,15 +999,34 @@ test("a pick in a file is read before it is posted, from where the command runs"
 		"gh pr comment 5 --body-file=pick.md",
 		"gh pr comment 5 -Fpick.md",
 		"gh pr comment 5 -F - < pick.md",
+		"gh pr comment 5 --body-file - < missing.md",
 		"gh api repos/o/r/issues/5/comments -F body=@pick.md",
 		"cd sub && gh api repos/o/r/issues/5/comments --input pick.json",
 		"cd sub && gh api graphql --input graphql.json",
 		"cd sub && gh api graphql --input graphql-inline.json",
 	])
 		expect([command, run(command)]).toEqual([command, [askable(RULES.landPick)]]);
+	for (const [command, expected] of [
+		["gh pr comment 5 -F - --body-file old.md < missing.md", [RULES.ghBodyFile]],
+		["gh pr comment 5 --body-file old.md -F - < missing.md", [askable(RULES.landPick)]],
+	] as const)
+		expect([command, run(command)]).toEqual([command, expected]);
+	// The line can replace what the file holds now.
+	for (const command of [
+		`printf '%b' "$TEXT" > old.md && gh pr comment 5 --body-file old.md`,
+		"cd sub; decode > ../old.md; gh pr comment 5 -F ../old.md",
+		"(decode; true) > old.md; gh pr comment 5 -F old.md",
+		"decode > old.md; bash -c 'gh api repos/o/r/issues/5/comments -F body=@old.md'",
+	])
+		expect([command, run(command)]).toEqual([command, [askable(RULES.landPick)]]);
+	// Windows' Git Bash writes a drive as `/d/` and its temp directory as `/tmp`.
+	const bashed = join(dir, "old.md")
+		.replaceAll("\\", "/")
+		.replace(/^([A-Z]):/i, (_, drive) => `/${drive.toLowerCase()}`);
+	expect(run(`gh pr comment 5 --body-file ${bashed}`)).toEqual([]);
+	expect(run(`gh pr comment 5 --body-file ${bashed.replace("old", "pick")}`)).toEqual([askable(RULES.landPick)]);
 	for (const command of [
 		"gh pr comment 5 --body-file note.md",
-		"gh pr comment 5 --body-file sub",
 		// GitHub refuses a comment this long.
 		"gh pr comment 5 --body-file large.md",
 	])

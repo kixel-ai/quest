@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { isCommandName, type ShellSyntax, simpleCommands } from "@kixel-ai/quest-core/command";
+import { shellScript, unwrap } from "@kixel-ai/quest-core/wrappers";
 
 // Each program the hooks see a script run; what they misread as one could deny or miss a call.
 test.each([
@@ -16,6 +17,100 @@ test.each([
 	["# just a comment", []],
 ])("%j runs %j", (script, programs) => {
 	expect(simpleCommands(script).map(({ argv }) => argv[0]!)).toEqual(programs);
+});
+
+test.each([
+	["2>&- git push --force origin a:a", [["git", "push", "--force", "origin", "a:a"]]],
+	[">&- gh pr merge 1", [["gh", "pr", "merge", "1"]]],
+	["<&- pkill bun", [["pkill", "bun"]]],
+	["cat <-file", [["cat"]]],
+])("close-fd redirection keeps the following command: %s", (script, commands) => {
+	expect(simpleCommands(script).map(({ argv }) => argv)).toEqual(commands);
+});
+
+test("shell wrappers keep their script after shell options", () => {
+	expect(shellScript(["bash", "+e", "-c", "git push"])).toBe("git push");
+	expect(shellScript(["bash", "-c", "-e", "git push"])).toBe("git push");
+	expect(shellScript(["sh", "-c", "--", "git push"])).toBe("git push");
+	expect(shellScript(["pwsh", "-com", "git push"])).toBe("git push");
+	expect(shellScript(["pwsh", "-c:git push"])).toBe("git push");
+	expect(shellScript(["bash", "-c", "-", "git push"])).toBe("git push");
+	expect(shellScript(["cmd", '/c"git push"'])).toBe("git push");
+	expect(shellScript(["cmd", "/d/s/k", "git push", "--force"])).toBe("git push --force");
+	expect(shellScript(["cmd", "/c", '"C:\\a b\\git.exe" push "a b"'])).toBe('"C:\\a b\\git.exe" push "a b"');
+	expect(shellScript(["cmd", "/c", "C:\\a b\\git", "push"])).toBe('"C:\\a b\\git" push');
+	expect(shellScript(["cmd", "/c", "git", "commit", "-m", "a & b", ""])).toBe('git commit -m "a & b" ""');
+	expect(unwrap(["env", "-S", "QUEST_USER_ASKED=1 bash -c 'git push'"]).argv).toEqual(["bash", "-c", "git push"]);
+	expect(unwrap(["env", "-vS", "git push"]).argv).toEqual(["git", "push"]);
+	expect(unwrap(["env", "-iSgit push"]).argv).toEqual(["git", "push"]);
+	expect(unwrap(["bun", "--silent", "run", "quest", "pr", "land"]).argv).toEqual(["quest", "pr", "land"]);
+});
+
+// Each form ran its script on Windows 11, in PowerShell 7 or Windows PowerShell 5.1.
+test.each<[argv: string[], script: string | undefined]>([
+	[["pwsh", "-co", "git push"], "git push"],
+	[["pwsh", "-CWA", "git push"], "git push"],
+	[["pwsh", "-CommandWithArgs", "git push"], "git push"],
+	[["pwsh", "/c", "git", "push"], "git push"],
+	[["pwsh", "-i", "-c", "git push"], "git push"],
+	[["powershell", "-exec", "bypass", "-c", "git push"], "git push"],
+	[["powershell.exe", "-NoP", "-ep", "bypass", "-w", "hidden", "-Command", "git push"], "git push"],
+	[["powershell", "-i", "text", "-of", "text", "-c", "git push"], "git push"],
+	[["powershell", "git", "push"], "git push"],
+	[["pwsh", "git", "push"], undefined],
+	[["pwsh", "-ex", "bypass", "-f", "a.ps1", "-c", "x"], undefined],
+])("PowerShell's abbreviated options keep their script: %j", (argv, script) => {
+	expect(shellScript(argv)).toBe(script);
+});
+
+// What GNU env 9.12 ran for each string.
+test.each<[string: string, argv: string[]]>([
+	[`x 'a b' "c d" 'don\\'t \\\\ $(x) "q"' "e \\"f\\" \\$(x)"`, ["x", "a b", "c d", `don't \\ $(x) "q"`, 'e "f" $(x)']],
+	["x a;b && c # d", ["x", "a;b", "&&", "c"]],
+	["x a#b \\#c '' '\\a'", ["x", "a#b", "#c", "", "\\a"]],
+	["-i A=1 x", ["x"]],
+	// It refuses these, so they run nothing.
+	["x $'a'", []],
+	["x \\a", []],
+	["x 'a", []],
+])("env -S splits %j", (string, argv) => {
+	const { argv: read } = unwrap(["env", "-S", string]);
+	expect(read[0] === "env" ? [] : read).toEqual(argv);
+});
+
+// What `cmd /c` ran for each script on Windows 11, by stub programs that record their arguments.
+test.each<[script: string, commands: string[][]]>([
+	[
+		"git commit -m don't & git push",
+		[
+			["git", "commit", "-m", "don't"],
+			["git", "push"],
+		],
+	],
+	[
+		"git log # a&&git push||@git x|(git y)",
+		[
+			["git", "log", "#", "a"],
+			["git", "push"],
+			["git", "x"],
+			["git", "y"],
+		],
+	],
+	['git log; git push "`$(git x)`"', [["git", "log;", "git", "push", "`$(git x)`"]]],
+	['g^it "pu"sh ^"a b^" "a & b"', [["git", "push", "a b", "a & b"]]],
+	["git log ^& git push", [["git", "log", "&", "git", "push"]]],
+	[
+		'git log "a\\" & git push"',
+		[
+			["git", "log", 'a" '],
+			["git", "push"],
+		],
+	],
+	['git push "" a""b "a""b c" a\\b "a\\\\" c', [["git", "push", "", "ab", 'a"b c', "a\\b", "a\\", "c"]]],
+	["git log>out x 2>&1 x3>out y 3^>z", [["git", "log", "x", "x3", "y", "3>z"]]],
+	[",;=>out git push\ngit x", [["git", "push"]]],
+])("cmd runs %j", (script, commands) => {
+	expect(simpleCommands(script, "cmd").map(({ argv }) => argv)).toEqual(commands);
 });
 
 /** Each command `script` runs, its words beside the script up to where they end. */
@@ -43,6 +138,33 @@ test.each<[script: string, commands: string[][], syntax: ShellSyntax]>([
 			["echo", "\0"],
 		],
 		"posix",
+	],
+	['echo "$(echo `$(git push)`)"', [["git", "push"], ["\0"], ["echo", "\0"], ["echo", "\0"]], "posix"],
+	// A PowerShell string takes a level of quoting off a substitution inside it, and ends it at any parenthesis.
+	[
+		'echo "$(git log `"a `"; git push `"b`")"',
+		[
+			["git", "log", "a "],
+			["git", "push", "b"],
+			["echo", "\0"],
+		],
+		"powershell",
+	],
+	[
+		'echo "$(git log ""a; b"") (c)"',
+		[
+			["git", "log", "a; b"],
+			["echo", "\0 (c)"],
+		],
+		"powershell",
+	],
+	[
+		'echo @"\n$(git log "a `"; b")\n"@',
+		[
+			["git", "log", 'a "; b'],
+			["echo", "\0"],
+		],
+		"powershell",
 	],
 	["cat <<EOF\n$(git push) `ls` \\$(no) $((1 + 1))\nEOF\nls", [["cat"], ["git", "push"], ["ls"], ["ls"]], "posix"],
 	["cat <<'EOF'\n$(git push)\nEOF", [["cat"]], "posix"],
@@ -97,6 +219,21 @@ test.each<[script: string, commands: string[][], syntax: ShellSyntax]>([
 test("a command inside backticks ends where the text as given has it", () => {
 	const script = 'echo "`git commit -m \\"a b\\"`" x';
 	expect(read(script)[0]).toEqual([["git", "commit", "-m", "a b"], 'echo "`git commit -m \\"a b\\"']);
+});
+
+test("backticks close at the first unescaped delimiter even around comments and parentheses", () => {
+	for (const script of [
+		"echo `echo inner # now`; git push --force origin a:a",
+		"echo `(date)`; git push --force origin a:a",
+		'echo "$(echo `date # it\'s now`)"; git push --force origin a:a',
+	]) {
+		const commands = simpleCommands(script).map(({ argv }) => argv);
+		expect(commands.at(-1), script).toEqual(["git", "push", "--force", "origin", "a:a"]);
+		expect(
+			commands.some(([name]) => name === (script.includes("inner") ? "echo" : "date")),
+			script,
+		).toBe(true);
+	}
 });
 
 test("deep nesting is read in time that does not double with each level", () => {
