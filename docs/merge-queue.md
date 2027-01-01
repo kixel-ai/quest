@@ -122,10 +122,22 @@ GitHub no longer keeps, or a failed job that reports no unit, such as one
 failing in its setup, is said once and files nothing for it.
 
 When a release-gating suite has a verified earlier pass, the red quest records
-the first-parent suspect range. A single commit whose immediate parent passed
-gets a clean, draft revert PR. Longer or unverified ranges dispatch
+the first-parent suspect range for each failing OS and architecture. A passed
+job counts even when a different platform failed, provided every reported unit
+of the suite passed. The watcher saves pending work with the run attempt,
+retries it on later passes, and remembers each platform's streak by its last
+green commit for two weeks.
+
+A single commit whose only parent passed gets a clean, draft revert PR.
+A first-parent step that brought in a merge stays for manual attribution,
+including when a bisect isolates the merge. Longer ranges dispatch
 `.github/workflows/bisect.yml` on the failed job's native operating system and
-architecture. The workflow verifies both endpoints, runs a bounded first-parent
+architecture. The watcher records each dispatch before sending it. If the
+answer is lost, a restart never resends that range, even if GitHub has yet
+to list the run. A matching `quest-bisect` run title confirms the streak.
+Without confirmation, a later failed revision can still get a bisect.
+An explicit server error leaves the work pending for another pass.
+The workflow verifies both endpoints, runs a bounded first-parent
 bisect with `quest test --all`, and opens a draft revert only after a clean
 reverse merge on a protected base. Flakes, platform errors and conflicts remain
 in the quest and are never auto-merged.

@@ -316,6 +316,24 @@ describe("transient failures", () => {
 		expect(((await response.json()) as { message: string }).message).toBe("Resource not accessible by integration");
 	});
 
+	test("only a definite failure to connect undoes the transport checkpoint", async () => {
+		const socket = (code: string) => Object.assign(new Error(code), { code });
+		for (const [failure, unsent] of [
+			[socket("ECONNREFUSED"), true],
+			[new TypeError("fetch failed", { cause: socket("ENOTFOUND") }), true],
+			[socket("ECONNRESET"), false],
+			[socket("ETIMEDOUT"), false],
+			[dropped(), false],
+		] as const) {
+			const { github } = fixture([failure]);
+			const attempts: string[] = [];
+			await expect(
+				github.request(`${repo}/dispatches`, { body: {}, onAttempt: (state) => attempts.push(state) }),
+			).rejects.toBeInstanceOf(GitHubOutage);
+			expect(attempts).toEqual(unsent ? ["sending", "refused"] : ["sending"]);
+		}
+	});
+
 	test("any other POST never repeats after a 5xx or a dropped connection", async () => {
 		for (const failure of [bad(502), dropped()]) {
 			const { github, calls, sleeps } = fixture([failure]);

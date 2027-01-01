@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { scratchDir } from "../packages/test-support/src/state";
-import { WINDOWS_SENSITIVE_PATHS, windowsNeeded, windowsPathMatches } from "./queue-build";
+import { windowsPathMatches } from "./queue-build";
 import { mock, run } from "./shell";
 
 // Importing all of Bun's types would change the Node suite's global fetch signature.
@@ -16,8 +16,11 @@ const ACTION = new URL("../.github/actions/queue-run/", import.meta.url);
 type Steps = { steps: { name: string; run?: string }[] };
 const { steps } = (YAML.parse(readFileSync(new URL("action.yml", ACTION), "utf8")) as { runs: Steps }).runs;
 const { jobs } = YAML.parse(readFileSync(new URL("../../workflows/queue-build.yml", ACTION), "utf8")) as {
-	jobs: { select: Steps; build: Steps };
+	jobs: { select: { steps: { name: string; run: string; env: { WINDOWS_SENSITIVE_PATHS: string } }[] }; build: Steps };
 };
+
+const { WINDOWS_SENSITIVE_PATHS } = jobs.select.steps[0].env;
+const patterns = WINDOWS_SENSITIVE_PATHS.split("\n");
 
 const REPO = "kixel-ai/quest";
 const sha = (digit: string) => digit.repeat(40);
@@ -61,7 +64,13 @@ case "$*" in
 esac
 `,
 	);
-	const env = { PATH: `${work}:${process.env.PATH}`, GITHUB_REPOSITORY: REPO, GITHUB_SHA: HEAD, GITHUB_OUTPUT: output };
+	const env = {
+		WINDOWS_SENSITIVE_PATHS,
+		PATH: `${work}:${process.env.PATH}`,
+		GITHUB_REPOSITORY: REPO,
+		GITHUB_SHA: HEAD,
+		GITHUB_OUTPUT: output,
+	};
 	const ran = step("Select the Windows gate", env, work, diff?.map((path) => `${path}\0`).join(""));
 	if (ran.status !== 0) throw new Error(ran.stderr || `selection exited ${ran.status}`);
 	return readFileSync(output, "utf8");
@@ -81,15 +90,19 @@ test.each([
 	"packages/cli/src/ci/job.ts",
 	"packages/cli/src/sys/job-win.ts",
 	"packages/test-support/src/temp.ts",
+	"scripts/release/install-check.ps1",
+	"mise.toml",
+	"mise.lock",
+	".github/actions/setup-mise/action.yml",
 ])("selects the Windows gate for %s", (path) => {
 	expect(selectWindows([path])).toBe("windows=true\n");
 });
 
 test("the Bash selector agrees with the reference on every pattern and its boundaries", () => {
-	for (const pattern of WINDOWS_SENSITIVE_PATHS) {
-		const prefix = pattern.replace(/\*$/, "");
+	for (const pattern of patterns) {
+		const prefix = pattern.replace("*", "example");
 		for (const path of [prefix, `${prefix}sub/file.ts`, prefix.slice(0, -1), prefix.replaceAll("/", "\\")])
-			expect(selectWindows([path])).toBe(`windows=${windowsNeeded([path])}\n`);
+			expect(selectWindows([path])).toBe(`windows=${patterns.some((glob) => windowsPathMatches(path, glob))}\n`);
 	}
 });
 
@@ -149,14 +162,17 @@ test("every Windows-sensitive pattern matches a tracked file", () => {
 	expect(result.status).toBe(0);
 	const tracked = result.stdout.split(/\r?\n/).filter(Boolean);
 	// The planned sys/job* location is also covered while job.ts lives in ci/.
-	for (const pattern of WINDOWS_SENSITIVE_PATHS.filter((path) => path !== "packages/cli/src/sys/job*"))
+	for (const pattern of patterns.filter((path) => path !== "packages/cli/src/sys/job*"))
 		expect(tracked.some((path) => windowsPathMatches(path, pattern))).toBe(true);
 });
 
-test.each(["README.md", "packages/cli/src/main.ts", "packages/server/src/ingest.ts", "packages/cli/test/main.test.ts"])(
-	"keeps unrelated changes on the Linux path (%s)",
-	(path) => expect(selectWindows([path])).toBe("windows=false\n"),
-);
+test.each([
+	"scripts/release/install-check.ps1.bak",
+	"README.md",
+	"packages/cli/src/main.ts",
+	"packages/server/src/ingest.ts",
+	"packages/cli/test/main.test.ts",
+])("keeps unrelated changes on the Linux path (%s)", (path) => expect(selectWindows([path])).toBe("windows=false\n"));
 
 /** Run the step `name` as GitHub runs `shell: bash`. */
 function step(name: string, env: Record<string, string>, cwd = scratchDir("queue-run-"), input?: string) {

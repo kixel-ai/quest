@@ -1,0 +1,200 @@
+name: Run a platform suite
+description: Check the nightly checkpoint, run Quest and pass reports to the post job.
+
+inputs:
+  settings:
+    description: JSON inputs of platform.yml, preserving booleans and the requested OS list.
+    required: true
+  platform:
+    description: This job's operating system.
+    required: true
+  oidc:
+    description: Whether this is the protected cache job.
+    default: "false"
+  mbx-access-key-id:
+    description: Static mbx key id.
+    default: ""
+  mbx-secret-access-key:
+    description: Static mbx secret key.
+    default: ""
+
+outputs:
+  checkpoint:
+    description: Verified nightly marker for the post job.
+    value: ${{ steps.run.outputs.checkpoint }}
+  macos:
+    description: macOS test outcome.
+    value: ${{ steps.outcome.outputs.macos }}
+  windows:
+    description: Windows test outcome.
+    value: ${{ steps.outcome.outputs.windows }}
+  linux:
+    description: Linux test outcome.
+    value: ${{ steps.outcome.outputs.linux }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the inputs
+      env:
+        OIDC: ${{ inputs.oidc }}
+        OS: ${{ inputs.platform }}
+        TIER: ${{ fromJSON(inputs.settings).tier }}
+        MBX_WRITE: ${{ fromJSON(inputs.settings).mbx-write }}
+        ENVIRONMENT: ${{ fromJSON(inputs.settings).environment }}
+      shell: bash
+      run: |
+        if [ "$MBX_WRITE" = true ] && [ -z "$ENVIRONMENT" ]; then
+          echo "::error::mbx-write needs an environment that holds the write key and admits only trusted refs" >&2
+          exit 1
+        fi
+        case "$OIDC:$OS" in false:macos | false:windows | true:macos | true:linux) ;; *)
+          echo "::error::Invalid platform '$OS' for this job. Linux batches require protected main" >&2
+          exit 1
+          ;;
+        esac
+        case "$TIER" in nightly | weekly | release-gate) ;; *)
+          echo "::error::platform.yml runs the nightly, weekly and release-gate tiers, not '$TIER'" >&2
+          exit 1
+          ;;
+        esac
+    - name: Check out the repository
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        path: repo
+        ref: ${{ fromJSON(inputs.settings).head || github.sha }}
+        persist-credentials: false
+        # Both the merge base and a writer's previous Cargo.lock revisions need full history.
+        fetch-tags: ${{ github.repository == job.workflow_repository }}
+        fetch-depth: ${{ fromJSON(inputs.settings).suite == '' && fromJSON(inputs.settings).base == '' && !fromJSON(inputs.settings).mbx-write && 1 || 0 }}
+    # Testing quest at this workflow's own commit needs no second copy: `quest` runs from the tested tree.
+    - name: Choose quest's checkout
+      id: quest
+      env:
+        DIR: ${{ github.repository == job.workflow_repository && (fromJSON(inputs.settings).head || github.sha) == job.workflow_sha && 'repo' || 'quest' }}
+      shell: bash
+      run: echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+    # This workflow's own commit, so the quest that runs the tasks is the
+    # version the caller pinned, outside the tree it diffs.
+    - name: Check out quest
+      if: steps.quest.outputs.dir == 'quest'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ job.workflow_repository }}
+        ref: ${{ job.workflow_sha }}
+        path: quest
+        persist-credentials: false
+    # `$/` is this workflow's own repository at the commit running, like the checkout above.
+    - uses: $/.github/actions/setup-nix
+    - if: inputs.oidc == 'true' && fromJSON(inputs.settings).suite != '' && github.event.repository.private == false && fromJSON(inputs.settings).mbx-remote == ''
+      uses: $/.github/actions/setup-mbx
+      with:
+        auth: oidc
+        mbx-write: "false"
+        path: repo
+    - if: ${{ fromJSON(inputs.settings).mbx-remote != '' }}
+      uses: $/.github/actions/setup-mbx
+      with:
+        auth: static
+        path: repo
+        mbx-remote: ${{ fromJSON(inputs.settings).mbx-remote }}
+        mbx-endpoint: ${{ fromJSON(inputs.settings).mbx-endpoint }}
+        mbx-region: ${{ fromJSON(inputs.settings).mbx-region }}
+        mbx-access-key-id: ${{ inputs.mbx-access-key-id }}
+        mbx-secret-access-key: ${{ inputs.mbx-secret-access-key }}
+        mbx-write: ${{ fromJSON(inputs.settings).mbx-write }}
+    # For the repository's `toolchain = "mise"` tasks. A self-hosted runner brings its own.
+    - if: runner.environment == 'github-hosted' && hashFiles('repo/mise.lock') != ''
+      uses: $/.github/actions/setup-mise
+    # Nix doesn't run on Windows, so both run quest with the Bun its package.json pins.
+    - uses: $/.github/actions/setup-bun
+      with:
+        package-json: ${{ steps.quest.outputs.dir }}/package.json
+    - name: Recheck the suite checkpoint
+      id: select
+      if: fromJSON(inputs.settings).suite != '' || fromJSON(inputs.settings).head != '' || fromJSON(inputs.settings).only != ''
+      working-directory: repo
+      env:
+        GH_TOKEN: ${{ github.token }}
+        HEAD: ${{ fromJSON(inputs.settings).head }}
+        ONLY: ${{ fromJSON(inputs.settings).only }}
+        SUITES: ${{ format('[{0}]', toJSON(fromJSON(inputs.settings).suite)) }}
+        BATCH_BASE: ${{ fromJSON(inputs.settings).batch-base }}
+        ALL: ${{ fromJSON(inputs.settings).all }}
+        TIER: ${{ fromJSON(inputs.settings).tier }}
+        BASE: ${{ fromJSON(inputs.settings).base }}
+        SYSTEMS: ${{ fromJSON(inputs.settings).os }}
+        QUEST: ${{ steps.quest.outputs.dir }}
+      shell: bash
+      run: bun --no-env-file "../$QUEST/scripts/nightly/batch.ts" suite
+    - name: Set up quest
+      if: steps.select.outputs.pending != '[]'
+      working-directory: ${{ steps.quest.outputs.dir }}
+      shell: bash
+      run: |
+        bun install --frozen-lockfile
+        # Pass Quest's own bunfig so downstream repos' bunfig.toml cannot override loaders or preload code.
+        root=$PWD bin=$RUNNER_TEMP/quest-bin
+        mkdir -p "$bin"
+        if [ "$RUNNER_OS" = Windows ]; then
+          root=$(cygpath -m "$root") bin=$(cygpath -w "$bin")
+          # cmd and PowerShell find quest.cmd, and Git Bash the script below.
+          printf '@bun --no-env-file --config="%s/packages/cli/bunfig.toml" "%s/packages/cli/src/bin.ts" %%*\r\n' "$root" "$root" > "$bin/quest.cmd"
+        fi
+        printf '#!/bin/sh\nexec bun --no-env-file --config="%s/packages/cli/bunfig.toml" "%s/packages/cli/src/bin.ts" "$@"\n' "$root" "$root" > "$bin/quest"
+        chmod +x "$bin/quest"
+        echo "$bin" >> "$GITHUB_PATH"
+    - name: Note the start
+      id: start
+      shell: bash
+      run: echo "at=$(bun -e 'console.log(new Date().toISOString())')" >> "$GITHUB_OUTPUT"
+    - name: Run the tests
+      id: run
+      if: steps.select.outputs.pending != '[]'
+      working-directory: repo
+      env:
+        OS: ${{ inputs.platform }}
+        TIER: ${{ fromJSON(inputs.settings).tier }}
+        BASE: ${{ fromJSON(inputs.settings).base }}
+        ONLY: ${{ fromJSON(inputs.settings).only }}
+        QUEST_NIGHTLY_CHECKPOINT: ${{ steps.select.outputs.checkpoint }}
+        NO_CACHE: ${{ fromJSON(inputs.settings).no-cache }}
+      shell: bash
+      run: |
+        args=(--tier "$TIER" --os "$OS" --report "$RUNNER_TEMP/quest-report")
+        # Hosted runners discard local passes. Keep the remote cache when enabled.
+        if [ -n "$ONLY" ] || [ "$NO_CACHE" = true ] || [ "$OS" = windows ]; then args+=(--no-cache); else args+=(--no-local-cache); fi
+        if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
+        if [ -n "$ONLY" ]; then args+=(--only "$ONLY"); fi
+        quest test "${args[@]}"
+    # The post job reads the reports from this artifact. A run whose tasks declare none uploads nothing.
+    - name: Upload the reports
+      id: upload
+      if: ${{ !cancelled() && steps.run.outcome != 'skipped' && (fromJSON(inputs.settings).head == '' || fromJSON(inputs.settings).head == github.sha) }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: kixel-metrics-${{ inputs.platform }}-${{ runner.arch }}
+        path: ${{ runner.temp }}/quest-report
+        if-no-files-found: ignore
+    # Last, with the job's status so far, so a failed upload is a failed job
+    # here too, even when a task failed or the job was cancelled.
+    - name: Hand the outcome to the post job
+      id: outcome
+      if: ${{ always() && steps.run.outcome != 'skipped' }}
+      env:
+        OS: ${{ inputs.platform }}
+        ARCH: ${{ runner.arch }}
+        # The enclosing job's status updates only after this composite returns.
+        STATUS: ${{ github.action_status }}
+        STARTED: ${{ steps.start.outputs.at }}
+        UPLOADED: ${{ steps.upload.outcome }}
+        ATTEMPT: ${{ github.run_attempt }}
+      shell: bash
+      run: |
+        report=false
+        if [ "$UPLOADED" = success ] && [ -n "$(find "$RUNNER_TEMP/quest-report" -type f 2> /dev/null | head -n 1)" ]; then
+          report=true
+        fi
+        ended=$(bun -e 'console.log(new Date().toISOString())')
+        printf '%s={"arch":"%s","status":"%s","started":"%s","ended":"%s","report":%s,"attempt":"%s"}\n' \
+          "$OS" "$ARCH" "$STATUS" "$STARTED" "$ended" "$report" "$ATTEMPT" >> "$GITHUB_OUTPUT"

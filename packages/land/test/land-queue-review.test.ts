@@ -247,6 +247,7 @@ describe("the own queue's reviews", () => {
 			{ branch: "quest-land/red-unit-123456789abc", pull: { reviewed: null } },
 		);
 		saveRed(queue.state, {
+			automations: [],
 			handled: {},
 			filings: [
 				{

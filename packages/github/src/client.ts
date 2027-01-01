@@ -713,6 +713,7 @@ export class GitHubReader {
 					signal,
 				});
 			} catch (error) {
+				if (beforeConnect(error)) options.onAttempt?.("refused");
 				this.deps.signal?.throwIfAborted();
 				if (this.deps.now() >= this.deadline) throw new GitHubDeadline();
 				failure = error;
@@ -1724,6 +1725,20 @@ function explanation(body: string): string | undefined {
 	} catch {
 		return undefined;
 	}
+}
+
+/** Bun reports the socket code directly, Node on the fetch error's cause. A reset or generic timeout
+ * can also happen after sending, so only undo the checkpoint on a definite failure to connect. */
+function beforeConnect(error: unknown): boolean {
+	if (!(error instanceof Error)) return false;
+	const failure = "code" in error ? error : error.cause;
+	return (
+		failure instanceof Error &&
+		"code" in failure &&
+		["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_CONNECT_TIMEOUT"].includes(
+			String(failure.code),
+		)
+	);
 }
 
 function message(error: unknown): string {

@@ -1,4 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { ancestry, select, source } from "./batch";
 import { type Api, api, git, output, pages, sha, summary } from "./github";
@@ -100,8 +102,12 @@ function validate(candidate: string, s: Snapshot, inputs: Pins) {
 }
 
 function command(path: string, args: string[]) {
-	if (!path.startsWith("./")) throw new Error("Expected a repository executable");
-	return JSON.parse(execFileSync(path, args, { encoding: "utf8" }));
+	const root = realpathSync(".") + sep;
+	const absolute = resolve(root, path);
+	if (!path.startsWith("./") || !absolute.startsWith(root)) throw new Error("Expected a repository executable");
+	const executable = realpathSync(absolute);
+	if (!executable.startsWith(root)) throw new Error("Expected a repository executable");
+	return JSON.parse(execFileSync(executable, args, { encoding: "utf8" }));
 }
 
 function preview(path: string, s: Snapshot) {
@@ -191,15 +197,20 @@ export function prepare(s: Snapshot, o: Options): Prepared {
 
 /** Reconcile the built tree, including no-change and failed-PR-creation retries. */
 export function reconcile(s: Snapshot, green: boolean, result: Prepared): Action {
-	if (result.kind === "nothing" || result.kind === "close") return result;
+	if (result.kind === "nothing") return result;
+	// A rerun can observe a newer tip in both snapshots. Neither rewind it nor close its PR.
+	if (result.kind !== "cut" && s.tip && s.tip !== s.main && git("merge-base", s.main, s.tip) === s.main)
+		throw new Error("Stock promotion would rewind a newer tip");
+	if (result.kind === "close") return result;
 	if (!green) throw new Error("Missing green evidence");
-	if (result.kind === "stock")
+	if (result.kind === "stock") {
 		return {
 			kind: "publish",
 			candidate: s.main,
 			draft: false,
 			body: stockBody(s, result.text),
 		};
+	}
 	if (result.candidate === null) return obsolete(s);
 	validate(result.candidate, s, result.pins);
 	if (git("rev-parse", `${result.candidate}^{tree}`) === git("rev-parse", `${s.stable}^{tree}`)) return obsolete(s);
@@ -240,6 +251,20 @@ export async function publish(
 	else if (pull.body !== action.body) await request(`pulls/${pull.number}`, { body: action.body }, "PATCH");
 }
 
+export function pushPromotion(id: string, previous: string | null) {
+	const ref = `refs/heads/${branch}`;
+	git(
+		"-c",
+		"credential.helper=",
+		"-c",
+		"credential.helper=!gh auth git-credential",
+		"push",
+		`--force-with-lease=${ref}:${previous ?? ""}`,
+		"origin",
+		`${id}:${ref}`,
+	);
+}
+
 if (import.meta.main) {
 	const src = source();
 	if (src.run.event !== "schedule") throw new Error("Only schedules may promote");
@@ -250,22 +275,25 @@ if (import.meta.main) {
 	if (cut && version) throw new Error("Use either a cut or a stock version preview");
 	if (git("rev-parse", "HEAD") !== src.run.head_sha) throw new Error("Unexpected promotion checkout");
 	const s = await snapshot(api, repo, src.run.head_sha, green && !!version);
-	const bundle = `${RUNNER_TEMP}/cut.bundle`;
+	const directory = `${RUNNER_TEMP}/promotion`;
+	const bundle = `${directory}/cut.bundle`;
+	const planPath = `${directory}/plan.json`;
 	if (process.argv[2] === "prepare") {
 		const result = s ? prepare(s, { cut, preview: version, green }) : ({ kind: "nothing" } as const);
 		const action = s ? reconcile(s, green, result) : result;
 		output("action", action.kind);
 		summary(`__promote__ · ${green ? "green" : "red"} · ${action.kind}`);
 		if (action.kind !== "nothing" && s) {
+			mkdirSync(directory);
 			if (result.kind === "cut" && result.candidate) {
 				git("update-ref", "refs/heads/quest-cut", result.candidate);
 				git("bundle", "create", bundle, "refs/heads/quest-cut", `^${s.main}`, `^${s.stable}`);
-				output("bundle", `cut-${process.env.GITHUB_RUN_ATTEMPT}`);
 			}
-			output("plan", JSON.stringify({ s, result, attempt: src.run.run_attempt }));
+			writeFileSync(planPath, JSON.stringify({ s, result, attempt: src.run.run_attempt }));
+			output("artifact", `promotion-${src.run.run_attempt}`);
 		}
 	} else if (process.argv[2] === "refresh") {
-		const plan = JSON.parse(process.env.PLAN!);
+		const plan = JSON.parse(readFileSync(planPath, "utf8"));
 		if (!s || !isDeepStrictEqual(s, plan.s)) throw new Error("Promotion inputs moved before publishing");
 		if (plan.result.kind === "cut") {
 			if (!cut || !green) throw new Error("Unexpected cut");
@@ -280,18 +308,6 @@ if (import.meta.main) {
 		const action = reconcile(s, green, plan.result);
 		if (!process.env.PROMOTION_TOKEN) throw new Error("Missing promotion environment token");
 		process.env.GH_TOKEN = process.env.PROMOTION_TOKEN;
-		await publish(api, s, action, (id, previous) => {
-			const ref = `refs/heads/${branch}`;
-			git(
-				"-c",
-				"credential.helper=",
-				"-c",
-				"credential.helper=!gh auth git-credential",
-				"push",
-				...(cut ? [`--force-with-lease=${ref}:${previous ?? ""}`] : []),
-				"origin",
-				`${id}:${ref}`,
-			);
-		});
+		await publish(api, s, action, pushPromotion);
 	} else throw new Error("Unknown promotion stage");
 }

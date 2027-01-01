@@ -171,17 +171,18 @@ export async function select(api: Api, source: Source, main: string[], options: 
 		// Earlier runs cannot have tested a later first-parent commit than their workflow SHA.
 		const resolved = (limit: number) =>
 			suites.every((s) => settled.has(s) || index.get(checkpoints.get(s)?.head ?? "root")! < limit);
-		// Completed schedules already read, newest first, until one yields an artifact.
+		// Completed schedules already read, newest first, until the artifacts account for every suite.
 		const uploaders: number[] = [];
-		let opened = !get;
+		let covered = !get;
 		async function carry() {
-			while (!opened && uploaders.length) {
+			while (!covered && uploaders.length) {
 				const carried = await carriedBy(request, get!, uploaders.shift()!);
-				if (carried === undefined) continue;
-				opened = true;
-				if (!carried) return;
-				for (const [suite, entry] of Object.entries(carried.checkpoints)) fold(target, { ...entry, suite }, true);
+				if (!carried) continue;
+				for (const [suite, entry] of Object.entries(carried.checkpoints))
+					if (!settled.has(suite)) fold(target, { ...entry, suite }, true);
 				for (const suite of carried.unseen) settled.add(suite);
+				// A capped artifact can omit a suite entirely. Older uploads can still hold its checkpoint.
+				covered = suites.every((suite) => settled.has(suite) || checkpoints.has(suite));
 				// Hand on whatever the request limit leaves unread.
 				for (const id of carried.unfinished) unfinished.add(id);
 				for (const id of carried.unfinished) {
@@ -217,9 +218,11 @@ export async function select(api: Api, source: Source, main: string[], options: 
 		if (!resolved(main.length)) await carry();
 	}
 
+	let complete = false;
 	if (!manual && target !== undefined)
 		try {
 			await scan(target);
+			complete = true;
 		} catch (error) {
 			// A suite still unseen counts as never tested, and unread history may contradict a descendant's green.
 			if (!(error instanceof Exhausted)) throw error;
@@ -246,7 +249,8 @@ export async function select(api: Api, source: Source, main: string[], options: 
 	const carried: Carried = {
 		version,
 		checkpoints: Object.fromEntries(checkpoints),
-		unseen: suites.filter((suite) => !checkpoints.has(suite)),
+		// A capped scan proves nothing about suites it never reached. Let the next scan look past this artifact.
+		unseen: suites.filter((suite) => !checkpoints.has(suite) && (complete || settled.has(suite))),
 		unfinished: [...unfinished],
 	};
 	return { jobs, carried };

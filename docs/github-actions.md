@@ -210,11 +210,10 @@ Pin shared actions and reusable workflows to a release tag's commit.
     and opted-in macOS jobs can mint OIDC tokens (including manual batch
     dispatches on `main`; `quest test` strips OIDC from task environments,
     though code reaching its parent process could still mint a token).
-  - Pass `no-cache: false` to enable the task cache on Linux and macOS:
-    protected Linux and macOS runs enter `platform-cache` (without
-    `--no-local-cache`, so eligible runs can publish passes), whereas ordinary
-    macOS runs pass `--no-local-cache` (read-only); Windows jobs always run
-    `--no-cache`. Without `base`, it runs every task (`--all`).
+  - Pass `no-cache: false` for read-only remote task caching on Linux and macOS.
+    Both jobs use `--no-local-cache`, including on protected refs. Windows jobs
+    and single-task bisects use `--no-cache`. Without `base`, the workflow runs
+    every task (`--all`).
 - `.github/workflows/npm-publish.yml` runs a publish script in the dev shell
   on a GitHub-hosted runner with `id-token: write`, for npm's trusted
   publishing, which accepts no other runner. npm checks the calling workflow's
@@ -406,12 +405,13 @@ with `only` and one architecture to run just that task and its prerequisites.
 
 On protected main, use `os: '["linux"]'` or `os: '["macos"]'` with
 `no-cache: false`. Public batches use the flake's Nix caches, read-only
-mbx and the task cache configured in `quest.toml`. Scheduled runs may
-publish passes. Windows tests hold no OIDC token. Use a separate weekly
+mbx and read-only access to the task cache configured in `quest.toml`.
+Windows tests hold no OIDC token. Use a separate weekly
 schedule with `tier: weekly` and no batch inputs for signal-only work.
 
 Each selection, promotion check or suite recheck reads at most 60 GitHub REST
-requests of history, and a suite not found by then counts as never tested.
+requests of history. A suite still missing at that limit runs from the root.
+The next schedule can search again for its checkpoint.
 So that a quiet suite doesn't cost a deep scan, a scheduled batch without
 `promote` uploads every suite's last checkpoint as `quest-checkpoints-<attempt>`
 whenever `pending` is non-empty (when nothing is pending, its `cancel` job

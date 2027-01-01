@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { scratchDir } from "../../packages/test-support/src/state";
 import { mock } from "../shell";
+import { script, served } from "./fixture";
 import { type Api, git } from "./github";
-import { changes, prepare, publish, reconcile, snapshot } from "./promote";
+import { changes, prepare, publish, pushPromotion, reconcile, snapshot } from "./promote";
 
 const cwd = process.cwd();
 let root: string, main: string, stable: string;
@@ -235,4 +237,93 @@ elif [ -f moved ]; then echo '{"dep":"${main}"}'
 else echo '{"dep":"${root}"}'; fi`,
 	);
 	await expect(exercise({ cut: "./cut", pull: pr(tip, true) })).rejects.toThrow("inputs changed");
+});
+
+test("rerunning an older green schedule cannot rewind the observed stock promotion", async () => {
+	const newer = commit("code", "newer");
+	point(bot, newer);
+	await expect(exercise({ pull: pr(newer) })).rejects.toThrow("rewind");
+	await expect(exercise()).rejects.toThrow("rewind");
+	point("stable", main);
+	await expect(exercise({ pull: pr(newer) })).rejects.toThrow("rewind");
+});
+
+test("stock pushes reject a stale lease even for a fast-forward, and can replace an observed divergent tip", () => {
+	const origin = scratchDir("promotion-origin-");
+	git("init", "--bare", "-q", origin);
+	git("remote", "add", "origin", origin);
+	pushPromotion(root, null);
+	expect(() => pushPromotion(main, null)).toThrow();
+	expect(() => pushPromotion(main, stable)).toThrow();
+	expect(git("-C", origin, "rev-parse", bot)).toBe(root);
+	pushPromotion(stable, root);
+	pushPromotion(main, stable);
+	expect(git("-C", origin, "rev-parse", bot)).toBe(main);
+});
+
+test("preview and cut executables cannot traverse or link outside the checkout", async () => {
+	const outside = scratchDir("promotion-outside-");
+	mock(outside, "preview", "#!/bin/sh\nexit 1");
+	const target = join(outside, "preview");
+	symlinkSync(target, "link");
+	for (const path of [`./${relative(process.cwd(), target)}`, "./link"]) {
+		await expect(exercise({ preview: path })).rejects.toThrow("repository executable");
+		await expect(exercise({ cut: path })).rejects.toThrow("repository executable");
+	}
+});
+
+test("prepare and refresh hand a large stock plan across jobs by file and recheck the snapshot", async () => {
+	const temp = scratchDir("promotion-");
+	point("main", main);
+	point(bot, root);
+	const origin = scratchDir("promotion-origin-");
+	git("init", "--bare", "-q", origin);
+	git("remote", "add", "origin", origin);
+	pushPromotion(root, null);
+	const promotion = join(cwd, "scripts/nightly/promote.ts");
+	const body = "📝".repeat(40_000);
+	let updated = false;
+	await served(
+		(path) => {
+			if (path.startsWith("actions/runs/11/attempts/1/jobs?"))
+				return { jobs: [{ name: `quest-v1 schedule tests root..${main} green 1`, conclusion: "success" }] };
+			if (path.startsWith("actions/workflows/")) return { workflow_runs: [] };
+			if (path.startsWith("pulls?")) return [pr(root, false, body)];
+			if (path === "pulls/7") {
+				updated = true;
+				return {};
+			}
+			throw new Error(path);
+		},
+		async (url) => {
+			const env = {
+				...process.env,
+				GITHUB_API_URL: url,
+				GITHUB_REPOSITORY: repo,
+				GITHUB_WORKFLOW_REF: "org/repo/.github/workflows/nightly.yml@refs/heads/main",
+				GITHUB_EVENT_NAME: "schedule",
+				GITHUB_REF: "refs/heads/main",
+				GITHUB_SHA: main,
+				GITHUB_RUN_ID: "11",
+				GITHUB_RUN_ATTEMPT: "1",
+				SUITES: '["tests"]',
+				GITHUB_OUTPUT: join(temp, "out"),
+				GITHUB_STEP_SUMMARY: join(temp, "summary"),
+				RUNNER_TEMP: temp,
+				PROMOTION_TOKEN: "test",
+				PLAN: "invalid",
+			};
+			expect(await script(promotion, env, ["prepare"])).toEqual({ status: 0, stderr: "" });
+			expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toBe("action=publish\nartifact=promotion-1\n");
+			expect(JSON.parse(readFileSync(join(temp, "promotion/plan.json"), "utf8")).s.pull.body).toBe(body);
+			point("stable", root);
+			expect((await script(promotion, env, ["refresh"])).stderr).toContain("inputs moved");
+			expect(updated).toBeFalse();
+			point("stable", stable);
+			const refresh = await script(promotion, env, ["refresh"]);
+			if (refresh.status) throw new Error(refresh.stderr);
+			expect(updated).toBeTrue();
+			expect(git("-C", origin, "rev-parse", bot)).toBe(main);
+		},
+	);
 });

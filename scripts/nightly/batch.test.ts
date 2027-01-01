@@ -1,8 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
 import { nativeOs } from "../../packages/cli/src/ci/manifest";
 import { scratchDir } from "../../packages/test-support/src/state";
@@ -10,6 +7,7 @@ import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "../../pack
 import { zip } from "../../packages/test-support/src/zip";
 import { mock, run } from "../shell";
 import { filters, select as selectAll } from "./batch";
+import { script, served } from "./fixture";
 import { type Api, download, HttpError } from "./github";
 
 // windows.yml schedule and job fields from run 50085471356. Keep the
@@ -313,8 +311,21 @@ test("history stops at 60 requests, whether spent on runs, artifacts or carried 
 		const hub = github(deep);
 		const { jobs, carried } = await selectAll(hub.api, nightly, line, { download: get });
 		expect(jobs.map((job) => job.base)).toEqual([line[3], "root"]);
-		expect(carried.unseen).toEqual(["b"]);
+		expect(carried.unseen).toEqual([]);
 		expect(hub.asked).toHaveLength(60);
+		// The next schedule can reach the quiet suite's older marker once the intervening runs expire.
+		const next = github([
+			{ at: 1, artifact: carried },
+			{ at: 70, jobs: [green("b", 90, 70)] },
+		]);
+		expect((await select(next.api, nightly, line, { download: next.get }))[1].base).toBe(line[70]);
+		const older = github([
+			{ at: 1, artifact: carried },
+			{ at: 2, artifact: carry({ b: point(90, 70) }) },
+			...deep.slice(2),
+		]);
+		expect((await select(older.api, nightly, line, { download: older.get }))[1].base).toBe(line[70]);
+		expect(opened(older.asked)).toEqual(["actions/artifacts/1/zip", "actions/artifacts/2/zip"]);
 	}
 	const ids = Array.from({ length: 100 }, (_, i) => 1000 + i);
 	const hub = github(
@@ -427,34 +438,6 @@ type Workflow = {
 	>;
 };
 const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(workflows, `${name}.yml`), "utf8")) as Workflow;
-/** Serve `answer` as GitHub's API to a child process, which a synchronous spawn would deadlock. */
-async function served(answer: (path: string) => unknown, use: (url: string) => Promise<void>) {
-	const server = createServer(async (request, response) => {
-		try {
-			response.end(JSON.stringify(await answer(request.url!.split("/").slice(4).join("/"))));
-		} catch (error) {
-			response.statusCode = 500;
-			response.end(String(error));
-		}
-	});
-	await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-	try {
-		await use(`http://127.0.0.1:${(server.address() as AddressInfo).port}`);
-	} finally {
-		server.closeAllConnections();
-		server.close();
-	}
-}
-async function script(env: Record<string, string | undefined>, args: string[] = [], cwd?: string) {
-	const child = spawn(process.execPath, [batch, ...args], { env, cwd, stdio: ["ignore", "ignore", "pipe"] });
-	let stderr = "";
-	child.stderr.on("data", (chunk) => {
-		stderr += chunk;
-	});
-	const status = await new Promise((done) => child.on("close", done));
-	return { status, stderr };
-}
-
 test("Windows schedules coalesce independently of callbacks, then cancel only an unchanged tested schedule", async () => {
 	const windows = workflow("windows"),
 		planner = workflow("batch");
@@ -509,7 +492,7 @@ esac`,
 	const history = replay([schedule, ["x64", "arm64"].map((suite) => `schedule ${suite} ${previous}..${tip} green`)]);
 	await served(history, async (url) => {
 		Object.assign(env, { GITHUB_API_URL: url });
-		expect((await script(env)).status).toBe(0);
+		expect((await script(batch, env)).status).toBe(0);
 		expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain("pending=[]");
 		expect(readFileSync(env.GITHUB_STEP_SUMMARY, "utf8")).toContain(`${previous}..${tip}\` · green #2199`);
 		expect(run("bash", ["-ec", planner.jobs.cancel.steps[0].run], env).stdout).toBe("cancelled\n");
@@ -521,12 +504,12 @@ esac`,
 			TIER: "nightly",
 			SUITES: '["arm64"]',
 		};
-		expect((await script(named, ["suite"])).status).toBe(0);
+		expect((await script(batch, named, ["suite"])).status).toBe(0);
 		expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toContain(`checkpoint=quest-v1 callback arm64 root..${previous}`);
 		expect(named.GITHUB_SHA).toBe(tip);
 		expect(
 			(
-				await script({
+				await script(batch, {
 					...named,
 					GITHUB_REF: "refs/heads/topic",
 					GITHUB_SHA: "f".repeat(40),
@@ -535,7 +518,7 @@ esac`,
 			).status,
 		).toBe(0);
 		const bisect = { ...named, ONLY: "windows-test", GITHUB_OUTPUT: join(dir, "bisect") };
-		expect((await script(bisect, ["suite"])).status).toBe(0);
+		expect((await script(batch, bisect, ["suite"])).status).toBe(0);
 		expect(readFileSync(bisect.GITHUB_OUTPUT, "utf8")).toBe(
 			`head=${previous}\npending=["arm64"]\nranges={"arm64":{"base":"root","head":"${previous}"}}\n`,
 		);
@@ -593,6 +576,7 @@ test("a schedule skips suites its paths leave unchanged, whatever git hides, and
 			const attempt = async (extra: Record<string, string> = {}) => {
 				rmSync(join(out, "out"), { force: true });
 				const ran = await script(
+					batch,
 					{
 						...process.env,
 						GITHUB_API_URL: url,
@@ -646,6 +630,33 @@ test("a schedule skips suites its paths leave unchanged, whatever git hides, and
 	);
 });
 
+function platformStep(id: string) {
+	const action = Bun.YAML.parse(readFileSync(".github/actions/platform/action.yml", "utf8")) as {
+		runs: { steps: { id: string; run: string }[] };
+	};
+	return action.runs.steps.find((step) => step.id === id)!.run;
+}
+
+test.each([
+	["linux", "false", "", "--no-local-cache"],
+	["macos", "false", "", "--no-local-cache"],
+	["windows", "false", "", "--no-cache"],
+	["macos", "true", "", "--no-cache"],
+	["linux", "false", "task", "--no-cache"],
+])("platform %s no-cache=%s only=%s selects %s", (OS, NO_CACHE, ONLY, expected) => {
+	const result = run(
+		"bash",
+		[
+			"-ec",
+			`quest() { printf '%s\n' "$@"; }
+${platformStep("run")}`,
+		],
+		{ PATH: process.env.PATH, OS, NO_CACHE, ONLY },
+	);
+	expect(result.status).toBe(0);
+	expect(result.stdout.split("\n").filter((arg) => arg.includes("cache"))).toEqual([expected]);
+});
+
 test.skipIf(process.platform === "win32")(
 	"real nightly runner on a clean origin/main attributes a signal failure without poisoning the gate",
 	() => {
@@ -677,9 +688,7 @@ nix=false
 run="false"
 `,
 		);
-		const script = workflow("platform").jobs["platform-cache"].steps.find(
-			(step: { id: string }) => step.id === "run",
-		)!.run;
+		const script = platformStep("run");
 		const launch = run(
 			"bash",
 			[

@@ -1,4 +1,5 @@
 name: Bisect red nightly suite
+run-name: quest-bisect ${{ inputs.suite }} ${{ inputs.os }}/${{ inputs.arch }} ${{ inputs.good_sha }} ${{ inputs.bad_sha }}
 
 on:
   workflow_dispatch:
@@ -89,7 +90,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: quest-bisect-${{ inputs.red_quest || github.run_id }}-${{ inputs.base_ref || github.ref }}
+  group: quest-bisect-${{ inputs.red_quest || github.run_id }}-${{ inputs.base_ref || github.ref }}-${{ inputs.os }}-${{ inputs.arch }}
   cancel-in-progress: true
 
 jobs:
@@ -176,13 +177,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PLATFORM: ${{ inputs.os }}/${{ inputs.arch }}
           RED_QUEST: ${{ inputs.red_quest }}
           RED_QUEST_BRANCH: ${{ inputs.red_quest_branch }}
         run: |
           echo "flake / non-reproducible in bisect"
           number=$(bash "$GITHUB_WORKSPACE/quest/.github/scripts/find-red-pr.sh" "$RED_QUEST_BRANCH")
           if [ -n "$number" ]; then
-            gh pr comment "$number" --body "flake / non-reproducible in bisect for \`$RED_QUEST\`. No revert was opened."
+            gh pr comment "$number" --body "flake / non-reproducible in bisect on $PLATFORM for \`$RED_QUEST\`. No revert was opened. See $RUN_URL."
           else
             echo "no red quest PR found for $RED_QUEST"
           fi
@@ -218,6 +221,7 @@ jobs:
           BASE_REF: ${{ inputs.base_ref }}
           CULPRIT: ${{ needs.bisect.outputs.culprit }}
           SUITE: ${{ inputs.suite }}
+          PLATFORM: ${{ inputs.os }}/${{ inputs.arch }}
           RED_QUEST: ${{ inputs.red_quest }}
           RED_QUEST_BRANCH: ${{ inputs.red_quest_branch }}
           GH_REPO: ${{ github.repository }}
@@ -234,21 +238,25 @@ jobs:
           branch="quest-land/revert-${CULPRIT:0:12}"
           existing=$(gh pr list --state open --limit 100 --head "$branch" --json number --jq '.[0].number // empty')
           if [ -n "$existing" ]; then
-            gh pr comment "$existing" --body "The native bisect for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."
+            gh pr comment "$existing" --body "The native bisect on $PLATFORM for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."
             exit 0
           fi
           parents=$(git rev-list --parents -n 1 "$CULPRIT")
           read -ra parent_list <<< "$parents"
-          revert_args=(--no-edit)
-          if [ "${#parent_list[@]}" -gt 2 ]; then revert_args+=(--mainline 1); fi
-          revert_args+=("$CULPRIT")
-          if ! git revert "${revert_args[@]}"; then
+          if [ "${#parent_list[@]}" -gt 2 ]; then
+            message="Native bisect on $PLATFORM isolated merge $CULPRIT for $SUITE. Review the merged changes manually. See $RUN_URL."
+            echo "$message"
+            number=$(bash "$GITHUB_WORKSPACE/quest/.github/scripts/find-red-pr.sh" "$RED_QUEST_BRANCH")
+            if [ -n "$number" ]; then gh pr comment "$number" --body "$message"; fi
+            exit 0
+          fi
+          if ! git revert --no-edit "$CULPRIT"; then
             details=$(git status --short; git diff --name-only --diff-filter=U)
             git revert --abort || true
             number=$(bash "$GITHUB_WORKSPACE/quest/.github/scripts/find-red-pr.sh" "$RED_QUEST_BRANCH")
             if [ -n "$number" ]; then
-              printf "Native bisect isolated \`%s\` for \`%s\`, but reverting it against \`%s\` conflicted.\n\n\`%s\`\n\nSee %s and \`%s\`.\n" \
-                "$CULPRIT" "$SUITE" "$BASE_REF" "$details" "$RUN_URL" "$RED_QUEST" |
+              printf "Native bisect on %s isolated \`%s\` for \`%s\`, but reverting it against \`%s\` conflicted.\n\n\`%s\`\n\nSee %s and \`%s\`.\n" \
+                "$PLATFORM" "$CULPRIT" "$SUITE" "$BASE_REF" "$details" "$RUN_URL" "$RED_QUEST" |
                 gh pr comment "$number" --body-file -
             fi
             echo "auto-revert skipped: conflict against base"
@@ -259,14 +267,14 @@ jobs:
           if ! git "${auth[@]}" push --force-with-lease="refs/heads/$branch:" origin "HEAD:refs/heads/$branch"; then
             existing=$(gh pr list --state open --limit 100 --head "$branch" --json number --jq '.[0].number // empty')
             if [ -n "$existing" ]; then
-              gh pr comment "$existing" --body "The native bisect for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."
+              gh pr comment "$existing" --body "The native bisect on $PLATFORM for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."
               exit 0
             fi
             remote_head=$(git "${auth[@]}" ls-remote origin "refs/heads/$branch" | awk 'NR == 1 { print $1 }')
             if [ -z "$remote_head" ] || ! git "${auth[@]}" push --force-with-lease="refs/heads/$branch:$remote_head" origin "HEAD:refs/heads/$branch"; then
               existing=$(gh pr list --state open --limit 100 --head "$branch" --json number --jq '.[0].number // empty')
               if [ -n "$existing" ]; then
-                gh pr comment "$existing" --body "The native bisect for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."
+                gh pr comment "$existing" --body "The native bisect on $PLATFORM for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."
                 exit 0
               fi
               echo "revert branch $branch changed without an open PR" >&2

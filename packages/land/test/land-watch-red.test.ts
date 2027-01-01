@@ -120,6 +120,17 @@ test("a previous suite pass is verified only by an explicit run or cache hit", (
 	expect(verifiedSuitePass("quest: ran other-suite\n", "windows-test")).toBe(false);
 });
 
+test("every structured unit must pass, in any order, without borrowing another suite's result", () => {
+	const result = (suite: string, status: string) => `quest: suite-result v1 ${JSON.stringify({ suite, status })}`;
+	const unrelated = result("units:a", "passed");
+	expect(verifiedSuitePass(`quest: ran unit\n${unrelated}`, "unit")).toBeFalse();
+	for (const status of ["passed", "failed", "skipped", "cancelled"]) {
+		const lines = [result("unit:a", "passed"), result("unit:b", status), unrelated];
+		for (const log of [lines.join("\n"), lines.reverse().join("\n")])
+			expect(verifiedSuitePass(log, "unit")).toBe(status === "passed");
+	}
+});
+
 test("platform routing honors job labels and single-platform manifest constraints", () => {
 	const parsed = parseQuestManifest(
 		`${RED_MANIFEST}\n[tests.windows-only]\ntier = "gate"\nnix = false\nos = ["windows"]\nrun = "true"\n`,
@@ -257,7 +268,7 @@ test("a verified multi-commit range dispatches one native bisect per green strea
 	github.runs.push(scheduled(11, later, "unit | (fail) broken [1ms]\nquest: unit:packages/core failed\n", "failure"));
 	await scan(undefined, later);
 	expect(sends).toBe(2);
-	expect(readRed(interrupted).automations?.at(-1)).toMatchObject({ status: "dispatched", redSha: later });
+	expect(readRed(interrupted).automations).toMatchObject([{ status: "dispatched", redSha: later }]);
 });
 
 test("a verified one-commit range opens a clean draft revert and deduplicates an advancing red streak", async () => {
@@ -381,6 +392,282 @@ describe("the watcher's red suites", () => {
 	});
 	const red = (...tests: string[]) =>
 		[...tests.map((test) => `unit | (fail) ${test} [1ms]`), "quest: unit:packages/core failed"].join("\n");
+
+	test("later pages supply failed workflows and green jobs inside an otherwise red schedule", async () => {
+		const { repo, state, context, github, land } = setup({ ".github/workflows/bisect.yml": "name: bisect\n" });
+		const green = repo.main();
+		land(repo.pull(2, { a: "linux regression" }));
+		const mixed = repo.main();
+		land(repo.pull(3, { b: "another change" }));
+		land(repo.pull(4, { c: "windows regression" }));
+		const good = scheduled(7, green, { linux: null, windows: null });
+		for (const job of good.jobs) job.log = "quest: ran unit";
+		const partiallyRed = scheduled(8, mixed, { "linux 24": null, "linux 22": red("linux"), windows: null });
+		partiallyRed.jobs[0]!.log = "quest: ran unit";
+		partiallyRed.jobs[2]!.log = "quest: ran unit";
+		const failed = scheduled(9, repo.main(), { linux: red("linux"), windows: red("windows") });
+		github.runs.push(good, partiallyRed, failed);
+		const upstream = deps(github);
+		const dispatched: string[] = [];
+		let unavailable: "server" | "connection" | undefined = "server";
+		const scan = () =>
+			scanRed(
+				new GitHub({
+					...upstream,
+					fetch: async (input, init) => {
+						const url = new URL(String(input));
+						if (url.pathname.endsWith("/actions/runs")) {
+							const page = Number(url.searchParams.get("page") ?? 1);
+							url.searchParams.set("page", String(page + 1));
+							const headers = page < 3 ? { Link: `<${url}>; rel="next"` } : undefined;
+							return Response.json(
+								{
+									workflow_runs:
+										page === 1
+											? [{ ...failed, workflow_id: 2, conclusion: "success" }]
+											: page === 2
+												? [failed]
+												: [partiallyRed, good],
+								},
+								{ headers },
+							);
+						}
+						if (url.pathname.endsWith("/dispatches")) {
+							const { inputs } = JSON.parse(String(init?.body));
+							if (inputs.os === "linux") {
+								if (unavailable === "server") return new Response("down", { status: 503 });
+								if (unavailable === "connection")
+									throw Object.assign(new TypeError("connection refused"), { code: "ECONNREFUSED" });
+							}
+							dispatched.push(`${inputs.os}:${inputs.good_sha}`);
+							return new Response(null, { status: 204 });
+						}
+						return upstream.fetch(input, init);
+					},
+				}),
+				"upstream/project",
+				{ ref: "main", sha: repo.main() },
+				state,
+				context,
+				github.now,
+				async () => true,
+			);
+		expect(await scan()).toContainEqual(expect.stringContaining("red automation failed unit linux/x64"));
+		expect(dispatched).toEqual([`windows:${mixed}`]);
+		const stored = readRed(state);
+		expect(stored.handled).toEqual({ "9:1": at(9) });
+		expect(stored.automations.map((item) => item.status)).toEqual(["pending", "dispatched"]);
+		expect(stored.filings).toHaveLength(1);
+		const text = git(context.root, "show", `${stored.filings[0]!.head}:quest/m0/red/unit.md`);
+		expect(text).toContain(`linux/x64: Verified \`${green}\``);
+		expect(text).toContain(`windows/x64: Verified \`${mixed}\``);
+		unavailable = "connection";
+		expect(await scan()).toContainEqual(expect.stringContaining("connection refused"));
+		expect(readRed(state).automations.map((item) => item.status)).toEqual(["pending", "dispatched"]);
+		unavailable = undefined;
+		expect(await scan()).toEqual([`red bisect dispatched unit ${green}..${repo.main()}`]);
+		expect(await scan()).toEqual([]);
+		expect(dispatched).toEqual([`windows:${mixed}`, `linux:${green}`]);
+	});
+
+	test("a restart completes only the unsent platform while the other dispatch is still invisible", async () => {
+		const { repo, state, context, github, land } = setup({
+			".github/workflows/bisect.yml": "run-name: quest-bisect ...\n",
+		});
+		const green = repo.main();
+		land(repo.pull(2, { a: "first" }));
+		land(repo.pull(3, { b: "second" }));
+		const bad = repo.main();
+		const good = scheduled(7, green, { linux: null, windows: null });
+		for (const job of good.jobs) job.log = "quest: ran unit";
+		github.runs.push(good, scheduled(8, bad, { linux: red("linux"), windows: red("windows") }));
+		const upstream = deps(github);
+		const stop = new AbortController();
+		const sent: string[] = [];
+		const visible: string[] = [];
+		const scan = (signal?: AbortSignal) =>
+			scanRed(
+				new GitHub({
+					...upstream,
+					signal,
+					fetch: async (input, init) => {
+						const url = new URL(String(input));
+						if (url.pathname.endsWith("/bisect.yml/runs"))
+							return Response.json({ workflow_runs: visible.map((display_title) => ({ display_title })) });
+						if (!url.pathname.endsWith("/dispatches")) return upstream.fetch(input, init);
+						const { inputs } = JSON.parse(String(init?.body));
+						sent.push(inputs.os);
+						stop.abort();
+						return new Response(null, { status: 204 });
+					},
+				}),
+				"upstream/project",
+				{ ref: "main", sha: repo.main() },
+				state,
+				context,
+				github.now,
+				async () => true,
+			);
+		await expect(scan(stop.signal)).rejects.toMatchObject({ name: "AbortError" });
+		expect(sent).toEqual(["linux"]);
+		expect(readRed(state).automations).toMatchObject([
+			{ platform: { os: "linux" }, status: "dispatching" },
+			{ platform: { os: "windows" }, status: "pending" },
+		]);
+		await scan();
+		expect(sent).toEqual(["linux", "windows"]);
+		// GitHub finally lists the first dispatch just as a later revision fails.
+		land(repo.pull(4, { c: "later" }));
+		github.runs.push(scheduled(9, repo.main(), { linux: red("linux") }));
+		visible.push(`quest-bisect unit linux/x64 ${green} ${bad}`);
+		expect(await scan()).toEqual([`red bisect confirmed unit ${green}..${bad}`]);
+		expect(await scan()).toEqual([]);
+		expect(sent).toEqual(["linux", "windows"]);
+		const stored = readRed(state);
+		expect(stored.automations.map((item) => item.status)).toEqual(["dispatched", "dispatched"]);
+		expect(stored.automations[0]!.redSha).toBe(bad);
+		expect(stored.filings).toHaveLength(1);
+	});
+
+	test("separate schedules retain both platforms and reconcile a lost bisect response before replay", async () => {
+		const { repo, state, context, github, land } = setup({
+			".github/workflows/bisect.yml": "run-name: quest-bisect ...\n",
+		});
+		const green = repo.main();
+		land(repo.pull(2, { a: "first" }));
+		land(repo.pull(3, { b: "second" }));
+		const bad = repo.main();
+		const upstream = deps(github);
+		const accepted: string[] = [];
+		const scan = () =>
+			scanRed(
+				new GitHub({
+					...upstream,
+					fetch: async (input, init) => {
+						const url = new URL(String(input));
+						if (url.pathname.endsWith("/bisect.yml/runs")) {
+							expect(url.searchParams.get("event")).toBe("workflow_dispatch");
+							return Response.json({ workflow_runs: accepted.map((display_title) => ({ display_title })) });
+						}
+						if (url.pathname.endsWith("/dispatches")) {
+							const { inputs } = JSON.parse(String(init?.body));
+							accepted.push(
+								`quest-bisect ${inputs.suite} ${inputs.os}/${inputs.arch} ${inputs.good_sha} ${inputs.bad_sha}`,
+							);
+							if (accepted.length === 1) throw new DOMException("lost response", "AbortError");
+							return new Response(null, { status: 204 });
+						}
+						return upstream.fetch(input, init);
+					},
+				}),
+				"upstream/project",
+				{ ref: "main", sha: repo.main() },
+				state,
+				context,
+				github.now,
+				async () => true,
+			);
+		for (const [workflow_id, os] of [
+			[1, "linux"],
+			[2, "windows"],
+		] as const) {
+			const pass = scheduled(workflow_id, green, { [os]: null });
+			pass.jobs[0]!.log = "quest: ran unit";
+			github.runs.push(
+				{ ...pass, workflow_id },
+				{ ...scheduled(10 + workflow_id, bad, { [os]: red("regression") }), workflow_id },
+			);
+			await scan();
+		}
+		const stored = readRed(state);
+		expect(stored.automations.map((item) => item.status)).toEqual(["dispatched", "dispatched"]);
+		expect(accepted).toEqual([
+			`quest-bisect unit linux/x64 ${green} ${bad}`,
+			`quest-bisect unit windows/x64 ${green} ${bad}`,
+		]);
+		const text = git(context.root, "show", `${stored.filings[0]!.head}:quest/m0/red/unit.md`);
+		for (const os of ["linux", "windows"]) expect(text).toContain(`${os}/x64: Verified \`${green}\``);
+		github.runs.push(scheduled(14, bad, { linux: red("regression") }));
+		expect(await scan()).toEqual([]);
+		expect(readRed(state).filings[0]!.head).toBe(stored.filings[0]!.head);
+
+		// The coordinator edits the landed Linux evidence while the pending filing adds Windows.
+		const quest = "quest/m0/red/unit.md";
+		const note = "- Coordinator narrowed the Linux regression to scheduling.";
+		land(repo.pull(4, { [quest]: `${text.split("- windows/x64:")[0]}${note}\n` }));
+		github.runs.push(scheduled(15, bad, { linux: red("another") }));
+		await scan();
+		const rebuilt = git(context.root, "show", `${readRed(state).filings[0]!.head}:${quest}`);
+		expect(rebuilt).toContain(note);
+		expect(rebuilt).toContain("windows/x64: Verified");
+		expect(rebuilt.match(/linux\/x64: Verified/g)).toHaveLength(1);
+		expect(rebuilt).toContain("- `another`");
+	});
+
+	test("a single first-parent merge containing multiple commits stays for manual attribution", async () => {
+		const { repo, state, context, github, land } = setup({ ".github/workflows/bisect.yml": "name: bisect\n" });
+		const green = repo.main();
+		repo.pull(2, { one: "one" });
+		const topic = repo.push(2, { two: "two" });
+		const merge = git(repo.work, "commit-tree", `${topic}^{tree}`, "-p", green, "-p", topic, "-m", "merge");
+		git(repo.work, "push", "--quiet", repo.origin, `${merge}:refs/heads/topic-merge`);
+		land(merge);
+		const good = scheduled(9, green, { linux: null });
+		good.jobs[0]!.log = "quest: ran unit";
+		github.runs.push(good, scheduled(10, merge, { linux: red("merged") }));
+		await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: merge },
+			state,
+			context,
+			github.now,
+			async () => true,
+		);
+		const stored = readRed(state);
+		expect(stored.automations).toEqual([]);
+		expect(github.pulls).toHaveLength(1);
+		expect(git(context.root, "show", `${stored.filings[0]!.head}:quest/m0/red/unit.md`)).toContain(
+			"auto-revert skipped",
+		);
+	});
+
+	test("a shutdown after pushing the revert resumes once without another scheduled run", async () => {
+		const { repo, state, context, github, land } = setup();
+		const green = repo.main();
+		const bad = repo.pull(2, { code: "bad" });
+		land(bad);
+		const good = scheduled(9, green, { linux: null });
+		good.jobs[0]!.log = "quest: ran unit";
+		github.runs.push(good, scheduled(10, bad, { linux: red("new") }));
+		const upstream = deps(github);
+		const base = { ref: "main", sha: bad };
+		const scan = (api: GitHub) => scanRed(api, "upstream/project", base, state, context, github.now, async () => true);
+		const aborted = await scan(
+			new GitHub({
+				...upstream,
+				fetch: async (input, init) => {
+					if (String(input).endsWith("/pulls") && init?.method === "POST")
+						throw new DOMException("shutdown", "AbortError");
+					return upstream.fetch(input, init);
+				},
+			}),
+		);
+		expect(aborted).toContainEqual(expect.stringContaining("red automation failed"));
+		expect(readRed(state).automations[0]!.status).toBe("pending");
+		// An independent remote tip forces the resumed push to fetch the object for its lease check.
+		const branch = `quest-land/revert-${bad.slice(0, 12)}`;
+		const other = repo.pull(3, { unrelated: "other" });
+		git(repo.origin, "update-ref", `refs/heads/${branch}`, other);
+		github.runs.length = 0;
+		expect(await scan(new GitHub(upstream))).toEqual(["red auto-revert unit 2"]);
+		expect(git(context.root, "cat-file", "-t", other)).toBe("commit");
+		expect(await scan(new GitHub(upstream))).toEqual([]);
+		expect(github.pulls).toHaveLength(2);
+		github.now += 15 * 24 * 60 * 60_000;
+		await scan(new GitHub(upstream));
+		expect(readRed(state)).toMatchObject({ handled: {}, automations: [] });
+	});
 
 	test("a red release-gating suite is filed once in the first milestone, and updated only by a new failure", async () => {
 		const { repo, state, context, github } = setup();

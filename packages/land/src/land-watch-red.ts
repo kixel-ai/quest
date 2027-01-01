@@ -13,12 +13,20 @@ import {
 	repoBranches,
 } from "@kixel-ai/quest-core/manifest";
 import { comparePaths } from "@kixel-ai/quest-core/path";
-import { array, type GitHub, link, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
+import {
+	array,
+	type GitHub,
+	GitHubHttpError,
+	link,
+	type ObjectValue,
+	object,
+	string,
+} from "@kixel-ai/quest-github/client";
 import { BOT } from "./land";
 import { cleanLog } from "./land-checks";
 import { save } from "./land-daemon";
 import { git, type PushToken, pinBase, tryGit } from "./land-git";
-import { push } from "./land-head";
+import { push, remoteHead } from "./land-head";
 
 const signature = (failure: string) => failure.replace(/[`'"]/g, "").replace(/\s+/g, " ").trim();
 
@@ -97,7 +105,13 @@ export interface RedAutomation {
 	redSha: string;
 	suspects: string[];
 	kind: "revert" | "bisect";
-	status: "open" | "dispatching" | "dispatched";
+	platform: BisectPlatform;
+	created: string;
+	runUrl: string;
+	milestone: string;
+	status: "pending" | "open" | "dispatching" | "dispatched" | "skipped";
+	/** Earlier endpoints in this streak for which GitHub never answered a dispatch. */
+	unanswered?: Pick<RedAutomation, "redSha" | "created" | "runUrl" | "suspects">[];
 	branch?: string;
 	head?: string;
 	number?: number;
@@ -110,8 +124,8 @@ interface RedState {
 	handled: Record<string, string>;
 	/** At most one open filing per suite. */
 	filings: RedFiling[];
-	/** At most one auto-revert or bisect per `(suite, lastGreenSha)` streak. */
-	automations?: RedAutomation[];
+	/** At most one auto-revert or bisect per `(suite, os, arch, lastGreenSha)` streak. */
+	automations: RedAutomation[];
 }
 
 /** Conclusions of a scheduled run or job that failed. */
@@ -242,19 +256,22 @@ export function verifiedSuitePass(log: string, suite: string): boolean {
 	// v1 is emitted by current quest CLIs and is the stable contract. Keep the prose parser below only while
 	// scheduled logs can still contain output from an older CLI.
 	let sawStructured = false;
+	let passed = false;
 	for (const line of log.split("\n")) {
-		const match = /^quest: suite-result v1 (\{.*\})$/.exec(line.trimEnd());
-		if (match === null) continue;
+		const prefix = "quest: suite-result v1 ";
+		if (!line.startsWith(prefix)) continue;
+		sawStructured = true;
 		try {
-			const result = JSON.parse(match[1]!) as { suite?: unknown; status?: unknown };
-			if (typeof result.suite === "string" && typeof result.status === "string") sawStructured = true;
-			if (result.suite === suite || (typeof result.suite === "string" && result.suite.startsWith(`${suite}:`)))
-				return result.status === "passed";
+			const result = JSON.parse(line.slice(prefix.length)) as { suite?: unknown; status?: unknown };
+			if (typeof result.suite !== "string") return false;
+			if (result.suite !== suite && !result.suite.startsWith(`${suite}:`)) continue;
+			if (result.status !== "passed") return false;
+			passed = true;
 		} catch {
-			// Ignore malformed structured lines and let the legacy parser assess an older log.
+			return false;
 		}
 	}
-	if (sawStructured) return false;
+	if (sawStructured) return passed;
 
 	const name = regex(suite);
 	const skipped = new RegExp(`(?:quest:\\s+)?(?:skip(?:ped)?|unchanged)\\b.*\\b${name}\\b`, "i");
@@ -306,15 +323,35 @@ function replaceSuspectRangeLines(text: string, replacement: string[]): string {
 	return lines.join("\n");
 }
 
-/** The rendered suspect-range section, when `text` carries one. */
-function suspectRangeLines(text: string | undefined): string[] | undefined {
-	if (text === undefined) return undefined;
-	const lines = text.split("\n");
-	const at = lines.indexOf(SUSPECTS);
-	if (at < 0) return undefined;
-	let end = at + 1;
-	while (end < lines.length && lines[end]!.startsWith("- ")) end++;
-	return lines.slice(at, end);
+/** Keep each platform's evidence and manual notes together, including when separate workflows file them. */
+function mergeRanges(texts: string[], ranges: PlatformRange[]) {
+	const byPlatform = new Map<string, string[]>();
+	for (const text of texts) {
+		const lines = text.split("\n");
+		const at = lines.indexOf(SUSPECTS);
+		if (at < 0) continue;
+		let block: string[] | undefined;
+		for (const line of lines.slice(at + 1)) {
+			if (!line.startsWith("- ")) break;
+			const header = /^- (\w+\/\w+): Verified `[a-f0-9]+` passed/.exec(line);
+			if (header) {
+				const key = header[1]!;
+				// Landed text comes first. Merge additional evidence without replacing a coordinator's edits.
+				const earlier = byPlatform.get(key);
+				block = earlier?.[0]?.startsWith(header[0]) ? earlier : [line];
+				byPlatform.set(key, block);
+			} else if (block && !block.includes(line)) block.push(line);
+		}
+	}
+	let changed = false;
+	for (const { platform, range, note } of ranges) {
+		const key = platformName(platform);
+		if (byPlatform.get(key)?.[0]?.includes(`Verified \`${range.lastGreenSha}\` passed`)) continue;
+		const [first, ...rest] = rangeLines(range, note);
+		byPlatform.set(key, [`- ${key}: ${first!.slice(2)}`, ...rest]);
+		changed = true;
+	}
+	return { changed, lines: [...byPlatform.values()].flat() };
 }
 
 /** A red suite's quest: a fixed template, sized `[S]` for a coordinator to correct. */
@@ -430,12 +467,9 @@ export async function scanRed(
 	open: (filing: RedFiling) => Promise<boolean>,
 ): Promise<string[]> {
 	const red = readRed(state);
-	red.automations ??= [];
-	const since = new Date(now - WINDOW).toISOString();
-	const until = new Date(now).toISOString();
-	const created = encodeURIComponent(`${since}..${until}`);
-	const path = `/repos/${repository}/actions/runs?event=schedule&branch=${encodeURIComponent(base.ref)}&status=completed&created=${created}&per_page=100`;
-	const runs = array(((await (await github.request(path)).json()) as ObjectValue).workflow_runs);
+	const until = Math.floor(now / 1000) * 1000;
+	const history = `/repos/${repository}/actions/runs?event=schedule&branch=${encodeURIComponent(base.ref)}&status=completed`;
+	const runs = await workflowRuns(github, history, until - WINDOW, until);
 	const newest = new Map<number, ObjectValue>();
 	for (const run of runs.sort((a, b) => string(b.created_at).localeCompare(string(a.created_at)))) {
 		if (run.conclusion === "cancelled" || run.conclusion === "skipped") continue;
@@ -448,10 +482,11 @@ export async function scanRed(
 	const kept = new Date(now - REMEMBER).toISOString();
 	const forgotten = Object.entries(red.handled).filter(([, at]) => at < kept);
 	for (const [key] of forgotten) delete red.handled[key];
-	if (unread.length === 0) {
-		if (forgotten.length) saveRed(state, red);
-		return [];
-	}
+	const before = red.automations.length;
+	red.automations = red.automations.filter((item) => item.created >= kept);
+	if (forgotten.length || red.automations.length !== before) saveRed(state, red);
+	const active = (item: RedAutomation) => item.status === "pending" || item.status === "dispatching";
+	if (!unread.length && !red.automations.some(active)) return [];
 	await fetched(context, repository, base.sha);
 	pinBase(context.root, base.ref, base.sha);
 	if (mergeBranch(context.root, base.sha) !== base.ref) return [];
@@ -465,48 +500,58 @@ export async function scanRed(
 			const failing = await failingSuites(github, repository, context, run);
 			if (failing.unknown.length) output.push(`red unattributed ${url}: ${failing.unknown.join(", ")}`);
 			if (milestone === null && failing.suites.size > 0) throw new Unfiled("the base keeps no milestone under quest/");
-			for (const [suite, { failures, seen, platform }] of failing.suites) {
+			for (const [suite, { failures, seen, platforms }] of failing.suites) {
 				try {
 					const redSha = string(run.head_sha);
-					const lastGreenSha = await lastGreen(github, repository, base.ref, run, suite, runs, context, platform);
-					const foundRange = lastGreenSha === null ? null : suspectRange(context.root, lastGreenSha, redSha);
-					const range = foundRange ?? undefined;
-					const note = range === undefined ? undefined : await automationNote(context.root, base.sha, range);
-					const line = await fileSuite(
-						red,
-						base,
-						context.root,
-						milestone!,
-						suite,
-						failures,
-						seen,
-						open,
-						range ?? undefined,
-						note,
-					);
+					const ranges: PlatformRange[] = [];
+					for (const platform of platforms) {
+						const green = await lastGreen(github, repository, base.ref, run, suite, runs, context, platform);
+						if (!green) continue;
+						const range = suspectRange(context.root, green, redSha);
+						if (!range) continue;
+						const revert = range.commits.length === 1 ? reverse(context.root, base.sha, redSha, green) : undefined;
+						ranges.push({ platform, range, note: revert?.note });
+					}
+					const line = await fileSuite(red, base, context.root, milestone!, suite, failures, seen, open, ranges);
 					if (line !== undefined) output.push(line);
-					if (range !== undefined) {
-						try {
-							const redQuestBranch = red.filings.find((filing) => filing.suite === suite)?.branch;
-							const action = await automate(
-								github,
-								repository,
-								base,
-								state,
-								red,
-								context,
-								range,
-								suite,
-								platform,
-								url,
-								milestone!,
-								redQuestBranch,
+					// Save the intent in the same write as handled, before any remote side effect.
+					for (const { range, platform, note } of ranges) {
+						if (note) continue;
+						const previous = red.automations.find(
+							(item) =>
+								item.suite === suite &&
+								item.lastGreenSha === range.lastGreenSha &&
+								samePlatform(item.platform, platform),
+						);
+						// An unanswered dispatch covers only its exact range. A newer failure may advance
+						// the endpoint, but never send an earlier request again, even on a rerun.
+						if (
+							previous &&
+							(previous.status !== "dispatching" ||
+								previous.redSha === redSha ||
+								previous.unanswered?.some((prior) => prior.redSha === redSha) ||
+								previous.created >= string(run.created_at))
+						)
+							continue;
+						const intent: RedAutomation = {
+							suite,
+							platform,
+							lastGreenSha: range.lastGreenSha,
+							redSha,
+							suspects: range.commits.map(({ sha }) => sha),
+							kind: range.commits.length === 1 ? "revert" : "bisect",
+							status: "pending",
+							runUrl: url,
+							milestone: milestone!,
+							created: string(run.created_at),
+						};
+						if (previous) {
+							const { redSha, created, runUrl, suspects } = previous;
+							intent.unanswered = [...(previous.unanswered ?? []), { redSha, created, runUrl, suspects }].filter(
+								(prior) => prior.created >= kept,
 							);
-							if (action !== undefined) output.push(action);
-						} catch (error) {
-							github.deps.signal?.throwIfAborted();
-							output.push(`red automation failed ${suite}: ${String(error)}`);
-						}
+							Object.assign(previous, intent);
+						} else red.automations.push(intent);
 					}
 				} catch (error) {
 					if (!(error instanceof Unfiled)) throw error;
@@ -523,7 +568,55 @@ export async function scanRed(
 		red.handled[key] = string(run.created_at);
 		saveRed(state, red);
 	}
+	for (const item of red.automations) {
+		github.deps.signal?.throwIfAborted();
+		if (!active(item)) continue;
+		try {
+			const branch = red.filings.find((filing) => filing.suite === item.suite)?.branch;
+			const line = await automate(github, repository, base, context, item, branch, until, () => saveRed(state, red));
+			if (line !== undefined) output.push(line);
+			else if (item.status === "pending") item.status = "skipped";
+			else continue;
+		} catch (error) {
+			github.deps.signal?.throwIfAborted();
+			output.push(`red automation failed ${item.suite} ${platformName(item.platform)}: ${String(error)}`);
+			if (!(error instanceof GitHubHttpError) || ![403, 404, 422].includes(error.status)) continue;
+			item.status = "skipped";
+		}
+		saveRed(state, red);
+	}
 	return output;
+}
+
+const platformName = ({ os, arch }: BisectPlatform) => `${os}/${arch}`;
+const samePlatform = (a: BisectPlatform, b: BisectPlatform) => a.os === b.os && a.arch === b.arch;
+
+interface PlatformRange {
+	platform: BisectPlatform;
+	range: SuspectRange;
+	note?: string;
+}
+
+/** GitHub caps filtered searches at 1,000 runs, even when following every Link. Split busy windows by second. */
+async function workflowRuns(github: GitHub, history: string, start: number, end: number): Promise<ObjectValue[]> {
+	const created = encodeURIComponent(`${new Date(start).toISOString()}..${new Date(end).toISOString()}`);
+	const path = `${history}&created=${created}&per_page=100`;
+	const runs: ObjectValue[] = [];
+	for (let next: string | undefined = path; next; ) {
+		const response = await github.request(next);
+		const page = (await response.json()) as ObjectValue;
+		if (Number(page.total_count) >= 1000) {
+			const middle = Math.floor((start + end) / 2000) * 1000;
+			if (middle < start || middle >= end) throw new Error("Too many workflow runs in one second");
+			return [
+				...(await workflowRuns(github, history, start, middle)),
+				...(await workflowRuns(github, history, middle + 1000, end)),
+			];
+		}
+		runs.push(...array(page.workflow_runs));
+		next = link(response, "next");
+	}
+	return runs;
 }
 
 const attempt = (run: ObjectValue) => `${Number(run.id)}:${Number(run.run_attempt ?? 1)}`;
@@ -563,7 +656,7 @@ async function lastGreen(
 				string(run.event ?? "schedule") === "schedule" &&
 				string(run.head_branch) === ref &&
 				string(run.created_at) < created &&
-				run.conclusion === "success",
+				(run.conclusion === "success" || FAILED.includes(string(run.conclusion))),
 		)
 		.sort((a, b) => string(b.created_at).localeCompare(string(a.created_at)));
 	for (const run of candidates) {
@@ -574,76 +667,57 @@ async function lastGreen(
 		const parsed = loadQuestManifest(commitReader((args) => git(context.root, args), sha));
 		if (!parsed.ok) continue;
 		const jobs = await runJobs(github, repository, run);
+		let passed = false;
 		for (const job of jobs) {
-			const jobPlatform = platformFor(string(job.name), suite, parsed.manifest);
-			if (job.conclusion !== "success" || jobPlatform.os !== platform.os || jobPlatform.arch !== platform.arch)
-				continue;
+			if (!samePlatform(platformFor(string(job.name), suite, parsed.manifest), platform)) continue;
+			const failed = typeof job.conclusion === "string" && FAILED.includes(job.conclusion);
+			if (job.conclusion !== "success" && !failed) continue;
 			const response = await github.request(`/repos/${repository}/actions/jobs/${Number(job.id)}/logs`, {
 				allow: [404, 410],
 			});
-			if (!response.ok) continue;
-			if (verifiedSuitePass(cleanLog(await response.text()), suite)) {
-				return sha;
+			// A passing sibling on the same OS and architecture cannot disprove a failing shard.
+			const log = response.ok ? cleanLog(await response.text()) : undefined;
+			if (failed && (log === undefined || redSuites(log, parsed.manifest).suites.has(suite))) {
+				passed = false;
+				break;
 			}
+			if (!failed && log !== undefined && verifiedSuitePass(log, suite)) passed = true;
 		}
+		if (passed) return sha;
 	}
 	return null;
 }
 
-/** Check the one-commit reverse merge before writing the red quest, so its conflict note is preserved there. */
-async function automationNote(root: string, baseSha: string, range: SuspectRange): Promise<string | undefined> {
-	if (range.commits.length !== 1) return undefined;
-	const culprit = range.commits[0]!.sha;
-	const parent = tryGit(root, ["rev-parse", `${culprit}^1`]);
-	if (parent.status !== 0 || parent.stdout.trim() !== range.lastGreenSha) return undefined;
-	const merged = tryGit(root, ["merge-tree", "--write-tree", `--merge-base=${culprit}`, baseSha, `${culprit}^1`]);
-	if (merged.status !== 0) return "auto-revert skipped: conflict against base";
-	const tree = merged.stdout.trim().split(/\s+/)[0];
-	return tree === tryGit(root, ["rev-parse", `${baseSha}^{tree}`]).stdout.trim()
-		? "auto-revert skipped: culprit already reverted on base"
-		: undefined;
+/** First-parent distance one can hide a whole merged branch. Never reverse that as a single culprit. */
+function reverse(root: string, base: string, culprit: string, green: string): { tree?: string; note?: string } {
+	if (git(root, ["show", "-s", "--format=%P", culprit]) !== green)
+		return { note: "auto-revert skipped: suspect is not a single-parent commit directly after green" };
+	const merged = tryGit(root, ["merge-tree", "--write-tree", `--merge-base=${culprit}`, base, green]);
+	if (merged.status === 1) return { note: "auto-revert skipped: conflict against base" };
+	if (merged.status !== 0) throw new Error(`git merge-tree failed: ${merged.stderr.trim()}`);
+	const tree = merged.stdout.trim();
+	if (!/^[0-9a-f]{40}$/.test(tree)) throw new Error("git merge-tree returned no revert tree");
+	return tree === git(root, ["rev-parse", `${base}^{tree}`])
+		? { note: "auto-revert skipped: culprit already reverted on base" }
+		: { tree };
 }
 
 async function automate(
 	github: GitHub,
 	repository: string,
 	base: { ref: string; sha: string },
-	state: string,
-	red: RedState,
 	context: RedContext,
-	range: SuspectRange,
-	suite: string,
-	platform: BisectPlatform,
-	runUrl: string,
-	milestone: string,
+	item: RedAutomation,
 	redQuestBranch: string | undefined,
+	until: number,
+	checkpoint: () => void,
 ): Promise<string | undefined> {
-	red.automations ??= [];
-	// A confirmed dispatch covers the streak. A lost answer only rules out repeating the same range.
-	if (
-		red.automations.some(
-			(item) =>
-				item.suite === suite &&
-				item.lastGreenSha === range.lastGreenSha &&
-				(item.status !== "dispatching" || item.redSha === range.redSha),
-		)
-	)
-		return undefined;
-	const culprit = range.commits.length === 1 ? range.commits[0]!.sha : undefined;
-	const parent = culprit === undefined ? undefined : tryGit(context.root, ["rev-parse", `${culprit}^1`]).stdout.trim();
-	if (culprit !== undefined && parent === range.lastGreenSha) {
+	const { suite, platform, runUrl, milestone, lastGreenSha, redSha } = item;
+	if (item.kind === "revert") {
 		if (context.token === undefined) throw new Error("red automation requires a push token");
-		const merged = tryGit(context.root, [
-			"merge-tree",
-			"--write-tree",
-			`--merge-base=${culprit}`,
-			base.sha,
-			`${culprit}^1`,
-		]);
-		if (merged.status !== 0) return undefined;
-		const tree = merged.stdout.trim().split(/\s+/)[0];
-		if (!tree || !/^[0-9a-f]{40}$/.test(tree)) throw new Error("git merge-tree returned no revert tree");
-		if (tree === git(context.root, ["rev-parse", `${base.sha}^{tree}`])) return undefined;
+		const culprit = redSha;
+		const { tree } = reverse(context.root, base.sha, culprit, lastGreenSha);
+		if (!tree) return undefined;
 		const head = git(context.root, ["commit-tree", tree, "-p", base.sha], {
 			input: `quest-land: revert ${culprit.slice(0, 12)} after red ${suite}\n\nRevert the single verified regression in ${culprit}.\n`,
 			env: BOT,
@@ -654,14 +728,14 @@ async function automate(
 		let pull = open;
 		if (pull === undefined) {
 			const remote = `https://github.com/${repository}.git`;
-			const existing =
-				(await context.read(context.root, ["ls-remote", remote, `refs/heads/${branch}`])).trim().split(/\s+/)[0] ?? "";
+			const existing = await remoteHead(context.root, remote, `refs/heads/${branch}`, context.read);
+			if (existing) await fetched(context, repository, existing);
 			const pushed = await push(github, context.root, {
 				remote,
 				from: base.sha,
 				to: head,
 				ref: `refs/heads/${branch}`,
-				lease: existing,
+				lease: existing ?? "",
 				token: context.token,
 			});
 			if (pushed.status !== 0) throw new Error(`push failed: ${pushed.stderr.trim()}`);
@@ -679,28 +753,39 @@ async function automate(
 				).json(),
 			);
 		}
-		const record: RedAutomation = {
-			suite,
-			lastGreenSha: range.lastGreenSha,
-			redSha: range.redSha,
-			suspects: range.commits.map(({ sha }) => sha),
-			kind: "revert",
-			status: "open",
-			branch,
-			head,
-			number: Number(pull.number),
-			...(typeof pull.html_url === "string" ? { url: pull.html_url } : {}),
-		};
-		red.automations.push(record);
-		saveRed(state, red);
-		return `red auto-revert ${suite} ${record.number}`;
+		item.head = open ? string(object(pull.head).sha) : head;
+		item.number = Number(pull.number);
+		item.branch = branch;
+		item.status = "open";
+		if (typeof pull.html_url === "string") item.url = pull.html_url;
+		return `red auto-revert ${suite} ${item.number}`;
 	}
-	if (tryGit(context.root, ["cat-file", "-e", `${base.sha}:.github/workflows/bisect.yml`]).status !== 0)
-		return undefined;
+	const workflow = tryGit(context.root, ["show", `${base.sha}:.github/workflows/bisect.yml`]);
+	if (workflow.status !== 0) return undefined;
+	const endpoint = `/repos/${repository}/actions/workflows/bisect.yml`;
+	// A dispatch can succeed just before shutdown, leaving no response to save. Match the workflow's
+	// run-name before sending again. Older caller workflows don't yet advertise this identity.
+	if (/^run-name: quest-bisect /m.test(workflow.stdout)) {
+		const history = `${endpoint}/runs?event=workflow_dispatch&branch=${encodeURIComponent(base.ref)}`;
+		const since = Date.parse(item.unanswered?.[0]?.created ?? item.created);
+		const runs = await workflowRuns(github, history, since, until);
+		const titles = new Set(runs.map((run) => run.display_title));
+		const confirmed = [item, ...(item.unanswered ?? [])].find((range) =>
+			titles.has(`quest-bisect ${suite} ${platformName(platform)} ${lastGreenSha} ${range.redSha}`),
+		);
+		if (confirmed) {
+			Object.assign(item, confirmed);
+			delete item.unanswered;
+			item.status = "dispatched";
+			return `red bisect confirmed ${suite} ${lastGreenSha}..${confirmed.redSha}`;
+		}
+	}
+	// A missing title is not proof that GitHub never received the request.
+	if (item.status === "dispatching") return undefined;
 	const inputs: Record<string, string> = {
 		suite,
-		good_sha: range.lastGreenSha,
-		bad_sha: range.redSha,
+		good_sha: lastGreenSha,
+		bad_sha: redSha,
 		base_ref: base.ref,
 		os: platform.os,
 		arch: platform.arch,
@@ -708,31 +793,26 @@ async function automate(
 		red_quest: `${milestone}/red/${suiteName(suite)}.md`,
 		max_steps: "10",
 	};
-	const workflow = tryGit(context.root, ["show", `${base.sha}:.github/workflows/bisect.yml`]);
 	if (redQuestBranch !== undefined && /\bred_quest_branch:\s*/.test(workflow.stdout))
 		inputs.red_quest_branch = redQuestBranch;
-	// GitHub supplies no idempotency key. Keep the intent on a lost answer and only undo a definite refusal.
-	const intent: RedAutomation = {
-		suite,
-		lastGreenSha: range.lastGreenSha,
-		redSha: range.redSha,
-		suspects: range.commits.map(({ sha }) => sha),
-		kind: "bisect",
-		status: "dispatching",
-	};
-	const response = await github.request(`/repos/${repository}/actions/workflows/bisect.yml/dispatches`, {
+	// Keep transport loss distinct from an HTTP error response. A subsequent pass can
+	// retry a 5xx after checking run history, while an unanswered POST stays fenced.
+	const response = await github.request(`${endpoint}/dispatches`, {
 		body: { ref: base.ref, inputs },
-		allow: [404],
+		allow: Array.from({ length: 100 }, (_, index) => 500 + index),
 		onAttempt: (attempt) => {
-			if (attempt === "sending") red.automations!.push(intent);
-			else red.automations = red.automations!.filter((item) => item !== intent);
-			saveRed(state, red);
+			item.status = attempt === "sending" ? "dispatching" : "pending";
+			checkpoint();
 		},
 	});
-	if (!response.ok) return undefined;
-	intent.status = "dispatched";
-	saveRed(state, red);
-	return `red bisect dispatched ${suite} ${range.lastGreenSha}..${range.redSha}`;
+	if (!response.ok) {
+		item.status = "pending";
+		checkpoint();
+		throw new Error(`GitHub HTTP ${response.status} for ${endpoint}/dispatches`);
+	}
+	delete item.unanswered;
+	item.status = "dispatched";
+	return `red bisect dispatched ${suite} ${lastGreenSha}..${redSha}`;
 }
 
 /** @internal Resolve a failed job's native platform for the reusable bisect workflow. */
@@ -803,7 +883,7 @@ async function failingSuites(
 	context: RedContext,
 	run: ObjectValue,
 ): Promise<{
-	suites: Map<string, { failures: string[]; seen: string; platform: BisectPlatform }>;
+	suites: Map<string, { failures: string[]; seen: string; platforms: BisectPlatform[] }>;
 	unknown: string[];
 }> {
 	const sha = string(run.head_sha);
@@ -815,7 +895,7 @@ async function failingSuites(
 	const jobs = await runJobs(github, repository, run);
 	const failed = jobs.filter((job) => typeof job.conclusion === "string" && FAILED.includes(job.conclusion));
 	if (failed.length === 0) throw new Unfiled("no job failed, so no suite can be named");
-	const suites = new Map<string, { failures: Set<string>; links: string[]; platform: BisectPlatform }>();
+	const suites = new Map<string, { failures: Set<string>; links: string[]; platforms: Map<string, BisectPlatform> }>();
 	const unknown: string[] = [];
 	for (const job of failed) {
 		const jobName = string(job.name).replace(/[[\]]/g, "");
@@ -835,8 +915,10 @@ async function failingSuites(
 			const entry = suites.get(suite) ?? {
 				failures: new Set<string>(),
 				links: [],
-				platform: platformFor(jobName, suite, parsed.manifest),
+				platforms: new Map<string, BisectPlatform>(),
 			};
+			const platform = platformFor(jobName, suite, parsed.manifest);
+			entry.platforms.set(platformName(platform), platform);
 			suites.set(suite, entry);
 			for (const failure of failures) entry.failures.add(failure);
 			if (GITHUB_URL.test(jobUrl)) entry.links.push(`[${jobName}](${jobUrl})`);
@@ -847,12 +929,12 @@ async function failingSuites(
 	const evidence = `- ${GITHUB_URL.test(runUrl) ? `[${title}](${runUrl})` : title} at \`${sha}\``;
 	return {
 		suites: new Map(
-			[...suites].map(([suite, { failures, links, platform }]) => [
+			[...suites].map(([suite, { failures, links, platforms }]) => [
 				suite,
 				{
 					failures: [...failures].sort(),
 					seen: `${evidence}${links.length ? `: ${links.join(", ")}` : ""}`,
-					platform,
+					platforms: [...platforms.values()],
 				},
 			]),
 		),
@@ -875,8 +957,7 @@ async function fileSuite(
 	failures: string[],
 	seen: string,
 	open: (filing: RedFiling) => Promise<boolean>,
-	range?: SuspectRange,
-	note?: string,
+	ranges: PlatformRange[],
 ): Promise<string | undefined> {
 	const name = suiteName(suite);
 	let filing = red.filings.find((item) => item.suite === suite);
@@ -895,25 +976,20 @@ async function fileSuite(
 	};
 	const landed = read(base.sha);
 	const pending = filing === undefined ? null : read(filing.head);
-	let text = landed?.text ?? pending?.text ?? null;
+	const text = landed?.text ?? pending?.text ?? null;
 	const listed = [landed, pending].flatMap((each) => (each === null ? [] : [each]));
 	const known = new Set(listed.flatMap((each) => each.failures));
 	const added = failures.filter((failure) => !known.has(failure));
-	const hasRange =
-		range !== undefined && listed.some((each) => each.text.includes(`Verified \`${range.lastGreenSha}\` passed`));
-	if (added.length === 0 && (range === undefined || hasRange)) return undefined;
+	const evidence = mergeRanges(
+		listed.map((each) => each.text),
+		ranges,
+	);
+	if (added.length === 0 && !evidence.changed) return undefined;
 	const merged = [...new Set([...known, ...failures])].sort();
 	const earlier = [...new Set(listed.flatMap((each) => each.seen))].filter((line) => line !== seen);
 	const lines = [...earlier, seen].slice(-SEEN);
-	const rangeToWrite = hasRange ? undefined : range;
-	if (text !== null && landed !== null && pending !== null && suspectRangeLines(landed.text) === undefined) {
-		const pendingRange = suspectRangeLines(pending.text);
-		if (pendingRange !== undefined) text = replaceSuspectRangeLines(text, pendingRange);
-	}
-	const updated =
-		text === null
-			? redQuest(suite, base.ref, merged, lines, rangeToWrite, note)
-			: updateRedQuest(text, merged, lines, rangeToWrite, note);
+	let updated = text === null ? redQuest(suite, base.ref, merged, lines) : updateRedQuest(text, merged, lines);
+	if (evidence.lines.length) updated = replaceSuspectRangeLines(updated, [SUSPECTS, ...evidence.lines]);
 	const head = fileCommit(
 		root,
 		base.sha,
