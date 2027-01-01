@@ -462,7 +462,7 @@ fakes("a lone seat's findings are accepted without a second reviewer", async () 
 	try {
 		const first = await quest("--root", repo, "review", "--size", "S");
 		expect(first.code, first.stderr).toBe(0);
-		expect(reviewersOf(first.stdout)).toEqual(["reviewer claude claude-opus-5-6 medium"]);
+		expect(reviewersOf(first.stdout)).toEqual(["reviewer claude claude-opus-5-6 high"]);
 		const accepted = await accept(repo, "Known.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 	} finally {
@@ -502,7 +502,7 @@ fakes("Opus alone settles what Astra left open before the host's ladder dropped 
 
 fakes("a PR of quests or Markdown alone seats Opus at its level's effort, unless it steers agents", async () => {
 	const { repo } = setup();
-	const { posts } = onGitHub(repo, [{ number: 11, body: "" }]);
+	const { posts } = onGitHub(repo, [{ number: 3, body: "" }]);
 	const opus = "reviewer claude claude-opus-5-6 high";
 	const both = [opus, "reviewer codex gpt-6.3-astra medium second"];
 	const run = async (path: string, ...args: string[]) => {

@@ -26,14 +26,14 @@ const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-
 
 /**
  * The built-in writer ladder. Opus 5.6 leads every size: it beats GPT-6.3 Astra on FrontierCode 2.0 and Terminal-Bench
- * 4.1 at half the list token price, with strong low and medium efforts on smaller tasks. Astra covers Claude outages
- * and usage limits; Antigravity Neon is reserved for advice and backup review, never code implementation. A host
- * changes its own ladders in its models.json ({@link ladders}), such as to spend a quota before it resets.
+ * 4.1 at half the list token price. Astra covers Claude outages and usage limits; Antigravity Neon is reserved for
+ * advice and backup review, never code implementation. A host changes its own ladders in its models.json
+ * ({@link ladders}), such as to spend a quota before it resets.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
-	XS: [opus("low"), astra("medium")],
-	S: [opus("medium"), astra("medium")],
-	M: [opus("medium"), astra("medium")],
+	XS: [opus("medium"), astra("medium")],
+	S: [opus("high"), astra("high")],
+	M: [opus("high"), astra("high")],
 	L: [opus("high"), astra("high")],
 	XL: [opus("high"), astra("high")],
 };
@@ -71,13 +71,13 @@ export interface Ladder<T extends Model = Model> {
  * The built-in review ladder. Opus reviews an XS or S PR alone, and Astra joins it from M up (maintainer, 2026-12-27);
  * {@link reviewLadder} seats two on a guarded one. A model past the seats backs up one that cannot run (missing, logged
  * out, or at its usage limit), so Neon takes the second seat while Codex waits for its reset; fewer runnable models than
- * seats is an outage. M and up run Opus at `high` (`xhigh` `/code-review` runs burned disproportionate quota), and Astra
- * stays leaner than its writers on L/XL, where `high`/`xhigh` reviews cost 5–10× Opus per subscription dollar without
- * cutting escapes. Most of Sonnet's findings were refuted, so it never reviews.
+ * seats is an outage. S and up run Opus at `high` (with `xhigh` direct reviews piloted via `review-opus-xhigh` on
+ * unguarded M–XL writer PRs), and Astra stays leaner than its writers on L/XL, where `high`/`xhigh` reviews cost
+ * 5–10× Opus per subscription dollar without cutting escapes. Most of Sonnet's findings were refuted, so it never reviews.
  */
 export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 1, models: [opus("medium"), astra("medium"), neon("medium")] },
-	S: { seats: 1, models: [opus("medium"), astra("medium"), neon("medium")] },
+	S: { seats: 1, models: [opus("high"), astra("medium"), neon("medium")] },
 	M: { seats: 2, models: [opus("high"), astra("medium"), neon("medium")] },
 	L: { seats: 2, models: [opus("high"), astra("medium"), neon("high")] },
 	XL: { seats: 2, models: [opus("high"), astra("high"), neon("high")] },
@@ -126,19 +126,14 @@ export function ladders(): Ladders {
 
 /**
  * `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners.
- * Any other of documents alone (`docsOnly`) seats one, at the level's effort. `opusMedium` lowers Claude's `high`
- * effort to `medium` for the reviewer effort pilot on unguarded M–XL writer PRs.
+ * Any other of documents alone (`docsOnly`) seats one, at the level's effort. `opusXhigh` raises Claude's `high`
+ * effort to `xhigh` for the reviewer effort pilot on unguarded M–XL writer PRs.
  */
-export function reviewLadder(
-	level: Size,
-	guarded: boolean,
-	docsOnly: boolean,
-	opusMedium = false,
-): Ladder<ReviewModel> {
+export function reviewLadder(level: Size, guarded: boolean, docsOnly: boolean, opusXhigh = false): Ladder<ReviewModel> {
 	const base = ladders().reviews[level];
-	const models = opusMedium
+	const models = opusXhigh
 		? base.models.map((each) =>
-				each.harness === "claude" && each.effort === "high" ? { ...each, effort: "medium" } : each,
+				each.harness === "claude" && each.effort === "high" ? { ...each, effort: "xhigh" } : each,
 			)
 		: base.models;
 	const ladder = models === base.models ? base : { ...base, models };
@@ -150,16 +145,15 @@ export function reviewLadder(
 export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boolean): T[] =>
 	ladder.models.filter(runs).slice(0, ladder.seats);
 
-/** One side of the writer A/B: A starts on Astra high, B on the size's first writer (Opus). */
+/** One side of the writer A/B: A starts on Opus high, B on Opus xhigh. */
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
 /** The CLI entries for each enrolled writer A/B arm at start. */
 export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {
-	"s-astra-high-opus-base": { A: astra("high"), B: opus("medium") },
-	"m-astra-high-opus-base": { A: astra("high"), B: opus("medium") },
-	"l-astra-high-opus-base": { A: astra("high"), B: opus("high") },
-	"xl-astra-high-opus-base": { A: astra("high"), B: opus("high") },
+	"m-opus-xhigh": { A: opus("high"), B: opus("xhigh") },
+	"l-opus-xhigh": { A: opus("high"), B: opus("xhigh") },
+	"xl-opus-xhigh": { A: opus("high"), B: opus("xhigh") },
 };
 
 /**

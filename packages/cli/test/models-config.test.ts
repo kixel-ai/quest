@@ -51,7 +51,7 @@ test("with ingest configured, the built-in ladders draw both A/Bs unless disable
 	});
 	const arms = new Set(Array.from({ length: 64 }, (_, i) => quest("M", i).arm));
 	expect(arms).toEqual(new Set(["A", "B"]));
-	expect(iterateWriters("M", { arm: "B", cohort: "m-astra-high-opus-base" }).arm).toBe("B");
+	expect(iterateWriters("M", { arm: "B", cohort: "m-opus-xhigh" }).arm).toBe("B");
 	configure({ experiments: false });
 	expect(ladders().draws).toEqual({ writer: false, reviewer: false });
 	// Codex/Astra never runs advice unless a host's own config names it.
@@ -82,7 +82,7 @@ test("a config replaces each size it names, and its writers stop the writer A/Bs
 		for (let i = 0; i < 8; i++)
 			expect(quest(size, i)).toEqual({ role: "code", arm: null, cohort: null, models: ladders().writers[size] });
 	// Nor does an iterate on a PR another host drew into an arm carry that arm when this host opts out.
-	expect(iterateWriters("M", { arm: "B", cohort: "m-astra-high-opus-base" })).toEqual({
+	expect(iterateWriters("M", { arm: "B", cohort: "m-opus-xhigh" })).toEqual({
 		arm: null,
 		cohort: null,
 		models: [fable, sol],

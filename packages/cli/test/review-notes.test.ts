@@ -474,7 +474,7 @@ fakes("the PR's Models record sizes the review", async () => {
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 	const body = (...lines: string[]) => ["Body.", "", "## Models", "", ...lines].join("\n");
 	const fable = "- Implementer: Claude Code, claude-fable-5-2, high effort";
-	const pull: FakePull = { number: 11, body: body("- Size: L", fable) };
+	const pull: FakePull = { number: 3, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS");
@@ -482,10 +482,10 @@ fakes("the PR's Models record sizes the review", async () => {
 		expect(flagged.stderr).toContain("--size XS is below the review floor L from ## Models");
 		expect(s.calls()).toBeEmpty();
 
-		// The writer's own model may review it: Opus reviews Opus's work (level S: Opus medium).
+		// The writer's own model may review it: Opus reviews Opus's work (level S: Opus high).
 		pull.body = body("- Size: S", "- Implementer: Claude Code, claude-opus-5-6, high effort");
 		expect((await quest("--root", s.repo, "review", "--new")).stdout).toContain(
-			"reviewer claude claude-opus-5-6 medium\n",
+			"reviewer claude claude-opus-5-6 high\n",
 		);
 		// A latest implementer whose model is unknown avoids nothing (level M: Opus high + Astra high).
 		pull.body = body(fable, "- Implementer: Codex, unknown, unknown effort");

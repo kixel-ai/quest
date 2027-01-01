@@ -12,7 +12,7 @@ const none: PullWriterState = { models: [], arm: null, cohort: null };
 test("an iterate uses the size ladder while keeping a running cohort's arm for attribution", () => {
 	enableExperiments();
 	for (const arm of ["A", "B"] as const) {
-		const armed = { arm, cohort: "l-astra-high-opus-base" } as const;
+		const armed = { arm, cohort: "l-opus-xhigh" } as const;
 		expect(iterateWriters("XS", armed)).toEqual({ ...armed, models: WRITERS.XS });
 	}
 });
@@ -46,6 +46,10 @@ test("an iterate returns to the size ladder for ended or absent arms", () => {
 		"m-astra-opus-base",
 		"l-astra-opus-base",
 		"xl-astra-opus-base",
+		"s-astra-high-opus-base",
+		"m-astra-high-opus-base",
+		"l-astra-high-opus-base",
+		"xl-astra-high-opus-base",
 	])
 		for (const arm of ["A", "B"] as const) {
 			expect(iterateWriters("XS", { arm, cohort })).toEqual({ arm: null, cohort: null, models: WRITERS.XS });

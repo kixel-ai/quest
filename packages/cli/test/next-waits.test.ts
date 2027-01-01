@@ -85,11 +85,14 @@ test("a start this host cannot take stays a start, naming the mismatch an epic's
 test("base waits ask, wait, or start once every reference on the quest and its epics went stale", () => {
 	const wait = (item: string) => `\n## Waiting\n\n${item}\n`;
 	const docs = [
-		...tree({
-			"ask.md": wait(DECISION),
-			"out.md": wait("- moq-dev/moq: a release"),
-			"step.md": wait("- Maintainer (action): log in"),
-		}),
+		...tree(
+			{
+				"ask.md": wait(DECISION),
+				"out.md": wait("- moq-dev/moq: a release"),
+				"step.md": wait("- Maintainer (action): log in"),
+			},
+			"M",
+		),
 		parse("quest/m0/epic/README.md", `# Epic\n\n## Goal\n\nAll.\n${wait("- moq-dev/moq: the API")}`),
 		parse("quest/m0/epic/child.md", `# [S] Child\n\n## Goal\n\nWork.\n${wait("- moq-dev/web: the port")}`),
 	];
@@ -120,7 +123,7 @@ test("base waits ask, wait, or start once every reference on the quest and its e
 		cohort: null,
 		models: expect.arrayContaining([
 			expect.objectContaining({
-				routeCommand: expect.stringMatching(/ --role implementing --excluded s-astra-high-opus-base$/),
+				routeCommand: expect.stringMatching(/ --role implementing --excluded m-opus-xhigh$/),
 			}),
 		]),
 		judge: [{ gate: "wait_cleared" }],

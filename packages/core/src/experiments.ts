@@ -43,16 +43,16 @@ const START = "2026-12-25";
 const SPLIT_START = "2026-12-26";
 const EFFORT_DOWN_START = "2026-12-27";
 const ASTRA_DOWN_START = "2026-12-28";
+const OPUS_XHIGH_START = "2027-01-01";
 const ASTRA_START = "Astra high start (+ Opus iterate)";
 
 export { EXCLUDED } from "@kixel-ai/quest-protocol/constants";
 
 /** Each writer pilot enrolls one size at start; iterates run their size's writer ladder while keeping the cohort for attribution. */
 export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [
-	writer("s-astra-high-opus-base", "astra-high-opus-base", "S", ASTRA_START, "Opus 5.6 medium", ASTRA_DOWN_START),
-	writer("m-astra-high-opus-base", "astra-high-opus-base", "M", ASTRA_START, "Opus 5.6 medium", ASTRA_DOWN_START),
-	writer("l-astra-high-opus-base", "astra-high-opus-base", "L", ASTRA_START, "Opus 5.6 high", ASTRA_DOWN_START),
-	writer("xl-astra-high-opus-base", "astra-high-opus-base", "XL", ASTRA_START, "Opus 5.6 high", ASTRA_DOWN_START),
+	writer("m-opus-xhigh", "opus-xhigh", "M", "Opus 5.6 high", "Opus 5.6 xhigh", OPUS_XHIGH_START),
+	writer("l-opus-xhigh", "opus-xhigh", "L", "Opus 5.6 high", "Opus 5.6 xhigh", OPUS_XHIGH_START),
+	writer("xl-opus-xhigh", "opus-xhigh", "XL", "Opus 5.6 high", "Opus 5.6 xhigh", OPUS_XHIGH_START),
 ];
 
 const reviewer = <const Id extends string>(
@@ -77,13 +77,13 @@ const reviewer = <const Id extends string>(
 		],
 	}) as const satisfies Experiment;
 
-/** Whether an unguarded writer's M–XL PR reviews with Claude Opus 5.6 at `medium` instead of `high`. */
-export const REVIEW_OPUS_MEDIUM = reviewer(
-	"review-opus-medium",
+/** Whether an unguarded writer's M–XL PR reviews with Claude Opus 5.6 at `xhigh` instead of `high`. */
+export const REVIEW_OPUS_XHIGH = reviewer(
+	"review-opus-xhigh",
 	["M", "L", "XL"],
-	"Opus 5.6 medium",
+	"Opus 5.6 xhigh",
 	"Opus 5.6 high",
-	EFFORT_DOWN_START,
+	OPUS_XHIGH_START,
 );
 
 /** The writer cohort that enrolls quests of `size`, if one runs. */
@@ -91,13 +91,33 @@ export const writerCohort = (size: Size): Experiment<"A" | "B"> | undefined =>
 	WRITER_EXPERIMENTS.find((each) => each.sizes.includes(size));
 
 /** All active draws, at most one question per surface. */
-export const EXPERIMENTS: readonly Experiment[] = [...WRITER_EXPERIMENTS, REVIEW_OPUS_MEDIUM];
+export const EXPERIMENTS: readonly Experiment[] = [...WRITER_EXPERIMENTS, REVIEW_OPUS_XHIGH];
 
 /** These cohorts drew from the bare quest path, before each had its own hash prefix. */
 const UNPREFIXED = { hashPrefix: "", end: "2026-12-22" };
 
 /** Pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
 export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
+	{
+		...reviewer("review-opus-medium", ["M", "L", "XL"], "Opus 5.6 medium", "Opus 5.6 high", EFFORT_DOWN_START),
+		end: OPUS_XHIGH_START,
+	},
+	{
+		...writer("s-astra-high-opus-base", "astra-high-opus-base", "S", ASTRA_START, "Opus 5.6 medium", ASTRA_DOWN_START),
+		end: OPUS_XHIGH_START,
+	},
+	{
+		...writer("m-astra-high-opus-base", "astra-high-opus-base", "M", ASTRA_START, "Opus 5.6 medium", ASTRA_DOWN_START),
+		end: OPUS_XHIGH_START,
+	},
+	{
+		...writer("l-astra-high-opus-base", "astra-high-opus-base", "L", ASTRA_START, "Opus 5.6 high", ASTRA_DOWN_START),
+		end: OPUS_XHIGH_START,
+	},
+	{
+		...writer("xl-astra-high-opus-base", "astra-high-opus-base", "XL", ASTRA_START, "Opus 5.6 high", ASTRA_DOWN_START),
+		end: OPUS_XHIGH_START,
+	},
 	{
 		...writer("s-astra-opus-base", "astra-opus-base", "S", "Astra xhigh", "Opus 5.6 medium", EFFORT_DOWN_START),
 		end: ASTRA_DOWN_START,

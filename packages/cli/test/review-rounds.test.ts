@@ -85,7 +85,7 @@ fakes("an explicit decline seats Astra on a single seat and reports the skip in 
 		}),
 	]);
 	const text = await run();
-	expect(text.stdout).toContain("skipped claude claude-opus-5-6 medium reviewed=false (Cannot review.)");
+	expect(text.stdout).toContain("skipped claude claude-opus-5-6 high reviewed=false (Cannot review.)");
 	stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ reviewed: false, rationale: "Backup declined." }));
 	const failed = await run();
 	expect(failed.code, failed.stderr).toBe(3);
@@ -324,13 +324,13 @@ fakes(
 			"- Size: M",
 			"- Implementer: Claude Code, claude-opus-5-6, high effort",
 		].join("\r\n");
-		const pull = { number: 11, body };
+		const pull = { number: 3, body };
 		const writes = onGitHub(s.repo, [pull]);
 		try {
 			const first = await quest("--root", s.repo, "review");
 			expect(first.stderr).toBe("");
 			expect(first.code).toBe(0);
-			expect(first.stdout).toContain("record https://github.com/acme/widget/pull/11\n");
+			expect(first.stdout).toContain("record https://github.com/acme/widget/pull/3\n");
 			const head = git(s.repo, "rev-parse", "HEAD");
 			const base = git(s.repo, "rev-parse", "origin/main");
 			// The head carries a status saying it has not passed, which the land gate reads.
@@ -349,7 +349,7 @@ fakes(
 				changedGithub: false,
 				changedRules: false,
 				repository: "acme/widget",
-				number: 11,
+				number: 3,
 				base: { ref: "main", sha: base },
 				rulesVersion: "dev",
 				level: "M",
@@ -416,7 +416,7 @@ fakes(
 			);
 			expect(second.code, second.stderr).toBe(0);
 			const secondOut = JSON.parse(second.stdout);
-			expect(secondOut.record).toEqual({ url: "https://github.com/acme/widget/pull/11" });
+			expect(secondOut.record).toEqual({ url: "https://github.com/acme/widget/pull/3" });
 			const secondSession: string = secondOut.rounds[0].session;
 			// Each round starts a fresh session.
 			expect(secondSession).not.toBe(claudeSession);
@@ -441,7 +441,7 @@ fakes(
 			const secondRounds = [{ ...opus, ...again, session: secondSession }];
 			const refuted = (harness: string, session: string) => ({
 				repository: "acme/widget",
-				number: 11,
+				number: 3,
 				harness,
 				session,
 				round: 1,
@@ -515,7 +515,7 @@ fakes(
 				outcomes: [
 					{
 						repository: "acme/widget",
-						number: 11,
+						number: 3,
 						harness: "claude",
 						session: secondSession,
 						round: 2,

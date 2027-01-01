@@ -76,7 +76,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		return `${harness} ${model} ${effort}`;
 	};
 	expect(at("XS")).toBe("claude claude-opus-5-6 medium");
-	expect(at("S")).toBe("claude claude-opus-5-6 medium");
+	expect(at("S")).toBe("claude claude-opus-5-6 high");
 	expect(at("M")).toBe("claude claude-opus-5-6 high");
 	expect(at("L")).toBe("claude claude-opus-5-6 high");
 	expect(at("XL")).toBe("claude claude-opus-5-6 high");
@@ -89,7 +89,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	// A listed --model runs on its own entry's harness and effort, standing in for that entry; an unlisted one at
 	// --harness's first entry.
 	expect(pickReviewer("S", { model: "claude-opus-5-6" })).toEqual({
-		picked: { harness: "claude", model: "claude-opus-5-6", effort: "medium" },
+		picked: { harness: "claude", model: "claude-opus-5-6", effort: "high" },
 		at: 0,
 	});
 	expect(pickReviewer("M", { harness: "claude", model: "claude-fable-5-2" }).picked).toEqual({
@@ -313,7 +313,7 @@ fakes(
 			expect.objectContaining({
 				harness: "claude",
 				model: "claude-opus-5-6",
-				effort: "medium",
+				effort: "high",
 				reason: "usage limit, resets unknown",
 			}),
 		]);
@@ -322,7 +322,7 @@ fakes(
 		const out = await quest("--root", s.repo, "review", "--size", "S", "--new");
 		expect(out.code).toBe(3);
 		expect(out.stderr).toContain(
-			"error: too few level S reviewers could run: claude-opus-5-6 medium (claude hit its usage limit; resets unknown), gpt-6.3-astra medium (codex hit its usage limit; resets unknown)",
+			"error: too few level S reviewers could run: claude-opus-5-6 high (claude hit its usage limit; resets unknown), gpt-6.3-astra medium (codex hit its usage limit; resets unknown)",
 		);
 	},
 );
@@ -443,7 +443,7 @@ fakes(
 		const result = await quest("--root", s.repo, "review", "--size", "S");
 		expect(result.code).toBe(3);
 		expect(result.stderr).toContain(
-			"error: too few level S reviewers could run: claude-opus-5-6 medium (claude hit its usage limit; resets unknown), gpt-6.3-astra medium (",
+			"error: too few level S reviewers could run: claude-opus-5-6 high (claude hit its usage limit; resets unknown), gpt-6.3-astra medium (",
 		);
 		expect(result.stderr).toContain("broke the schema after a repair turn");
 	},

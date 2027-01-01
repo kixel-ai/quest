@@ -4,7 +4,7 @@ import { afterEach, expect } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Size } from "@kixel-ai/quest-core/doc";
-import { EXCLUDED, REVIEW_OPUS_MEDIUM } from "@kixel-ai/quest-core/experiments";
+import { EXCLUDED, REVIEW_OPUS_XHIGH } from "@kixel-ai/quest-core/experiments";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { passed } from "../src/review/record";
 import type { Round, Started } from "../src/review/types";
@@ -184,23 +184,24 @@ fakes("a writer's XS or S PR passes on Claude alone, every round, until it touch
 		git(s.repo, "add", "-A");
 		git(s.repo, "commit", "-qm", "edit");
 	};
-	const alone = ["claude", "medium", undefined, false];
+	const aloneXS = ["claude", "medium", undefined, false];
+	const aloneS = ["claude", "high", undefined, false];
 	try {
-		expect(await run("XS")).toEqual([alone]);
+		expect(await run("XS")).toEqual([aloneXS]);
 		expect(posts.at(-1)!.runs[0]).toMatchObject({ level: "XS", outcome: "passed", rounds: [{ seat: "pick" }] });
 		// A changed diff is read again after a clean round, and an unchanged one is not.
 		commit("src/lib.ts");
-		expect(await run("XS")).toEqual([alone]);
+		expect(await run("XS")).toEqual([aloneXS]);
 		expect(await run("XS")).toEqual([["claude", "medium", undefined, true]]);
 		commit("src/other.ts");
-		expect(await run("S")).toEqual([alone]);
+		expect(await run("S")).toEqual([aloneS]);
 		for (const path of [".github/workflows/a.yml", ".github/CODEOWNERS"]) {
 			commit(path);
-			expect(await run("S"), path).toEqual([alone, ["codex", "medium", "second", false]]);
+			expect(await run("S"), path).toEqual([aloneS, ["codex", "medium", "second", false]]);
 			git(s.repo, "rm", "-q", path);
 			git(s.repo, "commit", "-qm", "drop");
 		}
-		expect(await run("S")).toEqual([alone]);
+		expect(await run("S")).toEqual([aloneS]);
 
 		// Codex takes the lone seat when Claude cannot run.
 		commit("src/lib.ts");
@@ -317,7 +318,7 @@ fakes(
 	"level XL seats Opus and Astra, numbering findings across seats, and a smaller later head stays at XL",
 	async () => {
 		const s = setup();
-		const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
+		const writes = onGitHub(s.repo, [{ number: 3, body: "" }]);
 		try {
 			const first = await quest("--root", s.repo, "review", "--size", "XL");
 			expect(first.code, first.stderr).toBe(0);
@@ -383,7 +384,7 @@ fakes("every PR reviews at its size, the same every round, under the level's flo
 		stubEnv("FAKE_REPLY", undefined);
 		expect(first.code, first.stderr).toBe(0);
 		expect(first.stdout).toContain("\nlevel S\n\n");
-		const seats = ["reviewer claude claude-opus-5-6 medium"];
+		const seats = ["reviewer claude claude-opus-5-6 high"];
 		expect(reviewersOf(first.stdout)).toEqual(seats);
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
 		git(s.repo, "commit", "-qam", "fix");
@@ -427,7 +428,7 @@ fakes("accepting a level XL head's findings refuses a lower level's rounds", asy
 		expect(refused.stderr).toContain("a head at level XL was last reviewed at level S");
 		const same = await accept(s.repo, "Fine.");
 		expect(same.code, same.stderr).toBe(0);
-		expect(reviewersOf(same.stdout)).toEqual(["reviewer claude claude-opus-5-6 medium"]);
+		expect(reviewersOf(same.stdout)).toEqual(["reviewer claude claude-opus-5-6 high"]);
 	} finally {
 		unstubAllGlobals();
 	}
@@ -547,7 +548,7 @@ fakes("an acceptance needs the user's attestation", async () => {
 });
 
 fakes(
-	"review-opus-medium runs Opus at medium on 25% of unguarded M-XL writer code PRs and excludes the rest",
+	"review-opus-xhigh runs Opus at xhigh on 25% of unguarded M-XL writer code PRs and excludes the rest",
 	async () => {
 		enableExperiments();
 		const s = setup();
@@ -570,66 +571,66 @@ fakes(
 		};
 
 		// S is outside the pilot, so it records no assignment (checked before lifting the PR's floor to M/L).
-		expect(await run("S", 4)).toEqual({
-			efforts: [["claude", "medium"]],
+		expect(await run("S", 5)).toEqual({
+			efforts: [["claude", "high"]],
 			experiments: [undefined],
 		});
-		// acme/widget#4 draws arm B (medium); acme/widget#11 draws arm A (high).
-		expect(await run("M", 4)).toEqual({
+		// acme/widget#5 draws arm B (xhigh); acme/widget#3 draws arm A (high).
+		expect(await run("M", 5)).toEqual({
 			efforts: [
-				["claude", "medium"],
+				["claude", "xhigh"],
 				["codex", "medium"],
 			],
-			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: "B" }, { [REVIEW_OPUS_MEDIUM.id]: "B" }],
+			experiments: [{ [REVIEW_OPUS_XHIGH.id]: "B" }, { [REVIEW_OPUS_XHIGH.id]: "B" }],
 		});
-		expect(await run("M", 11)).toEqual({
+		expect(await run("M", 3)).toEqual({
 			efforts: [
 				["claude", "high"],
 				["codex", "medium"],
 			],
-			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: "A" }, { [REVIEW_OPUS_MEDIUM.id]: "A" }],
+			experiments: [{ [REVIEW_OPUS_XHIGH.id]: "A" }, { [REVIEW_OPUS_XHIGH.id]: "A" }],
 		});
-		expect(await run("L", 4)).toEqual({
+		expect(await run("L", 5)).toEqual({
 			efforts: [
-				["claude", "medium"],
+				["claude", "xhigh"],
 				["codex", "medium"],
 			],
-			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: "B" }, { [REVIEW_OPUS_MEDIUM.id]: "B" }],
+			experiments: [{ [REVIEW_OPUS_XHIGH.id]: "B" }, { [REVIEW_OPUS_XHIGH.id]: "B" }],
 		});
 		// Contributor PRs and hosts with experiments disabled are explicitly excluded and keep Opus high.
-		expect(await run("L", 4, false)).toEqual({
+		expect(await run("L", 5, false)).toEqual({
 			efforts: [
 				["claude", "high"],
 				["codex", "medium"],
 			],
-			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }, { [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }],
+			experiments: [{ [REVIEW_OPUS_XHIGH.id]: EXCLUDED }, { [REVIEW_OPUS_XHIGH.id]: EXCLUDED }],
 		});
 		const config = join(s.repo, "..", "models.json");
 		writeFileSync(config, JSON.stringify({ experiments: false }));
 		stubEnv("QUEST_MODELS_FILE", config);
-		expect(await run("L", 4)).toEqual({
+		expect(await run("L", 5)).toEqual({
 			efforts: [
 				["claude", "high"],
 				["codex", "medium"],
 			],
-			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }, { [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }],
+			experiments: [{ [REVIEW_OPUS_XHIGH.id]: EXCLUDED }, { [REVIEW_OPUS_XHIGH.id]: EXCLUDED }],
 		});
 		stubEnv("QUEST_MODELS_FILE", undefined);
 		// Guarded paths (e.g. workflows) are excluded and keep Opus high.
 		write(s.repo, ".github/workflows/ci.yml", "name: ci\n");
 		git(s.repo, "add", "-A");
 		git(s.repo, "commit", "-qm", "workflow");
-		expect(await run("L", 4)).toEqual({
+		expect(await run("L", 5)).toEqual({
 			efforts: [
 				["claude", "high"],
 				["codex", "medium"],
 			],
-			experiments: [{ [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }, { [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }],
+			experiments: [{ [REVIEW_OPUS_XHIGH.id]: EXCLUDED }, { [REVIEW_OPUS_XHIGH.id]: EXCLUDED }],
 		});
 		// A PR continuing a prior high Claude session (such as a pre-PR branch review) is excluded from both arms.
 		git(s.repo, "rm", "-q", ".github/workflows/ci.yml");
 		git(s.repo, "commit", "-qm", "drop workflow");
-		for (const number of [4, 11]) {
+		for (const number of [5, 3]) {
 			const seeded = setup();
 			await review({ root: seeded.repo, size: "M" }, { env: process.env, queue: () => {} });
 			write(seeded.repo, "src/lib.ts", `export const x = ${number};\n`);
@@ -652,7 +653,7 @@ fakes(
 				`PR #${number}`,
 			).toEqual({
 				efforts: [["claude", "high"]],
-				experiments: [{ [REVIEW_OPUS_MEDIUM.id]: EXCLUDED }],
+				experiments: [{ [REVIEW_OPUS_XHIGH.id]: EXCLUDED }],
 			});
 		}
 	},

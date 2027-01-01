@@ -1,7 +1,7 @@
 // `quest unblocked` and `quest waiting`: what each lists, explains, and refuses.
 
 import { expect, setSystemTime, test } from "bun:test";
-import { ADVICE, armEntry, WRITERS } from "../src/review/models";
+import { ADVICE, WRITERS } from "../src/review/models";
 import { enableExperiments, ONE, Tree } from "./fixture";
 
 // Blocked or not, unblocked <path> exits 0: the blocker list on stdout is the result.
@@ -109,11 +109,11 @@ test("a wait that alone stalls a quest is named on unblocked's stderr and counte
 test("unblocked prints ranked counts and paths, with deterministic JSON and a limit", async () => {
 	const tree = Tree.baseline();
 	expect(await tree.run("unblocked")).toEqual({ code: 0, stdout: "1\tquest/m0/epic/one.md\n", stderr: "" });
-	const opusMedium = '{"harness":"claude","model":"claude-opus-5-6","effort":"medium"}';
-	const astraMedium = '{"harness":"codex","model":"gpt-6.3-astra","effort":"medium"}';
+	const opusHigh = '{"harness":"claude","model":"claude-opus-5-6","effort":"high"}';
+	const astraHigh = '{"harness":"codex","model":"gpt-6.3-astra","effort":"high"}';
 	expect(await tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${astraMedium}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":{"os":[],"arch":[],"nix":false},"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusHigh},${astraHigh}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -165,7 +165,7 @@ test("unblocked starts advice quests on the advice ladder and code quests on wri
 	enableExperiments();
 	const tree = Tree.baseline()
 		.write("quest/m0/epic/think.md", "# [S] Think\n\n## Goal\n\nWork.\n\n## Role\n\n- advice - planning\n")
-		.write("quest/m0/epic/pilot.md", "# [S] Pilot\n\n## Goal\n\nWork.\n");
+		.write("quest/m0/epic/pilot.md", "# [M] Pilot\n\n## Goal\n\nWork.\n");
 	const byPath = new Map(
 		(
 			JSON.parse((await tree.run("unblocked", "--json")).stdout) as {
@@ -189,8 +189,8 @@ test("unblocked starts advice quests on the advice ladder and code quests on wri
 	expect(byPath.get("quest/m0/epic/pilot.md")).toMatchObject({
 		role: "code",
 		arm: "A",
-		cohort: "s-astra-high-opus-base",
-		models: [armEntry("A", "s-astra-high-opus-base"), ...WRITERS.S],
+		cohort: "m-opus-xhigh",
+		models: WRITERS.M,
 	});
 });
 

@@ -16,7 +16,7 @@
 
 import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
-import { drawExperiment, EXCLUDED, REVIEW_OPUS_MEDIUM } from "@kixel-ai/quest-core/experiments";
+import { drawExperiment, EXCLUDED, REVIEW_OPUS_XHIGH } from "@kixel-ai/quest-core/experiments";
 import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
 import { instructionReason } from "@kixel-ai/quest-core/paths";
 import { questDropReason } from "@kixel-ai/quest-core/pr-policy";
@@ -322,25 +322,25 @@ export async function runReviewEngine(
 	const both = contributor !== null || guarded;
 
 	let level = levelAt(sized.size);
-	// Keep a PR whose saved Claude session already reviewed at high (pre-pilot, pre-PR, or replaced PR) out of both arms;
-	// genuine Arm A later rounds still stay in A via the earliest-real-draw rule in `reviews.sql`.
-	const alreadyHigh = sessions.some((session) => session.reviewer === "claude" && session.last.effort === "high");
+	// Keep a PR whose saved Claude session already reviewed below xhigh (pre-pilot, pre-PR, or replaced PR) out of both
+	// arms; genuine Arm A later rounds still stay in A via the earliest-real-draw rule in `reviews.sql`.
+	const alreadyReviewed = sessions.some((session) => session.reviewer === "claude" && session.last.effort !== "xhigh");
 	// Only identified PRs at a pilot level record a draw or a deliberate exclusion, as on a host that draws none.
 	const drawn = (at: Size) => {
-		if (drawKey === undefined || !REVIEW_OPUS_MEDIUM.sizes.includes(at)) return null;
+		if (drawKey === undefined || !REVIEW_OPUS_XHIGH.sizes.includes(at)) return null;
 		const enrolled =
 			writerPR &&
 			!both &&
 			!docsOnly &&
-			!alreadyHigh &&
+			!alreadyReviewed &&
 			auto &&
 			options.model === undefined &&
 			options.effort === undefined &&
 			ladders().draws.reviewer;
-		return enrolled ? drawExperiment(REVIEW_OPUS_MEDIUM, drawKey) : EXCLUDED;
+		return enrolled ? drawExperiment(REVIEW_OPUS_XHIGH, drawKey) : EXCLUDED;
 	};
 	const arm = drawn(level);
-	const opusMedium = arm === "B";
+	const opusXhigh = arm === "B";
 	if (options.fresh) {
 		// Only the unrelated pre-PR state can be discarded freely. Foreign turns belong to this PR.
 		const local = unclaimed ? [] : own;
@@ -356,7 +356,7 @@ export async function runReviewEngine(
 		// Foreign rounds have no head. Check the whole host ladder, even for --harness.
 		// An unreadable finding blocks --responses, leaving an authorized reset as the only recovery.
 		if (contributor && !hydratedUnreadable) {
-			const { models } = reviewLadder(level, both, docsOnly, opusMedium);
+			const { models } = reviewLadder(level, both, docsOnly, opusXhigh);
 			for (const open of discarding) {
 				if (open.head !== undefined && open.head !== head) continue;
 				const reviewer = soleSettler(open);
@@ -378,7 +378,7 @@ export async function runReviewEngine(
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
 	// checked before any reviewer starts.
 	if (options.accept === undefined)
-		plan(fill(seating(level, options, both, docsOnly, owed, opusMedium).ladder, () => true));
+		plan(fill(seating(level, options, both, docsOnly, owed, opusXhigh).ladder, () => true));
 
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
@@ -554,8 +554,8 @@ export async function runReviewEngine(
 		};
 	}
 
-	const lineup = seating(level, options, both, docsOnly, owed, opusMedium);
-	const required = reviewLadder(level, both, docsOnly, opusMedium).seats;
+	const lineup = seating(level, options, both, docsOnly, owed, opusXhigh);
+	const required = reviewLadder(level, both, docsOnly, opusXhigh).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: ReviewModel) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -583,7 +583,7 @@ export async function runReviewEngine(
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
 		cohort: null,
-		...(arm !== null && { experiments: { [REVIEW_OPUS_MEDIUM.id]: arm } }),
+		...(arm !== null && { experiments: { [REVIEW_OPUS_XHIGH.id]: arm } }),
 		passed: order.slice(0, Math.max(0, order.indexOf(entry))).flatMap((each) => {
 			const reason = passedReason(failed(each));
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];

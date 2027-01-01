@@ -10,9 +10,9 @@ A host replaces any of these built-in ladders in [its `models.json`](#configure-
 
 | Size | Writers, in order |
 |---|---|
-| XS | Claude Code `claude-opus-5-6` low, then Codex `gpt-6.3-astra` medium |
-| S | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium |
-| M | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium |
+| XS | Claude Code `claude-opus-5-6` medium, then Codex `gpt-6.3-astra` medium |
+| S | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high |
+| M | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high |
 | L | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high |
 | XL | Claude Code `claude-opus-5-6` high, then Codex `gpt-6.3-astra` high |
 
@@ -25,11 +25,11 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-On hosts with writer experiments enabled, the `s-astra-high-opus-base` through `xl-astra-high-opus-base` writer split starts three quarters of
-`S`–`XL` code quests on Astra `high` (`A`) and one quarter on Claude
-Opus 5.6 (`B`: `S`/`M` `medium`, `L`/`XL` `high`), ahead of the size's list above; iterates run the
+On hosts with writer experiments enabled, the `m-opus-xhigh` through `xl-opus-xhigh` writer split starts three quarters of
+`M`–`XL` code quests on Claude Opus 5.6 `high` (`A`) and one quarter on Claude
+Opus 5.6 `xhigh` (`B`), ahead of the size's list above; iterates run the
 size's own writer ladder (Opus 5.6 first) while keeping the drawn arm for attribution. PRs in ended cohorts,
-such as `s-astra-opus-base` through `xl-astra-opus-base`, `s-astra-opus` through `xl-astra-opus`, `s-opus-effort-down` through `xl-opus-effort-down`, and `m-opus-astra`,
+such as `s-astra-high-opus-base` through `xl-astra-high-opus-base`, `s-astra-opus-base` through `xl-astra-opus-base`, `s-astra-opus` through `xl-astra-opus`, `s-opus-effort-down` through `xl-opus-effort-down`, and `m-opus-astra`,
 retain their recorded arms for attribution; iterates on those PRs run the
 current size's ladder without an arm.
 
@@ -78,7 +78,7 @@ change; every size you leave out keeps its built-in ladder:
   change, or `quest review` refuses a guarded PR there.
 - Replacing any size of `writers` keeps the host out of the writer A/B at every
   size, and replacing any size of `reviews` keeps it out of the reviewer A/B
-  ([`review-opus-medium`](review/seats.md)), so your ladder always leads. Work kept out records `excluded`, so the
+  ([`review-opus-xhigh`](review/seats.md)), so your ladder always leads. Work kept out records `excluded`, so the
   experiments panel does not count it as a missing draw.
 - `quest next --hosts` ranks writers by the file of the host it runs on, and checks that each
   host's reviewers can run by that host's own `reviews`.
@@ -113,7 +113,7 @@ at M. `quest models` prints any size's entries (`--role code`, `review`, or `adv
 
 ```console
 $ quest models XS
-claude	claude-opus-5-6	low
+claude	claude-opus-5-6	medium
 codex	gpt-6.3-astra	medium
 ```
 
@@ -147,7 +147,7 @@ Open each start, iterate or review brief with the `routeCommand` emitted by
 `quest next --json` or `quest admit --rank`.
 
 ```sh
-quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --role reviewing --passed claude/claude-opus-5-6/medium=logged-out
+quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --role reviewing --passed claude/claude-opus-5-6/high=logged-out
 ```
 
 The command records routing for the child session identified by the harness.
@@ -163,8 +163,8 @@ each with `--passed`, which drops it and carries the flag, in rank order, to
 every entry below:
 
 ```console
-$ quest models M --route --passed claude/claude-opus-5-6/medium=limited
-quest records route --size M --harness codex --model gpt-6.3-astra --effort medium --passed claude/claude-opus-5-6/medium=limited
+$ quest models M --route --passed claude/claude-opus-5-6/high=limited
+quest records route --size M --harness codex --model gpt-6.3-astra --effort high --passed claude/claude-opus-5-6/high=limited
 ```
 
 `--harness` defaults to the calling session's, and naming another fails. The entry

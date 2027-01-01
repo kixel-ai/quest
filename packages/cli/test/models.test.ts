@@ -129,15 +129,13 @@ test("models ranks each role's list and rejects ended writer cohorts", async () 
 	const tree = Tree.baseline();
 	expect(await tree.run("models", "XS")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-opus-5-6\tlow\ncodex\tgpt-6.3-astra\tmedium\n",
+		stdout: "claude\tclaude-opus-5-6\tmedium\ncodex\tgpt-6.3-astra\tmedium\n",
 		stderr: "",
 	});
-	expect((await tree.run("models", "S")).stdout).toBe(
-		"claude\tclaude-opus-5-6\tmedium\ncodex\tgpt-6.3-astra\tmedium\n",
-	);
+	expect((await tree.run("models", "S")).stdout).toBe("claude\tclaude-opus-5-6\thigh\ncodex\tgpt-6.3-astra\thigh\n");
 	expect(JSON.parse((await tree.run("models", "M", "--json")).stdout)).toEqual([
-		{ harness: "claude", model: "claude-opus-5-6", effort: "medium" },
-		{ harness: "codex", model: "gpt-6.3-astra", effort: "medium" },
+		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
+		{ harness: "codex", model: "gpt-6.3-astra", effort: "high" },
 	]);
 	expect(JSON.parse((await tree.run("models", "L", "--json")).stdout)).toEqual([
 		{ harness: "claude", model: "claude-opus-5-6", effort: "high" },
@@ -176,14 +174,18 @@ test("models ranks each role's list and rejects ended writer cohorts", async () 
 		code: 2,
 		stderr: expect.stringContaining("cohort m-astra-opus-base has ended"),
 	});
-	expect(await arm("M", "A", "m-astra-high-opus-base")).toEqual({
+	expect(await arm("M", "B", "m-astra-high-opus-base")).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("cohort m-astra-high-opus-base has ended"),
+	});
+	expect(await arm("M", "A", "m-opus-xhigh")).toEqual({
 		code: 0,
-		stdout: "codex\tgpt-6.3-astra\thigh\n",
+		stdout: "claude\tclaude-opus-5-6\thigh\n",
 		stderr: "",
 	});
-	expect(await arm("M", "B", "m-astra-high-opus-base")).toEqual({
+	expect(await arm("M", "B", "m-opus-xhigh")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-opus-5-6\tmedium\n",
+		stdout: "claude\tclaude-opus-5-6\txhigh\n",
 		stderr: "",
 	});
 	expect(await arm("L", "B", "l-opus-effort-down")).toMatchObject({

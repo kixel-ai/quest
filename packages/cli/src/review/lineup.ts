@@ -51,9 +51,9 @@ export function seating(
 	guarded: boolean,
 	docsOnly: boolean,
 	owed: ReadonlySet<ReviewHarness> = new Set(),
-	opusMedium = false,
+	opusXhigh = false,
 ): Lineup {
-	const ladder = reviewLadder(level, guarded, docsOnly, opusMedium);
+	const ladder = reviewLadder(level, guarded, docsOnly, opusXhigh);
 	if (choice.harness !== undefined) {
 		const { picked } = pickReviewer(level, choice);
 		return { ladder: { seats: 1, models: [picked] }, named: picked };

@@ -471,7 +471,7 @@ fakes(
 	"the outcomes a failed post settled reach Kixel Quest with the round's repeat, on the PR that holds them",
 	async () => {
 		const s = setup();
-		const pulls = [{ number: 11, body: "" }];
+		const pulls = [{ number: 3, body: "" }];
 		const writes = onGitHub(s.repo, pulls);
 		try {
 			expect((await quest("--root", s.repo, "review")).code).toBe(0);
@@ -499,14 +499,14 @@ fakes(
 			stubGlobal("fetch", github);
 			const calls = s.calls().length;
 			// The PR was replaced since the first round was posted, so the outcome still goes to the one holding it.
-			pulls[0]!.number = 12;
+			pulls[0]!.number = 4;
 			const repeated = await quest("--root", s.repo, "review");
 			expect(repeated.code, repeated.stderr).toBe(0);
 			expect(s.calls()).toHaveLength(calls);
 			expect(writes.posts).toHaveLength(3);
 			expect(writes.posts[2]!.runs).toMatchObject([
 				{
-					number: 12,
+					number: 4,
 					outcome: "passed",
 					rounds: [{ harness: "claude", round: 2 }],
 					unneeded: { harness: "codex" },
@@ -515,7 +515,7 @@ fakes(
 			expect(codex(writes.posts[1]!.outcomes)).toEqual([
 				{
 					repository: "acme/widget",
-					number: 11,
+					number: 3,
 					harness: "codex",
 					session: "thread-1",
 					round: 1,
