@@ -13,6 +13,7 @@ import {
 	has,
 	holds,
 	type Link,
+	markdown,
 	owner,
 	parse,
 	permanent,
@@ -102,34 +103,37 @@ export function move(sources: Source[], moves: readonly Move[]): Moved {
  * that moves no other text into the section: the heading is literal, the
  * document has no `## ` section of that name yet, and nothing but its own
  * content follows it before the next `## ` heading or the end. Anything else
- * stays for `quest check` to report. Returns the new text of every document
- * that changed.
+ * stays for `quest check` to report. Promoting one heading can free the one
+ * before it, so this repeats until none moves. Returns the new text of every
+ * document that changed.
  */
 export function promote(sources: Source[]): Map<string, string> {
 	const texts = new Map<string, string>();
 	for (const source of sources) {
-		const doc = parse(source.path, source.text);
-		const lines = source.text.split("\n");
-		let changed = false;
-		for (const heading of doc.offLevel) {
-			if (heading.depth < 3 || !heading.literal || !HEADINGS.includes(heading.text) || has(doc, heading.text)) {
-				continue;
-			}
-			const next = following(doc, heading)[0];
-			if (next !== undefined && next.depth !== 2) continue;
+		let text = source.text;
+		// Each pass shortens one heading, so this ends.
+		for (;;) {
+			const doc = parse(source.path, text);
+			const heading = doc.offLevel.find((each) => promotable(doc, each));
+			if (heading === undefined) break;
+			const lines = splitLines(text);
 			lines[heading.line - 1] = lines[heading.line - 1].replace(/^#+/, "##");
-			changed = true;
+			text = lines.join("");
 		}
-		if (changed) texts.set(source.path, lines.join("\n"));
+		if (text !== source.text) texts.set(source.path, text);
 	}
 	return texts;
 }
 
-/** The headings after `heading` in source order. */
-function following(doc: Doc, heading: Heading): Heading[] {
-	return [...doc.headings, ...doc.offLevel]
-		.filter((other) => other.line > heading.line)
-		.sort((a, b) => a.line - b.line);
+/** Whether `promote` may make this off-level heading of `doc` a section. */
+function promotable(doc: Doc, heading: Heading): boolean {
+	if (heading.nested || heading.depth < 3 || !heading.literal) return false;
+	if (!HEADINGS.includes(heading.text) || has(doc, heading.text)) return false;
+	// The next top-level heading, since a nested one is the section's own content.
+	const next = [...doc.headings, ...doc.offLevel]
+		.filter((other) => !other.nested && other.line > heading.line)
+		.sort((a, b) => a.line - b.line)[0];
+	return next === undefined || next.depth === 2;
 }
 
 /**
@@ -158,6 +162,14 @@ export function remove(sources: Source[], deleted: (path: string, from: string) 
 		const path = target(entry);
 		return entry.section === "Required" && path !== null && texts.has(path) && holds(doc.path, path);
 	};
+	const apply = (path: string, text: string | null) => {
+		if (text === null) return false;
+		texts.set(path, text);
+		parsed.set(path, parse(path, text));
+		changed.add(path);
+		return true;
+	};
+	// Every edit shortens a document, so this ends.
 	for (let progress = true; progress; ) {
 		progress = false;
 		const docs = [...parsed.values()];
@@ -168,21 +180,17 @@ export function remove(sources: Source[], deleted: (path: string, from: string) 
 				doc,
 				(entry) => linksDeleted(entry, doc.path) || finished(doc, entry) || held(doc, entry),
 			);
-			if (text === null) continue;
-			texts.set(doc.path, text);
-			parsed.set(doc.path, parse(doc.path, text));
-			changed.add(doc.path);
-			progress = true;
+			if (apply(doc.path, text)) progress = true;
 		}
-	}
-	for (const [path, text] of texts) {
-		const unlinked = unlink(text, parsed.get(path)!, (link) => {
-			const target = rooted(link.target);
-			return target !== null && deleted(target, path);
-		});
-		if (unlinked === null) continue;
-		texts.set(path, unlinked);
-		changed.add(path);
+		if (progress) continue;
+		// Only once no entry goes: a dropped entry takes its links with it.
+		for (const [path, doc] of parsed) {
+			const text = unlink(texts.get(path)!, doc, (link) => {
+				const target = rooted(link.target);
+				return target !== null && deleted(target, path);
+			});
+			if (apply(path, text)) progress = true;
+		}
 	}
 	return new Map([...changed].map((path) => [path, texts.get(path)!]));
 }
@@ -256,43 +264,78 @@ function unlink(text: string, doc: Doc, unlinking: (link: Link) => boolean): str
 	return edits.size === 0 ? null : splice(text, edits);
 }
 
-/** `doc` without the list entries `dropping` accepts, or `null` if it has none. */
+/** `text`'s lines as Markdown counts them, where a bare `\r` ends one too, each keeping its ending. */
+function splitLines(text: string): string[] {
+	return text.match(/[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+$/g) ?? [];
+}
+
+/**
+ * `doc` without the list entries `dropping` accepts, or `null` if it has none.
+ * A list section that lost entries and has no block left goes with its heading,
+ * since an empty `Required` would block its quest forever. Link definitions and
+ * other headings in it stay: neither is an entry, and other text may use them.
+ */
 function drop(text: string, doc: Doc, dropping: (entry: Entry) => boolean): string | null {
-	const lines = text.split("\n");
-	// A trailing newline leaves an empty last element, which is not a line.
-	const count = text.endsWith("\n") ? lines.length - 1 : lines.length;
+	const doomed = new Set(doc.entries.filter(dropping).map((entry) => entry.line));
+	if (doomed.size === 0) return null;
+
+	const lines = splitLines(text);
 	const dropped = new Set<number>();
-	for (const entry of doc.entries) {
-		if (!dropping(entry)) continue;
-		for (let line = entry.line; line <= entry.end; line++) dropped.add(line - 1);
+	const blocks = markdown(text).children.map((node) => ({
+		node,
+		start: node.position!.start.line,
+		end: node.position!.end.line,
+	}));
+	for (const { line, end } of doc.entries) {
+		if (doomed.has(line)) for (let each = line; each <= end; each++) dropped.add(each);
 	}
-	if (dropped.size === 0) return null;
-
-	// A section that lost entries and has nothing left but blank lines goes
-	// with its heading: an empty `Required` would block its quest forever.
-	doc.headings.forEach((heading, index) => {
-		if (!LIST_SECTIONS.includes(heading.text)) return;
-		const end = index + 1 < doc.headings.length ? doc.headings[index + 1].line - 1 : count;
-		const body = Array.from({ length: end - heading.line }, (_, i) => heading.line + i);
-		if (!body.some((i) => dropped.has(i))) return;
-		if (!body.every((i) => dropped.has(i) || lines[i].trim() === "")) return;
-		dropped.add(heading.line - 1);
-		for (const i of body) dropped.add(i);
-	});
-
-	// Removing a block between two blank lines would leave both; keep one.
-	const out: string[] = [];
-	let gap = false;
-	lines.forEach((line, i) => {
-		if (dropped.has(i)) {
-			gap = true;
-			return;
+	type Block = (typeof blocks)[number];
+	const emptied = new Set<number>();
+	const gone = ({ node, start }: Block) =>
+		emptied.has(start) ||
+		(node.type === "list" && node.children.every((item) => doomed.has(item.position!.start.line)));
+	const aside = ({ node, start }: Block) =>
+		!emptied.has(start) && (node.type === "definition" || node.type === "heading");
+	// Last first, so a `### Required` emptied inside a `## Required` no longer counts as its content.
+	const named = [...doc.headings, ...doc.offLevel]
+		.filter(({ nested, depth, text }) => !nested && depth > 1 && LIST_SECTIONS.includes(text))
+		.sort((a, b) => b.line - a.line);
+	for (const heading of named) {
+		const after = blocks.filter(({ start }) => start > heading.line);
+		const next = after.find(({ node }) => node.type === "heading" && (node.depth === 2 || heading.depth > 2));
+		const until = next?.start ?? lines.length + 1;
+		const body = after.filter(({ start }) => start < until);
+		if (!body.some(gone) || !body.every((block) => gone(block) || aside(block))) continue;
+		emptied.add(heading.line);
+		for (let line = heading.line; line < until; line++) {
+			if (!body.some((block) => aside(block) && block.start <= line && line <= block.end)) dropped.add(line);
 		}
-		const blank = line.trim() === "";
-		if (!(gap && blank && out.length > 0 && out[out.length - 1].trim() === "")) out.push(line);
-		gap = false;
+	}
+
+	const blockAt = (line: number) => blocks.find(({ start, end }) => start <= line && line <= end);
+	const out: string[] = [];
+	let kept = 0;
+	lines.forEach((line, i) => {
+		const number = i + 1;
+		if (dropped.has(number)) return;
+		if (out.length > 0 && kept !== number - 1) {
+			const last = out[out.length - 1];
+			const blank = line.trim() === "";
+			if (last.trim() === "") {
+				// Removing a block between two blank lines would leave both; keep one.
+				if (blank) out.pop();
+			} else if (!blank) {
+				// Nothing divides two blocks that now touch, so a definition would join the paragraph above it.
+				const above = blockAt(kept);
+				if (above !== blockAt(number) && above?.node.type !== "heading") out.push(/[\r\n]+$/.exec(last)![0]);
+			}
+		}
+		out.push(line);
+		kept = number;
 	});
-	return out.join("\n");
+	// A removal at the end leaves the blank line that came before it.
+	if (kept !== lines.length && out.length > 1 && out[out.length - 1].trim() === "") out.pop();
+	return out.join("");
 }
 
 /**

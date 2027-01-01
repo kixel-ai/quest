@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "@kixel-ai/quest-core/doc";
 import { check } from "@kixel-ai/quest-core/rules";
+import * as fc from "fast-check";
 import { fixEdits } from "../src/quest/move";
 import { initRepository, tempDir } from "./fixture";
 
@@ -62,4 +63,44 @@ test("quest check --fix removes deleted links on a real git history and is byte-
 		expect(twice).toEqual(new Map());
 		for (const source of after) expect(source.text).not.toContain("/quest/m0/deleted.md");
 	}
+});
+
+test("quest check --fix reaches a fixpoint on consecutive and duplicate off-level headings", () => {
+	const root = makeRepository("Required", 0, 2);
+	const deleted = "quest/m0/deleted.md";
+	const kept = "quest/m0/README.md";
+	const present = (path: string) => path !== deleted;
+	const heading = fc.record({
+		name: fc.constantFrom("Required", "Related", "Related", "Plan"),
+		depth: fc.integer({ min: 2, max: 4 }),
+		entries: fc.uniqueArray(
+			fc.constantFrom(`- [x](/${deleted})`, "- [x][gone]", "- [x][a\\]: b]", "- [site](https://example.com)"),
+			{ minLength: 1, maxLength: 3 },
+		),
+	});
+	// The kinds of finding a repair must never introduce, whatever it reveals in the content it promotes.
+	const broken = (text: string) =>
+		check([parse("quest/m0/one.md", text)], () => true)
+			.map(({ message }) => /^(duplicate|'## \w+' is empty)/.exec(message)?.[0])
+			.filter((kind) => kind !== undefined).length;
+	fc.assert(
+		fc.property(
+			fc.array(heading, { minLength: 1, maxLength: 6 }),
+			fc.boolean(),
+			fc.boolean(),
+			(headings, loose, crlf) => {
+				const sections = headings.map(
+					({ name, depth, entries }) => `${"#".repeat(depth)} ${name}\n\n${entries.join(loose ? "\n\n" : "\n")}\n`,
+				);
+				const definitions = `[gone]: /${deleted}\n[a\\]: b]: /${deleted}\n[kept]: /${kept}\n`;
+				const lf = `# [S] One\n\n## Goal\n\n> ## Required\n\n${sections.join("\n")}\n${definitions}`;
+				const text = crlf ? lf.replaceAll("\n", "\r\n") : lf;
+				const once = fixEdits(root, [{ path: "quest/m0/one.md", text }], present).get("quest/m0/one.md") ?? text;
+				expect(fixEdits(root, [{ path: "quest/m0/one.md", text: once }], present)).toEqual(new Map());
+				expect(broken(once)).toBeLessThanOrEqual(broken(text));
+				expect(parse("quest/m0/one.md", once).links.filter(({ target }) => target === `/${deleted}`)).toEqual([]);
+			},
+		),
+		{ seed: 14, numRuns: 150 },
+	);
 });

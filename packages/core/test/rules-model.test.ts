@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import * as fc from "fast-check";
 import { entries, has, parse, pending, SCHEDULED } from "../src/doc";
-import { remove } from "../src/edit";
+import { move, promote, remove, type Source } from "../src/edit";
 import { check } from "../src/rules";
 import { unblocked } from "../src/unblocked";
 
@@ -247,4 +247,212 @@ test("generated milestone inversions and nested epic containment are reported", 
 		}),
 		{ seed: 8, numRuns: 200 },
 	);
+});
+
+const DONE = "quest/m0/done.md";
+const KEPT = "quest/m0/kept.md";
+const NAMES = ["Required", "Related"] as const;
+
+/** A top-level list entry, and whether deleting `DONE` removes it. Labels hold what a naive scan trips on. */
+const entryArbitrary = fc.constantFrom(
+	{ text: `- [done](/${DONE})`, done: true },
+	{ text: "- [done][done]", done: true },
+	{ text: "- **[done][a\\]: b]** - why", done: true },
+	{ text: `- [kept](/${KEPT})`, done: false },
+	{ text: "- [kept][kept]", done: false },
+	{ text: `- [kept](/${KEPT}) - why\n\n  > ## Plan\n  >\n  > quoted`, done: false },
+	{ text: `- [kept](/${KEPT})\n\n  # Nested title\n\n  - nested [kept][kept]`, done: false },
+);
+
+/** Top-level prose that opens no section, for `## Plan`. */
+const proseArbitrary = fc.constantFrom(
+	"Plain text.",
+	"> ## Unknown\n>\n> - [kept][kept]",
+	"> # Quoted title",
+	"- item\n\n  ## Inner\n\n  text",
+	"- item\n  # Inner title",
+	"1. one\n\n   > ## Deep\n\n2. two [kept][kept]",
+	"```\n## Required\n\n- [done](/quest/m0/done.md)\n```",
+	"<!--\n## Required\n-->",
+	"### Detail",
+);
+
+const docArbitrary = fc.record({
+	prose: fc.array(proseArbitrary, { maxLength: 4 }),
+	sections: fc.array(
+		fc.record({
+			depth: fc.integer({ min: 2, max: 5 }),
+			entries: fc.uniqueArray(entryArbitrary, { minLength: 1, maxLength: 4 }),
+		}),
+		{ maxLength: 2 },
+	),
+	loose: fc.boolean(),
+	tight: fc.boolean(),
+	definitionsInside: fc.boolean(),
+	appendix: fc.boolean(),
+	crlf: fc.boolean(),
+	newline: fc.boolean(),
+});
+
+const DEFINITIONS = [`[done]: /${DONE}`, `[a\\]: b]: /${DONE}`, `[kept]: /${KEPT} "why"`];
+
+function adversarial(shape: typeof docArbitrary extends fc.Arbitrary<infer T> ? T : never): string {
+	const gap = shape.tight ? "\n" : "\n\n";
+	const blocks = ["# [S] One", "## Goal\n\nWork.", "## Plan", ...shape.prose];
+	shape.sections.forEach(({ depth, entries }, index) => {
+		blocks.push(
+			[`${"#".repeat(depth)} ${NAMES[index]}`, entries.map(({ text }) => text).join(shape.loose ? "\n\n" : "\n")].join(
+				gap,
+			),
+		);
+		// A definition cannot interrupt a list item's paragraph, so it always follows a blank line.
+		if (index === 0 && shape.definitionsInside) blocks.push(DEFINITIONS.join("\n"));
+	});
+	if (shape.appendix) blocks.push("# Appendix");
+	if (shape.sections.length === 0 || !shape.definitionsInside) blocks.push(DEFINITIONS.join("\n"));
+	const text = blocks.join("\n\n") + (shape.newline ? "\n" : "");
+	return shape.crlf ? text.replaceAll("\n", "\r\n") : text;
+}
+
+const quest = (path: string): Source => ({ path, text: `# [S] ${path}\n\n## Goal\n\nWork.\n` });
+const tree = (text: string): Source[] => [
+	{ path: "quest/README.md", text: "# Quests\n\n## Goal\n\nRoot.\n" },
+	{ path: "quest/m0/README.md", text: "# M0\n\n## Goal\n\nMilestone.\n" },
+	quest(KEPT),
+	{ path: "quest/m0/one.md", text },
+];
+const applied = (sources: Source[], texts: Map<string, string>) =>
+	sources.map(({ path, text }) => ({ path, text: texts.get(path) ?? text }));
+const messages = (sources: Source[]) =>
+	check(
+		sources.map(({ path, text }) => parse(path, text)),
+		(path) => path === DONE || sources.some((source) => source.path === path),
+	).map(({ message }) => message);
+
+test("only top-level blocks give an adversarial document its structure", () => {
+	fc.assert(
+		fc.property(docArbitrary, (shape) => {
+			const doc = parse("quest/m0/one.md", adversarial(shape));
+			expect(doc.title?.text).toBe("[S] One");
+			const named = shape.sections.map(({ depth }, index) => ({ depth, text: NAMES[index] }));
+			expect(doc.headings.map(({ text }) => text)).toEqual([
+				"Goal",
+				"Plan",
+				...named.filter(({ depth }) => depth === 2).map(({ text }) => text),
+			]);
+			expect(doc.headings.every(({ literal, nested }) => literal && !nested)).toBe(true);
+			named.forEach(({ depth, text }, index) => {
+				if (depth !== 2) return;
+				const own = shape.sections.slice(index).findIndex((section, at) => at > 0 && section.depth === 2);
+				const held = shape.sections.slice(index, own < 0 ? undefined : index + own).flatMap(({ entries }) => entries);
+				expect(entries(doc, text).map(({ target }) => target)).toEqual(
+					held.map(({ done }) => `/${done ? DONE : KEPT}`),
+				);
+			});
+		}),
+		{ seed: 11, numRuns: 500 },
+	);
+});
+
+test("removing and promoting in adversarial documents is idempotent and adds no finding", () => {
+	fc.assert(
+		fc.property(docArbitrary, (shape) => {
+			const before = tree(adversarial(shape));
+			const known = new Set(messages(before));
+			const gone = (path: string) => path === DONE;
+			const removed = applied(before, remove(before, gone));
+			expect(remove(removed, gone)).toEqual(new Map());
+			const promoted = applied(before, promote(before));
+			expect(promote(promoted)).toEqual(new Map());
+			// Promotion reveals what its section already got wrong, so that is judged against the document written at `## `.
+			const level = { ...shape, sections: shape.sections.map((section) => ({ ...section, depth: 2 })) };
+			const revealed = new Set([...known, ...messages(tree(adversarial(level)))]);
+			const fixed = applied(promoted, remove(promoted, gone));
+			expect(messages(fixed).filter((message) => !revealed.has(message))).toEqual([]);
+
+			const doc = parse("quest/m0/one.md", removed.at(-1)!.text);
+			expect(doc.links.filter(({ target }) => target === `/${DONE}`)).toEqual([]);
+			expect(messages(removed).filter((message) => !known.has(message))).toEqual([]);
+			// Every link the removal kept still resolves, so no definition was cut or swallowed.
+			const keptLinks = (text: string) =>
+				parse("quest/m0/one.md", text).links.filter(({ target }) => target === `/${KEPT}`).length;
+			expect(keptLinks(removed.at(-1)!.text)).toBe(keptLinks(before.at(-1)!.text));
+			if (shape.crlf) expect(removed.at(-1)!.text.replaceAll("\r\n", "")).not.toMatch(/[\r\n]/);
+		}),
+		{ seed: 12, numRuns: 200 },
+	);
+});
+
+test("moving a quest and moving it back restores every adversarial document", () => {
+	fc.assert(
+		fc.property(docArbitrary, (shape) => {
+			const before = tree(adversarial(shape));
+			const there = [
+				{ from: DONE, to: "quest/m0/a (b).md" },
+				{ from: KEPT, to: "quest/m0/deep/kept.md" },
+			];
+			const back = there.map(({ from, to }) => ({ from: to, to: from }));
+			const moved = move(before, there);
+			expect(moved.missed).toEqual([]);
+			const during = before.map(({ path, text }) => {
+				const to = there.find(({ from }) => from === path)?.to ?? path;
+				return { path: to, text: moved.texts.get(to) ?? text };
+			});
+			const targets = (text: string) => parse("quest/m0/one.md", text).links.map(({ target }) => target);
+			expect(targets(during.at(-1)!.text)).toEqual(
+				targets(before.at(-1)!.text).map((target) =>
+					target === `/${DONE}` ? "/quest/m0/a%20%28b%29.md" : "/quest/m0/deep/kept.md",
+				),
+			);
+			const restored = move(during, back);
+			expect(restored.missed).toEqual([]);
+			const after = during.map(({ path, text }) => {
+				const to = back.find(({ from }) => from === path)?.to ?? path;
+				return { path: to, text: restored.texts.get(to) ?? text };
+			});
+			expect(after).toEqual(before);
+		}),
+		{ seed: 13, numRuns: 200 },
+	);
+});
+
+const edited = (text: string, edit: (sources: Source[]) => Map<string, string>) =>
+	edit([{ path: "quest/m0/one.md", text }]).get("quest/m0/one.md") ?? text;
+const unlinkDone = (sources: Source[]) => remove(sources, (path) => path === DONE);
+
+test("a definition outlives its emptied section without joining the text above", () => {
+	expect(
+		edited(`Work.\n## Required\n[done]: /${DONE}\n[kept]: /${KEPT}\n- [done]\n\n## Plan\n\n[kept]\n`, unlinkDone),
+	).toBe(`Work.\n\n[done]: /${DONE}\n[kept]: /${KEPT}\n\n## Plan\n\n[kept]\n`);
+});
+
+test("removal counts a bare carriage return as the line ending Markdown does", () => {
+	expect(edited(`Old\rmac\n\n## Related\n\n- [done](/${DONE})\n- [kept](/${KEPT})\n`, unlinkDone)).toBe(
+		`Old\rmac\n\n## Related\n\n- [kept](/${KEPT})\n`,
+	);
+});
+
+test("an emptied section goes even when it held only other headings or another emptied section", () => {
+	const head = "## Goal\n\nWork.\n";
+	const required = (rest: string) => `${head}\n## Required\n\n- [done](/${DONE})\n${rest}`;
+	expect(edited(required(`\n### Required\n\n- [done](/${DONE})\n`), unlinkDone)).toBe(head);
+	expect(edited(required("\n### Notes\n"), unlinkDone)).toBe(`${head}\n### Notes\n`);
+	expect(edited(required("\nSome prose.\n"), unlinkDone)).toBe(`${head}\n## Required\n\nSome prose.\n`);
+});
+
+test("promotion reaches every consecutive heading and keeps one of each name", () => {
+	const body = (marks: string) => `${marks} Required\n\n- a\n\n${marks} Related\n\n- b\n\n${marks} Closes\n\n- c\n`;
+	expect(edited(body("###"), promote)).toBe(body("##"));
+	expect(edited("### Required\n\n- a\n\n## Plan\n\n### Required\n\n- b\n", promote)).toBe(
+		"## Required\n\n- a\n\n## Plan\n\n### Required\n\n- b\n",
+	);
+});
+
+test("a section name nested in a quote or list item is reported, not read", () => {
+	for (const nested of ["> ## Required\n>\n> - [kept](/quest/m0/kept.md)", "- item\n\n  ## Required"]) {
+		const found = messages(tree(`# [S] One\n\n## Goal\n\nWork.\n\n${nested}\n`));
+		expect(found).toEqual([
+			"'Required' inside a quote or list item opens no section; write it as a top-level '## Required' or rename it",
+		]);
+	}
 });

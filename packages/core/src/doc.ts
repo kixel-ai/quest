@@ -104,19 +104,21 @@ export interface Heading {
 	 * decorated headings render the same, but literal syntax is the contract.
 	 */
 	literal: boolean;
+	/** Whether it sits in a block quote or list item, where it is illustration and opens no section. */
+	nested: boolean;
 }
 
 /** One parsed quest document: the structure the rules read, nothing else. */
 export interface Doc {
 	/** Repository-relative, e.g. `quest/m0/one.md`. */
 	path: string;
-	/** The document's `# ` title, used for a quest's t-shirt size. */
+	/** The document's first top-level `# ` heading, used for a quest's t-shirt size. */
 	title: Heading | null;
-	/** `## ` headings only. Deeper levels are free-form prose structure. */
+	/** Top-level `## ` headings only, each opening a section. Deeper levels are free-form prose structure. */
 	headings: Heading[];
 	/**
-	 * Every heading at another level, `# ` included, in source order. Free-form
-	 * prose structure, except that a section name written here is a mistake the
+	 * Every other heading, in source order: those at another level, `# `
+	 * included, and nested ones at any level. Free-form prose structure, except that a section name written here is a mistake the
 	 * rules report: readiness and `quest waiting` read only `## ` sections.
 	 */
 	offLevel: Heading[];
@@ -492,9 +494,6 @@ export function rooted(target: string): string | null {
 	return target.startsWith("/") ? resolve("", target) : null;
 }
 
-/** Nodes whose children are blocks, so an `html` child is block HTML rather than inline. */
-const CONTAINERS = new Set(["root", "blockquote", "listItem"]);
-
 /** Block-level nodes, which separate the words of an entry that spans more than one. */
 const BLOCKS = new Set([
 	"blockquote",
@@ -549,12 +548,53 @@ export function markdown(text: string): Root {
 	});
 }
 
-/** Parse already-loaded Markdown. `path` stays repository-relative. */
+const lineOf = (node: Nodes) => node.position?.start.line ?? 1;
+const offsetOf = (node: Nodes) => node.position?.start.offset ?? 0;
+const endOf = (node: Nodes) => node.position?.end.offset ?? offsetOf(node);
+
+/**
+ * The link that opens `node`, a list item or what wraps its opening content,
+ * `null` when something else does, or `undefined` while nothing has rendered.
+ * `**[Blocker](/quest/b.md)**` is an opener, and so is a link in the paragraph
+ * a loose list puts around every item;
+ * `A customer who justifies [b](/quest/b.md)` is not.
+ */
+function opener(node: Nodes): Nodes | null | undefined {
+	switch (node.type) {
+		case "link":
+		case "linkReference":
+			return node;
+		case "definition":
+		case "break":
+			return undefined;
+		case "text":
+		case "inlineCode":
+			return node.value.trim() === "" ? undefined : null;
+		case "listItem":
+		case "emphasis":
+		case "strong":
+		case "paragraph": {
+			for (const child of node.children) {
+				const found = opener(child);
+				if (found !== undefined) return found;
+			}
+			// A link in an item's second paragraph is inside the item, not opening it.
+			return node.type === "paragraph" ? null : undefined;
+		}
+		default:
+			return null;
+	}
+}
+
+/**
+ * Parse already-loaded Markdown. `path` stays repository-relative. Structure
+ * comes only from the document's top-level blocks: a heading or list nested in
+ * a block quote or list item is illustration, so counting one would let
+ * `- evidence:` and an indented link become a real blocker. Only links are
+ * collected at every depth.
+ */
 export function parse(path: string, text: string): Doc {
 	const tree = markdown(text);
-	// Lines as grep sees them: a bare `\r` does not end one, so a CR-only file is
-	// one line and none of its headings are literal, which is what grep finds.
-	const lines = text.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
 	const definitions = collectDefinitions(tree, text);
 
 	let title: Heading | null = null;
@@ -563,226 +603,101 @@ export function parse(path: string, text: string): Doc {
 	const links: Link[] = [];
 	const found: Entry[] = [];
 	const blocks: Doc["blocks"] = [];
-	let entry: Entry | null = null;
 	let section: string | null = null;
 
-	// Depth of nesting, so a sub-list inside an entry does not read as a
-	// second entry, and so `fresh` tracks the innermost item.
-	let itemDepth = 0;
-	// Entries are the flat, top-level list. A bullet nested under a prose
-	// lead-in, or one inside a block quote, is illustration - counting it
-	// would let `- evidence:` + an indented link become a real blocker.
-	let quoteDepth = 0;
-	// Nothing but emphasis has been seen since the current item opened, so a
-	// link here is the item's opening link. `**[Blocker](/quest/b.md)**` is
-	// still an opener; `A customer who justifies [b](/quest/b.md)` is not.
-	let fresh = false;
-	let heading: { depth: number; line: number; text: string } | null = null;
-
-	const lineOf = (node: Nodes) => node.position?.start.line ?? 1;
-	const offsetOf = (node: Nodes) => node.position?.start.offset ?? 0;
-	const endOf = (node: Nodes) => node.position?.end.offset ?? text.length;
-	const labelOf = (node: Nodes): [number, number] => {
-		const children = "children" in node ? node.children : [];
-		const first = children.at(0);
-		const last = children.at(-1);
-		return first && last ? [offsetOf(first), endOf(last)] : [offsetOf(node) + 1, offsetOf(node) + 1];
+	const headingOf = (node: Extract<Nodes, { type: "heading" }>, nested: boolean): Heading => {
+		// A setext heading's line endings add nothing, so a wrapped title stays on one line in a finding.
+		const shown = rendered(node)
+			.replace(/\r\n|\r|\n/g, "")
+			.trim();
+		// The line as grep sees it: a bare `\r` does not end one. Exact, not
+		// trimmed: `rg '^## Required$'` does not match a line with trailing
+		// spaces either, and this rule exists precisely so the two never disagree.
+		const from = text.lastIndexOf("\n", offsetOf(node)) + 1;
+		const to = text.indexOf("\n", from);
+		const source = text.slice(from, to < 0 ? text.length : to).replace(/\r$/, "");
+		return {
+			line: lineOf(node),
+			depth: node.depth,
+			text: shown,
+			literal: source === `${"#".repeat(node.depth)} ${shown}`,
+			nested,
+		};
 	};
 
-	const addText = (value: string) => {
-		if (heading) {
-			// A setext heading's line endings add nothing, so a wrapped title
-			// stays on one line in a finding.
-			heading.text += value.replace(/\r\n|\r|\n/g, "");
-		} else if (entry) {
-			entry.text += value;
-		}
-		if (value.trim() !== "") fresh = false;
-	};
-
-	// Anything that is not a list item, an emphasis wrapper, or text ends the
-	// run of content an opening link may follow.
-	const other = () => {
-		if (itemDepth > 0) fresh = false;
-	};
-
-	const link = (node: Nodes, target: string, span: [number, number]) => {
-		// Reference-style links resolve to their definition, so they carry an
-		// edge like any other link. Only a top-level, unquoted item can hold an
-		// entry.
-		const position: Position =
-			itemDepth === 0 ? "prose" : fresh && itemDepth === 1 && quoteDepth === 0 ? "entry" : "inside";
-		fresh = false;
-		if (position === "entry" && entry) entry.target = target;
+	const addLink = (node: Nodes, at: { opening: Nodes | null; item: boolean; heading: boolean }) => {
+		if (node.type !== "link" && node.type !== "linkReference") return;
+		const first = node.children.at(0);
+		const last = node.children.at(-1);
+		// Reference-style links resolve to their definition, so they carry an edge like any other link. An inline
+		// destination follows the text, which may mention it too.
+		const destination =
+			node.type === "link"
+				? { url: node.url, span: [last ? endOf(last) : offsetOf(node), endOf(node)] as [number, number] }
+				: definitions.get(node.identifier);
+		if (destination === undefined) return;
 		links.push({
 			line: lineOf(node),
 			section,
-			target,
-			position,
-			span,
+			target: destination.url,
+			position: node === at.opening ? "entry" : at.item ? "inside" : "prose",
+			span: destination.span,
 			range: [offsetOf(node), endOf(node)],
-			label: labelOf(node),
-			heading: heading !== null,
+			label: first && last ? [offsetOf(first), endOf(last)] : [offsetOf(node) + 1, offsetOf(node) + 1],
+			heading: at.heading,
 			text: collapse(rendered(node)),
 		});
 	};
 
-	const enter = (node: Nodes) => {
-		switch (node.type) {
-			case "heading":
-				heading = { depth: node.depth, line: lineOf(node), text: "" };
-				if (node.depth > 2) other();
-				break;
-			case "blockquote":
-				quoteDepth++;
-				fresh = false;
-				break;
-			case "listItem":
-				if (itemDepth === 0 && quoteDepth === 0) {
-					entry = {
-						line: lineOf(node),
-						end: node.position?.end.line ?? lineOf(node),
-						section,
-						text: "",
-						target: null,
-						parts: itemParts(node),
-					};
-				}
-				itemDepth++;
-				fresh = true;
-				break;
-			case "link": {
-				// The destination follows the text, which may mention it too.
-				const last = node.children.at(-1);
-				link(node, node.url, [last ? endOf(last) : offsetOf(node), endOf(node)]);
-				break;
-			}
-			case "linkReference": {
-				const definition = definitions.get(node.identifier);
-				if (definition === undefined) {
-					other();
-				} else {
-					link(node, definition.url, definition.span);
-				}
-				break;
-			}
-			case "text":
-			case "inlineCode":
-				addText(node.value);
-				break;
-			case "break":
-				if (entry) entry.text += " ";
-				break;
-			// Emphasis wraps an opening link without displacing it, and so does
-			// the paragraph a LOOSE list puts around every item: clearing on its
-			// START would classify every entry in a blank-line-separated list as
-			// mid-sentence prose. Its END does clear, so a link that opens a
-			// SECOND paragraph is inside the item, not opening it.
-			case "emphasis":
-			case "strong":
-			case "paragraph":
-				break;
-			case "code":
-				other();
-				addText(node.value);
-				break;
-			case "image":
-			case "imageReference":
-				other();
-				addText(node.alt ?? "");
-				break;
-			default:
-				other();
+	/** Collect the links and nested headings under `node`, which change no structure. */
+	const collect = (node: Nodes, at: { opening: Nodes | null; item: boolean; heading: boolean }) => {
+		addLink(node, at);
+		if (!("children" in node)) return;
+		for (const child of node.children) {
+			if (child.type === "heading") offLevel.push(headingOf(child, true));
+			collect(child, {
+				...at,
+				item: at.item || child.type === "listItem",
+				heading: at.heading || child.type === "heading",
+			});
 		}
 	};
 
-	const exit = (node: Nodes) => {
-		switch (node.type) {
-			// Text is one leaf that `addText` already judged on entry: only
-			// non-blank text ends the run an opening link may follow.
-			case "text":
-			case "inlineCode":
-			case "break":
-				break;
-			case "heading":
-				if (heading) {
-					const done = heading;
-					heading = null;
-					const text = done.text.trim();
-					// Exact, not trimmed: `rg '^## Required$'` does not match a line
-					// with trailing spaces either, and this rule exists precisely so
-					// the two can never disagree.
-					const parsed: Heading = {
-						line: done.line,
-						depth: done.depth,
-						text,
-						literal: lines[done.line - 1] === `${"#".repeat(done.depth)} ${text}`,
-					};
-					if (done.depth === 1) title = parsed;
-					if (done.depth !== 2) offLevel.push(parsed);
-					if (done.depth === 2) {
-						section = text;
-						headings.push(parsed);
-					}
-					if (done.depth <= 2) {
-						itemDepth = 0;
-						entry = null;
-						fresh = false;
-					} else {
-						other();
-					}
-				} else {
-					other();
-				}
-				break;
-			case "blockquote":
-				quoteDepth = Math.max(0, quoteDepth - 1);
-				fresh = false;
-				break;
-			case "listItem":
-				if (itemDepth === 1 && entry) {
-					entry.text = collapse(entry.text);
-					found.push(entry);
-					entry = null;
-				}
-				itemDepth = Math.max(0, itemDepth - 1);
-				fresh = false;
-				break;
-			case "emphasis":
-			case "strong":
-				break;
-			case "paragraph":
-				fresh = false;
-				break;
-			default:
-				other();
-		}
-	};
-
-	const walk = (node: Nodes, inline: boolean) => {
+	for (const node of tree.children) {
 		// Definitions render as nothing; the links that use them carry their target.
-		if (node.type === "definition") return;
-		const block = BLOCKS.has(node.type) || (node.type === "html" && !inline);
-		if (block && entry && !heading) entry.text += " ";
-		enter(node);
-		if ("children" in node) {
-			const contains = CONTAINERS.has(node.type);
-			for (const child of node.children) walk(child, !contains);
-		}
-		exit(node);
-		if (block && entry && !heading) entry.text += " ";
-	};
-
-	for (const child of tree.children) {
-		walk(child, false);
-		if (child.type === "definition" || (child.type === "heading" && child.depth <= 2)) continue;
-		if (child.type === "list") {
-			for (const item of child.children) {
-				blocks.push({ line: lineOf(item), section, text: collapse(rendered(item)), list: true });
+		if (node.type === "definition") continue;
+		if (node.type === "list") {
+			for (const item of node.children) {
+				const opening = opener(item) ?? null;
+				const before = links.length;
+				collect(item, { opening, item: true, heading: false });
+				const line = lineOf(item);
+				const shown = collapse(rendered(item));
+				found.push({
+					line,
+					end: item.position?.end.line ?? line,
+					section,
+					text: shown,
+					target: links.slice(before).find((link) => link.position === "entry")?.target ?? null,
+					parts: itemParts(item),
+				});
+				blocks.push({ line, section, text: shown, list: true });
 			}
-		} else {
-			blocks.push({ line: lineOf(child), section, text: collapse(rendered(child)), list: false });
+			continue;
 		}
+		collect(node, { opening: null, item: false, heading: node.type === "heading" });
+		if (node.type === "heading") {
+			const heading = headingOf(node, false);
+			if (heading.depth === 1) title ??= heading;
+			if (heading.depth === 2) {
+				section = heading.text;
+				headings.push(heading);
+			} else {
+				offLevel.push(heading);
+			}
+			if (heading.depth <= 2) continue;
+		}
+		blocks.push({ line: lineOf(node), section, text: collapse(rendered(node)), list: false });
 	}
 
 	return { path, title, headings, offLevel, links, entries: found, blocks };
@@ -790,15 +705,17 @@ export function parse(path: string, text: string): Doc {
 
 /**
  * The first definition of each reference label, which is the one CommonMark
- * uses, with the span its destination is written in: after the label's `]:`.
+ * uses, with the span its destination is written in: after the `]:` that ends the
+ * label, which an escaped `\]` inside it does not.
  */
 export function collectDefinitions(tree: Root, text: string): Map<string, { url: string; span: [number, number] }> {
 	const definitions = new Map<string, { url: string; span: [number, number] }>();
 	const visit = (node: Nodes) => {
 		if (node.type === "definition" && !definitions.has(node.identifier)) {
-			const start = node.position?.start.offset ?? 0;
-			const end = node.position?.end.offset ?? text.length;
-			definitions.set(node.identifier, { url: node.url, span: [text.indexOf("]:", start) + 2, end] });
+			const end = endOf(node);
+			let close = offsetOf(node);
+			while (close < end && text[close] !== "]") close += text[close] === "\\" ? 2 : 1;
+			definitions.set(node.identifier, { url: node.url, span: [close + 2, end] });
 		}
 		if ("children" in node) for (const child of node.children) visit(child);
 	};

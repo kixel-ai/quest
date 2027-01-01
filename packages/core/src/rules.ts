@@ -221,7 +221,9 @@ function headings(found: Finding[], index: TreeIndex, doc: Doc) {
 			found.push({
 				path: doc.path,
 				line: heading.line,
-				message: `'${"#".repeat(heading.depth)} ${heading.text}' must be '## ${heading.text}': readiness and quest waiting read only '## ' sections`,
+				message: heading.nested
+					? `'${heading.text}' inside a quote or list item opens no section; write it as a top-level '## ${heading.text}' or rename it`
+					: `'${"#".repeat(heading.depth)} ${heading.text}' must be '## ${heading.text}': readiness and quest waiting read only '## ' sections`,
 			});
 		}
 	}
