@@ -99,5 +99,4 @@ End with a short plain-English summary for a returning user: user-facing changes
 
 ## Prompting
 
-Assume the model is smart: write as little as possible, and cut any line whose removal causes no observed mistake. Keep the user's wording. Keep always-loaded files tiny, moving situational rules to nested files, packs, or skills, and zero-exception rules to hooks or checks. Delete before adding, and audit transcripts before either.
-Keep `AGENTS.md` for lasting rules only, never add temporary, migration-era, or "overrides older quests/code" caveats, and update conflicting quests or code directly instead.
+Assume the model is smart: stay concise and prescribe only the most important instructions—the rest is inferred. Keep always-loaded files tiny, move zero-exception rules to hooks or checks, and delete before adding.

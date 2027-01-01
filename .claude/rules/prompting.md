@@ -2,6 +2,7 @@
 paths:
   - "**/AGENTS.md"
   - "**/REVIEW.md"
+  - "**/VISION.md"
   - "CONTRIBUTING.md"
   - "packages/cli/assets/**"
   - ".claude/skills/**"

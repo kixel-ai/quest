@@ -173,7 +173,7 @@ test("always-loaded context and all primary language packs stay under budget and
 /** The shared base vision stays short so planning skills leave room for a repository's VISION.md under INLINE_LIMIT. */
 test("shared base vision stays under budget, fits in planning skills, and syncs docs/vision.md", () => {
 	expect(VISION.trim()).not.toBe("");
-	expect(VISION.length).toBeLessThanOrEqual(2_200);
+	expect(VISION.length).toBeLessThanOrEqual(1_800);
 	for (const s of SKILLS.filter((each) => each.loadsVision)) {
 		const echoed = /; echo "([^"]*)"`/.exec(s.stubs[".claude/skills"])![1]!;
 		const total = s.instructions.length + 2 + VISION.trim().length + echoed.length + 1;
