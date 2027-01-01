@@ -72,8 +72,6 @@ const using = (tasks: ManifestTask[], toolchain: ManifestTask["toolchain"]) =>
 	tasks.filter((task) => task.toolchain === toolchain).map((task) => task.name);
 
 export function toolchainProblem(read: ReadFile, tasks: ManifestTask[]): string | null {
-	const mise = miseProblem(read, using(tasks, "mise"));
-	if (mise !== null) return mise;
 	const nix = using(tasks, "nix");
 	if (nix.length === 0) return null;
 	const flake = read("flake.nix");

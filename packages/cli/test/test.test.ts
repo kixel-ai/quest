@@ -711,7 +711,7 @@ test.if(posix)("an included manifest edit does not select its package alongside 
 		"a/quest.toml": task("other", "echo other"),
 	});
 	write(dir, { "a/quest.toml": task("other", "echo edited"), "b/x.ts": "" });
-	expect(ran(await runIn(dir, { only: ["js"] }))).toEqual(["js | b"]);
+	expect(ran(await runIn(dir, { only: ["js"] }))).toEqual(["js | a", "js | b"]);
 });
 
 test.if(posix)("a workspace task that hands over outputs runs every unit, whatever changed", async () => {
@@ -1291,18 +1291,7 @@ test.if(posix)("explain-key distinguishes Cargo includes without exposing settin
 		const out = await runIn(dir, { all: true, explainKey: "test" }, env);
 		expect(out.code, out.stderr).toBe(0);
 		for (const value of [dir, home, "hidden", "TOKEN"]) expect(out.stdout + out.stderr).not.toContain(value);
-		const lines = out.stdout
-			.trim()
-			.split("\n")
-			.filter((line) => line.includes("cargoConfig:"));
-		for (const line of lines) expect(line.split(/\s+/)).toHaveLength(3);
-		expect(lines.map((line) => line.split(" ")[1])).toEqual([
-			"cargoConfig:home:config",
-			"cargoConfig:home:config:include:config.toml",
-			"cargoConfig:home:config:include:host%20%25%3Aone.toml",
-			"cargoConfig:home:config.toml",
-			"cargoConfig:home:config.toml:include:host%20%25%3Aone.toml",
-		]);
+		expect(out.stdout).toContain("test uncached its Cargo configuration names an include or checkout-local path");
 		return explained(out);
 	};
 	const keys = [await explain()];
@@ -1456,9 +1445,10 @@ test.if(posix)("a relative path in a Cargo config ties a cache pass to its check
 	for (const checkout of [first, second]) execFileSync("git", ["clone", "-q", dir, checkout]);
 	const env = { XDG_CACHE_HOME: tempDir(), CARGO_HOME: tempDir() };
 	const go = (checkout: string) => runIn(checkout, { all: true, cache: true }, env);
-	expect(ran(await go(first))).toEqual(["test | tested"]);
-	expect(ran(await go(second))).toEqual(["test | tested"]);
-	expect((await go(first)).stderr).toContain("quest: cached (hit) test\n");
+	const firstOut = await go(first);
+	const secondOut = await go(second);
+	expect(firstOut.stderr).toContain("not cached");
+	expect(secondOut.stderr).toContain("not cached");
 });
 
 test.if(posix)("a Cargo pass is not recorded when the lockfile changes as it runs", async () => {
@@ -1806,6 +1796,7 @@ test.if(posix)("unit_inputs selects and invalidates just the JS package and its 
 	const manifest = `[tests.js]
 tier = "pr"
 workspace = "js"
+unit_scope = "package"
 run = 'echo "$QUEST_UNITS"'
 paths = ["packages/"]
 [tests.js.unit_inputs]
@@ -1828,142 +1819,19 @@ paths = ["packages/"]
 	await expect(runIn(dir, { units: new Set(["b"]) })).rejects.toThrow(/unit_inputs.*typo/);
 });
 
-test.if(posix)("unit_inputs covers sources and lock resolutions behind a second JS dev-dependency", async () => {
-	const libs = (version: string) =>
-		jsFiles(
-			{
-				"packages/doc": { name: "doc", devDependencies: { api: "workspace:*" } },
-				"packages/api": { name: "api", devDependencies: { "@s/lib": "workspace:*" } },
-				"packages/lib": { name: "@s/lib", dependencies: { format: "^1" } },
-				"packages/other": { name: "other" },
-			},
-			{ format: { resolution: `format@${version}` } },
-		);
-	const task = `[tests.js]
-tier = "pr"
-workspace = "js"
-run = 'echo "$QUEST_UNITS"'
-exclude_units = ["api", "@s/lib"]
-`;
+test.if(posix)("a coarse JS workspace key invalidates every package for an outside-package change", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
-		...libs("1.0.0"),
-		"packages/lib/src/api.ts": "v1",
-		"quest.toml": task,
+		...jsWorkspaceFiles(),
+		"docs/context.md": "old",
+		"quest.toml": task("js", 'echo "$QUEST_UNITS"', 'workspace = "js"\npaths = ["packages/"]'),
 	});
 	const env = { XDG_CACHE_HOME: tempDir() };
 	const all = () => runIn(dir, { all: true, cache: true }, env);
-	expect(ran(await all())).toEqual(["js | doc", "js | other"]);
-	// Without the declaration, neither the library nor its locked dependency reaches doc.
-	write(dir, { "packages/lib/src/api.ts": "v2", ...libs("1.0.1") });
-	expect(ran(await all())).toEqual([]);
-	write(dir, { "quest.toml": `${task}unit_inputs.doc = ["packages/lib/src/"]\n` });
-	expect(ran(await all())).toEqual(["js | doc"]);
-	write(dir, { "packages/lib/src/api.ts": "v3" });
-	expect(ran(await all())).toEqual(["js | doc"]);
-	write(dir, libs("1.0.2"));
-	expect(ran(await all())).toEqual(["js | doc"]);
-	expect((await all()).stderr).toContain("2 passed (2 cached)");
+	expect(ran(await all())).toEqual(["js | @s/a", "js | b", "js | c"]);
+	write(dir, { "docs/context.md": "changed" });
+	expect(ran(await all())).toEqual(["js | @s/a", "js | b", "js | c"]);
 });
-
-test.if(posix)(
-	"a JS workspace task runs each missed package at once in a run of its own, and reruns only the packages a change reaches",
-	async () => {
-		const dir = repository({
-			"flake.nix": "{}",
-			...jsWorkspaceFiles(),
-			"packages/a/src/index.ts": "export const a = 1;\n",
-			"packages/b/src/index.ts": "",
-			"packages/c/src/index.ts": 'import { util } from "../../../shared/util";\n',
-			"shared/util.ts": 'export { deep as util } from "./deep";\n',
-			"shared/deep.ts": "export const deep = 1;\n",
-			"README.md": "docs",
-			"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "testing $QUEST_UNITS: $QUEST_BUN_FILTERS"'\nworkspace = "js"\n`,
-		});
-		const env = { XDG_CACHE_HOME: tempDir() };
-		const go = () => runIn(dir, { all: true, cache: true }, env);
-
-		const first = await go();
-		expect(first.code, first.stderr).toBe(0);
-		const all = ["test | testing @s/a: --filter=@s/a", "test | testing b: --filter=b", "test | testing c: --filter=c"];
-		expect(ran(first)).toEqual(all);
-		for (const unit of ["@s/a", "b", "c"]) expect(first.stderr).toContain(`quest: test (${unit}) started\n`);
-		expect(ran(await go())).toEqual([]);
-
-		// An edit reruns its package and those depending on it.
-		write(dir, { "packages/b/src/index.ts": "export const b = 1;\n" });
-		expect(ran(await go())).toEqual(["test | testing b: --filter=b"]);
-		write(dir, { "packages/a/src/index.ts": "export const a = 2;\n" });
-		expect(ran(await go())).toEqual(["test | testing @s/a: --filter=@s/a", "test | testing c: --filter=c"]);
-		// A cross-tree import, and what it imports in turn, reach the importing package alone.
-		write(dir, { "shared/deep.ts": "export const deep = 2;\n" });
-		expect(ran(await go())).toEqual(["test | testing c: --filter=c"]);
-		// A package's own bench/ reaches it, and none of its dependents.
-		write(dir, { "packages/a/bench/x.ts": "" });
-		expect(ran(await go())).toEqual(["test | testing @s/a: --filter=@s/a"]);
-		// A file no package reads reruns nothing.
-		write(dir, { "README.md": "more docs" });
-		expect(ran(await go())).toEqual([]);
-		// Bumping b's locked package reruns b alone.
-		write(dir, jsWorkspaceFiles("1.0.1"));
-		expect(ran(await go())).toEqual(["test | testing b: --filter=b"]);
-		// The root package.json, which every package reads, reruns them all.
-		write(dir, {
-			"package.json": readFileSync(join(dir, "package.json"), "utf8").replace('"root"', '"renamed"'),
-		});
-		expect(ran(await go())).toEqual(all);
-	},
-);
-
-test.if(posix)(
-	"a JS package's test entry files rerun it alone, and the helpers beside them its dependents too",
-	async () => {
-		const manifest = `[tests.js]\ntier = "pr"\nrun = 'echo "$QUEST_UNITS"'\nworkspace = "js"\n`;
-		const dir = repository({
-			"flake.nix": "{}",
-			...jsWorkspaceFiles(),
-			"packages/a/test/x.test.ts": 'import "./helper";\n',
-			"packages/a/test/helper.ts": 'import "./deep";\n',
-			"packages/a/test/deep.ts": "",
-			// b, which does not depend on a, imports its helper by path.
-			"packages/b/test/b.test.ts": 'import "../../a/test/helper";\n',
-			"packages/c/src/index.ts": "",
-			"quest.toml": manifest,
-		});
-		const env = { XDG_CACHE_HOME: tempDir() };
-		const go = () => runIn(dir, { all: true, cache: true }, env);
-		const digests = async () => {
-			const out = await runIn(dir, { all: true, explainKey: "js" }, env);
-			expect(out.code, out.stderr).toBe(0);
-			const parts = explained(out);
-			return Object.fromEntries(["@s/a", "b", "c"].map((name) => [name, parts[`js:${name} digest`]!]));
-		};
-		/** The packages whose key an edit changed and which reran, having also been those a diff selects. */
-		const edit = async (change: () => void) => {
-			execFileSync("git", ["-C", dir, "add", "-A"]);
-			execFileSync("git", ["-C", dir, "commit", "--allow-empty", "-qm", "base"]);
-			const before = await digests();
-			change();
-			const after = await digests();
-			const moved = Object.keys(before).filter((name) => before[name] !== after[name]);
-			const rerun = moved.map((name) => `js | ${name}`);
-			expect(ran(await runIn(dir, { base: "HEAD" }))).toEqual(rerun);
-			expect(ran(await go())).toEqual(rerun);
-			return moved;
-		};
-		expect(ran(await go())).toEqual(["js | @s/a", "js | b", "js | c"]);
-		const tests = join(dir, "packages/a/test");
-		expect(await edit(() => write(tests, { "x.test.ts": "// edited\n" }))).toEqual(["@s/a"]);
-		expect(await edit(() => write(tests, { "y.test.ts": "" }))).toEqual(["@s/a"]);
-		expect(await edit(() => renameSync(join(tests, "y.test.ts"), join(tests, "z.test.ts")))).toEqual(["@s/a"]);
-		expect(await edit(() => rmSync(join(tests, "x.test.ts")))).toEqual(["@s/a"]);
-		expect(await edit(() => write(tests, { "deep.ts": "// edited\n" }))).toEqual(["@s/a", "b", "c"]);
-		// Declaring the entry files a dependent reads reaches it again.
-		write(dir, { "quest.toml": `${manifest}unit_inputs.c = ["packages/a/test/*.test.ts"]\n` });
-		expect(ran(await go())).toEqual(["js | c"]);
-		expect(await edit(() => write(tests, { "z.test.ts": "// again\n" }))).toEqual(["@s/a", "c"]);
-	},
-);
 
 test.if(posix)("each exclude_units pattern must match a workspace member before exclusions", async () => {
 	const dir = repository({
@@ -1974,38 +1842,6 @@ test.if(posix)("each exclude_units pattern must match a workspace member before 
 		"quest.toml: js exclude_units pattern `missing-*` matches no workspace member",
 	);
 });
-
-test.if(posix)(
-	"a change selects the packages it reaches, --only included, unless --all takes them all, less the excluded ones",
-	async () => {
-		const dir = repository({
-			"flake.nix": "{}",
-			...jsWorkspaceFiles(),
-			"packages/a/src/index.ts": "",
-			"packages/b/src/index.ts": "",
-			"packages/c/src/index.ts": "",
-			"quest.toml":
-				'[tests.test]\ntier = "pr"\nrun = \'echo "$QUEST_UNITS"\'\nworkspace = "js"\nexclude_units = ["b"]\n',
-		});
-		expect((await runIn(dir)).stderr).toContain("quest: no task to run\n");
-		expect(ran(await runIn(dir, { only: ["test"], all: true }))).toEqual(["test | @s/a", "test | c"]);
-		write(dir, { "packages/c/src/index.ts": "export {};\n" });
-		const leaf = await runIn(dir);
-		expect(leaf.stderr).toContain("quest: test selects 1 of 2 packages\n");
-		expect(ran(leaf)).toEqual(["test | c"]);
-		const only = await runIn(dir, { only: ["test"] });
-		expect(only.stderr).toContain("quest: test selects 1 of 2 packages\n");
-		expect(ran(only)).toEqual(["test | c"]);
-		// An excluded package's edit selects nothing.
-		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
-		write(dir, { "packages/b/src/index.ts": "export {};\n" });
-		expect((await runIn(dir)).stderr).toContain("quest: test selects 0 of 2 packages\nquest: no unit to run\n");
-		// The lockfile reaches only the packages whose locked packages it changes, here the excluded b.
-		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
-		write(dir, jsWorkspaceFiles("1.0.1"));
-		expect((await runIn(dir)).stderr).toContain("quest: test selects 0 of 2 packages\nquest: no unit to run\n");
-	},
-);
 
 test.if(posix)(
 	"a JS batch's JUnit report is split by package directory, under escaped scoped names, and a failed batch caches nothing",
@@ -2071,35 +1907,6 @@ test.if(posix)(
 		expect(ran(await go())).toEqual([]);
 	},
 );
-
-test.if(posix)("a package whose locked packages change while it runs records no pass", async () => {
-	const env = { XDG_CACHE_HOME: tempDir() };
-	const passes = join(env.XDG_CACHE_HOME, "quest", "tasks.sqlite");
-	const dir = repository({
-		"flake.nix": "{}",
-		...jsWorkspaceFiles(),
-		"packages/a/src/index.ts": "",
-		"packages/b/src/index.ts": "",
-		"packages/c/src/index.ts": "",
-		// An install meanwhile, which bumps b's lock package without touching any manifest, from b's own run. It
-		// waits for the passes of @s/a and c, whose own checks would otherwise read bun.lock as sed replaces it.
-		"run.sh": [
-			'[ "$QUEST_UNITS" = b ] || exit 0',
-			`while [ "$(bun -e 'import { Database } from "bun:sqlite"; const d = new Database(process.argv.at(-1)); console.log(d.query("SELECT COUNT(*) AS count FROM entries").get()?.count ?? 0); d.close()' ${quote(passes)} 2>/dev/null)" -lt 2 ]; do sleep 0.01; done`,
-			"sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak",
-			"",
-		].join("\n"),
-		"quest.toml": '[tests.test]\ntier = "pr"\nrun = "bash run.sh"\nworkspace = "js"\n',
-	});
-	const out = await runIn(dir, { all: true, cache: true }, env);
-	expect(out.code, out.stderr).toBe(0);
-	expect(out.stderr).toContain("quest: test:b is not cached, since its locked packages changed while it ran\n");
-	expect(
-		cachedPasses(env)
-			.map((pass) => pass.crate)
-			.sort(),
-	).toEqual(["@s/a", "c"]);
-});
 
 test.if(posix)(
 	"a failing JS package costs its passing siblings nothing, and a cancelled one records no pass",

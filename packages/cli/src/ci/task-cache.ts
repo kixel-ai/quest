@@ -259,6 +259,9 @@ export function reads(
 	const own = (path: string, mode: string, flags: number): boolean => {
 		if ((flags & INPUT) !== 0 || unitInputs.some((pattern) => matches(pattern, path))) return true;
 		if (shared.includes(path)) return true;
+		if (unit.kind === "js" && task.unitScope === "package" && path === "bun.lock") return true;
+		// A JS task with the coarse workspace key marks its member with the repository root.
+		if (unit.kind === "js" && dirs.includes("")) return true;
 		// The member owning it, with `""` for a root package.
 		const dir = longestAncestor(all, path) ?? (all.has("") ? "" : undefined);
 		// Another member's test entry file, even one its sources name.
@@ -336,18 +339,6 @@ export function unitSelected(
 			read(path, "160000") ||
 			unlisted(path),
 	);
-}
-
-/** The units of `head` whose locked packages differ from the same unit's in `base`, or every one without a base. */
-export function lockReach(head: readonly WorkspaceMember[], base: readonly WorkspaceMember[] | null): LockReach {
-	if (base === null) return EVERY_UNIT;
-	const before = new Map(base.map((member) => [member.name, JSON.stringify(member.packages)]));
-	return {
-		kind: "units",
-		names: new Set(
-			head.filter((member) => before.get(member.name) !== JSON.stringify(member.packages)).map(({ name }) => name),
-		),
-	};
 }
 
 /** The `Cargo.lock` formats read structurally, whose `[[package]]` entries are unique by name, version, and source. */

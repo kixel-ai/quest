@@ -5,8 +5,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestOptions, testOutput } from "../src/ci/test";
 import { described, tempDir } from "./fixture";
-import { jsFiles } from "./js-fixture";
-import { cachedPasses, metadata, posix, ran, repository, runIn, task, write } from "./test-shared";
+import { cachedPasses, metadata, posix, ran, repository, runIn, write } from "./test-shared";
 
 /** Crates `a`, `b`, `c` after `a`, and `d` after `c`, of which `a`, and so `c` and `d`, run after `gen`. */
 const CRATES = { a: {}, b: {}, c: { deps: ["a"] }, d: { deps: ["c"] } };
@@ -36,24 +35,6 @@ function cargo(manifest: string, files: Record<string, string> = {}): string {
 	});
 	writeFileSync(join(dir, ".git", "stub-metadata.json"), metadata(dir, CRATES));
 	return dir;
-}
-
-/** Packages `a`, `b`, and `c` after `a`, each running `script`, of which `a` and so `c` run after `gen`. */
-function js(gen: string, script: string, extra = ""): string {
-	return repository({
-		"flake.nix": "{}",
-		...jsFiles(
-			{
-				"packages/a": { name: "a" },
-				"packages/b": { name: "b" },
-				"packages/c": { name: "c", dependencies: { a: "workspace:*" } },
-			},
-			{},
-		),
-		".gitignore": "out/\n",
-		"rt/in": "1",
-		"quest.toml": `${gen}[tests.js]\ntier = "pr"\nworkspace = "js"\nrun = ${JSON.stringify(script)}\npaths = ["packages/"]\n${extra}[tests.js.unit_after]\na = ["gen"]\n`,
-	});
 }
 
 const units = (...names: string[]): Partial<TestOptions> => ({ units: new Set(names) });
@@ -139,46 +120,6 @@ test.if(posix)("only the crates that inherit a unit_after producer key on it, an
 	write(dir, { "quest.toml": `${GEN}${RS.replace("run = 'echo", "run = 'echo x >> rt/in; echo")}` });
 	expect((await go("d")).stderr).toContain("rs:d is not cached, since its inputs changed while it ran");
 	expect((await go("b")).stderr).not.toContain("is not cached");
-});
-
-test.if(posix)("a JS package waits for, keys on, and is skipped by only the producers it inherits", async () => {
-	// `gen` passes only once `b` has run beside it, which would never happen were `b` to wait.
-	const waits =
-		"for _ in $(seq 600); do [ -e out/b ] && { echo made > out/gen; exit 0; }; sleep 0.1; done; echo b never ran; exit 1";
-	const dir = js(
-		`[tests.gen]\ntier = "pr"\nrun = ${JSON.stringify(waits)}\npaths = ["rt/"]\n`,
-		'mkdir -p out; touch "out/$QUEST_UNITS"; [ "$QUEST_UNITS" = b ] || cat out/gen; echo "$QUEST_UNITS"',
-	);
-	const env = { XDG_CACHE_HOME: tempDir() };
-	const go = () => runIn(dir, { all: true, cache: true }, env);
-	const first = await go();
-	expect(first.code, first.stdout + first.stderr).toBe(0);
-	expect(ran(first)).toEqual(["js  | a", "js  | b", "js  | c", "js  | made", "js  | made"]);
-	expect(ran(await go())).toEqual([]);
-	write(dir, { "rt/in": "2" });
-	const changed = await go();
-	expect(ran(changed)).toEqual(["js  | a", "js  | c", "js  | made", "js  | made"]);
-	expect(changed.stderr).toContain("cached (hit) js:b");
-
-	const failing = js(task("gen", "exit 1"), 'echo "$QUEST_UNITS"');
-	const failed = await runIn(failing, { all: true });
-	expect(failed.code).toBe(1);
-	expect(ran(failed)).toEqual(["js  | b"]);
-	for (const name of ["a", "c"]) expect(failed.stderr).toContain(`js:${name} skipped, since gen did not pass`);
-	// One run with one report waits for what any of its packages needs.
-	const reported = js(task("gen", "exit 1"), "exit 9", 'junit = "out/junit.xml"\n');
-	expect((await runIn(reported, { all: true })).stderr).toContain("js:b skipped, since gen did not pass");
-});
-
-test.if(posix)("a unit_after setup step runs only when a package that inherits it misses", async () => {
-	const dir = js('[setup.gen]\nrun = "echo gen"\n', 'echo "$QUEST_UNITS"');
-	const env = { XDG_CACHE_HOME: tempDir() };
-	const go = () => runIn(dir, { all: true, cache: true }, env);
-	expect(ran(await go())).toEqual(["gen | gen", "js  | a", "js  | b", "js  | c"]);
-	write(dir, { "packages/b/x": "1" });
-	expect(ran(await go())).toEqual(["js  | b"]);
-	write(dir, { "packages/c/x": "1" });
-	expect(ran(await go())).toEqual(["gen | gen", "js  | c"]);
 });
 
 test.if(posix)("another platform's unit_after outputs are needed only by the crates that inherit them", async () => {

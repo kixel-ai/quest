@@ -5,11 +5,11 @@ How `quest test` reuses passes, and how a repository publishes its Nix outputs.
 ## Toolchain boundary
 
 Quest fingerprints the native metadata that determines a task's inputs. Cargo
-configuration includes are followed because Cargo's own resolution can change a
-pass without changing a manifest, and the traversal is bounded and fail-closed.
-Quest does not emulate further build-system or toolchain internals. An exotic
-toolchain behavior that cannot be represented by native metadata runs uncached
-until a measured product-repository CPU payoff justifies a focused addition.
+configuration includes and opaque path-like compiler settings fail closed,
+without traversing files through a build-system-specific emulator. Quest does
+not emulate further build-system or toolchain internals. An exotic toolchain
+behavior that cannot be represented by native metadata runs uncached until a
+measured product-repository CPU payoff justifies a focused addition.
 This keeps the cache useful without cloning Cargo, Nix, mise, or another build
 system inside the test runner.
 
@@ -187,33 +187,14 @@ The digest a pass is recorded under covers:
 - the task's `run`, `environment` with its `--env` variables, and report paths, and the host's OS and CPU
 - the caller's keyed variables above
 - for a task that may run Cargo, the name and text of each Cargo configuration file, keyed by its origin at
-  the repository root, its distance above the root, or its place in Cargo
-  home. Relative paths and opaque compiler flags can tie the key to the
-  checkout and config directory.
-  Quest follows Cargo 1.94 `include` arrays in order, resolving each string
-  or table entry (such as `{ path = "host.toml", optional = true }`) relative
-  to the file that includes it. A missing optional file has a different key
-  from an empty one. Includes must use relative `.toml` paths. Both the path
-  and any symlink targets must stay in the checkout for repository configs,
-  or in the config directory for ancestor and Cargo home configs.
-  Missing required files, dangling links, unreadable or non-regular files,
-  invalid TOML or include entries, escapes, repeated files and cycles leave
-  the task uncached. The same applies past 64 levels or 256 entries per root config.
-  A Cargo lockfile override also leaves such a task uncached. A task may run Cargo when it sets
-  `workspace = "cargo"` or `caches = ["mbx"]`, its `run` names `cargo` or `mbx`, its `environment` or `pass`
-  names a `CARGO_*` variable, or its `paths`, `inputs`, `unit_inputs`, or selected files name
-  `Cargo.toml`, `Cargo.lock`, or `.cargo/`. Rust sources and `rust-toolchain` or `rust-toolchain.toml`
-  count only if the repository contains a `Cargo.lock` anywhere, or a root `Cargo.toml`, `.cargo/config`, or
-  `.cargo/config.toml`.
-  Running `rustc` or `rustfmt` alone does not count. For whole-tree tasks, Quest checks the declared inputs
-  and looks for a lockfile anywhere or a manifest or Cargo config at the root.
-  Wrappers that run Cargo without these signals can declare `inputs = ["Cargo.toml"]`.
-- the path and content of each file those Cargo configurations name that exists:
-  a linker, wrapper, or runner given by path, a target specification, a
-  certificate, a `[patch]` or `paths` directory, and any part of a `rustflags`
-  or `rustdocflags` argument, whether the setting is a string or an array. A
-  directory Git lists no file of leaves the task uncached. Files in the Nix
-  store are named by their path alone
+  the repository root, its distance above the root, or its place in Cargo home. Quest does not follow `include`
+  graphs or guess files named by compiler and linker arguments. An active `include`, a checkout-local path-valued
+  setting such as `linker`, `runner`, wrappers, `cainfo`, target JSON, `[patch]`, or `paths`, or a `rustflags` or
+  `rustdocflags` string containing `/`, `\`, `.`, or `@` leaves the task uncached. Portable configuration text
+  remains part of the key. A Cargo lockfile override also leaves the task uncached.
+- for a Cargo workspace, the root `Cargo.toml`, complete `Cargo.lock`, each local package manifest, the selected crate
+  directories and runtime path-dependency directories, `rust-toolchain.toml` or `rust-toolchain`, and `.config/nextest.toml`
+  when present. A wrapper that runs Cargo must declare `inputs = ["Cargo.toml"]` so Quest can identify its configuration.
 - the digests of the tasks it runs after, since it may read what they wrote,
   which for a workspace task's units are its `after` and their own `unit_after`
 - the Git ids and tracked state of the files it reads: its `paths` and `inputs`, or every file
@@ -248,10 +229,9 @@ installing a mise tool, which must already be there, it
 prints `<unit> <part> <hash>` for the digest and each part of it, with a line
 for each keyed variable (`variables:RUSTFLAGS`), `environment` or `--env`
 variable (`environment:NEXTEST_PROFILE`), and Cargo configuration file
-(`cargoConfig:home:config.toml`). Each include has its own line, such as
-`cargoConfig:repo:config.toml:include:.cargo/host.toml`. The path is relative to
-the checkout or config directory, with special characters such as spaces
-percent-encoded. For an uncached task the output gives `<unit> uncached <reason>`.
+(`cargoConfig:home:config.toml`). Include files are never expanded. For an
+uncached configuration it prints the reason instead. Paths are not exposed,
+and special characters such as spaces are percent-encoded. For an uncached task the output gives `<unit> uncached <reason>`.
 When `after` differs, explain the tasks it runs after. Pass `--all`
 or the same `--unit`s, and the same `--env`s, on both, since a Cargo batch's digest covers its
 selection. It prints no value, but a short one can be guessed from its hash.
@@ -307,119 +287,26 @@ report and any setup-script suites. The task's declared report holds the last ru
 report, while a hit replays its pass's share under `--report` alone. A
 workspace task cannot declare `metrics`, which no crate could own.
 
-Changes to files included by `.cargo/config` or `.cargo/config.toml` select
-every crate, including when a file is deleted, a link changes target, or a
-submodule containing it advances. This works for paths and symlink targets
-reachable on the host running `quest test` or `quest test --json`. If a
-gitignored or untracked link such as `.cargo/host.toml` exists only on
-another host, list the variants in `inputs` (for example, `inputs = [".cargo/"]`)
-so changes to them still select the task.
-
-The batch digest reads:
-
-- each selected crate's directory and those of its path dependencies, without
-  those dependencies' dev-dependencies or `benches/`, plus the directories of
-  targets they build outside them
-- the registry and Git packages the selected crates resolve to, with their features
-- the full `Cargo.lock`, the root `Cargo.toml`, and every local package manifest
-  discovered by Cargo
-- `.cargo/config.toml`, `.cargo/config`, their includes, `rust-toolchain.toml`, `rust-toolchain`, and `.config/nextest.toml`
-- files outside the member crates that the task's `paths` select
-- the commit of a submodule holding any of those crates
-- the task's `inputs` and the selected crates' and their dependencies' `unit_inputs`
-- the digests of the tasks it runs `after`, and of the selected crates' and their
-  dependencies' `unit_after` tasks, so a batch without such a crate keeps its passes
-  when those change
-
 A batch runs uncached if any selected crate's closure declares a path crate
 that `cargo metadata` lists nowhere, such as an optional one enabled only by
 a task's `--features` on a crate outside the workspace.
 
-A task with `workspace = "js"` selects and caches individual packages the root
-`package.json`'s `workspaces` lists, by directory or with `*` and `**` globs,
-less those its `exclude_units` patterns match. Each package's name must be a
-valid lowercase npm name, and `bun.lock` must hold every package's
-dependencies as its `package.json` declares them, as `bun install
---frozen-lockfile` checks. A change selects the packages whose files it
-touches, and the packages that depend on them through any kind of dependency,
-by name or through a `workspace:` path under an alias;
-a package's own `bench/` and `*.test.*` files reach that package alone, unless
-the task's `inputs` or `unit_inputs` name them. A change to the root
-`bun.lock` selects the packages whose locked closure it changes, resolving each
-again through the base's `bun.lock`, and takes every package when the base has
-no `bun.lock`, either does not parse, or they differ outside their packages and
-workspaces (such as overrides or patches), as does a change that takes every
-crate above. Each package that misses runs at
-once in a run of the task of its own, with `QUEST_UNITS` naming it and
-`QUEST_BUN_FILTERS` holding its `--filter=<package>`, such as `bun run
---elide-lines=0 $QUEST_BUN_FILTERS test`, which runs the package's `test`
-script, so a package that exits 0 records its pass whatever its siblings do,
-and only the failed ones run again. The runs start together, so a package's
-script must not need a workspace dependency's script to have run first, as a
-cached or diff-skipped dependency never runs either. The command, or a wrapper script reading
-either variable, must test exactly that package; Bun skips a filtered package
-without the script, so leave such packages out with `exclude_units`. A task
-that declares a `junit` report, which concurrent runs would write over, runs
-its misses in one run instead, naming them all, and a failed run records none
-of their passes. That report, written from the repository root as `bun test
---reporter=junit` and Vitest write it, gives each package the testsuites whose
-file lies in its directory, which `--report` copies to
-`<dir>/<task>/<package>/junit.xml`, URL-encoding the package segment (`@` as
-`%40`, `/` as `%2F`, and a trailing `.` as `%2E`, so `@scope/pkg` is a single
-segment `%40scope%2Fpkg`); a testsuite outside the run's packages fails them all.
+A task with `workspace = "js"` lists the packages the root `package.json`
+workspaces names, less `exclude_units`. Every package is a valid npm name and
+must have the dependency declarations recorded in `bun.lock`. Each package
+miss runs with its own `QUEST_UNITS` and `QUEST_BUN_FILTERS` values, unless the
+task declares a report and needs one batch.
 
-Each package's digest reads:
+JavaScript workspace tasks use a coarse, fail-closed key by default. Every
+tracked file the task could read belongs to every package key, so an edit
+outside a package invalidates its pass and no source import can create a false
+cache hit. `unit_scope = "package"` is the explicit opt-in to package-scoped
+keys. In that mode Quest keys the package dependency closure, the complete
+`bun.lock`, package manifests, and the task's `inputs` and `unit_inputs`. It
+does not infer source imports or runtime path construction. A package-scoped
+task must declare every file it reads outside its package or use the coarse
+default.
 
-- its own directory, and those of the workspace packages it depends on, without
-  their dev-dependencies, their `bench/`, or their `*.test.*` files, though with
-  the helpers and fixtures beside those
-- the files its sources, and those of the workspace packages it depends on
-  but their `bench/` and `*.test.*` files, name or import outside their
-  directories, and what each source file among those names or imports in turn,
-  wherever it lies, but no other package's `*.test.*` file. A source names:
-  - each quoted relative path, such as `"../../cli/src/bin.ts"` or a fixture
-    directory
-  - each path it builds from `import.meta` or `__dirname` with `join`,
-    `resolve`, `new URL`, a template, or `+`. Once a part is known only at run
-    time, the directory the literals before it name counts whole, as `shared/`
-    does for `join(import.meta.dir, "../../../shared", name)`, and each
-    source file under it is followed
-  - each module it imports, requires, resolves, or mocks, types included,
-    resolved through the nearest `tsconfig.json` or `jsconfig.json` above it,
-    with the `extends` and `paths` it sets, and the nearest `package.json`'s
-    `imports`. A `.js` specifier loads its TypeScript source. A package name
-    leads to the workspace package of that name, even undeclared, or to its
-    `bun.lock` entry. One whose end is known only at run time, such as
-    `@shared/${name}`, counts each directory its alias may lead to
-- each of those configuration files, and where a nearer one would be, since
-  adding it changes what an import resolves to
-- the `file:` and `link:` dependencies of every package above, and the patch files
-  `bun.lock` names. One Git does not list leaves the package uncached
-- the `bun.lock` packages its closure resolves to, and those of the root
-  package and of each workspace package whose source it reaches that way, since
-  any package may load them
-- the root `package.json`, `bunfig.toml`, and `.npmrc`
-- files outside the member packages that the task's `paths` select
-- the task's `inputs`, such as a preload `bunfig.toml` names, and the package's and
-  its dependencies' `unit_inputs`, following each source file among them as above
-- the digests of the tasks it runs `after`, and of the package's and its dependencies'
-  `unit_after` tasks
-
-A path that may lead anywhere under a directory holding the package, such as
-`join(import.meta.dir, "../../..", name)`, names nothing Quest can key: only the
-author knows what it reads. Nor does an aliased or package import with a `..`
-after its computed part, such as `@shared/${name}/../value`, which counts as one
-under the repository root. So the package runs uncached, with a diagnostic
-naming the file and line, until the task declares what it reads: at least one
-file under that directory and outside the package, in `inputs`, or in the
-`unit_inputs` of the package or of the one holding the source. Under the
-repository root, that is any file outside the package. Quest trusts such a
-declaration to be complete, as it does any other, so list everything the path
-reads, or write each path as one relative literal. A path that a function or
-another module builds from its arguments is not followed, nor is one relative to
-the working directory, so declare those too. A package whose tests read
-another's `*.test.*` file, even through a literal, must name it in `inputs` or
-`unit_inputs`.
 
 Passes live in `$XDG_CACHE_HOME/quest/tasks.sqlite`, or `~/.cache/quest/tasks.sqlite`, at
 most 256 MiB, least recently used first out. Shell derivation paths and

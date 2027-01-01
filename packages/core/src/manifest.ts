@@ -109,6 +109,8 @@ type CacheScope = (typeof CACHE_SCOPES)[number];
 
 /** Root files that pin mise tasks. */
 export const MISE_FILES = ["mise.toml", "mise.lock"] as const;
+/** Optional root files that affect a mise task when present. */
+export const MISE_OPTIONAL_FILES = ["rust-toolchain.toml"] as const;
 
 /** The manifest's `[gate]` table. */
 interface ManifestGate {
@@ -284,6 +286,8 @@ export type ManifestTask = {
 	excludeUnits: string[];
 	/** Extra input patterns by workspace member, also read by its dependents. */
 	unitInputs: Record<string, string[]>;
+	/** The JavaScript workspace cache scope, with coarse hashing as the safe default. */
+	unitScope: "coarse" | "package";
 	/** Tasks that must pass before the units of a workspace member or its dependents, on top of `after`, by member. */
 	unitAfter: Record<string, string[]>;
 	/**
@@ -379,6 +383,7 @@ const SETUP_KEYS = [
 	"workspace",
 	"exclude_units",
 	"unit_inputs",
+	"unit_scope",
 	"unit_after",
 	"environment",
 	"pass",
@@ -1140,6 +1145,7 @@ function readTask(
 		workspace: null,
 		excludeUnits: [],
 		unitInputs: Object.create(null),
+		unitScope: "coarse",
 		unitAfter: Object.create(null),
 		// A test's default is settled once every task's `after` is known. A nightly or weekly test, such as a benchmark
 		// or a live interop suite, must run again on the same code, and metrics describe the run that wrote them: a
@@ -1227,6 +1233,15 @@ function readTask(
 				if (Array.isArray(patterns) && patterns.length === 0)
 					read.problem(`${at} ${name}`, "expected at least one pattern");
 			}
+	}
+	if (table.unit_scope !== undefined) {
+		const at = field("unit_scope");
+		const scope = read.string(at, table.unit_scope);
+		if (scope !== undefined) {
+			if (scope !== "package") read.problem(at, 'expected "package"');
+			else task.unitScope = scope;
+		}
+		if (task.workspace !== "js") read.problem(at, 'applies only to a task with workspace = "js"');
 	}
 	for (const [unit, patterns] of Object.entries(task.unitInputs))
 		for (const path of patterns) {
@@ -1604,7 +1619,11 @@ export function reachedPaths(
 	const known = new Map<string, Set<string>>();
 	// Toolchain files reach the tasks that use them whatever their exclusions, since their tools change with them.
 	const shellChanged = changed.filter((path) => shell.some((pattern) => matches(pattern, path)));
-	const miseChanged = changed.filter((path) => (MISE_FILES as readonly string[]).includes(path));
+	const miseChanged = changed.filter((path) =>
+		[...MISE_FILES, ...MISE_OPTIONAL_FILES].includes(
+			path as (typeof MISE_FILES)[number] | (typeof MISE_OPTIONAL_FILES)[number],
+		),
+	);
 	const viaShell = (task: ManifestTask): Set<string> =>
 		new Set(task.toolchain === "mise" ? miseChanged : task.toolchain === "nix" ? shellChanged : []);
 	const viaProducers = (task: ManifestTask, names: Iterable<string> = task.after): Set<string> => {

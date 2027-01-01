@@ -110,6 +110,7 @@ nix = false
 		workspace: null,
 		excludeUnits: [],
 		unitInputs: {},
+		unitScope: "coarse",
 		unitAfter: {},
 		// test runs after it, and a reused pass would restore none of its files.
 		cache: false,

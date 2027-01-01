@@ -25,6 +25,7 @@ import {
 	MANIFEST_FILE,
 	type ManifestTask,
 	MISE_FILES,
+	MISE_OPTIONAL_FILES,
 	type Platform,
 	patternPaths,
 	pickTasks,
@@ -57,9 +58,10 @@ import { changes, resolveBase } from "./changed";
 import { hostCpuFeatures } from "./cpu-features";
 import { worktree } from "./failures";
 import { COMMAND_CPUS, gate, LIGHT_CPUS, LIGHT_MEMORY } from "./gate";
-import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace, undeclaredPath } from "./js-workspace";
+import { type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
 import { nativeOs, parseRoot, readManifest, toolchainProblem, workingTree } from "./manifest";
 import { miseEnvironment } from "./mise";
+import { miseProblem } from "./mise-problem";
 import {
 	applyShellEnvironmentDelta,
 	CARGO_REPO_PATTERN,
@@ -83,7 +85,6 @@ import {
 	inputFiles,
 	isTestEntry,
 	type LockReach,
-	lockReach,
 	producersOf,
 	regularMode,
 	SHELL_LIVE_PREFIXES,
@@ -388,8 +389,6 @@ interface KeyMaterial {
 	environment: [string, string][];
 	variables: [string, string][];
 	cargoConfig: Exclude<CargoConfigs, { uncached: string }>;
-	/** Each file that configuration names, by path and content. */
-	cargoFiles: string[][] | undefined;
 	junit: string | null;
 	metrics: string | null;
 	unit: unknown;
@@ -415,7 +414,6 @@ function explainKey(name: string, key: { digest: string; material: KeyMaterial }
 	const lines = [["digest", key.digest]];
 	for (const [part, value] of Object.entries(key.material)) {
 		if (part === "cargoConfig" && key.material.cargoConfig.length === 0) continue;
-		if (part === "cargoFiles" && value === undefined) continue;
 		lines.push([part, value === undefined ? "unset" : digest(value)]);
 		if (part === "variables")
 			for (const [variable, text] of key.material.variables) lines.push([`${part}:${variable}`, digest(text)]);
@@ -806,8 +804,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		existsSync(join(top, path)) ? readFileSync(join(top, path), "utf8") : null;
 	// A changed lockfile selects only the units whose locked packages it changes, read once for each workspace.
 	const cargoReach = new Map<string, LockReach>();
-	let jsBase: JsWorkspace | null | undefined;
-	const lockFor = (task: ManifestTask, members: readonly WorkspaceMember[]): LockReach => {
+	const lockFor = (task: ManifestTask): LockReach => {
 		if (task.workspace === "cargo") {
 			if (!changed!.includes("Cargo.lock")) return EVERY_UNIT;
 			const key = cargoWorkspaceKey(task);
@@ -818,9 +815,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			}
 			return reach;
 		}
-		if (!changed!.includes("bun.lock")) return EVERY_UNIT;
-		if (jsBase === undefined) jsBase = bunLockBase(top, listed!, atBase("bun.lock"));
-		return lockReach(members, jsBase?.forTask(task) ?? null);
+		return EVERY_UNIT;
 	};
 	/** The units each kept task runs, one batch for a workspace task, which may have none. */
 	const chosenUnits = new Map<string, Unit[]>();
@@ -851,7 +846,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			selected = members.filter((member) => explicit.has(member.name));
 		} else if (!prerequisites.has(task.name) && task.outputs.length === 0 && !reachedWhole(task)) {
 			// A task with outputs may supply another host's run, which needs all its work.
-			const lock = lockFor(task, members);
+			const lock = lockFor(task);
 			selected = members.filter(
 				(member) =>
 					unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), paths!, lock, cargoRoots) ||
@@ -986,16 +981,20 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				};
 			if (!isCargo && unlisted.length > 0)
 				return { uncached: `it reads ${unlisted.join(", ")}, which Git does not list in this repository` };
-			if (task.workspace === "js") {
-				const undeclared = undeclaredPath(task, member as JsPackage, files);
-				if (undeclared !== null) return { uncached: undeclared };
-			}
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
 			if (task.toolchain === "host") return { uncached: UNPINNED };
+			if (task.toolchain === "mise") {
+				const problem = miseProblem(workingTree(top), [task.name]);
+				if (problem !== null) return { uncached: problem };
+			}
 			if (task.toolchain === "mise")
-				for (const path of MISE_FILES) {
+				for (const path of [...MISE_FILES, ...MISE_OPTIONAL_FILES]) {
 					const file = files.find((each) => each.path === path);
-					if (file === undefined || file.untracked) return { uncached: `Git does not track ${path}` };
+					if (file === undefined) {
+						if ((MISE_OPTIONAL_FILES as readonly string[]).includes(path)) continue;
+						return { uncached: `Git does not track ${path}` };
+					}
+					if (file.untracked) return { uncached: `Git does not track ${path}` };
 					read.add(file);
 				}
 			const [foreign] = handedOver(manifest, producers, target);
@@ -1018,8 +1017,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					)
 				: [];
 			if ("uncached" in cargoConfig) return cargoConfig;
-			const cargoFiles = cargoConfigInputs(top, cargoConfig, files);
-			if ("uncached" in cargoFiles) return cargoFiles;
+			const cargoProblem = cargoConfigInputs(top, cargoConfig);
+			if ("uncached" in cargoProblem) return cargoProblem;
 			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 			if (uncachedBefore !== undefined)
 				return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
@@ -1046,7 +1045,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				variables: task.ci ? shell.variables : shell.variables.filter(([name]) => !isCi(name)),
 				// Read for each digest, so a pass is recorded only while the configuration it ran with still holds.
 				cargoConfig,
-				cargoFiles: cargoFiles.length === 0 ? undefined : cargoFiles,
 				junit: task.junit,
 				metrics: task.metrics,
 				unit: isCargo

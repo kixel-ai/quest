@@ -184,20 +184,23 @@ On a workspace task, `unit_inputs` maps exact member names to extra
 repository-relative patterns. A matching file selects that unit and its
 dependents and enters their cache digests, subject to `exclude`. Keep shared
 inputs in `inputs`. Quest checks the names when it loads the workspace.
-For example, a docs build may read libraries through a tool's dev-dependencies,
-which the default JS dependency traversal skips. Declare the sources it reads
-to include both those files and their owning packages' runtime resolutions
-from `bun.lock` in the docs package's digest.
+JavaScript tasks use a coarse whole-tree cache key by default. Set
+`unit_scope = "package"` only after declaring every repository file the package
+reads outside its own directory. In package scope, `unit_inputs` adds those
+declared files to the named unit and its dependents. Quest does not infer source
+imports or runtime path construction in this mode.
 
 ```toml
 [tests.build.unit_inputs]
 "@site/docs" = ["packages/lib-*/src/"]
+
+[tests.build]
+unit_scope = "package"
 ```
 
 Include every source tree the build reads, even a library's own workspace
-dependencies. If the tool also uses dev-dependencies whose versions affect
-the build, add `"bun.lock"` to this list. Any lockfile change will then
-invalidate the docs package and its dependents.
+dependencies. Package scope includes the complete locked dependency closure and
+the root lockfile, so a lockfile change invalidates every package-scoped unit.
 
 `unit_after` likewise maps exact member names to the tasks that must pass
 before that unit and its dependents, on top of the task's own `after`. Use it
@@ -354,13 +357,12 @@ host's own tools. Mise tasks run on every supported operating system and reuse p
 host that recorded them unless the task sets [`cache = "remote"`](caching.md#cached-passes).
 
 Before a run, Quest installs what the lock names, one process at a time for each mise data directory. mise then reads
-only those two files: no other configuration, and no version file such as `.node-version`. `quest check` and every run
-refuse what would let a tool depend on more than they pin:
+only those two files and an optional `rust-toolchain.toml`. `quest check` reports
+what would let a tool depend on inputs that are not pinned, and test caching
+leaves those tasks uncached:
 
-- a `mise.toml` table besides `min_version`, `settings`, `tasks`, `tool_alias`, and `tools`
-- a `settings` key outside the allowlist of download/verify/output controls (and `experimental`, `jobs`, or `lockfile = true`)
-- a template, which can read variables and run commands, in `settings`, `tool_alias`, or `tools`
-- a tool's `postinstall` or `virtualenv` option, or one taken from the host with `system` or `path:`
+- `[env]`, `[hooks]`, `settings.env_file`, or a template, which can read variables and files outside a digest
+- `settings.lockfile = false`, a tool's `postinstall` or `virtualenv` option, or one taken from the host with `system` or `path:`
 - a backend whose downloads `mise.lock` holds no checksum for, such as `npm:`, `cargo:`, or `pipx:`, even behind a bare
   name: `mise.lock` lists each tool's `backend`. Rust is allowed, since rustup verifies what it downloads, at a
   release such as `1.90.0` or a dated channel, but not at `stable`, which `mise.lock` holds by name

@@ -1,87 +1,66 @@
-// Validate the small set of root files that mise tasks read. Keep this separate from mise execution so `quest check`
-// does not load the task cache.
+// Validate the small set of root files that mise tasks read. This deliberately keeps
+// the cache boundary conservative instead of trying to emulate mise's configuration.
 import { MANIFEST_FILE, MISE_FILES, type ReadFile } from "@kixel-ai/quest-core/manifest";
 import { parseToml, TomlError } from "@kixel-ai/quest-core/toml";
 
 type Table = Record<string, unknown>;
-
 const isTable = (value: unknown): value is Table =>
 	value !== null && typeof value === "object" && !Array.isArray(value);
-
-/**
- * The mise.toml tables a mise task may rely on. Any other, such as `[env]`, can read files and variables no digest
- * names, and `quest.toml`'s own `environment` sets a task's variables.
- */
-const TABLES = ["min_version", "settings", "tasks", "tool_alias", "tools"];
-
-/**
- * The settings a mise task may rely on: each only shapes how mise downloads, verifies, or prints. Any other may take a
- * version or tool from the host or a file no digest names, run a command, or build a tool with the host's compiler.
- */
-const SETTINGS = new Set([
-	"always_keep_download",
-	"aqua.cosign",
-	"aqua.github_attestations",
-	"aqua.minisign",
-	"aqua.slsa",
-	"color",
-	"disable_hints",
-	"experimental",
-	"fetch_remote_versions_timeout",
-	"github.github_attestations",
-	"github.slsa",
-	"github_attestations",
-	"http_download_timeout",
-	"http_retries",
-	"http_timeout",
-	"jobs",
-	"locked",
-	"locked_verify_provenance",
-	"minimum_release_age",
-	"node.verify",
-	"paranoid",
-	"pin",
-	"python.github_attestations",
-	"quiet",
-	"slsa",
-	"terminal_progress",
-	"verbose",
-]);
-
-/** The dotted names of the settings in `table`, such as `python.uv_venv_auto`. */
-const settingNames = (table: Table, prefix = ""): string[] =>
-	Object.entries(table).flatMap(([key, value]) =>
-		isTable(value) ? settingNames(value, `${prefix}${key}.`) : [`${prefix}${key}`],
-	);
-
-/** The backends whose downloads mise.lock pins by checksum. Others, such as `npm:`, resolve or build more as they install. */
-const BACKENDS = ["core", "aqua", "github", "gitlab", "forgejo", "http"];
-
-/** Whether `name`, a tool or backend, names a backend mise.lock does not pin; a bare tool's is in the lock. */
-const unpinned = (name: string): boolean => {
-	const backend = /^([^:/]+):/.exec(name)?.[1];
-	return backend !== undefined && !BACKENDS.includes(backend);
-};
-
-/** Every version `[tools]` asks of one tool. */
 const versions = (value: unknown): unknown[] => (Array.isArray(value) ? value : [value]);
 
-/** Whether a `[tools]` value takes the host's own copy, which mise accepts even when locked and no lock entry pins. */
+/** Backends whose lock entries carry a content checksum. */
+const CHECKSUM_BACKENDS = ["core", "aqua", "github", "gitlab", "forgejo", "http"];
+const unpinnedBackend = (name: string): boolean => {
+	const backend = /^([^:/]+):/.exec(name)?.[1];
+	return backend !== undefined && !CHECKSUM_BACKENDS.includes(backend);
+};
+
 const hostTool = (value: unknown): boolean =>
 	versions(value).some((each) =>
 		typeof each === "string"
 			? /^(?:system$|path:)/.test(each)
 			: isTable(each) && ("path" in each || hostTool(each.version ?? null)),
 	);
-
-/** The options of a `[tools]` value that reach past what mise.lock pins: a command, and a directory of the checkout. */
-const looseOptions = (value: unknown): string[] =>
-	["postinstall", "virtualenv"].filter((key) => versions(value).some((each) => isTable(each) && key in each));
-
-/** Whether `value` holds a template, which mise renders with the caller's variables and the output of commands. */
 const templated = (value: unknown): boolean => /\{\{|\{%/.test(JSON.stringify(value) ?? "");
+const looseToolOption = (value: unknown): string | null => {
+	for (const option of ["postinstall", "virtualenv"])
+		if (versions(value).some((entry) => isTable(entry) && option in entry)) return option;
+	return null;
+};
 
-/** Whether a mise.lock entry pins each download by checksum, or is Rust, whose rustup verifies its own. */
+function configProblem(config: Table): string | null {
+	if ("env" in config) return "uses [env], which can read variables and files no digest names";
+	const settings = isTable(config.settings) ? config.settings : {};
+	if (settings.lockfile === false) return "sets settings.lockfile = false, so mise.lock does not pin the tools";
+	if ("env_file" in settings) return "sets settings.env_file, which can read variables and files no digest names";
+	if (templated(settings)) return "uses a template in settings, which can read what no digest names";
+	if (isTable(config.hooks) && Object.keys(config.hooks).length > 0)
+		return "uses hooks, which can change the environment without a digest name";
+	for (const key of ["tools", "tool_alias"]) {
+		if (templated(config[key])) return `uses a template in ${key}, which can read what no digest names`;
+	}
+	const tools = isTable(config.tools) ? config.tools : {};
+	const host = Object.keys(tools).filter((name) => hostTool(tools[name]));
+	if (host.length > 0) return `takes ${host.join(", ")} from the host, which mise.lock does not pin`;
+	const loose = Object.entries(tools).flatMap(([name, value]) => {
+		const option = looseToolOption(value);
+		return option === null ? [] : [`${name}.${option}`];
+	});
+	if (loose.length > 0)
+		return `sets ${loose.join(", ")}, which mise.lock does not pin; run the command in a [setup.*] step of ${MANIFEST_FILE}`;
+	const aliases = isTable(config.tool_alias) ? config.tool_alias : {};
+	const backends = [
+		...Object.keys(tools),
+		...Object.values(aliases).flatMap((value) => {
+			const backend = isTable(value) ? value.backend : value;
+			return typeof backend === "string" ? [backend] : [];
+		}),
+	].filter(unpinnedBackend);
+	if (backends.length > 0)
+		return `takes ${backends.join(", ")} from a backend mise.lock does not pin by checksum; use ${CHECKSUM_BACKENDS.map((each) => `${each}:`).join(", ")}, or install it in a [setup.*] step of ${MANIFEST_FILE}`;
+	return null;
+}
+
 function checksummed(entry: Table): boolean {
 	if (entry.backend === "core:rust") return true;
 	const platforms = Object.entries(entry).flatMap(([key, value]) =>
@@ -93,54 +72,16 @@ function checksummed(entry: Table): boolean {
 	);
 }
 
-/** What is wrong with mise.toml's `config` for a task whose digest names only its bytes and mise.lock's, or null. */
-function configProblem(config: Table): string | null {
-	const settings = config.settings ?? {};
-	const other = [
-		...Object.keys(config).filter((key) => !TABLES.includes(key)),
-		...(isTable(settings) ? settingNames(settings, "settings.") : ["settings"]).filter(
-			(name) =>
-				!SETTINGS.has(name.slice("settings.".length)) &&
-				// The lock is needed, so only turning it off is refused.
-				!(name === "settings.lockfile" && isTable(settings) && settings.lockfile === true),
-		),
-	];
-	if (other.length > 0)
-		return `sets ${other.join(", ")}, which no digest names; it may set only ${TABLES.join(", ")}, and settings that only shape how mise downloads, verifies, or prints, and a task's variables belong in ${MANIFEST_FILE}'s \`environment\``;
-	const tools = isTable(config.tools) ? config.tools : {};
-	const aliases = isTable(config.tool_alias) ? config.tool_alias : {};
-	const dynamic = ["settings", "tool_alias", "tools"].filter((key) => templated(config[key]));
-	if (dynamic.length > 0)
-		return `uses a template in ${dynamic.join(", ")}, which can read what no digest names; write the value out`;
-	const host = Object.keys(tools).filter((name) => hostTool(tools[name]));
-	if (host.length > 0) return `takes ${host.join(", ")} from the host, which mise.lock does not pin`;
-	const loose = Object.entries(tools).flatMap(([name, value]) => looseOptions(value).map((key) => `${name}.${key}`));
-	if (loose.length > 0)
-		return `sets ${loose.join(", ")}, which mise.lock does not pin; run the command in a [setup.*] step of ${MANIFEST_FILE}`;
-	const backends = [
-		...Object.keys(tools),
-		...Object.values(aliases).flatMap((alias) => {
-			const backend = isTable(alias) ? alias.backend : alias;
-			return typeof backend === "string" ? [backend] : [];
-		}),
-	].filter(unpinned);
-	return backends.length > 0 ? `takes ${unpinnedTools(backends)}` : null;
-}
-
-const unpinnedTools = (names: string[]) =>
-	`${names.join(", ")} from a backend mise.lock does not pin by checksum; use ${BACKENDS.map((each) => `${each}:`).join(", ")}, or install it in a [setup.*] step of ${MANIFEST_FILE}`;
-
-/** The Rust channels `lock` holds by name, as mise 2026.11.6 locks `stable`, whose release moves under one lock. */
-const movingRust = (lock: Table): string[] =>
-	Object.entries(isTable(lock.tools) ? lock.tools : {}).flatMap(([name, entries]) =>
+function movingRust(lock: Table): string[] {
+	return Object.entries(isTable(lock.tools) ? lock.tools : {}).flatMap(([name, entries]) =>
 		versions(entries).flatMap((entry) => {
 			if (!isTable(entry) || (entry.backend ?? name) !== "core:rust") return [];
 			const version = String(entry.version);
 			return /^(?:\d+\.\d+\.\d+|(?:nightly|beta)-\d{4}-\d{2}-\d{2})$/.test(version) ? [] : [version];
 		}),
 	);
+}
 
-/** What `lock`, a parsed mise.lock, leaves unpinned, or null. mise's registry gives a bare name's backend only here. */
 function lockProblem(lock: Table): string | null {
 	const moving = movingRust(lock);
 	if (moving.length > 0)
@@ -149,14 +90,15 @@ function lockProblem(lock: Table): string | null {
 		versions(entries).flatMap((entry) => {
 			if (!isTable(entry)) return [name];
 			const backend = typeof entry.backend === "string" ? entry.backend : name;
-			if (!unpinned(backend) && checksummed(entry)) return [];
+			if (!unpinnedBackend(backend) && checksummed(entry)) return [];
 			return [backend === name ? name : `${name} (${backend})`];
 		}),
 	);
-	return loose.length > 0 ? `takes ${unpinnedTools([...new Set(loose)])}` : null;
+	return loose.length > 0
+		? `takes ${[...new Set(loose)].join(", ")} from a backend mise.lock does not pin by checksum; use ${CHECKSUM_BACKENDS.map((each) => `${each}:`).join(", ")}, or install it in a [setup.*] step of ${MANIFEST_FILE}`
+		: null;
 }
 
-/** Why `users`, the tasks that use mise, cannot run with the root files `read` finds, or null when they can. */
 export function miseProblem(read: ReadFile, users: string[]): string | null {
 	if (users.length === 0) return null;
 	const needed = `${MANIFEST_FILE}: mise is needed by ${users.join(", ")}, but`;
@@ -168,7 +110,7 @@ export function miseProblem(read: ReadFile, users: string[]): string | null {
 		if (file.kind === "link") return `${needed} ${path} is a symlink, not a regular file at its root`;
 		let parsed: Table;
 		try {
-			parsed = parseToml(file.text);
+			parsed = parseToml(file.text) as Table;
 		} catch (error) {
 			if (!(error instanceof TomlError)) throw error;
 			return `${needed} ${path} does not parse: ${error.message}`;
@@ -183,23 +125,18 @@ export function miseProblem(read: ReadFile, users: string[]): string | null {
 						rustVersions.push(String(entry.version));
 					}
 	}
-	let rustToolchain: ReturnType<ReadFile> | null = null;
-	try {
-		rustToolchain = read("rust-toolchain.toml");
-	} catch {
-		// Older ReadFile callers expose only the two mise roots.
-	}
-	if (rustLocked && rustToolchain?.kind === "file") {
-		let channel: string | undefined;
-		try {
-			const parsed = parseToml(rustToolchain.text) as Table;
-			const toolchain = isTable(parsed.toolchain) ? parsed.toolchain : parsed;
-			if (typeof toolchain.channel === "string") channel = toolchain.channel;
-		} catch {
-			// A malformed toolchain file is handled by the normal manifest/toolchain checks.
+	if (rustLocked) {
+		const file = read("rust-toolchain.toml");
+		if (file?.kind === "file") {
+			try {
+				const parsed = parseToml(file.text) as Table;
+				const toolchain = isTable(parsed.toolchain) ? parsed.toolchain : parsed;
+				if (typeof toolchain.channel === "string" && !rustVersions.includes(toolchain.channel))
+					return `${needed} rust-toolchain.toml selects ${toolchain.channel}, outside mise.lock's pinned Rust release`;
+			} catch {
+				// The regular toolchain checks report malformed files.
+			}
 		}
-		if (channel !== undefined && !rustVersions.includes(channel))
-			return `${needed} rust-toolchain.toml selects ${channel}, outside mise.lock's pinned Rust release`;
 	}
 	return null;
 }

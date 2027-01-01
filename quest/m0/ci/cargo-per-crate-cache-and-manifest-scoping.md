@@ -7,7 +7,7 @@ Cut fleet-wide Rust test/clippy CPU burn (the dominant share of >5,600h/wk gated
 1. **Unrelated-crate manifest invalidation:** `packages/cli/src/ci/test.ts` currently hashes *every* `Cargo.toml` in the workspace (`cargoWorkspaceFor(task).manifests`) into every Cargo batch's `cargoGraph`, invalidating cached passes for untouched crates whenever any unrelated sibling crate edits its `Cargo.toml`.
 2. **Multi-PR merge-queue batch & partial-failure cache cliffs:** Cargo tasks currently hash and execute all selected crates as one monolithic batch key, so (a) a merge-queue batch of 3–8 disjoint PRs misses every warm pass those PRs already cached locally or on the tailnet, (b) bisecting a failed batch misses both halves, and (c) failing 1 of 15 crates in a local run records 0 cached passes for the 14 passing crates.
 
-Non-goals: introducing false cache hits under Cargo resolver v1 or workspace feature unification, adding custom Cargo config/flag emulators (being deleted in [cut-test-build-system-emulators.md](/quest/m0/ci/cut-test-build-system-emulators.md)), or running multiple `cargo` processes concurrently against the same shared target directory lock.
+Non-goals: introducing false cache hits under Cargo resolver v1 or workspace feature unification, adding custom Cargo config/flag emulators (being deleted in cut-test-build-system-emulators.md), or running multiple `cargo` processes concurrently against the same shared target directory lock.
 
 ## Plan
 
@@ -33,5 +33,4 @@ Non-goals: introducing false cache hits under Cargo resolver v1 or workspace fea
 
 ## Related
 
-- [Cut build-system emulators from quest test back to coarse fail-closed hashing](/quest/m0/ci/cut-test-build-system-emulators.md) - touches `packages/cli/src/ci/cargo-cache.ts` and `docs/caching.md`
 - [Decompose ci/test.ts, shell-cache.ts, and core/manifest.ts into pure testable cores](/quest/m1/cli-redesign/split-ci-test-and-manifest-monoliths.md) - splits `test.ts` and `manifest.ts`

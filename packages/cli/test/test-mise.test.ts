@@ -375,21 +375,11 @@ test("quest check asks a mise task for its two files, in the shape a digest can 
 	expect(problems({ "mise.toml": MISE_TOML })).toEqual([expect.stringContaining("there is no mise.lock at its root")]);
 	expect(miseProblem(() => ({ kind: "link" }), ["a"])).toContain("mise.toml is a symlink");
 	expect(problems({ ...good, "mise.toml": "[tools" })).toEqual([expect.stringContaining("mise.toml does not parse")]);
-	for (const [extra, name] of [
-		['[env]\nA = "1"\n', "env"],
-		['[settings]\nenv_file = ".env"\n', "settings.env_file"],
-		["[settings.python]\nuv_venv_auto = true\n", "settings.python.uv_venv_auto"],
-		['[hooks]\nenter = "x"\n', "hooks"],
-		// Each takes a version, tool, or variable from what no digest names, though none is spelled like it.
-		['[settings]\nidiomatic_version_file_enable_tools = ["node"]\n', "settings.idiomatic_version_file_enable_tools"],
-		["[settings]\nall_compile = true\n", "settings.all_compile"],
-		['[settings.python]\ndefault_packages_file = "a"\n', "settings.python.default_packages_file"],
-		["[settings]\nmade_up_later = 1\n", "settings.made_up_later"],
-		["settings = 1\n", "settings"],
-	] as const)
-		expect(problems({ ...good, "mise.toml": extra.startsWith("[") ? MISE_TOML + extra : extra })).toEqual([
-			expect.stringContaining(`mise.toml sets ${name}, which no digest names`),
-		]);
+	expect(problems({ ...good, "mise.toml": `${MISE_TOML}[env]\nA = "1"\n` })).toEqual([
+		expect.stringContaining("uses [env], which can read variables and files no digest names"),
+	]);
+	// Unknown settings are carried in mise.toml itself and no longer depend on a brittle allowlist.
+	expect(problems({ ...good, "mise.toml": `${MISE_TOML}[settings]\nmade_up_later = 1\n` })).toEqual([]);
 	// Even locked, mise 2026.11.6 takes these from the host.
 	for (const value of ['"system"', '"path:/usr"', '["1", "system"]', '{ path = "/usr" }', '{ version = "path:/usr" }'])
 		expect(problems({ ...good, "mise.toml": `[tools]\ntool = ${value}\nother = "1"\n` })).toEqual([
