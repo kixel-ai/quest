@@ -4,7 +4,7 @@ import type { LandingReceipt } from "@kixel-ai/quest-core/forge";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../../sys/git";
 import type { Target } from "../claims";
-import { type ProbedHost, placements } from "../fleet";
+import { type Pools, type ProbedHost, placements } from "../fleet";
 import { NotOpen } from "../hold";
 import { loopGuard } from "../loop";
 import { dispatchAction, type NextAction, nextAction, reason } from "./action";
@@ -29,6 +29,8 @@ export const applyOutput = s.object({
 			host: s.string(),
 			entry: s.whole,
 			routeCommand: s.string(),
+			/** This review may only run `quest review` there: no edit, build, or repository check. */
+			readOnly: s.optional(s.literal(true)),
 			env: s.optional(s.object({ QUEST_GATE_ADMIT_LEASE: s.string() })),
 		}),
 	),
@@ -82,7 +84,12 @@ export async function applyNext(
 	{ ff, afk }: { ff: boolean; afk?: boolean },
 	ops: Operations & {
 		target(): Promise<Target>;
-		read(at: Target): Promise<{ actions: NextAction[]; probes: ProbedHost[]; contributors: ReadonlySet<string> }>;
+		read(at: Target): Promise<{
+			actions: NextAction[];
+			probes: ProbedHost[];
+			contributors: ReadonlySet<string>;
+			pools: Pools | null;
+		}>;
 	},
 ): Promise<Report> {
 	const guard = loopGuard(root);
@@ -102,8 +109,8 @@ export async function applyNext(
 			fastForward(root, at, report);
 		}
 		stage = "plan";
-		const { actions, probes, contributors } = await ops.read(at);
-		await applyActions(report, actions, probes, guard, ops, { contributors, afk });
+		const { actions, probes, contributors, pools } = await ops.read(at);
+		await applyActions(report, actions, probes, guard, ops, { contributors, pools, afk });
 	} catch (error) {
 		if (error instanceof Refusal) throw error;
 		report.errors.push({ stage, code: "failed", message: message(error) });
@@ -134,9 +141,13 @@ export async function applyActions(
 	probes: readonly ProbedHost[],
 	guard: () => ReadonlySet<string>,
 	ops: Operations,
-	{ contributors, afk = false }: { contributors?: ReadonlySet<string>; afk?: boolean } = {},
+	{
+		contributors,
+		pools = null,
+		afk = false,
+	}: { contributors?: ReadonlySet<string>; pools?: Pools | null; afk?: boolean } = {},
 ): Promise<void> {
-	const { rank, count } = placements(probes, contributors);
+	const { rank, count } = placements(probes, contributors, pools);
 	const hosts = new Map(probes.map((at) => [at.host, at]));
 	for (const { host, error } of probes)
 		if (error !== null) report.errors.push({ stage: "probe", host, code: "failed", message: error });
@@ -193,7 +204,7 @@ export async function applyActions(
 						stage = "loop";
 						continue;
 					}
-					const { entry, routeCommand } = placement;
+					const { entry, routeCommand, readOnly } = placement;
 					count(host);
 					report.applied.push({ stage, target, host });
 					report.dispatches.push({
@@ -201,6 +212,7 @@ export async function applyActions(
 						host,
 						entry,
 						routeCommand,
+						...(readOnly && { readOnly }),
 						...(lease !== null && { env: { QUEST_GATE_ADMIT_LEASE: lease } }),
 					});
 					continue next;

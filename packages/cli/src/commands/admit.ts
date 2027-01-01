@@ -21,7 +21,8 @@ export function registerAdmit(cli: Cli): void {
 				"reviewer readiness, and review ladders. Its ready and reason say whether an agent fits. It exits 0 " +
 				"even when none does, and fails on an invalid models.json.\n\n" +
 				"--rank reads {hosts, work} as JSON and prints {ranked, excluded} as quest next --hosts does. " +
-				"Use --probe for each host and a dispatch from quest next --json for work.\n\n" +
+				"Use --probe for each host and a dispatch from quest next --json for work. readOnlyReview: true beside them ranks a " +
+				"dispatch_review as quest next --review-hosts does.\n\n" +
 				"Exits 0 once admitted, 3 when --try finds the host busy, 2 for invalid arguments, 128 plus the " +
 				"signal's number once cancelled, and 1 for other failures.\n\n" +
 				`${DOCS}/gate.md#admit-agents`,

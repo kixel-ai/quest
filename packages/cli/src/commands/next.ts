@@ -28,6 +28,10 @@ export function registerNext(cli: Cli): void {
 				"with room rank first, then by the best model they run, then in the order given. It counts each dispatch on its " +
 				"first host, or with --apply on the host that admits it. A host whose probe fails ranks last with " +
 				"its error, which stderr also names.\n\n" +
+				"--review-hosts ranks reviews on hosts of their own, whatever platform the quest's ## Hosts names. A host marked " +
+				"readOnly may only run quest review on the PR from a clean base, never edit, build, or run checks; its findings " +
+				"come back as a dispatch_iterate on --hosts. Reviews with needsEdits stay on --hosts, since they must edit the PR " +
+				"or answer findings. Without --hosts or --apply, only reviews get a fleet.\n\n" +
 				"--apply runs one round on the whole upstream, printing JSON. It fast-forwards the clean default branch, " +
 				"lands and parks eligible PRs and admits dispatches without starting them. It leaves judge gates to you. " +
 				"Exits 3 for another loop owner and 1 on partial failure. See quest schema next --apply.\n\n" +
@@ -53,7 +57,13 @@ export function registerNext(cli: Cli): void {
 				"Rank these hosts for each dispatch, preferred first: local, or SSH destinations",
 			).argParser(hostList),
 		)
-		.addOption(new Option("--back", "Print only what /quest-back goes over").conflicts("hosts"))
+		.addOption(
+			new Option(
+				"--review-hosts <host,...>",
+				"Rank these hosts for reviews, read-only where --hosts could not build (default: --hosts)",
+			).argParser(hostList),
+		)
+		.addOption(new Option("--back", "Print only what /quest-back goes over").conflicts(["hosts", "reviewHosts"]))
 		.option(
 			"--since <time>",
 			"With --back, when /quest-afk started, in ISO 8601 (default: the 100 last updated PRs)",
@@ -69,6 +79,7 @@ export function registerNext(cli: Cli): void {
 					apply?: boolean;
 					ff: boolean;
 					hosts?: string[];
+					reviewHosts?: string[];
 					back?: boolean;
 					since?: number;
 					remote: string;
@@ -97,7 +108,9 @@ export function registerNext(cli: Cli): void {
 				const read = async (at: Target) => {
 					const release = staleRelease(process.env, fetch);
 					const hosts = options.hosts ?? (options.apply ? ["local"] : []);
-					const probing = probeFleet(hosts, process.env);
+					const pools = options.reviewHosts ? { hosts, reviewHosts: options.reviewHosts } : null;
+					// A host in both pools is probed once.
+					const probing = probeFleet([...new Set([...hosts, ...(options.reviewHosts ?? [])])], process.env);
 					const only = await pulls(values);
 					// An invalid tree starts nothing, but the PR that repairs it still has to land, and a named PR keeps its quest.
 					let invalid: InstanceType<typeof InvalidTree> | null = null;
@@ -120,6 +133,10 @@ export function registerNext(cli: Cli): void {
 						},
 						{ ...deps, env: process.env, fetch },
 					);
+					if (pools !== null && !facts.push)
+						throw new UsageError(
+							"--review-hosts needs write access to the upstream: a review of your own PR records its pass in the PR body",
+						);
 					const actions = plan(facts);
 					const stale = await release;
 					if (stale !== null) warn(stale);
@@ -128,7 +145,7 @@ export function registerNext(cli: Cli): void {
 					const contributors = facts.pulls
 						.filter(({ status }) => status?.author?.access !== "write")
 						.map(({ sweep }) => sweep.url);
-					return { invalid, facts, probes, actions, contributors: new Set(contributors) };
+					return { invalid, facts, probes, actions, pools, contributors: new Set(contributors) };
 				};
 				if (options.apply) {
 					const { Refusal } = await import("@kixel-ai/quest-core/errors");
@@ -157,7 +174,7 @@ export function registerNext(cli: Cli): void {
 				settle(
 					(async () => {
 						const at = await upstream();
-						const { invalid, facts, actions, probes, contributors } = await read(at);
+						const { invalid, facts, actions, probes, pools, contributors } = await read(at);
 						if (options.back) {
 							const { repository } = at.up.github!;
 							const merged = await mergedAfk(await deps.reader(repository), repository, options.since ?? null);
@@ -166,7 +183,7 @@ export function registerNext(cli: Cli): void {
 								.map(({ sweep }) => sweep.url);
 							return { invalid, actions: back(actions, new Set(undecided), merged) };
 						}
-						return { invalid, actions: probes.length ? rankFleet(actions, probes, contributors) : actions };
+						return { invalid, actions: probes.length ? rankFleet(actions, probes, contributors, pools) : actions };
 					})(),
 					async ({ invalid, actions }) => {
 						if (options.json) printJson(await loadNextOutput(), actions);

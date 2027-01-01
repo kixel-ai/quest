@@ -9,7 +9,8 @@ export function nextLine(item: NextAction): string {
 	const judge = item.judge.length ? `judge ${item.judge.map(({ gate }) => gate).join(", ")}` : "-";
 	const elsewhere =
 		item.action === "dispatch_start" && item.localHostMismatch !== null ? `; not here: ${item.localHostMismatch}` : "";
-	const fleet = item.fleet ? [`hosts ${item.fleet.ranked.map(({ host }) => host).join(", ") || "none"}`] : [];
+	const names = item.fleet?.ranked.map(({ host, readOnly }) => (readOnly ? `${host} (read-only)` : host));
+	const fleet = names ? [`hosts ${names.join(", ") || "none"}`] : [];
 	return [item.action, item.pr ?? item.quest ?? "-", `${reasons}${afk}${elsewhere}`, judge, ...fleet]
 		.join("\t")
 		.replace(/\r\n|\r|\n/g, "\\n");

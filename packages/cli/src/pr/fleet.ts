@@ -15,7 +15,7 @@ import type { NextAction, RoutedModel } from "./next/action";
 import { type RoutedAction, routeWork, withRoutes } from "./next/route";
 
 /** What ranking reads of an action: any `quest next` action is one. */
-type Placed = { pr?: string | null } & (
+type Placed = { pr?: string | null; needsEdits?: boolean } & (
 	| {
 			action: RoutedAction;
 			hosts: Infer<typeof hostsNamed> | null;
@@ -50,6 +50,8 @@ const rankedHost = s.object({
 	routeCommand: s.string(),
 	/** Why its probe failed, which leaves everything about it unknown. */
 	error: s.nullable(s.string()),
+	/** This review may only run `quest review` there: no edit, build, or repository check. Absent when it is unrestricted. */
+	readOnly: s.optional(s.literal(true)),
 });
 
 /** A host that can take an action. */
@@ -62,6 +64,18 @@ export const fleet = s.object({
 
 /** Where one action may run. */
 type Fleet = Infer<typeof fleet>;
+
+/**
+ * The hosts that may build, and those that may take a read-only review (`--review-hosts`), each in the caller's order.
+ * Without pools, every probed host takes every dispatch that it meets the `## Hosts` of.
+ */
+export interface Pools {
+	hosts: readonly string[];
+	reviewHosts: readonly string[];
+}
+
+/** Whether `quest review` alone advances `item`. */
+const readOnlyReview = ({ action, needsEdits = false }: Placed) => action === "dispatch_review" && !needsEdits;
 
 /** How a command on a host ended; `code` is null when it was stopped or never started. */
 interface Ran {
@@ -169,7 +183,10 @@ const rankInput = s.object({
 		hosts: s.optional(s.nullable(hostsNamed)),
 		arm: s.optional(s.nullable(s.enum(ARMS))),
 		cohort: s.optional(s.nullable(s.string())),
+		needsEdits: s.optional(s.boolean),
 	}),
+	/** Rank a review as `--review-hosts` does: whatever the quest's hosts, and read-only on every one. */
+	readOnlyReview: s.optional(s.boolean),
 });
 
 /** Where the dispatch in `input`, a {@link rankInput} as JSON, may run, ranked as {@link rankFleet} does. */
@@ -185,9 +202,21 @@ export function rankWork(input: string): Fleet {
 		throw new InputError(error instanceof Error ? error.message : String(error));
 	}
 	if (new Set(probes.map(({ host }) => host)).size !== probes.length) throw new InputError("give each host once");
-	const { action, size, models, hosts = null, arm = null, cohort = null } = given.work;
-	const work = { action, size, hosts, arm, cohort, models: withRoutes(action, size, { arm, cohort, models }) };
-	return rankFleet([work], probes)[0]!.fleet!;
+	const { action, size, models, hosts = null, arm = null, cohort = null, needsEdits } = given.work;
+	const work = {
+		action,
+		size,
+		hosts,
+		arm,
+		cohort,
+		needsEdits,
+		models: withRoutes(action, size, { arm, cohort, models }),
+	};
+	if (!given.readOnlyReview) return rankFleet([work], probes)[0]!.fleet!;
+	if (!readOnlyReview(work))
+		throw new InputError("readOnlyReview needs a dispatch_review that quest review alone can settle");
+	const pools = { hosts: [], reviewHosts: probes.map(({ host }) => host) };
+	return rankFleet([work], probes, new Set(), pools)[0]!.fleet!;
 }
 
 /** `value` as a quest's snapshot. Another release may have printed it, so what ranking reads is checked. */
@@ -326,21 +355,28 @@ const committed = ({ cpu, pending }: HostProbe) => cpu.runningCpu + cpu.queuedCp
 
 type Candidate = { host: string; probe: HostProbe | null; error: string | null };
 
-/** `item`'s ranked host and picked model on this candidate, or why it cannot go there. */
+/**
+ * `item`'s ranked host and picked model on this candidate, or why it cannot go there. A review from `--review-hosts`
+ * says in `review` whether the host may build too. It skips the quest's hosts, and is read-only unless they are met.
+ */
 function place(
 	item: Extract<Placed, { action: RoutedAction }>,
 	{ host, probe, error }: Candidate,
 	contributor: boolean,
+	review: { builds: boolean } | null,
 ): { ranked: RankedHost; picked: Model | null } | string {
 	const { os = [], arch = [], nix = false } = item.hosts ?? {};
 	if (!item.models.length) return "no model entries to run";
+	const pinned = os.length > 0 || arch.length > 0 || nix;
+	const unmet = probe === null ? null : unmetHosts({ os, arch, nix }, probe);
+	const unfit = unmet !== null || (probe === null && pinned);
+	const readOnly = review !== null && (contributor || !review.builds || unfit) ? { readOnly: true as const } : {};
 	if (probe === null) {
-		if (os.length || arch.length || nix) return `unknown whether it meets the quest's hosts: ${error}`;
+		if (pinned && review === null) return `unknown whether it meets the quest's hosts: ${error}`;
 		const routeCommand = item.models[0]!.routeCommand;
-		return { ranked: { host, ready: null, load: null, entry: 0, routeCommand, error }, picked: null };
+		return { ranked: { host, ready: null, load: null, entry: 0, routeCommand, error, ...readOnly }, picked: null };
 	}
-	const unmet = unmetHosts({ os, arch, nix }, probe);
-	if (unmet !== null) return unmet;
+	if (unmet !== null && review === null) return unmet;
 	// An iterate's size is the work left, while its review covers the whole PR.
 	const level = item.action === "dispatch_iterate" ? DEFAULT_SIZE : item.size;
 	const broken = unreviewable({ host, probe }, level, contributor);
@@ -364,6 +400,7 @@ function place(
 			entry: passed.length,
 			routeCommand: routeWork(picked, item, passed),
 			error: null,
+			...readOnly,
 		},
 		picked,
 	};
@@ -376,14 +413,15 @@ function place(
  * comes last. Hosts reporting the same `account` share their freshest reading so within-account ties keep `--hosts`
  * order. Each action is counted on its first host before the next is ranked, so a batch fills one host's CPUs or memory
  * before moving on. `contributors` holds the URLs of the PRs whose author cannot push to the base, which two reviewers
- * read.
+ * read. `pools` sends reviews to hosts of their own.
  */
 export function rankFleet<T extends Placed>(
 	actions: readonly T[],
 	probes: readonly ProbedHost[],
 	contributors: ReadonlySet<string> = new Set(),
+	pools: Pools | null = null,
 ): (T & { fleet?: Fleet })[] {
-	const { rank, count } = placements(probes, contributors);
+	const { rank, count } = placements(probes, contributors, pools);
 	return actions.map((item) => {
 		const ranked = rank(item);
 		const first = ranked.fleet?.ranked[0];
@@ -392,16 +430,34 @@ export function rankFleet<T extends Placed>(
 	});
 }
 
-/** Read-only plans count the first choice. An applied round counts only successful admissions, on the chosen host. */
-export function placements(probes: readonly ProbedHost[], contributors: ReadonlySet<string> = new Set()) {
+/**
+ * Read-only plans count the first choice. An applied round counts only successful admissions, on the chosen host. A host
+ * in both `pools` has one state, so a review there takes room from later builds.
+ */
+export function placements(
+	probes: readonly ProbedHost[],
+	contributors: ReadonlySet<string> = new Set(),
+	pools: Pools | null = null,
+) {
 	const state = probes.map((each): Candidate => ({ ...each }));
+	const among = (hosts: readonly string[]) =>
+		hosts.map((host) => {
+			const at = state.find((each) => each.host === host);
+			if (at === undefined) throw new Error(`${host} was not probed`);
+			return at;
+		});
 	function rank<T extends Placed>(item: T): T & { fleet?: Fleet } {
 		if (!("models" in item)) return item;
+		const reviewing = pools !== null && readOnlyReview(item);
+		// Only `--review-hosts` was given, which says nothing about where anything else may run.
+		if (pools !== null && !reviewing && pools.hosts.length === 0) return item as T;
+		const candidates = pools === null ? state : among(reviewing ? pools.reviewHosts : pools.hosts);
 		const contributor = item.pr != null && contributors.has(item.pr);
 		const excluded: Fleet["excluded"] = [];
 		const shared = sharedAccountReadings(state, item.models);
-		const placed = state.flatMap((at) => {
-			const found = place(item, at, contributor);
+		const placed = candidates.flatMap((at) => {
+			const review = reviewing ? { builds: pools.hosts.includes(at.host) } : null;
+			const found = place(item, at, contributor, review);
 			if (typeof found !== "string") {
 				return [{ at, ranked: found.ranked, quota: resolvedQuota(at, found.picked, shared) }];
 			}

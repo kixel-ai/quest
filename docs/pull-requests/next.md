@@ -133,7 +133,8 @@ another host still may), `dependents`, `size`, `role`, `arm`,
 any work ([Headless agents](../routing.md#headless-agents)). `dispatch_iterate` adds
 `size`, `arm`, `cohort`, and `models` (no `role`), sized by [the work left on the PR](../routing.md#size-an-iterate).
 `dispatch_review` adds the same fields, with the PR's recorded `## Models` size
-(M when absent), null arm and cohort, and `--role reviewing`. Its `models`
+(M when absent), null arm and cohort, and `--role reviewing`, plus
+[`needsEdits`](#send-reviews-to-other-hosts). Its `models`
 rank the delegate that runs `/quest-review`. The chosen host seats the actual
 reviewers from its own review ladder.
 When the `quest` running it is older than the latest release, stderr says so.
@@ -188,6 +189,41 @@ changes no exit code in read-only mode. Over SSH, a login that macOS keeps in a 
 Codex's Windows sandbox, look broken when they may work in the worker's own
 session, so neither excludes a remote host. `ready` is a snapshot: still run
 `quest admit --try` on the host before dispatching unless `--apply` already did.
+
+### Send reviews to other hosts
+
+`--review-hosts` gives reviews a host list of their own, so one that cannot build
+a quest can still review its PR:
+
+```sh
+quest next --hosts x86-builder --review-hosts arm-builder,x86-builder --json
+```
+
+Without it, `dispatch_review` uses `--hosts` and the quest's `## Hosts` like every
+other dispatch. With it, reviews rank on `--review-hosts` alone, in that order, and
+skip `## Hosts`, while reviewer readiness, seats, quota and room still count.
+`dispatch_start` and `dispatch_iterate` never leave `--hosts`. A host in both lists is probed
+once, and a review placed there takes room from later builds.
+
+A ranked host, and an `--apply` dispatch to it, has `readOnly: true` when it is not
+in `--hosts`, does not meet or cannot be shown to meet `## Hosts`, or reviews a
+contributor's PR. Plain output marks it `(read-only)`. That session runs only:
+
+```sh
+quest --root <clean-base> review <pr-url>
+```
+
+It never edits, merges the base, builds, or runs the repository's checks, which
+passed on `--hosts` before the review. The next round turns a clean pass into a
+`merge_candidate` or a question, and findings into a `dispatch_iterate` on `--hosts`.
+
+A review with `needsEdits: true` stays on `--hosts`, since `quest review` alone would
+leave it to dispatch again. Either the PR's body must change (`cleared_wait`, and
+`decisions_pending` whose decisions `## Review` does not list), or a writer's PR has recorded
+findings that the next round must answer with `--responses`. Findings show only with an
+ingest token. Without `--hosts`, `--apply` still builds on `local`, and a read-only
+plan gives no other dispatch a `fleet`. The flag needs write access to the
+upstream and cannot be combined with `--back`.
 
 ### Apply a round
 

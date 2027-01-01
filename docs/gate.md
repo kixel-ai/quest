@@ -358,8 +358,11 @@ command did not list. It reads this JSON and prints that `fleet`:
 
 `models` is `quest models <size> --json`'s list, `hosts` a quest's as
 `quest unblocked --json` prints it, and `action` is `dispatch_start`,
-`dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, and each host's `error` are
-optional, and extra fields (such as `routeCommand`) are ignored.
+`dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, and each host's `error` are
+optional, and extra fields (such as `routeCommand`) are ignored. A top-level
+`"readOnlyReview": true` ranks a `dispatch_review` for
+[read-only review](pull-requests/next.md#send-reviews-to-other-hosts) on every host. It refuses a
+review whose `needsEdits` is true.
 
 Before dispatch, run `quest admit --try` on the target host. On busy
 (exit 3), leave one `quest admit` waiting in the background there while

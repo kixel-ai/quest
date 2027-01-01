@@ -51,6 +51,22 @@ export const turnOf = ({ harness, session, round }: Pick<Copy, "harness" | "sess
 export const recordedTurns = (progress: PullProgress | null) =>
 	(progress?.attempts ?? []).flatMap(({ seats }) => seats.map(({ id }) => id));
 
+/**
+ * The seats that left findings open in the latest run. Nothing says what an unordered run, such as one of a head not
+ * pushed yet, came before, so all of its open ones stand.
+ */
+function openSeats(attempts: PullProgress["attempts"]) {
+	const latest = attempts.filter(({ ordered = true }) => ordered).at(-1);
+	return attempts
+		.filter((each) => each === latest || each.ordered === false)
+		.flatMap(({ seats }) => seats)
+		.filter(({ open }) => open);
+}
+
+/** Whether a round on any host needs `--responses`, by what is recorded. */
+export const leavesFindings = (progress: PullProgress) =>
+	openSeats(progress.attempts).some(({ findings }) => findings.some(({ open, outcome }) => open && outcome === null));
+
 /** How another host's runs change what this clone's next round settles. */
 export interface Merged {
 	/** What is open now, numbered from 1: this clone's findings, then the other host's. */
@@ -89,12 +105,7 @@ export function openHydrated(
 		({ finding, copy }) =>
 			copy !== null && samePull(copy, pull) && closed(finding.title, outcomes.get(`${turnOf(copy)}#${copy.finding}`)),
 	);
-	// Nothing says what an unordered run, such as one of a head not pushed yet, came before, so all of its open ones stand.
-	const latest = attempts.filter(({ ordered = true }) => ordered).at(-1);
-	const left = attempts
-		.filter((each) => each === latest || each.ordered === false)
-		.flatMap(({ seats }) => seats)
-		.filter(({ id, open }) => open && !known.has(id));
+	const left = openSeats(attempts).filter(({ id }) => !known.has(id));
 	// Two runs can record one turn, as when a status is set only on a retry.
 	const added = [...new Map(left.map((seat) => [seat.id, seat])).values()].flatMap((seat) => {
 		const unsettled = seat.findings.filter(({ open, title, outcome }) => open && !closed(title, outcome));

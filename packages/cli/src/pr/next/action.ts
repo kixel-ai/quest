@@ -79,7 +79,16 @@ const routed = {
 };
 
 const dispatches = [
-	s.object({ action: s.literal("dispatch_review"), ...common, ...routed }),
+	s.object({
+		action: s.literal("dispatch_review"),
+		...common,
+		/**
+		 * Whether only all of `/quest-review` settles it, by editing the PR or answering recorded findings. `quest review`
+		 * alone would leave the same review to dispatch again.
+		 */
+		needsEdits: s.boolean,
+		...routed,
+	}),
 	// Its size is the work left on the PR, not its quest's.
 	s.object({ action: s.literal("dispatch_iterate"), ...common, ...routed }),
 	s.object({

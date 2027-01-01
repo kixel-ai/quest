@@ -16,6 +16,7 @@ import { staleWaits } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import { type CheckedWait, unblocked } from "@kixel-ai/quest-core/unblocked";
 import { isPhysicalWait, onMaintainer, standingWaits } from "@kixel-ai/quest-core/waiting";
+import { leavesFindings } from "../../review/hydrate";
 import { DEFAULT_SIZE, ladders, questWriters } from "../../review/models";
 import { iterateWriters } from "../writers";
 import { ACTIONS, JUDGE, type JudgeGate, type NextAction, reason } from "./action";
@@ -91,7 +92,12 @@ export function plan(facts: NextFacts): NextAction[] {
 			// This session runs /quest-review. Keep the review ladder so Neon still covers review-only fallbacks.
 			const size = recordedSize(pull.body) ?? DEFAULT_SIZE;
 			const route = { arm: null, cohort: null, models: ladders().reviews[size].models };
-			return [{ ...item, action, size, ...route, models: withRoutes(action, size, route) }];
+			// No session edits a contributor's PR or answers its findings, so its review is read-only anywhere.
+			const answers = status?.author?.access === "write" && state.recorded !== null;
+			const needsEdits =
+				reasons.some(({ code }) => code === "cleared_wait" || code === "decisions_pending") ||
+				(answers && leavesFindings(state.recorded!.progress));
+			return [{ ...item, action, needsEdits, size, ...route, models: withRoutes(action, size, route) }];
 		}
 		if (action === "dispatch_iterate") {
 			const doc = byPath.get(named);

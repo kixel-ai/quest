@@ -361,3 +361,40 @@ test("admission reuses the probe's shell, requesting and forwarding a lease only
 		fleet.admitHost(probes[1]!, {}, async () => ({ code: 0, stdout: "Welcome", stderr: "" })),
 	).rejects.toThrow("lease ID");
 });
+
+test("apply sends reviews to --review-hosts, probes a shared host once, and counts it in both pools", async () => {
+	const root = initRepository();
+	const docs = tree({ "a.md": "\n## Hosts\n\n- x86_64\n", "b.md": "\n## Hosts\n\n- x86_64\n" });
+	const arm = probed("arm", { arch: "aarch64" });
+	const given = facts({ docs, pulls: [pull({ reviewRecord: null }, 1)] });
+	const { probe } = round(HEAD, given);
+	const admit = spyOn(fleet, "admitHost").mockResolvedValue(null);
+	const next = async (...flags: string[]) => {
+		const out = await run("--root", root, "next", "--apply", "--no-ff", ...flags);
+		expect(out.code, out.stderr).toBe(0);
+		const { dispatches } = JSON.parse(out.stdout) as Infer<typeof applyOutput>;
+		return dispatches.map(({ item, host, readOnly }) => [item.action, host, readOnly]);
+	};
+	probe.mockResolvedValue([local, arm]);
+	expect(await next("--review-hosts", "arm,local")).toEqual([
+		["dispatch_review", "arm", true],
+		["dispatch_start", "local", undefined],
+	]);
+	expect(probe.mock.lastCall![0]).toEqual(["local", "arm"]);
+	// One agent fills `both`, so the build it would take first goes elsewhere.
+	probe.mockResolvedValue([probed("both", { headroom: 4 }), probed("spare")]);
+	expect(await next("--hosts", "both,spare", "--review-hosts", "both")).toEqual([
+		["dispatch_review", "both", undefined],
+		["dispatch_start", "spare", undefined],
+	]);
+	expect(probe.mock.lastCall![0]).toEqual(["both", "spare"]);
+	expect(admit).toHaveBeenCalledTimes(4);
+});
+
+test("--review-hosts refuses --back, and a viewer whose own PR needs its review recorded", async () => {
+	expect(await run("next", "--back", "--review-hosts", "arm")).toMatchObject({ code: 2, stdout: "" });
+	const root = initRepository();
+	round(HEAD, facts({ push: false }));
+	const out = await run("--root", root, "next", "--review-hosts", "arm");
+	expect(out).toMatchObject({ code: 2, stdout: "", stderr: expect.stringContaining("write access") });
+});

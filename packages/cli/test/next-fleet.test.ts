@@ -4,11 +4,11 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import { hostList } from "../src/commands/arguments";
 import { type ProbedHost, probeFleet, rankFleet, rankWork } from "../src/pr/fleet";
-import { nextAction } from "../src/pr/next/action";
+import { type NextAction, nextAction } from "../src/pr/next/action";
 import { nextLine } from "../src/pr/next/render";
 import * as models from "../src/review/models";
 import { described } from "./fixture";
-import { AT, all, facts, plan, probed, pull, starts, tree } from "./next-fixture";
+import { AT, all, facts, type Given, plan, probed, pull, reader, recorded, starts, tree } from "./next-fixture";
 
 afterEach(() => {
 	mock.restore();
@@ -580,4 +580,137 @@ test("a review dispatch uses the recorded size for both host seats and the deleg
 	});
 	expect(rankWork(JSON.stringify({ hosts: probes, work: review }))).toEqual(ranked!.fleet!);
 	expect(rankFleet([review!], probes, new Set([review!.pr!]))[0]!.fleet!.ranked).toEqual([]);
+});
+
+const X86 = "\n## Hosts\n\n- x86_64\n";
+const arm = (host: string, given: Parameters<typeof probed>[1] = {}) => probed(host, { arch: "aarch64", ...given });
+
+/** An iterate, a review, and a start, each of a quest that only x86_64 can build. */
+const pinned = () => {
+	const docs = tree({ "a.md": X86, "b.md": X86, "c.md": X86 });
+	const pulls = [
+		pull({ mergeable: "conflicting" }, 1),
+		pull({ reviewRecord: null, branch: "quest/m0/b", body: "## Models\n\n- Size: M" }, 2),
+	];
+	const claims = ["a", "b"].map((name, i) => ({
+		branch: `quest/m0/${name}`,
+		url: `https://github.com/o/r/pull/${i + 1}`,
+	}));
+	return plan(facts({ docs, pulls, claims }));
+};
+/** Each dispatch's ranked hosts, a read-only one in parentheses. */
+const spread = (...given: Parameters<typeof rankFleet>) =>
+	Object.fromEntries(
+		rankFleet(...given).map((item) => [
+			(item as NextAction).action,
+			item.fleet?.ranked.map(({ host, readOnly }) => (readOnly ? `(${host})` : host)),
+		]),
+	);
+
+test("review hosts take reviews off the quest's platform, read-only, and never a build", () => {
+	const probes = [probed("x64"), arm("arm"), { host: "down", probe: null, error: "refused" } as const];
+	const actions = pinned();
+	expect(spread(actions, probes, undefined, { hosts: ["x64"], reviewHosts: ["arm", "x64", "down"] })).toEqual({
+		dispatch_iterate: ["x64"],
+		dispatch_review: ["(arm)", "x64", "(down)"],
+		dispatch_start: ["x64"],
+	});
+	// Being listed in --hosts as well does not make a host fit to build.
+	expect(spread(actions, probes, undefined, { hosts: ["arm", "down", "x64"], reviewHosts: ["down", "arm"] })).toEqual({
+		dispatch_iterate: ["x64"],
+		dispatch_review: ["(arm)", "(down)"],
+		dispatch_start: ["x64"],
+	});
+	// Omitted, a review keeps to the quest's hosts.
+	expect(spread(actions, probes)).toEqual({
+		dispatch_iterate: ["x64"],
+		dispatch_review: ["x64"],
+		dispatch_start: ["x64"],
+	});
+	// Without --hosts, nothing says where a build may go.
+	const alone = rankFleet(actions, probes, undefined, { hosts: [], reviewHosts: ["x64"] });
+	expect(alone.map(({ fleet }) => fleet?.ranked.map(({ readOnly }) => readOnly))).toEqual([
+		undefined,
+		[true],
+		undefined,
+	]);
+	expect(nextLine(alone[1]!)).toEndWith("\thosts x64 (read-only)");
+	for (const item of alone) described(nextAction, item);
+});
+
+test("review hosts still need reviewers, and a contributor's PR is read-only even where builds run", () => {
+	const review = pinned().filter(({ action }) => action === "dispatch_review");
+	const out = { codex: percent(0), agy: percent(0) };
+	const one = { M: { ...models.REVIEWS.M, seats: 1 } };
+	const probes = [
+		arm("broken", { reviewers: { ...all, codex: bad("unsupported") } }),
+		arm("missing", { reviewers: { ...agyless, codex: bad("missing") } }),
+		arm("spent", { quota: out }),
+		arm("one", { quota: out, reviews: one }),
+		probed("x64"),
+	];
+	const pools = { hosts: ["x64"], reviewHosts: probes.map(({ host }) => host) };
+	expect(spread(review, probes, undefined, pools)).toEqual({ dispatch_review: ["(one)", "x64"] });
+	expect(spread(review, probes, new Set([review[0]!.pr!]), pools)).toEqual({ dispatch_review: ["(x64)"] });
+});
+
+const settled = "## Waiting\n\n- [x] Maintainer: which?\n  - One (Recommended) - why\n  - Two - why not\n";
+test.each([
+	["cleared_wait", { body: settled, waits: [] }],
+	["decisions_pending", { decisions: "pending" }],
+	["missing_review", { reviewRecord: null, recorded: recorded(["low"]) }],
+] as const)("a %s review that quest review alone cannot settle stays with the hosts that build", (code, given) => {
+	const docs = tree({ "a.md": X86 });
+	const [item] = plan(facts({ docs, pulls: [pull(given as Given)] }));
+	expect(item).toMatchObject({ action: "dispatch_review", reasons: [{ code }], needsEdits: true });
+	const probes = [probed("x64"), arm("arm")];
+	expect(spread([item!], probes, undefined, { hosts: ["x64"], reviewHosts: ["arm"] })).toEqual({
+		dispatch_review: ["x64"],
+	});
+	expect(() => rankWork(JSON.stringify({ hosts: probes, work: item, readOnlyReview: true }))).toThrow("readOnlyReview");
+});
+
+test("a review needs no edits once its findings are settled, nor on a contributor's PR", () => {
+	const needsEdits = (given: Given) => {
+		const [item] = plan(facts({ pulls: [pull({ reviewRecord: null, ...given })] }));
+		return item!.action === "dispatch_review" && item!.needsEdits;
+	};
+	expect(needsEdits({ recorded: recorded(["low"]) })).toBe(true);
+	expect(needsEdits({ recorded: recorded([]) })).toBe(false);
+	expect(needsEdits({})).toBe(false);
+	expect(plan(facts({ pulls: [pull({ ...reader, recorded: recorded(["low"]) })] }))[0]).toMatchObject({
+		action: "dispatch_review",
+		needsEdits: false,
+	});
+});
+
+test("admit --rank skips the quest's hosts only for a review the caller calls read-only", () => {
+	const probes = [probed("x64"), arm("arm")];
+	const hosts = (work: NextAction, change: object = {}) =>
+		rankWork(JSON.stringify({ hosts: probes, work, ...change })).ranked.map(({ host, readOnly }) => [host, readOnly]);
+	for (const work of pinned()) {
+		expect(hosts(work)).toEqual([["x64", undefined]]);
+		expect(hosts(work, { readOnlyReview: false })).toEqual([["x64", undefined]]);
+		if (work.action !== "dispatch_review")
+			expect(() => hosts(work, { readOnlyReview: true })).toThrow("dispatch_review");
+		else
+			expect(hosts(work, { readOnlyReview: true })).toEqual([
+				["x64", true],
+				["arm", true],
+			]);
+	}
+});
+
+test("a host in both pools has one capacity, so a review there displaces the next build", () => {
+	const work = pinned();
+	const [review, start] = (["dispatch_review", "dispatch_start"] as const).map(
+		(action) => work.find((item) => item.action === action)!,
+	);
+	const probes = [probed("both", { headroom: 4 }), probed("spare")];
+	const pools = { hosts: ["both", "spare"], reviewHosts: ["both"] };
+	expect(spread([review!, start!], probes, undefined, pools)).toEqual({
+		dispatch_review: ["both"],
+		dispatch_start: ["spare", "both"],
+	});
+	expect(spread([start!], probes, undefined, pools)).toEqual({ dispatch_start: ["both", "spare"] });
 });
