@@ -6,11 +6,13 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { CpuProfiles } from "../src/ci/cpu-profile";
 import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_MEMORY, thisHost } from "../src/ci/gate";
 import { LeaseLedger } from "../src/ci/lease-ledger";
 import { nativeOs } from "../src/ci/manifest";
 import { inDevShell, test as questTest, type TestOptions, workerShare } from "../src/ci/test";
 import { canceller } from "../src/sys/interrupt";
+import * as supervision from "../src/sys/supervise";
 import { startTime } from "../src/sys/supervise";
 import { initRepository, tempDir } from "./fixture";
 import { admittedEnv, hold, ids, queue, STALLED, stateOf, testLedger } from "./gate-shared";
@@ -510,4 +512,36 @@ test.if(posix)("an entered shell that holds all of a task's own counts as it, an
 		.filter((dir) => dir !== join(lint, "bin"))
 		.join(delimiter);
 	expect(inDevShell(env, top, { name: "js", drv: "/js.drv" })).toBe(false);
+});
+
+test.each([
+	[32, 12],
+	[128, 44],
+	[16, 12],
+])("ready batches share %i CPUs after reserving the next build's learned peak", async (budget, peak) => {
+	Object.defineProperty(thisHost, "cpuBudget", { value: budget, configurable: true });
+	const dir = repository({ "quest.toml": task("a", "true") + task("b", "true") });
+	const env = { XDG_STATE_HOME: tempDir() };
+	const cpu = new CpuProfiles(env, realpathSync(join(dir, ".git")));
+	const grants: number[] = [];
+	const scope = spyOn(supervision, "scopeUnit").mockReturnValue(join(dir, "test.scope"));
+	const monitor = spyOn(supervision, "supervise").mockImplementation(async (_cmd, inner, _cancel, options) => {
+		grants.push(Number(inner.QUEST_WORKERS));
+		options?.onMetrics?.({ cpuMs: null, peakCpus: budget, peakMemBytes: null, peakRssBytes: null });
+		return 0;
+	});
+	try {
+		cpu.record("task:b", peak, true, COMMAND_CPUS);
+		const out = await run(dir, env);
+		expect(out.code, out.stderr).toBe(0);
+		expect(out.started).toEqual(["a", "b"]);
+		const extra = (budget - COMMAND_CPUS - peak) / 2;
+		expect(grants).toEqual([COMMAND_CPUS + extra, COMMAND_CPUS + extra]);
+		expect(cpu.prediction("task:a")).toBe(extra ? 0 : budget);
+		expect(cpu.prediction("task:b")).toBe(extra ? peak : budget);
+	} finally {
+		monitor.mockRestore();
+		scope.mockRestore();
+		cpu.close();
+	}
 });

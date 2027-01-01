@@ -21,7 +21,10 @@ export function leasedWorkers(
 	const running = commands(leases).filter(occupies);
 	const reserved = ({ cpus }: { cpus: number }) => Math.min(cpus, cpuBudget);
 	const total = running.reduce((sum, lease) => sum + reserved(lease), 0);
-	if (total > cpuBudget) return Math.min(callerCpus, Math.max(1, Math.floor((own.cpus * cpuBudget) / total)));
+	// Reserve the learned peak, but don't manufacture extra workers from it. On a full host
+	// this keeps a previously bursty task eligible to teach us its new, smaller peak.
+	const base = own.task.cpus === null && grant ? grant.baselineCpus : own.cpus;
+	if (total > cpuBudget) return Math.min(callerCpus, Math.max(1, Math.floor((base * cpuBudget) / total)));
 	if (own.task.cpus !== null) return Math.min(own.cpus, callerCpus);
 
 	// Our own commands share the allocation below, including the enclosing reservation they run on.
@@ -47,11 +50,11 @@ export function leasedWorkers(
 		if (free < 0) break;
 		include(batch);
 	}
-	// The just-admitted batch contributes its weight, even when it gets only its reservation.
+	// The just-admitted batch contributes its weight, even when it gets only its baseline.
 	const extra = Math.floor((Math.max(0, surplus) * own.weight) / weight);
 	const bun = /\bbun(?:\s|$)/.test(own.task.run);
 	return Math.min(
-		own.cpus + extra,
+		base + extra,
 		callerCpus,
 		process.platform === "linux" && (own.task.workspace === "js" || bun) ? JS_WORKER_CAP : Infinity,
 	);

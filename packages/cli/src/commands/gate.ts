@@ -19,8 +19,8 @@ export function registerGate(cli: Cli): void {
 		.summary("Run a CPU-heavy command once this host has room")
 		.description(
 			"Run a CPU-heavy command once this host has free CPUs, enough available memory, and no CPU saturation, passing through " +
-				"its streams and exit status, then stop everything it left running. While it runs, it reserves 4 CPUs " +
-				"and 4 GiB of memory; declare a heavier or lighter command's own with --cpus and --memory. Gate by CPU, " +
+				"its streams and exit status, then stop everything it left running. Defaults are 4 CPUs and up to 4 GiB " +
+				"of memory. Learned peaks can raise them. Set either explicitly with --cpus or --memory. Gate by CPU, " +
 				"not run time: leave model calls such as quest review, servers, and formatters out. Inside another " +
 				"gate, one command at a time runs on that gate's reservation, at once, and any beside it waits for " +
 				"room of its own or for its turn.\n\n" +

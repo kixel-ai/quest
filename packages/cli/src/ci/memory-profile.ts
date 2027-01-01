@@ -25,7 +25,7 @@ function localKey(cwd: string): string {
 
 /** One task, workspace unit or standalone command, across this repository's worktrees on this host. */
 export class MemoryProfile extends GateDatabase {
-	private readonly key: [string, string];
+	readonly key: readonly [string, string];
 
 	constructor(env: NodeJS.ProcessEnv, cwd: string, command: string[], profileKey?: string, origin = repository(cwd)) {
 		super(

@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { constants } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
@@ -63,7 +63,24 @@ test("keeps a scope's own peak without file cache, including swap, after its col
 	const monitor = new CgroupMonitor(unit);
 	monitor.start();
 	rmSync(unit, { recursive: true });
-	expect(monitor.finish()).toEqual({ cpuMs: 3, peakMemBytes: 13.5 * GiB, peakRssBytes: 1.5 * GiB });
+	expect(monitor.finish()).toEqual({ cpuMs: 3, peakCpus: 1, peakMemBytes: 13.5 * GiB, peakRssBytes: 1.5 * GiB });
+});
+
+test.each([false, true])("a full CPU window counts only without nested scopes (nested %s)", (nested) => {
+	const unit = join(tempDir(), "test.scope");
+	fakeScope(unit, 500, 1);
+	let now = 0;
+	const clock = spyOn(performance, "now").mockImplementation(() => now);
+	try {
+		const monitor = new CgroupMonitor(unit);
+		monitor.start();
+		now = 5000;
+		writeFileSync(join(unit, "cpu.stat"), "usage_usec 60000501\n");
+		if (nested) fakeScope(join(dirname(unit), "test-child.scope"), 1, 1);
+		expect(monitor.finish().peakCpus).toBe(nested ? null : 13);
+	} finally {
+		clock.mockRestore();
+	}
 });
 
 test("a nested scope counts toward usage and logs, but voids the peak a profile would learn", () => {
@@ -78,7 +95,7 @@ test("a nested scope counts toward usage and logs, but voids the peak a profile 
 	writeFileSync(join(unit, "memory.peak"), String(14 * GiB));
 	// Even though the nested gate is gone by the last poll.
 	rmSync(nested, { recursive: true });
-	expect(monitor.finish()).toEqual({ cpuMs: 4, peakMemBytes: 28 * GiB, peakRssBytes: null });
+	expect(monitor.finish()).toEqual({ cpuMs: 4, peakCpus: null, peakMemBytes: 28 * GiB, peakRssBytes: null });
 	expect(usage).toEqual([4 * GiB]);
 });
 
@@ -88,7 +105,7 @@ test("does not retain a poller for a scope without delegated controllers", () =>
 	const monitor = new CgroupMonitor(unit);
 	monitor.start();
 	monitor.finish();
-	expect(monitor.finish()).toEqual({ cpuMs: null, peakMemBytes: null, peakRssBytes: null });
+	expect(monitor.finish()).toEqual({ cpuMs: null, peakCpus: null, peakMemBytes: null, peakRssBytes: null });
 });
 
 /** What `supervise` reports of `command`, which must exit 7. */
@@ -105,6 +122,7 @@ test("only a Windows job measures a process tree without a Linux scope", async (
 	const metrics = await measuredRun([process.execPath, "-e", "process.exit(7)"]);
 	expect(metrics).toEqual({
 		cpuMs: null,
+		peakCpus: null,
 		peakMemBytes: null,
 		peakRssBytes: process.platform === "win32" ? expect.any(Number) : null,
 	});

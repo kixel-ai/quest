@@ -7,14 +7,16 @@ import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_CPUS, LIGHT_MEMORY } from "../src/ci/gate";
+import { admit } from "../src/ci/admission";
+import { CpuProfiles } from "../src/ci/cpu-profile";
+import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_CPUS, LIGHT_MEMORY, schedule } from "../src/ci/gate";
 import type { Lease } from "../src/ci/lease-ledger";
 import { MemoryProfile } from "../src/ci/memory-profile";
 import { git } from "../src/sys/git";
 import { canceller } from "../src/sys/interrupt";
 import * as supervision from "../src/sys/supervise";
 import { initRepository, onTestEnd, tempDir } from "./fixture";
-import { admittedEnv, GiB, testHost, testLedger } from "./gate-shared";
+import { admittedEnv, GiB, hold, lease, outermost, queue, testHost, testLedger } from "./gate-shared";
 
 afterEach(() => unstubAllEnvs());
 
@@ -121,15 +123,24 @@ test.if(pidNamespaceAvailable)("another PID namespace sees the same warm profile
 });
 
 /** Feed the supervisor's measurements into the real admission and persistence paths. */
-function measured() {
+function measured(host = testHost({ available: COMMAND_MEMORY })) {
 	const state = tempDir();
 	const ledger = testLedger(undefined, state);
 	const env = { XDG_STATE_HOME: state, XDG_CONFIG_HOME: tempDir(), CI: "true" };
 	const notices: string[] = [];
-	const outcome = { peak: null as number | null, exit: 0, cancel: false };
+	const outcome = {
+		peak: null as number | null,
+		cpus: null as number | null,
+		workers: undefined as number | undefined,
+		exit: 0,
+		cancel: false,
+		expire: false,
+	};
 	const scope = spyOn(supervision, "scopeUnit").mockReturnValue(join(state, "test.scope"));
-	const monitor = spyOn(supervision, "supervise").mockImplementation(async (_cmd, _env, _cancel, options) => {
-		options!.onMetrics?.({ cpuMs: null, peakMemBytes: null, peakRssBytes: outcome.peak });
+	const monitor = spyOn(supervision, "supervise").mockImplementation(async (_cmd, _env, { signal }, options) => {
+		if (outcome.expire && !signal.aborted)
+			await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
+		options!.onMetrics?.({ cpuMs: null, peakCpus: outcome.cpus, peakMemBytes: null, peakRssBytes: outcome.peak });
 		return outcome.exit;
 	});
 	onTestEnd(async () => {
@@ -138,13 +149,13 @@ function measured() {
 	});
 	const run = async (
 		cwd: string,
-		options: { profileKey?: string; quick?: boolean; memory?: number } = {},
+		options: { profileKey?: string; quick?: boolean; memory?: number; cpus?: number } = {},
 		command = ["build"],
 	) => {
 		const cancel = canceller();
 		let held: Lease | undefined;
 		const code = await gate(command, {
-			host: testHost({ available: COMMAND_MEMORY }),
+			host,
 			...options,
 			run: {
 				env,
@@ -156,7 +167,7 @@ function measured() {
 				admitted: () => {
 					held = ledger.leases()[0];
 					if (outcome.cancel) cancel.stop("SIGTERM");
-					return {};
+					return outcome.workers === undefined ? {} : { QUEST_WORKERS: String(outcome.workers) };
 				},
 			},
 		});
@@ -256,4 +267,85 @@ test("profile read and write failures leave the reservation and exit status inta
 		expect.stringContaining("invalid memory profile peak"),
 		expect.stringContaining("cannot profile memory"),
 	]);
+});
+
+test("standalone gates learn successes and actual deadlines, even below baseline", async () => {
+	const { state, outcome } = measured();
+	outermost();
+	stubEnv("XDG_STATE_HOME", state);
+	stubEnv("CI", "true");
+	const command = ["build"];
+	const [repo, key] = profile(process.cwd(), command, state).key;
+	const cpu = new CpuProfiles({ XDG_STATE_HOME: state }, repo);
+	onTestEnd(async () => cpu.close());
+	outcome.cpus = 1;
+	expect(await gate(command, { host: testHost() })).toBe(0);
+	expect(cpu.prediction(key)).toBe(1);
+	outcome.cpus = 2;
+	outcome.exit = 124;
+	expect(await gate(command, { host: testHost() })).toBe(124);
+	expect(cpu.prediction(key)).toBe(1);
+	outcome.expire = true;
+	expect(await gate(command, { host: testHost(), timeout: 0 })).toBe(124);
+	expect(cpu.prediction(key)).toBe(2);
+});
+
+test("CPU learning respects declarations, default floors and the separate light backfill ceiling", async () => {
+	const { run, outcome } = measured();
+	const cwd = tempDir();
+	outcome.cpus = 2;
+	expect(await run(cwd, { quick: true })).toMatchObject({ cpus: 1, light: true });
+	expect(await run(cwd, { quick: true })).toMatchObject({ cpus: 2, light: true });
+	expect(await run(cwd, { quick: true, cpus: 2 })).toMatchObject({ cpus: 2, light: false });
+	expect(await run(cwd)).toMatchObject({ cpus: 4, light: false });
+	outcome.cpus = 3;
+	await run(cwd);
+	expect(await run(cwd, { memory: LIGHT_MEMORY })).toMatchObject({ cpus: 3, light: false });
+	outcome.cpus = 44;
+	await run(cwd, { cpus: 1 });
+	expect(await run(cwd)).toMatchObject({ cpus: 4, light: false });
+	expect(await run(cwd)).toMatchObject({ cpus: 8, light: false });
+	expect(await run(cwd, { quick: true, cpus: 1 })).toMatchObject({ cpus: 1, light: true });
+});
+
+test("surplus workers below a learned grant and cancelled runs cannot inflate it", async () => {
+	const { run, outcome } = measured();
+	const cwd = tempDir();
+	outcome.cpus = 6;
+	outcome.workers = COMMAND_CPUS;
+	await run(cwd);
+	outcome.cpus = 8;
+	outcome.workers = 5;
+	expect(await run(cwd)).toMatchObject({ cpus: 6 });
+	outcome.cancel = true;
+	outcome.workers = 1;
+	expect(await run(cwd)).toMatchObject({ cpus: 6 });
+	outcome.cancel = false;
+	expect(await run(cwd)).toMatchObject({ cpus: 6 });
+	expect(await run(cwd)).toMatchObject({ cpus: 8 });
+});
+
+test.each([
+	[32, 12],
+	[128, 44],
+])("overlapping builds on %i CPUs block gates and agent admission before PSI rises", async (budget, peak) => {
+	const host = testHost({ commands: budget / COMMAND_CPUS, cpu: { avg10: 0, avg60: 0 } });
+	const { run, outcome } = measured(host);
+	const cwd = tempDir();
+	outcome.cpus = peak;
+	const cold = (await run(cwd))!;
+	const warm = (await run(cwd))!;
+	expect(cold.cpus).toBe(COMMAND_CPUS);
+	expect(warm.cpus).toBe(peak);
+	const replay = async (cpus: number) => {
+		const ledger = testLedger();
+		for (let i = 0; i < Math.floor(budget / peak); i++) hold(ledger, { cpus });
+		const own = lease(100, { cpus });
+		const { wait } = schedule(host, ledger.leases(), own, ledger.now());
+		queue(ledger, { cpus });
+		const agent = await admit({ host, ledger, notice: () => {} }, new AbortController().signal, { tryOnly: true });
+		return [wait?.reason, Boolean(agent)];
+	};
+	expect(await replay(cold.cpus)).toEqual([undefined, true]);
+	expect(await replay(warm.cpus)).toEqual(["queue", false]);
 });

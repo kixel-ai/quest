@@ -1,4 +1,4 @@
-// Both gate databases use the same file lifecycle. Only the ledger needs PID namespace isolation.
+// The gate databases use the same file lifecycle. Only the ledger needs PID namespace isolation.
 import { Database } from "bun:sqlite";
 import { chmodSync, existsSync, renameSync, statSync } from "node:fs";
 import { openSqliteCaches } from "../sys/sqlite-caches";
