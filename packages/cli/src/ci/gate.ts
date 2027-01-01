@@ -48,8 +48,15 @@ export const COMMAND_CPUS = 4;
 /** The CPUs a light one does. */
 export const LIGHT_CPUS = 1;
 
-/** The most light commands that run at once ahead of one that waited before them. */
+/** The minimum light commands that may run at once ahead of a waiting heavy command. */
 const BACKFILL = 2;
+
+/**
+ * The most light commands that may backfill ahead of a waiting heavy command on a host with `cpuBudget` CPUs:
+ * two on small hosts, scaling to an eighth of the CPU budget on large hosts (16 on a 128-core host) while
+ * `backfills()` still stops new backfills as soon as `head` would fit without them.
+ */
+export const backfillLimit = (cpuBudget: number): number => Math.max(BACKFILL, Math.floor(cpuBudget / 8));
 
 /** The outermost gate's execution budget, excluding its wait for admission. */
 const DEFAULT_TIMEOUT = 55 * 60_000;
@@ -388,7 +395,7 @@ function backfills(host: Host, own: Lease, head: Lease, ahead: Lease[], running:
 	if (!own.light || head.priority) return false;
 	const lights = ahead.filter(({ light }) => light);
 	const passed = running.filter(({ backfilled }) => backfilled);
-	if (passed.length + lights.length >= BACKFILL) return false;
+	if (passed.length + lights.length >= backfillLimit(host.cpuBudget)) return false;
 
 	const { total, available } = host.memory();
 	const { cpuBudget, idleFloor } = host;

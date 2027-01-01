@@ -12,6 +12,7 @@ import { admission } from "../src/ci/admission";
 import {
 	admissionBackoff,
 	admit,
+	backfillLimit,
 	COMMAND_CPUS,
 	COMMAND_MEMORY,
 	cgroupMemory,
@@ -212,6 +213,28 @@ test("up to two light commands pass a heavier one, while it would not fit withou
 	host.cpu = null;
 	host.available -= 1;
 	expect(starts(host, [build, head, lease(3, light)])).toEqual([]);
+});
+
+test("light backfill concurrency scales with host CPU budget on large hosts without starving the head", () => {
+	expect(backfillLimit(4)).toBe(2);
+	expect(backfillLimit(16)).toBe(2);
+	expect(backfillLimit(32)).toBe(4);
+	expect(backfillLimit(128)).toBe(16);
+	const large = testHost({ commands: 32, available: 200 * GiB }); // 128 CPUs
+	const runningHeavy = Array.from({ length: 10 }, (_, i) =>
+		lease(i + 1, running({ cpus: 12, predictedBytes: 12 * GiB })),
+	); // 120 CPUs, 120 GiB residual -> 8 free CPUs, 80 GiB free
+	const head = lease(11, { cpus: 16, predictedBytes: 20 * GiB });
+	const lights = Array.from({ length: 10 }, (_, i) => lease(12 + i, light));
+	// Up to 8 light commands fit in the 8 free CPUs (below the 16-command limit on 128 CPUs), instead of capping at 2.
+	expect(starts(large, [...runningHeavy, head, ...lights])).toEqual([12, 13, 14, 15, 16, 17, 18, 19]);
+	// With 20 free CPUs and 32 GiB free (below head's 45 GiB), up to backfillLimit(128) = 16 light commands start.
+	const memTight = testHost({ commands: 32, available: 140 * GiB });
+	const headBigMem = lease(11, { cpus: 16, predictedBytes: 45 * GiB });
+	const moreLights = Array.from({ length: 20 }, (_, i) => lease(12 + i, light));
+	expect(starts(memTight, [...runningHeavy.slice(0, 9), headBigMem, ...moreLights])).toEqual(
+		moreLights.slice(0, 16).map(({ seq }) => seq),
+	);
 });
 
 test("light commands stop passing one that needs more than the host has as soon as it could run alone", () => {

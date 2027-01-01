@@ -51,6 +51,35 @@ export function probe(deps: AdmissionDependencies) {
 	return quota !== undefined && Object.keys(quota).length > 0 ? { ...result, quota } : result;
 }
 
+/**
+ * Queued commands that can start beside `running` without waiting for a running command to finish: priority waiters
+ * (which bypass the CPU budget) plus the FIFO prefix of non-priority waiters whose CPUs fit in `freeCpus`. Waiters
+ * further back cannot run concurrently with `running`, so counting their memory alongside `running` double-counts the
+ * same CPU slots.
+ */
+function admissibleQueued(queued: Lease[], freeCpus: number, cpuBudget: number): Lease[] {
+	const cpusOf = ({ cpus }: Lease) => Math.min(cpus, cpuBudget);
+	const ordered = [...queued].sort((a, b) => Number(b.priority) - Number(a.priority) || a.seq - b.seq);
+	let remaining = freeCpus;
+	const fitting: Lease[] = [];
+	let normalBlocked = false;
+	for (const lease of ordered) {
+		if (lease.priority) {
+			fitting.push(lease);
+			continue;
+		}
+		if (normalBlocked) continue;
+		const cpus = cpusOf(lease);
+		if (cpus <= remaining) {
+			remaining -= cpus;
+			fitting.push(lease);
+		} else {
+			normalBlocked = true;
+		}
+	}
+	return fitting;
+}
+
 /** Room for one more agent beside `leases`. */
 function capacity(host: Host, leases: Lease[], now: number) {
 	const { total, available } = host.memory();
@@ -61,7 +90,6 @@ function capacity(host: Host, leases: Lease[], now: number) {
 	const all = commands(leases);
 	const runningLeases = all.filter(occupies);
 	const queuedLeases = all.filter((lease) => !occupies(lease));
-	const headroom = available - Math.round(share * need) - committedMemory(total, runningLeases, queuedLeases);
 	const running = runningLeases.length;
 	const queued = queuedLeases.length;
 	const sustainedQueue = queuedLeases.some(({ createdAt }) => now - createdAt >= SETTLE_MS);
@@ -73,6 +101,11 @@ function capacity(host: Host, leases: Lease[], now: number) {
 	const runningCpu = cpusOf(runningLeases);
 	const queuedCpu = cpusOf(queuedLeases);
 	const pendingCpu = Math.round(share * COMMAND_CPUS);
+	const freeCpus = Math.max(0, budget - runningLeases.reduce((sum, { cpus }) => sum + Math.min(cpus, budget), 0));
+	const headroom =
+		available -
+		Math.round(share * need) -
+		committedMemory(total, runningLeases, admissibleQueued(queuedLeases, freeCpus, budget));
 	const cpu = {
 		budget,
 		running,

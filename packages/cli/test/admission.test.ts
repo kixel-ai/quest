@@ -363,18 +363,40 @@ test("a probe reports the host's capacity without claiming any", async () => {
 	await atOnce();
 	state.memory = 7 * GiB;
 	gated(9, 8);
+	// All 32 CPUs are already occupied, so the 9th (queued) command cannot start beside them and is not double-counted.
 	const expected = {
-		memory: { total: 64 * GiB, available: 7 * GiB, need: 4 * GiB, headroom: -33 * GiB },
+		memory: { total: 64 * GiB, available: 7 * GiB, need: 4 * GiB, headroom: -29 * GiB },
 		pending: 1,
 		cpu: { budget: 32, running: 8, runningCpu: 32, queued: 1, queuedCpu: 4, backlog: true, pressure: null },
 		ready: false,
 		reason: "memory",
 	};
 	expect(probe(deps)).toEqual(expected as ReturnType<typeof probe>);
-	state.memory = 44 * GiB;
-	expect(probe(deps)).toMatchObject({ pending: 1, ready: false, reason: "queue" });
+	state.memory = 40 * GiB;
+	expect(probe(deps)).toMatchObject({ pending: 1, memory: { headroom: 4 * GiB }, ready: false, reason: "queue" });
 	for (const { id } of commands()) deps.ledger.release(id);
 	expect(probe(deps)).toMatchObject({ ready: true, reason: null });
+});
+
+test("queued commands past the CPU budget do not create false memory deficits, while admissible and priority waiters still count", () => {
+	const { state, deps } = host();
+	deps.host = { ...deps.host, cpuBudget: 32, memory: () => ({ total: 128 * GiB, available: 80 * GiB }) };
+	// 6 running (24 CPUs, 24 GiB residual) leave 8 free CPUs.
+	for (let i = 0; i < 6; i++) hold(deps.ledger, { cpus: 4, predictedBytes: 4 * GiB });
+	// First queued (4 CPUs, 10 GiB) fits in the 8 free CPUs; second (8 CPUs, 30 GiB) does not, blocking the FIFO tail;
+	// a priority waiter (12 GiB) bypasses the CPU budget and still reserves memory.
+	queue(deps.ledger, { cpus: 4, predictedBytes: 10 * GiB });
+	queue(deps.ledger, { cpus: 8, predictedBytes: 30 * GiB });
+	for (let i = 0; i < 10; i++) queue(deps.ledger, { cpus: 4, predictedBytes: 20 * GiB });
+	queue(deps.ledger, { cpus: 4, predictedBytes: 12 * GiB, priority: true });
+	state.memory = 80 * GiB;
+	// Committed = 24 (running) + 10 (first FIFO waiter) + 12 (priority waiter) = 46 GiB -> 34 GiB headroom, reason=queue.
+	expect(probe(deps)).toMatchObject({
+		memory: { headroom: 34 * GiB },
+		cpu: { running: 6, queued: 13, backlog: true },
+		ready: false,
+		reason: "queue",
+	});
 });
 
 test("a busy probe only reads, even while another process writes to a ledger with a table it does not know", async () => {

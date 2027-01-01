@@ -132,7 +132,8 @@ ones, and only the memory one reserves by default, whatever it declares, so a
 host busy with other work still runs one at a time. On macOS it needs no free
 memory at all, since macOS keeps little free and compresses or swaps instead.
 
-Up to two light commands at a time may start ahead of heavier ones that wait,
+Up to two light commands at a time on small hosts—scaling to an eighth of the
+host's CPU budget (16 on a 128-core host)—may start ahead of heavier ones that wait,
 once their own CPUs and memory are free. They stop as soon as the first of those
 waiting would fit without them, so a stream of light commands never holds back a
 heavy one for longer than those already running take.
@@ -256,8 +257,9 @@ and known subcommand alone, and records when it was queued, admitted, and done, 
 anything or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need`, and `headroom`, which is `available` minus pending agent shares,
-queued commands’ reservations and the part of running commands’ reservations
-they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
+the reservations of queued commands that can start beside the running ones
+(priority waiters plus the FIFO prefix fitting in remaining CPUs), and the part
+of running commands’ reservations they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
 reserve, `runningCpu` and `queuedCpu`, the `budget` those are
 held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
 decaying CPU reservations reach `budget`, or any command has waited in the queue

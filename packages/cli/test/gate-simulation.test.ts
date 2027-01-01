@@ -96,7 +96,9 @@ test("joint ledger, profile, pressure and admission transitions match a reservat
 					const root = pick(running());
 					const waiting = queued();
 					const share = [...agents.values()].reduce((sum, at) => sum + 1 - Math.abs(now - at) / PENDING_MS, 0);
-					const headroom = remaining() - waiting.reduce((sum, b) => sum + b.memory, 0) - Math.round(share * need);
+					const freeSlots = Math.max(0, 4 - running().length);
+					const headroom =
+						remaining() - waiting.slice(0, freeSlots).reduce((sum, b) => sum + b.memory, 0) - Math.round(share * need);
 					const settling = waiting.length > 1 || (waiting.length === 1 && recent());
 					const ready =
 						headroom >= need &&
