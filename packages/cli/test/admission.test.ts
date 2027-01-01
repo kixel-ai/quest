@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -357,32 +358,6 @@ test("agents wait for a nested command's raised reservation even on a host witho
 	expect(await atOnce()).toBe(true);
 });
 
-test("busy age survives reopening and queue/load transitions until recovery, admission or memory pressure", async () => {
-	const { state, deps, atOnce } = host();
-	state.cpu = { avg10: 16, avg60: 15 };
-	expect(probe(deps)).toMatchObject({ reason: "load", busyForMs: 0 });
-	const id = queue(deps.ledger);
-	state.now += SETTLE_MS;
-	state.cpu = null;
-	const reopened = testLedger(() => state.now, stateOf(deps.ledger));
-	expect(probe({ ...deps, ledger: reopened })).toMatchObject({ reason: "queue", busyForMs: SETTLE_MS });
-	deps.ledger.release(id);
-	expect(probe(deps)).not.toHaveProperty("busyForMs");
-	state.now++;
-	state.cpu = { avg10: 16, avg60: 15 };
-	expect(probe(deps).busyForMs).toBe(0);
-	state.memory = 0;
-	expect(probe(deps)).not.toHaveProperty("busyForMs");
-	state.memory = 16 * GiB;
-	state.now++;
-	expect(probe(deps).busyForMs).toBe(0);
-	state.cpu = null;
-	expect(await atOnce()).toBe(true);
-	state.cpu = { avg10: 16, avg60: 15 };
-	state.now++;
-	expect(probe(deps).busyForMs).toBe(0);
-});
-
 test("a probe reports the host's capacity without claiming any", async () => {
 	const { state, deps, gated, commands, atOnce } = host();
 	await atOnce();
@@ -400,6 +375,31 @@ test("a probe reports the host's capacity without claiming any", async () => {
 	expect(probe(deps)).toMatchObject({ pending: 1, ready: false, reason: "queue" });
 	for (const { id } of commands()) deps.ledger.release(id);
 	expect(probe(deps)).toMatchObject({ ready: true, reason: null });
+});
+
+test("a busy probe only reads, even while another process writes to a ledger with a table it does not know", async () => {
+	const { state, deps, atOnce } = host();
+	expect(await atOnce()).toBe(true);
+	const other = new Database(deps.ledger.path);
+	try {
+		// 2e337d32a recorded busy episodes here.
+		other.run("CREATE TABLE agent_busy (id INTEGER PRIMARY KEY, boot TEXT, since_ms INTEGER NOT NULL)");
+		other.run("INSERT INTO agent_busy VALUES (1, 'boot', 1)");
+		const dump = () => [other.query("SELECT * FROM agent_busy").all(), other.query("SELECT * FROM leases").all()];
+		const before = dump();
+		state.cpu = { avg10: 16, avg60: 15 };
+		// A probe that needed the write lock would fail here.
+		other.run("BEGIN IMMEDIATE");
+		const probed = probe(deps);
+		other.run("ROLLBACK");
+		expect(probed).toMatchObject({ pending: 1, ready: false, reason: "load" });
+		expect(probed).not.toHaveProperty("busyForMs");
+		expect(dump()).toEqual(before);
+		state.cpu = null;
+		expect(await atOnce()).toBe(true);
+	} finally {
+		other.close();
+	}
 });
 
 test("probe exposes fresh provider quota headroom while keeping ready compute-only", () => {

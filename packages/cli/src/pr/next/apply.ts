@@ -5,9 +5,9 @@ import { PLANNING } from "@kixel-ai/quest-core/pr-policy";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../../sys/git";
 import type { Target } from "../claims";
-import { fleet, type Pools, type ProbedHost, placements } from "../fleet";
+import { type Pools, type ProbedHost, placements } from "../fleet";
 import { NotOpen } from "../hold";
-import { loopGuard, spillWaits } from "../loop";
+import { loopGuard } from "../loop";
 import { dispatchAction, type NextAction, nextAction, reason } from "./action";
 import { type Exclude, InvalidExclude } from "./exclude";
 
@@ -39,8 +39,7 @@ export const applyOutput = s.object({
 	deferred: s.array(
 		s.object({
 			target: s.string(),
-			reason: s.enum(["already_in_flight_in_loop", "busy", "no_eligible_host", "spillover_wait", "excluded"]),
-			fleet: s.optional(fleet),
+			reason: s.enum(["already_in_flight_in_loop", "busy", "no_eligible_host", "excluded"]),
 		}),
 	),
 	remaining: s.array(nextAction),
@@ -86,7 +85,6 @@ export async function applyNext(
 	root: string,
 	{ ff, afk, exclude }: { ff: boolean; afk?: boolean; exclude?: Exclude },
 	ops: Operations & {
-		now?(): number;
 		target(): Promise<Target>;
 		read(at: Target): Promise<{
 			actions: NextAction[];
@@ -116,8 +114,7 @@ export async function applyNext(
 		}
 		stage = "plan";
 		const { actions, probes, pools, branches } = await ops.read(at);
-		const spill = (targets: ReadonlySet<string>) => spillWaits(root, targets, ops.now);
-		await applyActions(report, actions, probes, guard, ops, { pools, afk, branches, exclude, spill });
+		await applyActions(report, actions, probes, guard, ops, { pools, afk, branches, exclude });
 	} catch (error) {
 		if (error instanceof Refusal || error instanceof InvalidExclude) throw error;
 		report.errors.push({ stage, code: "failed", message: message(error) });
@@ -156,14 +153,11 @@ export async function applyActions(
 		afk = false,
 		branches,
 		exclude,
-		spill,
 	}: {
 		afk?: boolean;
 		pools?: Pools | null;
 		branches?: ReadonlyMap<string, string>;
 		exclude?: Exclude;
-		/** Open the spillover clocks of these targets, retiring every other. */
-		spill?: (targets: ReadonlySet<string>) => ReturnType<typeof spillWaits>;
 	} = {},
 ): Promise<void> {
 	const actions: NextAction[] = [];
@@ -171,19 +165,6 @@ export async function applyActions(
 		if (action.pr !== null && exclude?.matches(action.pr, branches?.get(action.pr)))
 			report.deferred.push({ target: action.pr, reason: "excluded" });
 		else actions.push(action);
-	}
-	const targets = new Set(actions.flatMap((item) => ("models" in item ? [item.pr ?? item.quest!] : [])));
-	let waits: Awaited<ReturnType<typeof spillWaits>> | undefined;
-	try {
-		waits = await spill?.(targets);
-	} catch (error) {
-		report.errors.push({
-			stage: "loop",
-			code: error instanceof Refusal ? "refused" : "failed",
-			message: message(error),
-		});
-		report.remaining.push(...actions);
-		return;
 	}
 	const { rank, count } = placements(probes, pools);
 	const hosts = new Map(probes.map((at) => [at.host, at]));
@@ -194,7 +175,7 @@ export async function applyActions(
 		const target = action.pr ?? action.quest!;
 		let item: NextAction;
 		try {
-			item = rank(action, waits?.waitedMs(target));
+			item = rank(action);
 		} catch (error) {
 			report.errors.push({ stage: "plan", target, code: "failed", message: message(error) });
 			report.remaining.push(action);
@@ -212,11 +193,9 @@ export async function applyActions(
 		}
 		let stage: "loop" | "land" | "park" | "admit" = "loop";
 		let host: string | undefined;
-		let admitted = false;
 		try {
 			const inFlight = guard();
 			if ((item.pr && inFlight.has(item.pr)) || (item.quest && inFlight.has(item.quest))) {
-				await waits?.finish(target);
 				report.deferred.push({ target, reason: "already_in_flight_in_loop" });
 				continue;
 			}
@@ -237,13 +216,6 @@ export async function applyActions(
 					report.remaining.push(askAboutPark(item, lines.join("\n"), afk));
 				else report.applied.push({ stage, pr: target, lines });
 			} else if ("models" in item) {
-				// Journal before trying the primary. A ready snapshot followed by a busy admission
-				// is not recovery, and must not restart the clock.
-				const held = item.fleet!.retryAfterMs !== undefined;
-				if (held && waits) {
-					await waits.begin(target);
-					guard();
-				}
 				const { ranked } = item.fleet!;
 				for (const placement of ranked) {
 					const at = hosts.get(placement.host)!;
@@ -267,13 +239,9 @@ export async function applyActions(
 						...(readOnly && { readOnly }),
 						...(lease !== null && { env: { QUEST_GATE_ADMIT_LEASE: lease } }),
 					});
-					admitted = true;
-					stage = "loop";
-					await waits?.finish(target);
 					continue next;
 				}
-				if (held) report.deferred.push({ target, reason: "spillover_wait", fleet: item.fleet! });
-				else if (host === undefined && ranked.length) report.remaining.push(item);
+				if (host === undefined && ranked.length) report.remaining.push(item);
 				else report.deferred.push({ target, reason: host === undefined ? "no_eligible_host" : "busy" });
 			} else report.remaining.push(item);
 		} catch (error) {
@@ -296,7 +264,7 @@ export async function applyActions(
 					message: message(error),
 				});
 				if (stage === "loop") {
-					report.remaining.push(...actions.slice(admitted ? index + 1 : index));
+					report.remaining.push(...actions.slice(index));
 					return;
 				}
 				report.remaining.push(item);

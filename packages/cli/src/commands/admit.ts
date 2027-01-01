@@ -20,7 +20,7 @@ export function registerAdmit(cli: Cli): void {
 				"--probe claims nothing and prints a JSON snapshot of the host's platform, capacity, provider quota, " +
 				"reviewer readiness, and review ladders. Its ready and reason say whether an agent fits. It exits 0 " +
 				"even when none does, and fails on an invalid models.json.\n\n" +
-				"--rank reads {hosts, work} and optional waitedMs as JSON and prints the same fleet as quest next --hosts. " +
+				"--rank reads {hosts, work} as JSON and prints {ranked, excluded} as quest next --hosts does. " +
 				"Use --probe for each host and a dispatch from quest next --json for work. readOnlyReview: true beside them ranks a " +
 				"dispatch_review as quest next --review-hosts does.\n\n" +
 				"Exits 0 once admitted, 3 when --try finds the host busy, 2 for invalid arguments, 128 plus the " +
@@ -40,13 +40,11 @@ export function registerAdmit(cli: Cli): void {
 		.action(async (options: { try?: boolean; printLease?: boolean; probe?: boolean; rank?: string }) => {
 			const { admission, processAdmission } = await import("../ci/admission");
 			const { hostProbe, hostProbeOutput } = await import("../ci/probe");
-			const { fleet, rankWork, warnSpill } = await import("../pr/fleet");
+			const { fleet, rankWork } = await import("../pr/fleet");
 			const { cancelled, interrupts } = await import("../sys/interrupt");
 
 			if (options.rank !== undefined) {
-				const ranked = rankWork(readFileSync(options.rank === "-" ? 0 : options.rank, "utf8"));
-				warnSpill([{ fleet: ranked }], warn);
-				printJson(fleet, ranked);
+				printJson(fleet, rankWork(readFileSync(options.rank === "-" ? 0 : options.rank, "utf8")));
 				return;
 			}
 			if (options.probe) {

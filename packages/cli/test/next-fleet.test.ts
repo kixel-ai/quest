@@ -3,7 +3,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import { hostList } from "../src/commands/arguments";
-import { type ProbedHost, probeFleet, rankFleet, rankWork, SPILL_WAIT_MS } from "../src/pr/fleet";
+import { type ProbedHost, probeFleet, rankFleet, rankWork } from "../src/pr/fleet";
 import { type NextAction, nextAction } from "../src/pr/next/action";
 import { nextLine } from "../src/pr/next/render";
 import * as models from "../src/review/models";
@@ -686,125 +686,6 @@ test("the freshest account quota decides writer fallbacks and reviewer seats ind
 			}
 });
 
-// #3011: the ARM primary crosses the 15% line briefly. The x86 fallback spends
-// nearly half its time above it, but can still be ready when just one window is high.
-test.each(["load", "queue"] as const)(
-	"only a fresh %s episode holds a pressured fallback across both rankers",
-	(reason) => {
-		const work = starts(tree({ "build.md": "" }))[0]!;
-		const primary = (busyForMs?: number) => probed("arm", { arch: "aarch64", ready: false, reason, busyForMs });
-		const fallback = probed("x86", { load: 32 });
-		fallback.probe!.cpu.pressure = { avg10: 14, avg60: 16 };
-		for (const age of [0, 10_000, SPILL_WAIT_MS - 1, SPILL_WAIT_MS, SPILL_WAIT_MS * 2, undefined]) {
-			const hosts = [primary(age), fallback];
-			const expected = rankFleet([work], hosts)[0]!.fleet!;
-			expect(rankWork(JSON.stringify({ hosts, work }))).toEqual(expected);
-			const held = age !== undefined && age < SPILL_WAIT_MS;
-			expect(expected.ranked.map(({ host }) => host)).toEqual(held ? ["arm"] : ["x86", "arm"]);
-			const delay = held ? SPILL_WAIT_MS - age : undefined;
-			expect(expected.retryAfterMs).toBe(delay);
-			expect(expected.excluded).toEqual(
-				held ? [{ host: "x86", why: `spillover watermark: waiting for arm (${reason}), re-rank in ${delay}ms` }] : [],
-			);
-			if (held) expect(nextLine({ ...work, fleet: expected })).toEndWith(`re-rank in ${delay}ms`);
-			expect(expected.ranked.at(-1)).toMatchObject({ ready: false, routeCommand: work.models[0]!.routeCommand });
-		}
-		const rank = (waitedMs: number) => rankWork(JSON.stringify({ hosts: [primary(0), fallback], work, waitedMs }));
-		expect(rank(SPILL_WAIT_MS - 1).retryAfterMs).toBe(1);
-		expect(rank(SPILL_WAIT_MS - 1).ranked[0]!.host).toBe("arm");
-		expect(rank(SPILL_WAIT_MS).ranked[0]!.host).toBe("x86");
-		expect(() => rank(-1)).toThrow("waitedMs");
-		expect(() => rankWork(JSON.stringify({ hosts: [primary(-1)], work }))).toThrow("busyForMs");
-	},
-);
-
-test("a spill never takes guarded work to a host without two ready reviewers, before or after its wait", () => {
-	const missing = { ...all, codex: bad("missing"), agy: bad("missing") };
-	const two = { why: "since the base guards it", contributor: false };
-	const body = "## Models\n\n- Size: XS";
-	const given = facts({
-		docs: tree({ "a.md": "" }, "XS"),
-		claims: [],
-		pulls: [
-			{ ...pull({ reviewRecord: null, body }, 1), reviewGuard: "the base guards it" },
-			pull({ mergeable: "conflicting" }, 2),
-		],
-		reviewGuard: "the base guards it",
-	});
-	given.pulls[1]!.reviewGuard = "the base guards it";
-	const guarded = plan(given);
-	expect(guarded.map(({ action }) => action).sort()).toEqual(["dispatch_iterate", "dispatch_review", "dispatch_start"]);
-	const busy = (busyForMs: number, reviewers: NonNullable<Parameters<typeof probed>[1]>["reviewers"] = all) =>
-		probed("busy", { ready: false, reason: "queue", busyForMs, reviewers });
-	const one = probed("one", { reviewers: missing });
-	const spent = probed("spent", { quota: { codex: percent(0), agy: percent(0) } });
-	const hot = probed("hot", { load: 36 });
-	for (const item of guarded) {
-		expect(item).toMatchObject({ twoSeats: two });
-		// An iterate's review is at M, which seats two everywhere.
-		const sized = item.action === "dispatch_iterate";
-		const check = (hosts: ProbedHost[], waitedMs: number, names: string[], retryAfterMs?: number) => {
-			const reviewHosts = hosts.map(({ host }) => host);
-			const fleets = [rankWork(JSON.stringify({ hosts, work: item, waitedMs }))];
-			if (waitedMs === 0)
-				fleets.push(
-					rankFleet([item], hosts)[0]!.fleet!,
-					rankFleet([item], hosts, { hosts: reviewHosts, reviewHosts })[0]!.fleet!,
-				);
-			if (item.action === "dispatch_review")
-				fleets.push(rankWork(JSON.stringify({ hosts, work: item, waitedMs, readOnlyReview: true })));
-			for (const fleet of fleets) {
-				expect(fleet.ranked.map(({ host }) => host)).toEqual(names);
-				expect(fleet.retryAfterMs).toBe(retryAfterMs);
-				for (const { host, why } of fleet.excluded)
-					if (host === "one" || host === "spent")
-						expect(why).toStartWith(`too few reviewers can run${sized ? "" : ` ${two.why}`}: codex`);
-			}
-		};
-		// The idle one-family hosts would end an unguarded wait at once. Here only `hot` can, once the minute is up.
-		const hosts = (age: number) => [busy(age), one, spent, hot];
-		check(hosts(0), 0, ["busy"], SPILL_WAIT_MS);
-		check(hosts(0), SPILL_WAIT_MS - 1, ["busy"], 1);
-		check(hosts(0), SPILL_WAIT_MS, ["hot", "busy"]);
-		check(hosts(SPILL_WAIT_MS), 0, ["hot", "busy"]);
-		// With no other host to seat two, expiry changes nothing.
-		for (const waitedMs of [0, SPILL_WAIT_MS, SPILL_WAIT_MS * 10]) check([busy(0), one, spent], waitedMs, ["busy"]);
-		// Nor does a host that could never take the work hold it up.
-		check([busy(0, missing), hot], 0, ["hot"]);
-	}
-	const open = plan(facts({ docs: tree({ "a.md": "" }, "XS"), claims: [] }))[0]!;
-	expect(open).not.toHaveProperty("twoSeats");
-	expect(rankFleet([open], [busy(0), one, hot])[0]!.fleet!.ranked.map(({ host }) => host)).toEqual(["one", "busy"]);
-});
-
-test("watermark uses unrounded commitments and both pressure windows, only below an eligible preferred host", () => {
-	const busy = probed("arm", { ready: false, reason: "load", busyForMs: 0 });
-	const last = probed("last", { load: 32, pending: 1 });
-	const spare = probed("spare", { load: 35 });
-	const linux = probed("linux");
-	const mac = probed("mac", { os: "macos" });
-	linux.probe!.cpu.pressure = { avg10: 15, avg60: 14 };
-	mac.probe!.cpu.pressure = { load1: 1.4, load5: 1.5 };
-	expect(fleetOf([busy, last, linux, mac, spare]).names).toEqual(["spare", "arm"]);
-	linux.probe!.cpu.pressure.avg10 = 14.99;
-	mac.probe!.cpu.pressure.load5 = 1.49;
-	expect(fleetOf([busy, last, linux, mac, spare]).names).toEqual(["linux", "mac", "spare", "arm"]);
-	expect(fleetOf([last, busy]).names).toEqual(["last", "arm"]);
-	expect(fleetOf([probed("memory", { ready: false, reason: "memory", busyForMs: 0 }), last]).names[0]).toBe("last");
-	expect(fleetOf([{ host: "down", probe: null, error: "lost" }, last]).names[0]).toBe("last");
-	const other = probed("other", { load: 36, os: "macos" });
-	expect(fleetOf([busy, other], "## Hosts\n\n- macos").names).toEqual(["other"]);
-	const quota = { claude: percent(50), codex: percent(50), agy: percent(50) };
-	expect(fleetOf([busy, probed("quota", { load: 36, quota })]).names).toEqual(["quota", "arm"]);
-	const older = probed("older", { ready: false, reason: "queue", busyForMs: SPILL_WAIT_MS });
-	expect(fleetOf([older, busy, last]).names[0]).toBe("last");
-	// Simulating the first placement uses up the spare capacity. A held action consumes nothing.
-	const actions = starts(tree({ "a.md": "", "b.md": "", "c.md": "" }));
-	const plans = rankFleet(actions, [busy, probed("second", { load: 32 })]);
-	expect(plans.map(({ fleet }) => fleet!.ranked[0]!.host)).toEqual(["second", "arm", "arm"]);
-	expect(plans[2]!.fleet).toEqual(plans[1]!.fleet);
-});
-
 const X86 = "\n## Hosts\n\n- x86_64\n";
 const arm = (host: string, given: Parameters<typeof probed>[1] = {}) => probed(host, { arch: "aarch64", ...given });
 
@@ -970,15 +851,4 @@ test("a host in both pools has one capacity, so a review there displaces the nex
 		dispatch_start: ["spare", "both"],
 	});
 	expect(spread([start!], probes, pools)).toEqual({ dispatch_start: ["both", "spare"] });
-});
-
-test("read-only reviews keep their pool and restrictions when the spill clock expires", () => {
-	const work = pinned().find(({ action }) => action === "dispatch_review")!;
-	const hosts = [arm("preferred", { ready: false, reason: "queue", busyForMs: 0 }), arm("fallback", { load: 36 })];
-	const rank = (waitedMs: number) => rankWork(JSON.stringify({ hosts, work, readOnlyReview: true, waitedMs }));
-	expect(rank(0).ranked).toMatchObject([{ host: "preferred", readOnly: true }]);
-	expect(rank(SPILL_WAIT_MS).ranked).toMatchObject([
-		{ host: "fallback", readOnly: true },
-		{ host: "preferred", readOnly: true },
-	]);
 });

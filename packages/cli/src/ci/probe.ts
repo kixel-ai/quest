@@ -33,8 +33,6 @@ export const hostProbeOutput = s.object({
 		),
 	}),
 	ready: s.boolean,
-	/** Time since the first consecutive load or queue observation. Absent on older hosts and outside a busy episode. */
-	busyForMs: s.optional(s.whole),
 	/** What holds an agent back; null when ready. */
 	reason: s.nullable(s.enum(["load", "memory", "queue"])),
 	/** Absent without a fresh local snapshot. */

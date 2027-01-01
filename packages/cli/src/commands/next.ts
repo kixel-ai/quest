@@ -26,8 +26,7 @@ export function registerNext(cli: Cli): void {
 				"--hosts probes each host at once, this one as local and the rest over SSH, and adds to every dispatch_* " +
 				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. Hosts " +
 				"with room rank first, then by the best model they run, then in the order given. It counts each dispatch on its " +
-				"first host unless a spillover hold leaves none ready. Re-rank by retryAfterMs. With --apply only " +
-				"admissions count. A host whose probe fails ranks last with " +
+				"first host, or with --apply on the host that admits it. A host whose probe fails ranks last with " +
 				"its error, which stderr also names.\n\n" +
 				"--review-hosts ranks reviews on hosts of their own, whatever platform the quest's ## Hosts names. A host marked " +
 				"readOnly may only run quest review on the PR from a clean base, never edit, build, or run checks; its findings " +
@@ -102,7 +101,7 @@ export function registerNext(cli: Cli): void {
 				const { localHost } = await import("../ci/probe");
 				const { back, mergedAfk } = await import("../pr/back");
 				const { target } = await import("../pr/claims");
-				const { admitHost, probeFleet, rankFleet, warnSpill } = await import("../pr/fleet");
+				const { admitHost, probeFleet, rankFleet } = await import("../pr/fleet");
 				const { gather } = await import("../pr/next/gather");
 				const { plan } = await import("../pr/next/plan");
 				const { nextLine } = await import("../pr/next/render");
@@ -199,9 +198,7 @@ export function registerNext(cli: Cli): void {
 								.map(({ sweep }) => sweep.url);
 							return { invalid, actions: back(actions, new Set(undecided), merged) };
 						}
-						const ranked = probes.length ? rankFleet(actions, probes, pools) : actions;
-						warnSpill(ranked, warn);
-						return { invalid, actions: ranked };
+						return { invalid, actions: probes.length ? rankFleet(actions, probes, pools) : actions };
 					})(),
 					async ({ invalid, actions }) => {
 						if (options.json) printJson(await loadNextOutput(), actions);

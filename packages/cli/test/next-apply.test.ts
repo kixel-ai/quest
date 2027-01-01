@@ -10,9 +10,9 @@ import { admission } from "../src/ci/admission";
 import * as claims from "../src/pr/claims";
 import * as fleet from "../src/pr/fleet";
 import { NotOpen } from "../src/pr/hold";
-import { type LoopState, saveLoop, spillWaits, takeLoop } from "../src/pr/loop";
+import { type LoopState, saveLoop, takeLoop } from "../src/pr/loop";
 import { JUDGE, type JudgeGate, type NextAction, reason } from "../src/pr/next/action";
-import { applyActions, applyNext, applyOutput } from "../src/pr/next/apply";
+import { applyActions, applyOutput } from "../src/pr/next/apply";
 import { parseExclude } from "../src/pr/next/exclude";
 import * as gathering from "../src/pr/next/gather";
 import { GitHubWrites } from "../src/pr/writes";
@@ -31,7 +31,7 @@ const owner = { harness: "codex", session: "coordinator", pid: null };
 const state: LoopState = { command: "/quest-run", delegates: [], decisions: [], picks: [], retries: {}, afk: null };
 
 function round(base: string, given = facts()) {
-	const at = {
+	const target = spyOn(claims, "target").mockResolvedValue({
 		base,
 		branches: new Map(),
 		tree: { docs: given.docs, exists: () => true },
@@ -42,11 +42,10 @@ function round(base: string, given = facts()) {
 		},
 		remote: "origin",
 		onto: null,
-	};
-	const target = spyOn(claims, "target").mockResolvedValue(at);
+	});
 	const gather = spyOn(gathering, "gather").mockResolvedValue(given);
 	const probe = spyOn(fleet, "probeFleet").mockResolvedValue([local]);
-	return { at, target, gather, probe };
+	return { target, gather, probe };
 }
 
 test("apply has a JSON schema of its own and takes the whole round", async () => {
@@ -462,82 +461,6 @@ test.each([
 	]);
 });
 
-const blip = (busyForMs = 0) => probed("arm", { arch: "aarch64", ready: false, reason: "queue", busyForMs });
-const hot = probed("x86", { load: 36 });
-
-test("a spill waits only for a hot fallback, preserving the selected route and lease", async () => {
-	const ops = operations();
-	ops.admit.mockImplementation(async ({ host }) => (host === "arm" ? false : "agent-42"));
-	const held = await apply([start], ops, [blip(), hot]);
-	expect(held.deferred).toMatchObject([
-		{
-			target: start.quest,
-			reason: "spillover_wait",
-			fleet: {
-				ranked: [{ host: "arm", ready: false }],
-				excluded: [{ host: "x86", why: expect.stringContaining("watermark") }],
-			},
-		},
-	]);
-	expect(held.dispatches).toEqual([]);
-	for (const probes of [
-		[blip(), probed("x86")],
-		[blip(fleet.SPILL_WAIT_MS), hot],
-	]) {
-		const report = await apply([start], ops, probes);
-		expect(report.deferred).toEqual([]);
-		expect(report.dispatches).toMatchObject([
-			{
-				host: "x86",
-				entry: 0,
-				routeCommand: start.models[0]!.routeCommand,
-				env: { QUEST_GATE_ADMIT_LEASE: "agent-42" },
-			},
-		]);
-	}
-	expect(ops.admit.mock.calls.map(([at]) => at.host)).toEqual(["arm", "x86", "x86"]);
-});
-
-test("a full earlier host cannot mask a hold, and the CLI gives the coordinator one wakeup", async () => {
-	const repo = Tree.committed();
-	const docs = tree({ "a.md": "", "b.md": "", "c.md": "" });
-	const { probe } = round(git(repo.path, ["rev-parse", "HEAD"]), facts({ docs, claims: [] }));
-	const first = probed("first");
-	first.probe!.cpu.budget = 4;
-	const hosts = [first, blip(10_000), hot];
-	probe.mockResolvedValue(hosts);
-	const out = await repo.run("next", "--hosts", "first,arm,x86", "--json");
-	expect(out.code).toBe(0);
-	const actions: NextAction[] = JSON.parse(out.stdout);
-	expect(actions.map(({ fleet }) => fleet!.ranked[0]!.host)).toEqual(["first", "arm", "arm"]);
-	expect(out.stderr.match(/one wakeup within 50000ms/g)).toHaveLength(1);
-	expect(out.stderr).toContain("outstanding admission");
-
-	const file = join(repo.path, "rank.json");
-	writeFileSync(file, JSON.stringify({ hosts: hosts.slice(1), work: start, waitedMs: 59_999 }));
-	const rank = await repo.run("admit", "--rank", file);
-	expect(rank.code).toBe(0);
-	expect(rank.stderr).toContain("one wakeup within 1ms");
-	expect(rank.stderr).toContain("waitedMs");
-	expect(JSON.parse(rank.stdout).retryAfterMs).toBe(1);
-});
-
-test("eight decaying reservations fit live admission but cannot bypass the hold, even beside a failed probe", async () => {
-	// At 37.5s the eight agents reserve 28 of 32 CPUs. The planner charges all 32.
-	const pending = probed("x86", { pending: 8 });
-	pending.probe!.cpu.budget = 32;
-	const ops = operations();
-	ops.admit.mockImplementation(async ({ host }) => (host === "arm" ? false : "agent-42"));
-	const probes = [blip(), pending];
-	const held = await apply([start], ops, [...probes, { host: "down", probe: null, error: "lost" }]);
-	expect(held.errors).toEqual([{ stage: "probe", host: "down", code: "failed", message: "lost" }]);
-	expect(held.deferred).toMatchObject([{ reason: "spillover_wait", fleet: { retryAfterMs: fleet.SPILL_WAIT_MS } }]);
-	expect(ops.admit.mock.calls.map(([at]) => at.host)).toEqual(["arm"]);
-	const expired = await apply([start], ops, [blip(fleet.SPILL_WAIT_MS), pending]);
-	expect(expired.dispatches).toMatchObject([{ host: "x86" }]);
-	expect(expired.dispatches[0]!.item.fleet!.ranked[1]).toMatchObject({ host: "x86", ready: false, load: 1 });
-});
-
 test("takeover during planning keeps the fast-forward receipt and the plan", async () => {
 	const repo = Tree.committed();
 	const root = repo.path;
@@ -564,80 +487,6 @@ test("takeover during planning keeps the fast-forward receipt and the plan", asy
 		errors: [{ stage: "loop", code: "refused" }],
 	});
 	expect(admit).not.toHaveBeenCalled();
-});
-
-test("the target clock survives interrupted admission, handoff and flapping probes until admission or completion", async () => {
-	const root = initRepository();
-	const { at } = round(HEAD);
-	const ops = operations();
-	let now = 0;
-	const step = (primary: fleet.ProbedHost, actions: NextAction[] = [start]) =>
-		applyNext(
-			root,
-			{ ff: false },
-			{
-				...ops,
-				now: () => now,
-				target: async () => at,
-				read: async () => ({ actions, probes: [primary, hot], pools: null, branches: new Map() }),
-			},
-		);
-	ops.admit.mockRejectedValueOnce(new Error("cancelled")).mockResolvedValue(false);
-	expect((await step(blip())).errors).toMatchObject([{ stage: "admit", message: "cancelled" }]);
-	stubEnv("CODEX_THREAD_ID", owner.session);
-	stubEnv("ANTIGRAVITY_CONVERSATION_ID", undefined);
-	stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
-	await saveLoop(root, owner, state, { handOff: true });
-	await takeLoop(root, owner);
-	now = fleet.SPILL_WAIT_MS / 2;
-	expect((await step(probed("arm"))).deferred).toMatchObject([{ reason: "busy" }]);
-	await saveLoop(root, owner, state);
-	now = fleet.SPILL_WAIT_MS - 1;
-	expect((await step(blip())).deferred).toMatchObject([{ reason: "spillover_wait" }]);
-	now++;
-	expect((await step(blip())).deferred).toMatchObject([{ reason: "busy" }]);
-	now++;
-	ops.admit.mockImplementation(async ({ host }) => (host === "x86" ? "agent-42" : false));
-	const next = starts(tree({ "next.md": "" }))[0]!;
-	const report = await step(blip(), [next, start]);
-	expect(report.dispatches).toMatchObject([{ host: "x86", item: { quest: start.quest } }]);
-	expect(report.deferred).toMatchObject([{ target: next.quest, reason: "spillover_wait" }]);
-	expect((await step(blip())).deferred).toMatchObject([{ reason: "spillover_wait" }]);
-	now += fleet.SPILL_WAIT_MS;
-	await step(blip(), []);
-	expect((await step(blip())).deferred).toMatchObject([{ reason: "spillover_wait" }]);
-	ops.admit.mockResolvedValueOnce("agent-primary");
-	expect((await step(probed("arm"))).dispatches).toMatchObject([{ host: "arm" }]);
-	now += fleet.SPILL_WAIT_MS;
-	expect((await step(blip())).deferred).toMatchObject([{ reason: "spillover_wait" }]);
-});
-
-test("an expired spill clock still admits guarded work only where two reviewers can run", async () => {
-	const root = initRepository();
-	const { at } = round(HEAD);
-	const ops = operations();
-	const missing = { state: "missing" as const, error: "not installed" };
-	const one = probed("one");
-	one.probe!.reviewers = { ...one.probe!.reviewers, codex: missing, agy: missing };
-	const [guarded] = plan(facts({ docs: tree({ "a.md": "" }, "XS"), claims: [], reviewGuard: "the base guards it" }));
-	let now = 0;
-	const step = (probes: fleet.ProbedHost[]) =>
-		applyNext(
-			root,
-			{ ff: false },
-			{
-				...ops,
-				now: () => now,
-				target: async () => at,
-				read: async () => ({ actions: [guarded!], probes, pools: null, branches: new Map() }),
-			},
-		);
-	ops.admit.mockImplementation(async ({ host }) => (host === "arm" ? false : "agent-42"));
-	expect((await step([blip(), one, hot])).deferred).toMatchObject([{ reason: "spillover_wait" }]);
-	now = fleet.SPILL_WAIT_MS;
-	expect((await step([blip(), one])).deferred).toMatchObject([{ reason: "busy" }]);
-	expect((await step([blip(), one, hot])).dispatches).toMatchObject([{ host: "x86" }]);
-	expect(ops.admit.mock.calls.map(([{ host }]) => host)).toEqual(["arm", "arm", "x86"]);
 });
 
 test("apply sends reviews to --review-hosts, probes a shared host once, and counts it in both pools", async () => {
@@ -859,63 +708,17 @@ test("branch globs match whole names as an independent matcher does", () => {
 	);
 });
 
-test("an excluded review loses its spillover clock, and one left in the round keeps its own", async () => {
-	const root = initRepository();
-	const { at } = round(HEAD);
+test("losing the loop mid-round keeps earlier receipts and never returns an excluded PR", async () => {
+	const { actions, branches } = shared();
 	const ops = operations();
-	ops.admit.mockResolvedValue(false);
-	let now = 0;
-	const actions = [1, 2].map((number) => ({ ...review, pr: pr(number) }));
-	const step = (exclude?: string) =>
-		applyNext(
-			root,
-			{ ff: false, exclude: exclude === undefined ? undefined : parseExclude([exclude]) },
-			{
-				...ops,
-				now: () => now,
-				target: async () => at,
-				read: async () => ({ actions, probes: [blip(), hot], pools: null, branches: new Map() }),
-			},
-		);
-	const reasons = (report: Infer<typeof applyOutput>) => report.deferred.map(({ target, reason }) => [target, reason]);
-	expect(reasons(await step())).toEqual([1, 2].map((number) => [pr(number), "spillover_wait"]));
-	now = fleet.SPILL_WAIT_MS / 2;
-	expect(reasons(await step("1"))).toEqual([
-		[pr(1), "excluded"],
-		[pr(2), "spillover_wait"],
-	]);
-	now = fleet.SPILL_WAIT_MS;
-	// The first starts its minute again. The second's has run out, so it tries every host.
-	expect(reasons(await step())).toEqual([
-		[pr(1), "spillover_wait"],
-		[pr(2), "busy"],
-	]);
+	const report = empty();
+	const guard = () => {
+		if (ops.land.mock.calls.length) throw new Refusal("lost loop");
+		return new Set<string>();
+	};
+	await applyActions(report, actions, [local], guard, ops, { branches, exclude: parseExclude(["1,4"]) });
+	expect(report.deferred).toEqual([1, 4].map((number) => ({ target: pr(number), reason: "excluded" })));
+	expect(report.errors).toMatchObject([{ stage: "loop", code: "refused", message: "lost loop" }]);
+	expect(report.applied).toMatchObject([{ stage: "land", pr: pr(2) }]);
+	expect(report.remaining.map((item) => item.pr)).toEqual([3, 5].map(pr));
 });
-
-test.each(["opening the spillover clocks", "mid-round"])(
-	"losing the loop %s keeps earlier receipts and never returns an excluded PR",
-	async (when) => {
-		const root = initRepository();
-		const { actions, branches } = shared();
-		const ops = operations();
-		const report = empty();
-		const opening = when !== "mid-round";
-		const guard = () => {
-			if (ops.land.mock.calls.length) throw new Refusal("lost loop");
-			return new Set<string>();
-		};
-		await applyActions(report, actions, [local], guard, ops, {
-			branches,
-			exclude: parseExclude(["1,4"]),
-			spill: async (targets) => {
-				expect([...targets]).toEqual([pr(3), pr(5)]);
-				if (opening) throw new Refusal("lost loop");
-				return spillWaits(root, targets);
-			},
-		});
-		expect(report.deferred).toEqual([1, 4].map((number) => ({ target: pr(number), reason: "excluded" })));
-		expect(report.errors).toMatchObject([{ stage: "loop", code: "refused", message: "lost loop" }]);
-		expect(report.applied).toMatchObject(opening ? [] : [{ stage: "land", pr: pr(2) }]);
-		expect(report.remaining.map((item) => item.pr)).toEqual((opening ? [2, 3, 5] : [3, 5]).map(pr));
-	},
-);

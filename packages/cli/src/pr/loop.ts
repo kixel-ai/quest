@@ -4,7 +4,7 @@
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { InputError, Refusal } from "@kixel-ai/quest-core/errors";
-import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
+import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../sys/git";
 import { type Calling, callingSession, type EnvSession } from "../sys/session";
 import { acquire, save, unlock, waiting } from "../sys/state-io";
@@ -116,52 +116,6 @@ export function loopGuard(root: string): () => ReadonlySet<string> {
 	};
 }
 
-/** Private loop state, also available before the first --save. Keep --save and handoff from
- * overwriting an active wait. A fresh plan retires completed targets, including after a crash. */
-const spillPath = (path: string) => join(dirname(path), "loop-spill.json");
-
-export async function spillWaits(root: string, targets: ReadonlySet<string>, now = Date.now) {
-	const by = currentSession();
-	const update = (edit: (starts: Map<string, number>) => void) =>
-		change(root, (kept, path) => {
-			refuseOthers(kept, by);
-			const file = spillPath(path);
-			let starts = new Map<string, number>();
-			try {
-				const value = parse(s.record(s.string(), s.whole), JSON.parse(readFileSync(file, "utf8")), file);
-				starts = new Map(Object.entries(value));
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			}
-			const size = starts.size;
-			edit(starts);
-			if (size !== starts.size) {
-				if (starts.size) save(file, Object.fromEntries(starts));
-				else rmSync(file, { force: true });
-			}
-			return starts;
-		});
-	let starts = await update((entries) => {
-		for (const target of entries.keys()) if (!targets.has(target)) entries.delete(target);
-	});
-	return {
-		waitedMs(target: string) {
-			const start = starts.get(target);
-			return start === undefined ? 0 : Math.abs(now() - start);
-		},
-		async begin(target: string) {
-			if (starts.has(target)) return;
-			const start = now();
-			starts = await update((entries) => {
-				if (!entries.has(target)) entries.set(target, start);
-			});
-		},
-		async finish(target: string) {
-			if (starts.has(target)) starts = await update((entries) => entries.delete(target));
-		},
-	};
-}
-
 /** Replace the checkpoint with `state`. With `handOff`, no session owns it until one takes it. */
 export function saveLoop(
 	root: string,
@@ -191,7 +145,6 @@ export function takeLoop(root: string, by: Calling): Promise<Checkpoint> {
 export function clearLoop(root: string, by: Calling): Promise<void> {
 	return change(root, (kept, path) => {
 		refuseOthers(kept, by);
-		rmSync(spillPath(path), { force: true });
 		rmSync(path, { force: true });
 	});
 }

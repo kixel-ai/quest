@@ -324,10 +324,8 @@ and known subcommand alone, and records when it was queued, admitted, and done, 
 
 ## Admit agents
 
-`quest admit --probe` prints a JSON snapshot without reserving capacity or
-waiting for room. It records consecutive load and queue observations in the
-lease ledger and reports their age as `busyForMs` during that episode. Older
-hosts omit the age. It reports `os`, `arch`, `nix` (on PATH outside Windows),
+`quest admit --probe` prints a read-only JSON snapshot without reserving
+anything or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need`, and `headroom`, which is `available` minus pending agent shares,
 queued commands’ reservations and the part of running commands’ reservations
@@ -406,10 +404,6 @@ a guarded base's or contributor's PR can rank a host that seats one reviewer. Ex
 `"readOnlyReview": true` ranks a `dispatch_review` for
 [read-only review](pull-requests/next.md#send-reviews-to-other-hosts) on every host. It refuses a
 review whose `needsEdits` is true.
-Pass optional top-level `waitedMs` since the target's first spillover hold
-to bound its wait across pressure blips. On `fleet.retryAfterMs`, [rank
-again with fresh probes](pull-requests/next.md#choose-a-host) by that deadline
-even when a background admission is still waiting.
 
 Before an ad-hoc dispatch, run `quest admit --try` on the target host. A `quest next --apply` dispatch is already admitted and carries its lease. On busy
 (exit 3), leave one `quest admit` waiting in the background there while

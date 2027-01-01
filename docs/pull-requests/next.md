@@ -171,7 +171,7 @@ only the work left. XS and S need one reviewer and larger sizes need two unless
 [that host's `models.json`](../routing.md#configure-a-hosts-models) says otherwise.
 A PR by a non-writer, including an in-base bot exempt from the security pass, and
 work into a base whose `quest.toml` sets `[repo] review = "guarded"`, always need
-two, and their dispatch says why in `twoSeats`. No wait for a busy host lifts this.
+two, and their dispatch says why in `twoSeats`.
 
 Hosts sharing an account use the same quota for both writer and reviewer
 selection. The freshest model-specific reading takes precedence unless the
@@ -185,43 +185,10 @@ Eligible hosts rank in the following order.
 3. quota headroom for that picked model: hosts reporting positive quota rank ahead of hosts with unknown quota, highest `headroomPerDay` first (falling back to `remainingPercent` when any quota-reporting host in that tier omits `headroomPerDay`, then `remainingPercent` on ties). Harnesses without per-host quota readings (such as shared gateways) keep `--hosts` order;
 4. the order given to `--hosts`.
 
-For spillover, Quest checks which eligible host would rank first if hosts
-delayed by `load` or `queue` recovered. If that preferred host has been
-busy for less than one minute, a ready fallback above the spillover
-watermark moves from `ranked` to `excluded` with
-a `why` naming the primary, its `load` or `queue` reason and the time left.
-A fallback with room stays available immediately. A failed probe, a memory
-refusal or a host excluded by the work's requirements cannot trigger a hold.
-
-The watermark is reached when either CPU pressure window reaches the gate's
-sustained threshold (Linux PSI `avg10` or `avg60` at 15%, macOS `load1` or
-`load5` at 1.5 per CPU), or the host already has committed work and one more
-ordinary command (4 CPUs) would fill or exceed its budget. `load` shows
-committed CPUs divided by budget, counting running and queued commands
-and agents admitted in the last five minutes. The check uses unrounded
-commitments. Load does not break ties or change admission.
-
-The host reports `busyForMs` since its first consecutive load or queue probe.
-A ready or memory probe or a successful admission ends the episode. An older
-host without this field triggers no hold. Use fresh probes for each round.
-At 60 seconds (one Linux long PSI window or macOS short load window) the
-fallback returns to normal ranking, even if another host just became busy.
-`quest admit --rank` accepts optional top-level `waitedMs` in its JSON input.
-Pass the time since this target's first deferral, in whole milliseconds,
-to end the hold at the same bound across separate episodes.
-
-On a hold, `fleet.retryAfterMs` gives the remaining time at the snapshot.
-If nothing admits the target, schedule a fresh `quest next --hosts` (or
-re-probe and run `admit --rank`) by that deadline, even with a background
-admission waiting. Before trying another host, stop any outstanding admit
-for this target and check whether it already succeeded. Dispatch only once.
-The CLI returns one round and schedules no wakeup itself. A change between
-probe and admission only affects the next snapshot. A recovery that no probe
-or admission observes counts as part of the same busy episode.
-
-Read-only plans count each dispatch on its first host before ranking the next,
-except when a hold leaves no ready host. With `--apply`, only successful
-admissions count, on the host that took the work. On every dispatch
+Read-only plans count each dispatch on its first host before ranking the next.
+With `--apply`, only successful admissions count, on the host that took the work.
+`load` ranks nothing: it is the CPUs running, queued, and expected of agents
+admitted in the last five minutes, over the host's budget. On every dispatch
 `routeCommand` already names the entries passed over there with `--passed`.
 Plain output adds a column naming the ranked hosts.
 
@@ -309,17 +276,11 @@ Read all five arrays, including on exit 1.
   `item.models[entry]`, the dispatch's exact `routeCommand`, and its `env`
   when present. Save each launched thread in `quest loop --save` with its PR
   URL or quest path as `target` before another round. Quest neither starts
-  threads nor updates the checkpoint's delegates.
+  threads nor updates the checkpoint.
 - `deferred` names PRs that `--exclude` selects (`excluded`), which appear in no
   other array, targets already in the checkpoint's `delegates`
   (`already_in_flight_in_loop`), those with every eligible host `busy`, and
-  those with `no_eligible_host`. A `spillover_wait` includes the `fleet` with
-  its routes and exclusions. Run another round to try again. Quest records
-  the first hold per target beside the loop checkpoint before admission,
-  even before the first `--save`. A restart, handoff or ready probe followed
-  by a busy admission cannot reset the minute. An admission on any host,
-  delegation, a plan without that dispatch or `quest loop --clear` retires
-  the wait. Expiry allows a fresh admission attempt and reserves no capacity.
+  those with `no_eligible_host`.
 - `remaining` keeps every item with a nonempty `judge` verbatim, plus each planning
   `merge_candidate`, which only the loop that opened it should land,
   `caused_by` and `landing_stopped` iterates for Merge picks,
