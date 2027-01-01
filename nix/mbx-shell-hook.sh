@@ -14,7 +14,17 @@ if command -v mbx >/dev/null; then
             ;;
     esac
     if [ -x "$quest_mbx_shim" ]; then
-        PATH=${quest_mbx_shim%/*}:$PATH
+        quest_mbx_shim=${quest_mbx_shim%/*}
+        quest_mbx_shim=${quest_mbx_shim:-/}
+        # Moved to the front, not repeated, when a shell nests in another.
+        quest_mbx_path=:$PATH:
+        while [[ $quest_mbx_path == *":$quest_mbx_shim:"* ]]; do
+            quest_mbx_path=${quest_mbx_path%%":$quest_mbx_shim:"*}:${quest_mbx_path#*":$quest_mbx_shim:"}
+        done
+        quest_mbx_path=${quest_mbx_path#:}
+        quest_mbx_path=${quest_mbx_path%:}
+        PATH=$quest_mbx_shim${quest_mbx_path:+:$quest_mbx_path}
+        unset quest_mbx_path
     fi
     unset quest_mbx_shim
 fi

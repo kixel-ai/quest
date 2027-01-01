@@ -107,7 +107,7 @@ runs:
       shell: bash
       run: | # zizmor: ignore[github-env] mbx names the shim's path; nothing from the event does.
         mbx setup --yes
-        shim=$(mbx setup --status 2>/dev/null | sed -n '1s/.*: //p' || true)
+        shim=$(mbx setup --status 2>/dev/null | tr -d '\r' | sed -n '1s/.*: //p' || true)
         if [ ! -e "$shim" ]; then
           echo "::error::mbx setup installed no Cargo shim: $(mbx setup --status 2>&1)" >&2
           exit 1

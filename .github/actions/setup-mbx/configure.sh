@@ -8,8 +8,17 @@ set -euo pipefail
 url=https://kixel.quest/mbx/credentials
 
 # Windows runners' native jq.exe ends lines in CRLF, and $(...) strips only the LF; jq 1.6 has no --binary to stop it.
+# Any other line break would print the rest of a secret past its mask, or add a variable of its own to GITHUB_ENV.
 field() {
-    jq -er "$1" <<<"$creds" | tr -d '\r'
+    local value
+    value=$(jq -er "$1" <<<"$creds") || return 1
+    value=${value%$'\r'}
+    one_line "$1" "$value"
+    printf '%s' "$value"
+}
+
+one_line() {
+    if [[ "$2" == *[$'\r\n']* ]]; then fail "$1 must not contain a line break"; fi
 }
 
 fail() {
@@ -23,6 +32,8 @@ if [ "${RUNNER_ENVIRONMENT:-}" = self-hosted ]; then
 fi
 case "$WRITE" in "" | true | false) ;; *) fail "mbx-write must be true or false, not '$WRITE'" ;; esac
 
+for name in REMOTE ENDPOINT REGION KEY_ID SECRET; do one_line "$name" "${!name}"; done
+
 session_token=
 case "$AUTH" in
     oidc)
@@ -33,7 +44,8 @@ case "$AUTH" in
         if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
             fail "auth: oidc needs the job to grant id-token: write"
         fi
-        token=$(curl -sS --fail-with-body --retry 2 \
+        # Plain --fail keeps a retried attempt's error body out of the token.
+        token=$(curl -sS --fail --retry 2 --proto '=https' \
             -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
             "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=kixel.quest" | jq -er .value | tr -d '\r') ||
             fail "GitHub minted no OIDC token for kixel.quest"
@@ -42,9 +54,13 @@ case "$AUTH" in
         if [ "$WRITE" = false ]; then
             post+=(-H 'Content-Type: application/json' --data '{"mode":"read-only"}')
         fi
-        creds=$(curl -sS --fail-with-body "${post[@]}" \
-            -H "Authorization: Bearer $token" "$url") ||
-            fail "$url refused the job: $creds"
+        # In a file, which curl empties before it retries; a pipe would keep the failed attempt's body too.
+        body=$(mktemp)
+        trap 'rm -f "$body"' EXIT
+        curl -sS --fail-with-body --retry 2 --proto '=https' "${post[@]}" \
+            -H "Authorization: Bearer $token" -o "$body" "$url" ||
+            fail "$url refused the job: $(<"$body")"
+        creds=$(<"$body")
         # Masked before anything else can print it.
         session_token=$(field '.sessionToken // ""') || fail "$url answered an invalid sessionToken"
         if [ -n "$session_token" ]; then echo "::add-mask::$session_token"; fi

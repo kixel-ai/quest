@@ -1,0 +1,7 @@
+{
+	"name": "@fix/app",
+	"dependencies": {
+		"alias": "npm:@real/pkg@1.2.3",
+		"plain": "2.0.0"
+	}
+}

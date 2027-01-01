@@ -6,7 +6,7 @@ import { httpsOrigin } from "../packages/cli/src/sys/user-config";
 import { redactTokens } from "../packages/land/src/land-checks";
 import { type Api, api, HttpError, pages } from "./nightly/github";
 
-const BRANCHES = ["main", "stable"];
+const BRANCHES = ["main", "stable", "release"];
 /** What only landed code or a writer triggers. An outsider's comment also runs on `main`, and its text can reach the log. */
 const EVENTS = ["schedule", "push", "deployment", "workflow_dispatch", "workflow_run"];
 const FAILURES = ["failure", "timed_out", "startup_failure"];
@@ -55,10 +55,18 @@ async function find<T>(request: Api, path: string): Promise<T | null> {
 	}
 }
 
-/** Whether the run's code had landed. A `release` branch counts only while protected, as anyone who can push makes one. */
-async function hasLanded(request: Api, ref: string): Promise<boolean> {
-	if (BRANCHES.includes(ref)) return true;
-	return ref === "release" && (await find<{ protected: boolean }>(request, "branches/release"))?.protected === true;
+/**
+ * Whether commit `sha` is on the landing branch `ref`. The branch counts only while protected, as anyone who can push
+ * makes one. Its name alone proves nothing: a tag's run keeps the tag's name after the tag moves or goes.
+ */
+async function hasLanded(request: Api, ref: string, sha: string): Promise<boolean> {
+	if (!BRANCHES.includes(ref)) return false;
+	const branch = await find<{ protected: boolean; commit: { sha: string } }>(request, `branches/${ref}`);
+	if (!branch?.protected) return false;
+	// Only the first page lists files. GitHub answers 404 for unrelated histories.
+	const path = `compare/${sha}...${branch.commit.sha}?per_page=1&page=2`;
+	const compared = await find<{ status: string }>(request, path);
+	return compared?.status === "ahead" || compared?.status === "identical";
 }
 
 /** Whether `ref` is a tag, lightweight or annotated, of commit `sha`. */
@@ -108,10 +116,10 @@ export async function describe(
 		throw new Error(`Refusing run ${id}: its head repository is ${run.head_repository?.full_name ?? "gone"}`);
 	// A tag's run has the tag as its `head_branch`, so a tag named like a branch must not pass for it.
 	const tagged = ref !== null && (await isTagOf(request, ref, run.head_sha));
-	const landed = ref !== null && !tagged && (await hasLanded(request, ref));
+	const landed = ref !== null && !tagged && (await hasLanded(request, ref, run.head_sha));
 	if (!ref || !(tagged || landed))
 		throw new Error(
-			`Refusing run ${id}: ${ref} is not main, stable, a protected release branch, or a tag of its commit`,
+			`Refusing run ${id}: ${ref} is not a protected main, stable, or release branch holding its commit, or a tag of it`,
 		);
 	const timedOut = run.conclusion === "cancelled" && (await hitTimeLimit(request, id));
 	const conclusion = timedOut ? "timed_out" : run.conclusion;

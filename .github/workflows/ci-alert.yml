@@ -6,7 +6,8 @@ name: CI alert
 #
 # It reads the run from GitHub rather than trusting the caller, and refuses
 # events an outsider can trigger, runs of another repository's code, and refs
-# other than main, stable, a protected release branch, and tags: a caller's
+# other than tags and a protected main, stable, or release branch that holds the
+# run's commit: a caller's
 # `branches: [main]` matches a fork's branch named main too, and a receiver acts
 # on these logs as output of landed code. A tag can name code that never landed,
 # so its runs only go to Discord, without their log.

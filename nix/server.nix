@@ -52,7 +52,8 @@ stdenvNoCC.mkDerivation {
   dontBuild = true;
 
   # bunfig.toml's text loader for Markdown and its refusal of `.env` files apply from any working directory, and git,
-  # which push webhooks fetch quest trees with, is on the PATH even where a service's lacks it.
+  # which push webhooks fetch quest trees with, is on the PATH even where a service's lacks it. An empty
+  # PATH adds nothing, as a trailing colon would search the working directory.
   installPhase = ''
     runHook preInstall
     share=$out/share/kixel-quest
@@ -60,7 +61,7 @@ stdenvNoCC.mkDerivation {
     cp -r . $share
     for entry in server:main sync-tree:shared/sync-tree breakage-override:breakage-override; do
       bin=$out/bin/kixel-quest-''${entry%%:*}
-      printf '#!%s\nPATH=%s:$PATH exec %s --config=%s --no-env-file %s "$@"\n' \
+      printf '#!%s\nPATH=%s''${PATH:+:$PATH} exec %s --config=%s --no-env-file %s "$@"\n' \
         "${stdenvNoCC.shell}" "${lib.getBin git}/bin" "${lib.getExe bun}" "$share/bunfig.toml" \
         "$share/packages/server/src/''${entry#*:}.ts" > "$bin"
       chmod +x "$bin"

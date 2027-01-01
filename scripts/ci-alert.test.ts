@@ -18,6 +18,14 @@ const RUN = {
 	head_repository: { full_name: "Org/Repo" } as { full_name: string } | null,
 	triggering_actor: { login: "octocat" },
 };
+/** A protected branch, whose tip is ahead of every run's commit unless `LANDED` is replaced. */
+const branch = (isProtected = true) => ({ protected: isProtected, commit: { sha: "beef" } });
+const COMPARE = "compare/c0ffee...beef";
+const LANDED: Record<string, unknown> = {
+	"branches/main": branch(),
+	"branches/stable": branch(),
+	[COMPARE]: { status: "ahead" },
+};
 /** GitHub with `run`, and `routes` by path without its paging. Anything else is a 404. */
 const github =
 	(run: Partial<typeof RUN> = {}, routes: Record<string, unknown> = {}): Api =>
@@ -25,7 +33,7 @@ const github =
 		if (path === "actions/runs/7") return { ...RUN, ...run };
 		if (path === "actions/workflows/3") return { name: "Nightly" };
 		const { pathname, searchParams } = new URL(path, "https://api.github.com/");
-		const found = routes[pathname.slice(1)];
+		const found = { ...LANDED, ...routes }[pathname.slice(1)];
 		if (found === undefined) throw new HttpError(404, path);
 		if (found instanceof Error) throw found;
 		const page = <T>(items: T[]) => {
@@ -64,8 +72,8 @@ test("runs whose code had not landed are refused", async () => {
 		// A fork's branch named main under any other event.
 		[{ event: "workflow_run", head_repository: fork }, "head repository is evil/Repo"],
 		[{ head_repository: null }, "head repository is gone"],
-		[{ event: "push", head_branch: "quest-queue/main/candidate" }, "is not main, stable"],
-		[{ event: "push", head_branch: null as unknown as string }, "is not main, stable"],
+		[{ event: "push", head_branch: "quest-queue/main/candidate" }, "is not a protected main"],
+		[{ event: "push", head_branch: null as unknown as string }, "is not a protected main"],
 	];
 	for (const [run, reason] of refused) await expect(describe(github(run), "7")).rejects.toThrow(reason);
 	await expect(describe(github(), "7/../8")).rejects.toThrow("Invalid run id");
@@ -202,12 +210,35 @@ test("a missing token skips the receiver, and an alert nobody took fails the job
 test("a release branch reaches the receiver only while protected", async () => {
 	const run = { event: "push", head_branch: "release" };
 	const { seen, targets } = await serve({ status: 200, body: ACK });
-	const sent = await forward(github(run, { "branches/release": { protected: true } }), "7", targets, async () => "log");
+	const sent = await forward(github(run, { "branches/release": branch() }), "7", targets, async () => "log");
 	expect(sent).toBe("Sent ci:org/repo:Nightly:release to the receiver");
 	expect(seen).toMatchObject([{ url: "/alerts", body: { ref: "release", body: "log" } }]);
-	for (const routes of [{ "branches/release": { protected: false } }, {}])
-		await expect(describe(github(run, routes), "7")).rejects.toThrow("release is not main, stable");
+	for (const routes of [{ "branches/release": branch(false) }, {}])
+		await expect(describe(github(run, routes), "7")).rejects.toThrow("release is not a protected main");
 	const outage = github(run, { "branches/release": new HttpError(502, "branches/release") });
+	await expect(describe(outage, "7")).rejects.toThrow("HTTP 502");
+});
+
+test("a run of a deleted or moved tag named like a landing branch is refused", async () => {
+	for (const head_branch of ["main", "stable", "release"]) {
+		const run = { event: "push", head_branch };
+		const moved = { [`git/ref/tags/${head_branch}`]: { object: { type: "commit", sha: "dead" } } };
+		const branches = { "branches/release": branch() };
+		for (const tag of [{}, moved]) {
+			// Commits off the branch, or of an unrelated history.
+			for (const compared of [{ status: "diverged" }, { status: "behind" }, new HttpError(404, COMPARE)]) {
+				const request = github(run, { ...branches, ...tag, [COMPARE]: compared });
+				await expect(describe(request, "7")).rejects.toThrow(`${head_branch} is not a protected main`);
+			}
+			for (const status of ["ahead", "identical"]) {
+				const request = github(run, { ...branches, ...tag, [COMPARE]: { status } });
+				expect((await describe(request, "7"))?.landed).toBe(true);
+			}
+		}
+	}
+	const unprotected = github({}, { "branches/main": branch(false) });
+	await expect(describe(unprotected, "7")).rejects.toThrow("main is not a protected main");
+	const outage = github({}, { [COMPARE]: new HttpError(502, COMPARE) });
 	await expect(describe(outage, "7")).rejects.toThrow("HTTP 502");
 });
 
@@ -229,10 +260,10 @@ test("a tag's run goes only to Discord, and its log is never read", async () => 
 	}
 	// A tag named like a landed branch.
 	for (const head_branch of ["main", "release"]) {
-		const routes = { "branches/release": { protected: true }, [`git/ref/tags/${head_branch}`]: commit("c0ffee") };
+		const routes = { "branches/release": branch(), [`git/ref/tags/${head_branch}`]: commit("c0ffee") };
 		expect((await describe(github({ ...run, head_branch }, routes), "7"))?.landed).toBe(false);
 	}
 	// A tag moved since, and a branch that is no tag.
 	for (const routes of [{ [tag]: commit("dead") }, { ...annotated, "git/tags/a1": commit("dead") }, {}])
-		await expect(describe(github(run, routes), "7")).rejects.toThrow("cli/v1.0 is not main, stable");
+		await expect(describe(github(run, routes), "7")).rejects.toThrow("cli/v1.0 is not a protected main");
 });

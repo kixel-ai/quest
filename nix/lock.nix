@@ -5,13 +5,18 @@
   lib,
   fetchurl,
   runCommand,
+  # The directory holding bun.lock and the workspaces. Not `root`, a nixpkgs package `callPackage` would pass.
+  lockRoot ? ../.,
 }:
 let
-  # bun.lock is JSON with trailing commas.
+  # bun.lock is JSON with trailing commas. Matching whole strings too keeps a `,}` inside one.
   lock = builtins.fromJSON (
-    lib.concatMapStrings (part: if lib.isList part then lib.head part else part) (
-      builtins.split ",([[:space:]]*[]}])" (builtins.readFile ../bun.lock)
-    )
+    lib.concatMapStrings (part: if lib.isList part then lib.findFirst (s: s != null) "" part else part)
+      (
+        builtins.split ''("[^"\\]*(\\.[^"\\]*)*")|,([[:space:]]*[]}])'' (
+          builtins.readFile (lockRoot + "/bun.lock")
+        )
+      )
   );
   packages = lock.packages;
 
@@ -39,17 +44,36 @@ let
       )
     );
   reach = from: deps: lib.filter (key: key != null) (map (resolve from) (lib.attrNames deps));
+  # As `reach`, for dependencies the build cannot do without.
+  require =
+    from: deps:
+    map (
+      name:
+      let
+        key = resolve from name;
+      in
+      if key == null then
+        throw "bun.lock has no ${name}, which ${from} depends on"
+      else if lib.length packages.${key} < 4 then
+        throw "${from} depends on ${name}, which bun.lock takes from no registry; add a workspace to `workspaces`"
+      else
+        key
+    ) (lib.attrNames deps);
 
-  # Each entry is [ "name@version" registry metadata integrity ].
+  # Each entry is [ "name@version" tarball metadata integrity ]. An `npm:` alias is locked under the alias but names the
+  # package it stands for, and the tarball's URL is empty for npm's own registry.
   tarball =
     key:
     let
       entry = packages.${key};
-      name = lib.last (segments key);
-      version = lib.removePrefix "${name}@" (lib.head entry);
+      spec = builtins.match "(.+)@([^@]+)" (lib.head entry);
+      name = lib.head spec;
+      version = lib.last spec;
+      url = lib.elemAt entry 1;
     in
     fetchurl {
-      url = "https://registry.npmjs.org/${name}/-/${baseNameOf name}-${version}.tgz";
+      url =
+        if url != "" then url else "https://registry.npmjs.org/${name}/-/${baseNameOf name}-${version}.tgz";
       hash = lib.elemAt entry 3;
     };
 in
@@ -73,10 +97,13 @@ in
       names = map ({ manifest, ... }: manifest.name) manifests;
       # A workspace's directory relative to the root, by package name.
       dirs = lib.listToAttrs (
-        map ({ dir, manifest }: lib.nameValuePair manifest.name (lib.path.removePrefix ../. dir)) manifests
+        map (
+          { dir, manifest }: lib.nameValuePair manifest.name (lib.path.removePrefix lockRoot dir)
+        ) manifests
       );
       external =
-        { manifest, ... }: reach manifest.name (builtins.removeAttrs (manifest.dependencies or { }) names);
+        { manifest, ... }:
+        require manifest.name (builtins.removeAttrs (manifest.dependencies or { }) names);
       closure = map ({ key }: key) (
         builtins.genericClosure {
           startSet = map (key: { inherit key; }) (lib.concatMap external manifests);
@@ -86,9 +113,8 @@ in
               meta = lib.elemAt packages.${key} 2;
             in
             map (key: { inherit key; }) (
-              reach key (
-                meta.dependencies or { } // meta.optionalDependencies or { } // meta.peerDependencies or { }
-              )
+              require key (meta.dependencies or { })
+              ++ reach key (meta.optionalDependencies or { } // meta.peerDependencies or { })
             );
         }
       );

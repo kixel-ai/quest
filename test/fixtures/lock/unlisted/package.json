@@ -1,0 +1,6 @@
+{
+	"name": "@fix/unlisted",
+	"dependencies": {
+		"@fix/app": "workspace:*"
+	}
+}

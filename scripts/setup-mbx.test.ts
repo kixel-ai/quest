@@ -23,12 +23,15 @@ const action = YAML.parse(
 // Answers GitHub's token endpoint and kixel.quest's credentials endpoint from SETUP_MBX_TEST_CREDS.
 const CURL = `#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"$SETUP_MBX_TEST_LOG"
+out=/dev/stdout
+args=("$@")
+for ((i = 0; i < $#; i++)); do [[ \${args[i]} != -o ]] || out=\${args[i + 1]}; done
 for arg in "$@"; do
   case "$arg" in
     https://token.example/*audience=kixel.quest) echo '{"value":"a.b.c"}'; exit 0 ;;
     https://kixel.quest/mbx/credentials)
       [[ " $* " == *" Authorization: Bearer a.b.c "* ]] || exit 22
-      printf '%s\\n' "$SETUP_MBX_TEST_CREDS"
+      printf '%s\\n' "$SETUP_MBX_TEST_CREDS" >"$out"
       [[ -z \${SETUP_MBX_TEST_STATUS:-} ]] || exit 22
       exit 0 ;;
   esac
@@ -266,6 +269,47 @@ echo '{"checks":[{"name":"remote","severity":"pass","detail":"ok"}]}'
 		expect(env).toContain("AWS_SECRET_ACCESS_KEY=minted-secret");
 		expect(env).toContain("MBX_REMOTE_MODE=read-write");
 		expect(readFileSync(join(work, "env"), "utf8") + readFileSync(join(work, "output"), "utf8")).not.toContain("\r");
+	});
+
+	test("refuses a line break in any value, never printing it", () => {
+		for (const name of ["REMOTE", "ENDPOINT", "REGION", "KEY_ID", "SECRET"])
+			for (const end of ["\n", "\r"]) fails(`${name} must not contain`, { ...STATIC, [name]: `x${end}EVIL=1` });
+		for (const name of ["bucket", "endpoint", "region", "accessKeyId", "secretAccessKey", "sessionToken"])
+			for (const end of ["\n", "\r"]) {
+				const minted = { ...JSON.parse(creds("read-only")), [name]: `x${end}EVIL=1` };
+				const ran = configure({ ...OIDC, SETUP_MBX_TEST_CREDS: JSON.stringify(minted) });
+				expect(ran.status).not.toBe(0);
+				expect(ran.stderr).toContain("must not contain a line break");
+				expect(ran.stdout + ran.stderr).not.toContain("EVIL");
+				expect(readFileSync(join(work, "env"), "utf8")).toBe("");
+			}
+	});
+
+	test("both requests retry over HTTPS only", () => {
+		passes({ ...OIDC, SETUP_MBX_TEST_CREDS: creds("read-only") });
+		const calls = lines("curl.log");
+		expect(calls).toHaveLength(2);
+		for (const call of calls) expect(call).toContain("--retry 2 --proto =https");
+	});
+
+	test("the shim's directory reaches later steps without mbx.exe's carriage return", () => {
+		const step = action.runs.steps.find((step) => step.run?.includes("mbx setup --yes"))!;
+		const shim = join(work, "shim", "cargo");
+		mkdirSync(join(work, "shim"));
+		writeFileSync(shim, "");
+		mock(
+			join(work, "bin"),
+			"mbx",
+			`#!/usr/bin/env bash\n[[ "$*" != "setup --status" ]] || printf 'mbx setup is installed: %s\\r\\nmore\\r\\n' "${shim}"\n`,
+		);
+		const ran = run("bash", ["-eo", "pipefail", "-c", step.run!], {
+			PATH: path,
+			GITHUB_ENV: join(work, "env"),
+			GITHUB_PATH: join(work, "path"),
+		});
+		expect(ran.status, ran.stderr).toBe(0);
+		expect(readFileSync(join(work, "path"), "utf8")).toBe(`${join(work, "shim")}\n`);
+		expect(readFileSync(join(work, "env"), "utf8")).toBe(`MBX_CARGO_SHIM_DIR=${join(work, "shim")}\n`);
 	});
 
 	test("refuses OIDC inputs it picks itself, and answers it cannot use", () => {

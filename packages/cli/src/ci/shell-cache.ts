@@ -700,15 +700,24 @@ export function unshimmed(
 		if (value !== undefined && keep(name)) kept[name] = value;
 	}
 	const base = foldPath(kept);
-	const shim = env.MBX_CARGO_SHIM_DIR?.replace(/[\\/]+$/, "");
-	if (shim && base.PATH !== undefined) {
-		const cleaned = base.PATH.split(delimiter)
-			.filter((segment) => segment.replace(/[\\/]+$/, "") !== shim)
-			.join(delimiter);
-		if (cleaned === "") delete base.PATH;
-		else base.PATH = cleaned;
-	}
-	return base;
+	return env.MBX_CARGO_SHIM_DIR ? withoutPathEntry(base, env.MBX_CARGO_SHIM_DIR) : base;
+}
+
+/** `env`, whose `PATH` has that name, with every `PATH` entry naming `dir` dropped, past the first with `keepFirst`. */
+function withoutPathEntry(env: Record<string, string>, dir: string, keepFirst = false): Record<string, string> {
+	const { PATH, ...rest } = env;
+	if (PATH === undefined) return env;
+	const trim = (path: string) => path.replace(/[\\/]+$/, "");
+	let keep = keepFirst;
+	const cleaned = PATH.split(delimiter)
+		.filter((segment) => {
+			if (trim(segment) !== trim(dir)) return true;
+			const kept = keep;
+			keep = false;
+			return kept;
+		})
+		.join(delimiter);
+	return cleaned === "" ? rest : { ...rest, PATH: cleaned };
 }
 
 /**
@@ -750,6 +759,24 @@ export function diffShellEnvironment(
 	);
 	for (const name of rooted) delete set[name];
 	return { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "delta", set, prepend, unset, mbxShim: null, rooted };
+}
+
+/**
+ * {@link diffShellEnvironment} for a shell whose stock hook put the shim in `dir` in front of `PATH`. The hook takes it
+ * out of the caller's part, which would read as rewriting a `PATH` that holds it, so both sides are compared without
+ * the repeats no lookup reaches. A hook that later dropped the shim did change which Cargo runs, and compares as is.
+ */
+function diffShimmedEnvironment(
+	base: Record<string, string>,
+	captured: Record<string, string>,
+	top: string,
+	dir: string,
+): DevShellEnvDelta {
+	const once = withoutPathEntry(captured, dir, true);
+	const shimmed = once.PATH !== withoutPathEntry(captured, dir).PATH;
+	return shimmed
+		? diffShellEnvironment(withoutPathEntry(base, dir), once, top)
+		: diffShellEnvironment(base, captured, top);
 }
 
 /**
@@ -997,9 +1024,12 @@ export async function cachedShellDelta(
 			return null;
 		}
 
-		const delta = diffShellEnvironment(sanitizedBase, captured, options.top);
 		const hasMbxHook = usesMbxHook(captured);
-		if (hasMbxHook) delta.mbxShim = installedMbxShim(options.top, captured);
+		const mbxShim = hasMbxHook ? installedMbxShim(options.top, captured) : null;
+		const delta =
+			mbxShim === null
+				? diffShellEnvironment(sanitizedBase, captured, options.top)
+				: { ...diffShimmedEnvironment(sanitizedBase, captured, options.top, dirname(mbxShim)), mbxShim };
 		// Setup may have changed during capture. Only record a stable answer from the stock hook.
 		if (delta.set.NIX_GCROOT && (!hasMbxHook || before === delta.mbxShim))
 			await cache.set(

@@ -33,7 +33,7 @@ on:
         options: [x64, arm64]
         default: x64
       runner:
-        description: Runner label or self-hosted label list
+        description: Runner label, or a JSON array of self-hosted labels
         required: true
         type: string
         default: ubuntu-latest
@@ -95,7 +95,7 @@ concurrency:
 jobs:
   bisect:
     name: Bisect ${{ inputs.suite }} on ${{ inputs.os }}/${{ inputs.arch }}
-    runs-on: ${{ inputs.runner != '' && inputs.runner || (inputs.os == 'windows' && (inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2022') || inputs.os == 'macos' && 'macos-15' || (inputs.arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-latest')) }}
+    runs-on: ${{ startsWith(inputs.runner, '[') && fromJSON(inputs.runner) || inputs.runner != '' && inputs.runner || (inputs.os == 'windows' && (inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2022') || inputs.os == 'macos' && 'macos-15' || (inputs.arch == 'arm64' && 'ubuntu-22.04-arm' || 'ubuntu-latest')) }}
     timeout-minutes: 90
     outputs:
       culprit: ${{ steps.run.outputs.culprit }}
@@ -104,6 +104,17 @@ jobs:
       run:
         shell: bash
     steps:
+      # The suite and the revert both trust the base, so neither runs for a branch anyone can push. bisect.sh checks that
+      # it holds both endpoints.
+      - name: Require the protected base
+        env:
+          BASE_REF: ${{ inputs.base_ref }}
+        run: |
+          # Compared here, since an expression's == ignores case and branch names do not.
+          if [[ "$GITHUB_REF_PROTECTED" != true || "$GITHUB_REF" != "refs/heads/$BASE_REF" ]]; then
+            echo "::error::run this workflow on its base_ref, a protected branch, not $GITHUB_REF for $BASE_REF" >&2
+            exit 1
+          fi
       - name: Check out the red run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,6 +150,7 @@ jobs:
           SUITE: ${{ inputs.suite }}
           GOOD_SHA: ${{ inputs.good_sha }}
           BAD_SHA: ${{ inputs.bad_sha }}
+          BASE_REF: ${{ inputs.base_ref }}
           MAX_STEPS: ${{ inputs.max_steps }}
           QUEST: ${{ runner.temp }}/quest
         run: bash "$GITHUB_WORKSPACE/quest/.github/scripts/bisect.sh"
@@ -189,7 +201,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: repo
-          ref: ${{ inputs.base_ref }}
+          ref: refs/heads/${{ inputs.base_ref }}
           fetch-depth: 0
           persist-credentials: false
       - name: Check out quest
@@ -212,6 +224,11 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -o pipefail
+          # The suite's own code could have written this output.
+          if ! git merge-base --is-ancestor "$CULPRIT" HEAD; then
+            echo "::error::culprit $CULPRIT is not on $BASE_REF" >&2
+            exit 1
+          fi
           git config user.name quest-land
           git config user.email quest-land@users.noreply.github.com
           branch="quest-land/revert-${CULPRIT:0:12}"
@@ -237,15 +254,16 @@ jobs:
             echo "auto-revert skipped: conflict against base"
             exit 0
           fi
-          git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          if ! git push --force-with-lease="refs/heads/$branch:" origin "HEAD:refs/heads/$branch"; then
+          # Git asks gh for the token on each call, so .git/config never holds it.
+          auth=(-c credential.helper= -c 'credential.helper=!gh auth git-credential')
+          if ! git "${auth[@]}" push --force-with-lease="refs/heads/$branch:" origin "HEAD:refs/heads/$branch"; then
             existing=$(gh pr list --state open --limit 100 --head "$branch" --json number --jq '.[0].number // empty')
             if [ -n "$existing" ]; then
               gh pr comment "$existing" --body "The native bisect for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."
               exit 0
             fi
-            remote_head=$(git ls-remote origin "refs/heads/$branch" | awk 'NR == 1 { print $1 }')
-            if [ -z "$remote_head" ] || ! git push --force-with-lease="refs/heads/$branch:$remote_head" origin "HEAD:refs/heads/$branch"; then
+            remote_head=$(git "${auth[@]}" ls-remote origin "refs/heads/$branch" | awk 'NR == 1 { print $1 }')
+            if [ -z "$remote_head" ] || ! git "${auth[@]}" push --force-with-lease="refs/heads/$branch:$remote_head" origin "HEAD:refs/heads/$branch"; then
               existing=$(gh pr list --state open --limit 100 --head "$branch" --json number --jq '.[0].number // empty')
               if [ -n "$existing" ]; then
                 gh pr comment "$existing" --body "The native bisect for \`$SUITE\` also isolated \`$CULPRIT\`. See $RUN_URL and \`$RED_QUEST\`."

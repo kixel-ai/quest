@@ -298,8 +298,8 @@ optional:
 
 ## Alert on CI failures
 
-`.github/workflows/ci-alert.yml` sends a failed run of `main`, `stable` or a
-protected `release` branch to an alert receiver, with the last 16 KiB of its
+`.github/workflows/ci-alert.yml` sends a failed run of a protected
+`main`, `stable` or `release` branch to an alert receiver, with the last 16 KiB of its
 failed steps' log, and a tag's failed run to Discord. Call it from a
 `workflow_run` workflow that lists by `name:` the schedules, pushes, releases
 and deploys nobody watches, and none that prints pull request content, since the
@@ -338,8 +338,8 @@ The workflow reads the run from GitHub and fails without sending anything when
 its event is not one listed above, its code came from another repository, or its
 ref is none of these:
 
-- `main` or `stable`.
-- `release`, while GitHub reports that branch protected. Add it to `branches:`.
+- `main`, `stable` or `release`, while GitHub reports that branch protected and
+  it still holds the run's commit. Add `release` to `branches:` if you use it.
 - A tag that still names the run's commit, whatever its name. A tag can name code that never
   landed, so the receiver never gets its run: Discord gets a short embed without
   the log, and the job fails without `DISCORD_WEBHOOK`. GitHub gives a tag's run

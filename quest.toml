@@ -123,7 +123,7 @@ run = "shellcheck scripts/*/*.sh .github/actions/*/*.sh .github/scripts/*.sh nix
 tags = ["test"]
 dev_shell = "test"
 tier = "gate"
-paths = [".github/workflows/release.yml", ".github/workflows/rollback-release.yml", "scripts/release/", "scripts/shell.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/nix-cache.test.ts", "scripts/setup-mbx.test.ts", "scripts/bisect.test.ts", ".github/scripts/", ".github/workflows/nix-cache.yml", ".github/workflows/nix-cache-publish.yml", ".github/actions/setup-mbx/", "scripts/package-test.ts"]
+paths = [".github/workflows/release.yml", ".github/workflows/rollback-release.yml", "scripts/release/", "scripts/shell.ts", "scripts/fast.ts", "scripts/fast.test.ts", "scripts/nix-cache.test.ts", "scripts/setup-mbx.test.ts", "scripts/bisect.test.ts", ".github/scripts/", ".github/workflows/bisect.yml", ".github/workflows/nix-cache.yml", ".github/workflows/nix-cache-publish.yml", ".github/actions/setup-mbx/", "scripts/package-test.ts"]
 inputs = ["package.json", "bun.lock", "packages/test-support/src/"]
 run = "bun scripts/package-test.ts ./scripts/ --timeout 300000 --path-ignore-patterns 'scripts/{boundaries,bun-run,docs,ci-alert,audit-messages,demo,mise-pins,queue-build}.test.ts' --path-ignore-patterns 'scripts/{nightly,records}/**'"
 
@@ -203,11 +203,11 @@ bash scripts/release/lifecycle-check.sh "$stage/quest" dev
 tags = ["test"]
 dev_shell = "js"
 tier = "gate"
-paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "nix/checks/package.nix", "nix/mk-flake.nix", "nix/package.nix", "nix/land.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "mise.toml", "package.json", "bun.lock"]
+paths = ["packages/protocol/", "packages/land/", "packages/cli/", "packages/core/", "packages/github/", "nix/checks/package.nix", "nix/checks/lock.nix", "test/fixtures/lock/", "nix/mk-flake.nix", "nix/package.nix", "nix/land.nix", "nix/lock.nix", "tsconfig.json", "flake.nix", "flake.lock", "mise.toml", "package.json", "bun.lock"]
 exclude = ["packages/*/test/"]
 run = """
 checks=".#checks.$(nix config show system)"
-nix build --no-eval-cache --no-link --print-build-logs .#quest-land "$checks.package" "$checks.bun-version" "$checks.biome-version"
+nix build --no-eval-cache --no-link --print-build-logs .#quest-land "$checks.package" "$checks.lock" "$checks.bun-version" "$checks.biome-version"
 """
 
 # The flake's tree check, which runs the packaged CLI on the quest tree and this manifest.

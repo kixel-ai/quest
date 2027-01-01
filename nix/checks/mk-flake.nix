@@ -222,6 +222,13 @@ assert pkgs.lib.all
     "default"
     "lint"
   ];
+# The default shell is mkFlake's own, so a repository's is refused, not dropped.
+assert
+  !(builtins.tryEval
+    (fixtureOf pySrc {
+      perSystem = { mkShell, ... }: { devShells.default = mkShell { }; };
+    }).devShells.${system}.default.drvPath
+  ).success;
 assert !(builtins.elem arbitre languages.lint.nativeBuildInputs);
 # Auto-detection wires language tools and respects explicit overrides.
 assert builtins.elem "rust-minimal" rustNames;
@@ -290,6 +297,11 @@ pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
     PATH=$PWD/fake:$PATH
     ${extraShell.shellHook}
     [ "$(cargo)" = shim ]
+    # A nested shell moves the shim back to the front instead of repeating it.
+    once=$PATH
+    PATH=/first:$PATH:$PWD/shim:$PWD/shim
+    ${extraShell.shellHook}
+    [ "$PATH" = "$PWD/shim:/first:''${once#*:}" ]
   )
   # One that names a missing shim, or prints no path, keeps the toolchain's, the latter loudly.
   for line in "mbx setup is not installed: $PWD/none/cargo" "unexpected"; do

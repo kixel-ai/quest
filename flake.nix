@@ -129,6 +129,7 @@
                 landWith
                 ;
             };
+            lock = import ./nix/checks/lock.nix { inherit pkgs; };
             # Windows runs the Biome mise.toml pins, so a nixpkgs bump must move both.
             biome-version = pkgs.runCommand "biome-version" { } ''
               if ! grep -Fxq 'biome = "${pkgs.biome.version}"' ${./mise.toml}; then

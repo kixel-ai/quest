@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 2,
+  "workspaces": {
+    "app": { "name": "@fix/app", "dependencies": { "alias": "npm:@real/pkg@1.2.3", "plain": "2.0.0", }, },
+  },
+  "packages": {
+    "@fix/app": ["@fix/app@workspace:app"],
+
+    "alias": ["@real/pkg@1.2.3", "", { "dependencies": { "mirrored": "^3.0.0" }, "optionalDependencies": { "skipped": "1.0.0" }, }, "sha512-alias"],
+
+    "mirrored": ["mirrored@3.0.0-rc.1", "https://registry.example/mirrored.tgz?a=\",}b,]", {}, "sha512-mirrored"],
+
+    "plain": ["plain@2.0.0", "", {}, "sha512-plain"],
+  }
+}

@@ -390,6 +390,78 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("checkouts share a shell whose hook moves the caller's mbx shim to the front", async () => {
+	const stockHook = readFileSync(new URL("../../../nix/mbx-shell-hook.sh", import.meta.url), "utf8");
+	const { bin, log } = stubs();
+	const [shims, state] = [tempDir(), tempDir()];
+	writeFileSync(join(shims, "cargo"), "#!/bin/sh\necho shim\n", { mode: 0o755 });
+	writeFileSync(join(bin, "cargo"), "#!/bin/sh\necho toolchain\n", { mode: 0o755 });
+	writeFileSync(join(bin, "mbx"), `#!/bin/sh\nprintf 'mbx shim: %s\\n' ${quote(join(shims, "cargo"))}\n`, {
+		mode: 0o755,
+	});
+	const cache = { XDG_CACHE_HOME: tempDir() };
+	const captures: number[] = [];
+	for (const PATH of [
+		// As an agent's own dev shell leaves it, the shim's directory in the middle included.
+		`${shims}:${bin}:${shims}:${process.env.PATH}`,
+		`${shims}:${bin}:${shims}:${process.env.PATH}`,
+		// The stock hook reads no more of PATH than its mbx, so callers with other entries share the capture too.
+		`${bin}:${process.env.PATH}`,
+		`${tempDir()}:${bin}:${shims}:${process.env.PATH}`,
+	]) {
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml":
+				'[tests.check]\ntier = "pr"\ncache = false\nrun = "cargo"\n' +
+				// A cached task, so the run captures the shell.
+				'[tests.keyed]\ntier = "pr"\nrun = "true"\n',
+		});
+		write(dir, { ".git/stub-state": state, ".git/stub-hook": stockHook });
+		writeFileSync(log, "");
+		const out = await runIn(dir, { all: true, cache: true }, { ...cache, PATH, STUB_SHELL: "/nix/store/shim.drv" });
+		expect(out.code, out.stderr).toBe(0);
+		expect(out.stdout).toBe("check | shim\n");
+		captures.push(
+			readFileSync(log, "utf8")
+				.split("\n")
+				.filter((line) => line.startsWith("nix develop ")).length,
+		);
+	}
+	expect(captures).toEqual([1, 0, 0, 0]);
+});
+
+test.if(posix)("a cached shell runs the Cargo its live one does, however its hook rewrites PATH", async () => {
+	const stockHook = readFileSync(new URL("../../../nix/mbx-shell-hook.sh", import.meta.url), "utf8");
+	const { bin } = stubs();
+	const shims = tempDir();
+	writeFileSync(join(shims, "cargo"), "#!/bin/sh\necho shim\n", { mode: 0o755 });
+	writeFileSync(join(bin, "cargo"), "#!/bin/sh\necho toolchain\n", { mode: 0o755 });
+	writeFileSync(join(bin, "mbx"), `#!/bin/sh\nprintf 'mbx shim: %s\\n' ${quote(join(shims, "cargo"))}\n`, {
+		mode: 0o755,
+	});
+	const caller = `${shims}:${bin}:${process.env.PATH}`;
+	for (const [hook, cargo] of [
+		// Without the stock hook, only the caller's own PATH puts the shim first.
+		['export PATH="$PATH:/appended"\n', "shim"],
+		[`export PATH="${bin}:$PATH:/appended"\n`, "toolchain"],
+		// What the stock hook chose, its shell's own hook can still append to or take back.
+		[`${stockHook}export PATH="$PATH:/appended"\n`, "shim"],
+		[`${stockHook}export PATH="\${PATH#*:}"\n`, "toolchain"],
+	] as const) {
+		const dir = repository({ "flake.nix": "{}", "quest.toml": '[tests.check]\ntier = "pr"\nrun = "cargo"\n' });
+		write(dir, { ".git/stub-hook": hook });
+		const env = { PATH: caller, XDG_CACHE_HOME: tempDir() };
+		const live = await runIn(dir, { all: true }, env);
+		expect(live.stdout, live.stderr).toBe(`check | ${cargo}\n`);
+		// The second run applies the first's capture to the caller's PATH.
+		for (const extra of ["1", "2"]) {
+			write(dir, { extra });
+			const cached = await runIn(dir, { all: true, cache: true }, env);
+			expect(cached.stdout, `${hook}${cached.stderr}`).toBe(live.stdout);
+		}
+	}
+});
+
 test.if(posix)("a Cargo selection replays from the remote cache only when every crate in it hits", async () => {
 	const { dir, producer, fetch, passes } = remoteFixture("public", {
 		"Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',

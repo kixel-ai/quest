@@ -1,0 +1,6 @@
+{
+	"name": "@fix/missing",
+	"dependencies": {
+		"absent": "1.0.0"
+	}
+}

@@ -30,7 +30,7 @@
   # A treefmt-nix module, such as `{ programs.prettier.enable = true; }`; base and detected formatters use mkDefault.
   fmt ? { },
   # `{ pkgs, system, mkShell, rustToolchain, treefmt, ... }` to this system's outputs: `shell`, the arguments of the
-  # default dev shell's `mkShell`; `quest`, the package for `checks.quest`; and any outputs, such as `packages`,
+  # default dev shell's `mkShell`, which `devShells.default` cannot replace; `quest`, the package for `checks.quest`; and any outputs, such as `packages`,
   # `checks`, or `apps`, merged with those this adds. `mkShell` uses the selected stdenv with the checkout marker and mbx
   # hook when cc is enabled, `rustToolchain` is null when Rust is off, and `treefmt` is the formatter.
   perSystem ? _: { },
@@ -282,6 +282,9 @@ let
     ]
     // {
       devShells =
+        assert
+          !(own ? devShells.default)
+          || throw "mkFlake: perSystem sets devShells.default, which mkFlake builds; pass its arguments as `shell`";
         taskShells
         // own.devShells or { }
         // {

@@ -2,7 +2,9 @@
 # user its migrations create, answers its health endpoints, refuses unauthenticated queries and dashboard requests, ships
 # the dashboard, and finds the schema current on restart.
 {
+  lib,
   runCommand,
+  git,
   clickhouse,
   curl,
   tzdata,
@@ -94,10 +96,11 @@ runCommand "kixel-quest-server-check"
     export CF_ACCESS_TEAM=team CF_ACCESS_AUD=audience
     export PORT=18080
 
+    # Starts the server on PATH `$1`.
     start() {
       runs=$((runs + 1))
       log=server-$runs.log
-      kixel-quest-server > $log 2>&1 &
+      env PATH="$1" ${server}/bin/kixel-quest-server > $log 2>&1 &
       server=$!
       await "grep -qs '^listening on' $log" $server "the server (start $runs)"
     }
@@ -109,10 +112,11 @@ runCommand "kixel-quest-server-check"
       [ "$got" = "$want" ] || fail "$* answered $got, not $want"
     }
 
-    start
+    server_path() { tr '\0' '\n' < /proc/$server/environ | sed -n 's/^PATH=//p'; }
+    start "$PATH"
     # Push webhooks snapshot quest trees with git, which neither this sandbox's PATH nor a service's has.
     if command -v git >/dev/null; then fail "git is on the sandbox's PATH, so the server's own PATH goes untested"; fi
-    PATH=$(tr '\0' '\n' < /proc/$server/environ | sed -n 's/^PATH=//p') command -v git >/dev/null ||
+    PATH=$(server_path) command -v git >/dev/null ||
       fail "the server's PATH lacks git"
     grep -q "^applied migrations" $log || fail "the first start applied no migrations"
     who=$(curl -sf -H 'Authorization: Bearer query-token' --data 'SELECT currentUser() AS user' \
@@ -141,7 +145,9 @@ runCommand "kixel-quest-server-check"
 
     kill $server
     wait $server || fail "SIGTERM did not stop the server cleanly: exit $?"
-    start
+    start ""
+    # An empty entry would search the working directory.
+    [ "$(server_path)" = ${lib.getBin git}/bin ] || fail "an empty PATH became '$(server_path)'"
     grep -q "^schema is current" $log || fail "the restart found the schema out of date"
     refused=$(kixel-quest-sync-tree --bogus 2>&1 || true)
     [[ $refused == *"Usage: kixel-quest-sync-tree"* ]] || fail "sync-tree accepted --bogus: $refused"
