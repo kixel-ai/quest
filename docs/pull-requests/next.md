@@ -308,8 +308,9 @@ Read all five arrays, including on exit 1.
   delegation, a plan without that dispatch or `quest loop --clear` retires
   the wait. Expiry allows a fresh admission attempt and reserves no capacity.
 - `remaining` keeps every item with a nonempty `judge` verbatim, plus
-  `caused_by` and `landing_stopped` iterates for Merge picks, other questions,
-  waits and failed actions. A park refusal or `not landed: <why>` becomes
+  `caused_by` and `landing_stopped` iterates for Merge picks,
+  `conventional_title` iterates, whose reason gives the `quest pr edit --title`
+  command that fixes them, other questions, waits and failed actions. A park refusal or `not landed: <why>` becomes
   `ask_human` here with the explanation and, under `--afk`, a `hold` for `/quest-back`.
 - `errors` names the stage and failure, with the target or host when known.
   Independent actions continue after a failure. Any error makes the round

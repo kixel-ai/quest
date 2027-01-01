@@ -216,8 +216,8 @@ test("every nonempty subset of judge gates preserves every actionable item verba
 	for (const method of Object.values(ops)) expect(method).not.toHaveBeenCalled();
 });
 
-test("Merge picks reasons anywhere in an iterate block both parking and ordinary dispatch", async () => {
-	const items = (["caused_by", "landing_stopped"] as const).flatMap((code) =>
+test("reasons settled without a worker anywhere in an iterate block both parking and ordinary dispatch", async () => {
+	const items = (["caused_by", "conventional_title", "landing_stopped"] as const).flatMap((code) =>
 		[iterate, park].map((item) => ({ ...item, reasons: [...item.reasons, reason(code)] })),
 	);
 	const ops = operations();
@@ -269,6 +269,7 @@ test("only actual admissions consume capacity, on the accepting host", async () 
 	const skipped = [
 		{ ...start, judge: [{ gate: "wait_cleared" as const, question: JUDGE.wait_cleared }] },
 		{ ...iterate, reasons: [reason("caused_by")] },
+		{ ...iterate, reasons: [reason("conventional_title")] },
 		{ ...iterate, reasons: [reason("landing_stopped")] },
 		park,
 		{ ...review, pr: pr(9) },

@@ -410,6 +410,30 @@ describe("start on GitHub", () => {
 		expect(warnings[0]).toContain("release-plz.toml");
 	});
 
+	test("a base whose title policy cannot be read still records the claim, with a warning", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		land(work, { "quest.toml": "[repo]\nconventional_titles = true\n" });
+		// Off the default branch, so the claim checks out nothing and only the policy read needs the blob.
+		git(work, "switch", "-q", "-c", "other");
+		// As a partial clone whose on-demand fetch fails.
+		const blob = git(work, "rev-parse", "main:quest.toml");
+		rmSync(join(work, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+		const warnings: string[] = [];
+		const claims: Claimed[] = [];
+		const started = await start(work, new FakeGitHub(), warnings, ONE, null, async (claim) => {
+			expect(warnings).toEqual([]);
+			claims.push(claim);
+		});
+		const { worktree, ...claim } = started;
+		expect(claims).toEqual([claim]);
+		expect(worktree).toBeNull();
+		expect(git(work, "rev-parse", "HEAD")).toBe(tip(bare));
+		expect(warnings).toEqual([
+			expect.stringContaining(`claimed, but whether the base takes the title of ${started.url} is unknown: `),
+		]);
+	});
+
 	test("a restart that would overwrite a local edit leaves the branch at its tip", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });

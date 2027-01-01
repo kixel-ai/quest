@@ -179,7 +179,9 @@ export async function applyActions(
 		if (
 			item.judge.length ||
 			(item.action === "dispatch_iterate" &&
-				item.reasons.some(({ code }) => code === "caused_by" || code === "landing_stopped"))
+				item.reasons.some(
+					({ code }) => code === "caused_by" || code === "conventional_title" || code === "landing_stopped",
+				))
 		) {
 			report.remaining.push(item);
 			continue;

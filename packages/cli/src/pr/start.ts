@@ -147,20 +147,27 @@ export async function startQuest(
 		throw message === null ? error : new Refusal(message);
 	}
 
+	// A quest's heading is plain English, so it may not be a title the base takes.
+	const name = title.replace(/^\[(XS|S|M|L|XL)\] /, "");
 	let url: string | null = null;
 	if (up.github === null) {
 		deps.warn(`${remote} is not on GitHub, so the claim branch was pushed without a PR`);
 	} else {
-		// A quest's heading is plain English, so its claim only says early what `quest pr ready` will ask for.
-		const name = title.replace(/^\[(XS|S|M|L|XL)\] /, "");
 		url = await openDraft(root, up.github, remote, path, name, sizeOf(doc), branch, sha, into, parked, deps);
-		const policy = conventionalTitles(commitReader((args) => git(root, args), onto?.tip ?? base));
-		const problem = titleRefused({ title: name, titlePolicy: policy });
-		if (problem !== null) deps.warn(`${url}: ${problem.replace("<pr>", () => url!)}, before quest pr ready`);
 	}
 	const standing = { branch, sha, first, url, repositoryId: up.github?.repositoryId ?? null };
 	await claimed(standing);
 	if (up.github !== null) {
+		// Only says early what `quest pr ready` will ask for, so a base that cannot be read never fails the claim.
+		try {
+			const policy = conventionalTitles(commitReader((args) => git(root, args), onto?.tip ?? base));
+			const problem = titleRefused({ title: name, titlePolicy: policy });
+			if (problem !== null) deps.warn(`${url}: ${problem.replace("<pr>", () => url!)}, before quest pr ready`);
+		} catch (error) {
+			deps.warn(
+				`claimed, but whether the base takes the title of ${url} is unknown: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
 		// The claim now keeps the work. A fork leaves the upstream's branch, which a release then finds in place.
 		if (parked !== null && same(up.github.head, up.github.repository)) {
 			try {
