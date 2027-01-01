@@ -32,6 +32,10 @@ export interface QuestState {
 	wait_items: ReturnType<typeof waitItem>[];
 }
 
+/** The UTC day of an instant. One without a zone, as ClickHouse prints it, is UTC already. */
+const utcDay = (at: string) =>
+	new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(at) ? at : `${at.replace(" ", "T")}Z`).toISOString().slice(0, 10);
+
 /** Store `repository`'s tree at a main push, each quest in the state `claims` and the push's day give it. */
 export async function writeTree(
 	db: Connection,
@@ -44,7 +48,7 @@ export async function writeTree(
 	const docs = [...files]
 		.filter(([path]) => path.startsWith("quest/") && isQuest(path))
 		.map(([path, body]) => parse(path, body));
-	const today = pushed_at.slice(0, 10);
+	const today = utcDay(pushed_at);
 	const index = treeIndex(docs);
 	const afterSchedules = new Set(ready(docs, "9999-12-31"));
 	const quests = docs.map((doc): QuestState => {
@@ -147,11 +151,12 @@ async function store(
 ): Promise<void> {
 	const self = { repository_id, unresolved: repository_id === 0 ? repository : "" };
 	const WHERE = "repository_id = {id:UInt64} AND unresolved = {unresolved:String}";
-	const read = <T>(sql: string, at = pushed_at) =>
+	const read = <T>(sql: string, at = pushed_at, params: Record<string, string> = {}) =>
 		rows<T>(db, `WITH parseDateTime64BestEffort({at:String}, 3, 'UTC') AS instant ${sql}`, {
 			param_id: String(repository_id),
 			param_unresolved: self.unresolved,
 			param_at: at,
+			...params,
 			output_format_json_quote_64bit_integers: "0",
 		});
 	const asOf = (at: string) =>
@@ -175,8 +180,9 @@ async function store(
 		const stored = new Set(
 			(
 				await read<{ path: string }>(
-					`SELECT path FROM quest_changes FINAL WHERE ${WHERE} AND pushed_at = instant AND commit = '${next.commit}'`,
+					`SELECT path FROM quest_changes FINAL WHERE ${WHERE} AND pushed_at = instant AND commit = {commit:String}`,
 					next.at,
+					{ param_commit: next.commit },
 				)
 			).map(({ path }) => path),
 		);
@@ -210,7 +216,7 @@ async function store(
 			if (state === "ready" || state === "claimed") count[state]++;
 			counts.set(milestone, count);
 		}
-		const day = new Date(pushed_at).toISOString().slice(0, 10);
+		const day = utcDay(pushed_at);
 		if (counts.size > 0)
 			await insert(
 				db,

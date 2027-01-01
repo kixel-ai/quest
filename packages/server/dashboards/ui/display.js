@@ -17,8 +17,11 @@ const $ = (id) => document.getElementById(id),
 	raw = (r) => r?.split("/").pop() || "unassigned",
 	slug = (r) => e(raw(r)),
 	github = (r) => `https://github.com/${r.split("/").map(encodeURIComponent).join("/")}`,
+	// Recorded URLs reach here, so anything but HTTPS or this site, such as `javascript:`, stays plain text.
 	link = (href, title) =>
-		`<a href="${e(href)}" target="_blank" rel="noopener noreferrer">${title} ${icon("out", 13)}</a>`,
+		/^(?:https:\/\/|\/(?![/\\]))/.test(href)
+			? `<a href="${e(href)}" target="_blank" rel="noopener noreferrer">${title} ${icon("out", 13)}</a>`
+			: title,
 	join = (a, fn) => a.map(fn).join(""),
 	fmt = (x) =>
 		new Date(`${x}T00:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }),

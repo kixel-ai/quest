@@ -33,6 +33,11 @@ export class ClickHouseError extends Error {
 	}
 }
 
+/** An `Array(String)` query parameter. */
+export function stringArray(values: Iterable<string>): string {
+	return `[${[...values].map((value) => `'${value.replace(/[\\']/g, "\\$&")}'`).join(",")}]`;
+}
+
 /** Send SQL or a multipart query with external tables. The caller must consume the response. */
 export async function send(
 	connection: Connection,

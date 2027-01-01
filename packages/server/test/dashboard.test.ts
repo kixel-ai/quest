@@ -147,7 +147,11 @@ test("only packaged assets and named reads are exposed", async () => {
 	for (const path of ["/dashboard/constructor", "/reports/__proto__", "/api/ds/query", "/server.ts"])
 		expect((await get(path)).status).toBe(404);
 	expect((await get("/dashboard/attention", token, { method: "POST" })).status).toBe(405);
-	expect((await get("/reports/pulse?days=-1")).status).toBe(400);
+	for (const query of ["days=-1", "offset=-1"]) {
+		const refused = await get(`/reports/pulse?${query}`);
+		expect(refused.status).toBe(400);
+		expect(refused.headers.get("content-security-policy")).toContain("default-src 'none'");
+	}
 });
 
 test("every module the dashboard imports is served, behind Access", async () => {

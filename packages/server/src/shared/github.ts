@@ -6,8 +6,15 @@ import { isQuest } from "@kixel-ai/quest-core/doc";
 import { array, link, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
+import { PermanentError } from "./background";
 import { pool } from "./limits";
-import { AllAppsExhaustedError, type PoolInstallation, type ReadTokenApp, readTokenPool } from "./read-token-pool";
+import {
+	AllAppsExhaustedError,
+	flights,
+	type PoolInstallation,
+	type ReadTokenApp,
+	readTokenPool,
+} from "./read-token-pool";
 import { id as githubId, type Identity, identity } from "./repositories";
 import { scratch } from "./scratch";
 
@@ -51,6 +58,16 @@ export type GitHub = Awaited<ReturnType<typeof github>>;
 /** Waits before each retry of a read GitHub answered 429 or 5xx, short enough for a caller awaiting the answer. */
 const RETRY_DELAYS = [250, 1_000];
 
+/** A GET GitHub answered with a failing status. */
+export class GitHubStatusError extends Error {
+	constructor(
+		path: string,
+		readonly status: number,
+	) {
+		super(`GitHub GET ${path}: HTTP ${status}`);
+	}
+}
+
 /** Only a failed request can try another App. A successful reply must stand up to identity and permission checks. */
 class PushReadError extends Error {
 	constructor(
@@ -71,18 +88,6 @@ function primaryReset(app: PoolInstallation, response: Response): number | null 
 	// The broker must be able to serialize the timestamp as an ISO date.
 	const at = new Date(Number(reset) * 1000 - app.client.clockOffset()).getTime();
 	return Number.isFinite(at) ? at : null;
-}
-
-/** Share one run per key among the calls made while it is in flight. */
-function flights<K, T>() {
-	const running = new Map<K, Promise<T>>();
-	return (key: K, work: () => Promise<T>): Promise<T> => {
-		const joined = running.get(key);
-		if (joined) return joined;
-		const started = work().finally(() => running.delete(key));
-		running.set(key, started);
-		return started;
-	};
 }
 
 /** GitHub calls authenticated as the App or its installation, pinned to api.github.com. */
@@ -110,26 +115,39 @@ export async function github(
 		const credential = await client.jwt();
 		return method === "GET" ? read(path, credential) : request(path, method, credential);
 	};
-	const cached = flights<number, string>();
-	const refreshed = flights<number, string>();
-	/**
-	 * An installation token, cached until shortly before it expires unless `fresh`. A fresh one must postdate its call, so
-	 * it never joins a mint already in flight.
-	 */
-	const token = (installation: number, fresh = false) =>
-		fresh ? client.token(installation, SCOPE, true) : cached(installation, () => client.token(installation, SCOPE));
-	async function readWithApp(app: PoolInstallation, path: string): Promise<Response> {
-		const credential =
-			app.appId === id ? await token(app.installationId) : await app.client.token(app.installationId, SCOPE);
-		const response = await readOn(app.client, path, credential);
-		if (response.status !== 401) return response;
-		await response.body?.cancel();
-		const freshToken =
-			app.appId === id
-				? await refreshed(app.installationId, () => token(app.installationId, true))
-				: await app.client.token(app.installationId, SCOPE, true);
-		return readOn(app.client, path, freshToken);
+	/** One App's installation tokens and the reads made with them. */
+	function installationReads(appClient: typeof client) {
+		const cached = flights<number, string>();
+		const refreshed = flights<number, string>();
+		/**
+		 * An installation token, cached until shortly before it expires unless `fresh`. A fresh one must postdate its call,
+		 * so it never joins a mint already in flight.
+		 */
+		const token = (installation: number, fresh = false) =>
+			fresh
+				? appClient.token(installation, SCOPE, true)
+				: cached(installation, () => appClient.token(installation, SCOPE));
+		/** {@link readOn} with the installation's cached token, replacing it once if GitHub no longer takes it. */
+		async function readAs(installation: number, path: string) {
+			const credential = await token(installation);
+			const response = await readOn(appClient, path, credential);
+			if (response.status !== 401) return response;
+			await response.body?.cancel();
+			// Another read may have replaced it already.
+			const current = await token(installation);
+			return readOn(
+				appClient,
+				path,
+				current === credential ? await refreshed(installation, () => token(installation, true)) : current,
+			);
+		}
+		return { token, readAs };
 	}
+	const { token, readAs } = installationReads(client);
+	const readers = new Map([
+		[id, readAs],
+		...extraReadApps.map((extra) => [extra.id, installationReads(extra.client).readAs] as const),
+	]);
 	async function readOn(appClient: typeof client, path: string, credential: string, query?: object) {
 		for (const delay of RETRY_DELAYS) {
 			const response = await appClient.request(path, credential, { method: query ? "POST" : "GET", body: query });
@@ -144,21 +162,8 @@ export async function github(
 	}
 	/** Send a read, retrying a transient failure unless GitHub asks for a longer wait. */
 	const read = (path: string, credential: string, query?: object) => readOn(client, path, credential, query);
-	/** {@link read} with the installation's cached token, replacing it once if GitHub no longer takes it. */
-	async function readAs(installation: number, path: string) {
-		const credential = await token(installation);
-		const response = await read(path, credential);
-		if (response.status !== 401) return response;
-		await response.body?.cancel();
-		// Another read may have replaced it already.
-		const current = await token(installation);
-		return read(
-			path,
-			current === credential ? await refreshed(installation, () => token(installation, true)) : current,
-		);
-	}
 	async function body(path: string, response: Response) {
-		if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
+		if (!response.ok) throw new GitHubStatusError(path, response.status);
 		return object(await response.json());
 	}
 	const get = async (path: string, credential: string) => body(path, await read(path, credential));
@@ -191,18 +196,26 @@ export async function github(
 		}
 	}
 	/** Evict both settled and in-flight answers, including denials after a grant. */
-	function invalidateGrants(scope: { repository: number } | { installation: number }, member?: number) {
+	function invalidateGrants(
+		scope: { repository: number } | { installation: number } | { owner: string },
+		member?: number,
+	) {
 		for (const [key, { check }] of pushes) {
 			if (member !== undefined && check.sender !== member) continue;
-			if ("repository" in scope ? check.repository === scope.repository : check.installation === scope.installation)
-				pushes.delete(key);
+			const affected =
+				"repository" in scope
+					? check.repository === scope.repository
+					: "installation" in scope
+						? check.installation === scope.installation
+						: check.repositoryName.startsWith(`${scope.owner.toLowerCase()}/`);
+			if (affected) pushes.delete(key);
 		}
 	}
 	async function pushRead(app: PoolInstallation, path: string) {
 		let reset: number | null = null;
 		let data: unknown;
 		try {
-			const response = await readWithApp(app, path);
+			const response = await readers.get(app.appId)!(app.installationId, path);
 			if (!response.ok) {
 				reset = primaryReset(app, response);
 				await response.body?.cancel();
@@ -381,7 +394,7 @@ export async function github(
 	/** A tree's entries, listed without its blobs. GitHub cuts a listing off at 100,000 entries or 7 MB. */
 	async function entries(repository: Identity, tree: string, credential: string, query = "") {
 		const found = await get(`/repositories/${repository.id}/git/trees/${tree}${query}`, credential);
-		if (found.truncated !== false) throw new Error(`${repository.name} has too large a tree at ${tree}`);
+		if (found.truncated !== false) throw new PermanentError(`${repository.name} has too large a tree at ${tree}`);
 		return array(found.tree);
 	}
 	const checkouts = pool(4);
@@ -406,10 +419,11 @@ export async function github(
 				if (typeof size !== "number") throw new Error("invalid GitHub response: expected a blob size");
 				// Other files under quest/ are never read, so only the total bounds them.
 				const read = path === "flake.lock" || isQuest(string(path));
-				if (read && size > TREE_FILE_LIMIT) throw new Error(`${repository.name}@${sha}: ${path} is ${size} bytes`);
+				if (read && size > TREE_FILE_LIMIT)
+					throw new PermanentError(`${repository.name}@${sha}: ${path} is ${size} bytes`);
 				total += size;
 			}
-			if (total > TREE_LIMIT) throw new Error(`${repository.name}@${sha}: the quest tree is ${total} bytes`);
+			if (total > TREE_LIMIT) throw new PermanentError(`${repository.name}@${sha}: the quest tree is ${total} bytes`);
 			return wanted.length === 0 ? new Map<string, string>() : checkout(repository.name, sha, credential);
 		});
 	return {

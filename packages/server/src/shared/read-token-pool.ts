@@ -62,7 +62,7 @@ export interface ReadTokenOptions {
 const sha256Hex = (token: string) => createHash("sha256").update(token).digest("hex");
 
 /** Share one run per key among concurrent calls while it is in flight. */
-function flights<K, T>() {
+export function flights<K, T>() {
 	const running = new Map<K, Promise<T>>();
 	return (key: K, work: () => Promise<T>): Promise<T> => {
 		const joined = running.get(key);
@@ -365,7 +365,8 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 			const record = minted.get(digest);
 			if (record === undefined || record.repositoryId !== repository) continue;
 			const instKey = `${record.appId}:${record.installationId}`;
-			if (readReset(instKey) > now) continue;
+			// A spent GraphQL quota says nothing of core, which push checks fail over on.
+			if ((cooldowns.get(instKey)?.core ?? 0) > now) continue;
 			await confirmExhausted(digest, record, now);
 		}
 
@@ -374,8 +375,7 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 
 		let earliestReset = Infinity;
 		let lastError: unknown;
-		let covering = 0;
-		let replacement: { key: string; hit: CachedReadToken; index: number } | undefined;
+		let replacement: { key: string; index: number } | undefined;
 
 		for (let offset = 0; offset < count; offset++) {
 			const index = (start + offset) % count;
@@ -391,7 +391,6 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 				continue;
 			}
 			const instKey = `${app.id}:${inst}`;
-			covering++;
 			const until = readReset(instKey);
 			if (until > now) {
 				earliestReset = Math.min(earliestReset, until);
@@ -400,9 +399,9 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 			const cacheKey = `${instKey}:${repository}`;
 			const hit = cached.get(cacheKey);
 			if (hit !== undefined && hit.expires > now + CLI_READ_MARGIN) {
-				// Let the normal rotation discover whether any other App actually covers this repository.
+				// Prefer any other App that can serve this repository over a token its caller just rejected.
 				if (hit.sha256 === rejected) {
-					replacement = { key: cacheKey, hit, index };
+					replacement = { key: cacheKey, index };
 					continue;
 				}
 				cursors.set(repository, (index + 1) % count);
@@ -456,13 +455,15 @@ export function readTokenPool(apps: readonly ReadTokenApp[]) {
 			}
 		}
 
+		// No other App could serve, so its replacement, or whatever a concurrent rejection replaced that with, still can.
+		const kept = replacement && cached.get(replacement.key);
+		if (replacement && kept) {
+			cursors.set(repository, (replacement.index + 1) % count);
+			return { token: kept.token, expiresAt: kept.expiresAt };
+		}
 		// Prefer a transient mint error (503) over rate-limit exhaustion (429) so one flaky App doesn't look spent.
 		if (lastError !== undefined) throw lastError;
 		if (earliestReset < Infinity) throw new AllAppsExhaustedError(earliestReset);
-		if (covering === 1 && replacement && cached.get(replacement.key) === replacement.hit) {
-			cursors.set(repository, (replacement.index + 1) % count);
-			return { token: replacement.hit.token, expiresAt: replacement.hit.expiresAt };
-		}
 		throw new Error(`no GitHub App installation covers repository ${repository}`);
 	}
 

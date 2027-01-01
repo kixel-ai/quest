@@ -25,7 +25,7 @@ export async function snapshot(
 	const stored = (
 		await rows<{ tree: number; pins: number }>(
 			db,
-			`WITH parseDateTime64BestEffort({at:String},3) AS pushed
+			`WITH parseDateTime64BestEffort({at:String},3,'UTC') AS pushed
 		SELECT EXISTS(SELECT 1 FROM quest_trees
 			WHERE repository_id={id:UInt64} AND commit={sha:String} AND pushed_at>=pushed) AS tree,
 			EXISTS(SELECT 1 FROM repo_pin_snapshots
@@ -36,8 +36,18 @@ export async function snapshot(
 	const refresh = force || !stored.tree;
 	if (!refresh && stored.pins) return;
 	const files = await read(repository, sha, credential);
+	// The tree goes first, so a malformed lockfile never costs it.
+	if (refresh) await writeClaimedTree(db, repository, sha, at, files);
 	if (!stored.pins) await writePins(db, repository, sha, at, files.get("flake.lock"));
-	if (!refresh) return;
+}
+
+async function writeClaimedTree(
+	db: Connection,
+	repository: Identity,
+	sha: string,
+	at: string,
+	files: ReadonlyMap<string, string>,
+) {
 	const result = await exec(
 		db,
 		"SELECT quest, claim_url FROM v_claims WHERE repository_id={id:UInt64} FORMAT JSONEachRow",

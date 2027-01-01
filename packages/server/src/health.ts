@@ -10,7 +10,7 @@ import { bearer, match } from "./auth";
 import type { QueryConfig } from "./query";
 import type { RedeliveryState } from "./redelivery";
 import { type Loop, repeat } from "./shared/background";
-import { type Connection, send } from "./shared/clickhouse";
+import { type Connection, send, stringArray } from "./shared/clickhouse";
 import { memo } from "./shared/coalesce";
 import { PoolFull, pool } from "./shared/limits";
 
@@ -440,7 +440,7 @@ async function heartbeats(
 		WHERE at >= now64(3) - INTERVAL 7 DAY OR has({expected:Array(String)}, host)
 		GROUP BY host ORDER BY host`,
 		{
-			param_expected: `[${config.expectedHosts.map((host) => `'${host}'`).join(",")}]`,
+			param_expected: stringArray(config.expectedHosts),
 		},
 		signal,
 	);
@@ -610,7 +610,7 @@ async function streams(readonly: Connection, policy: StreamPolicy, signal: Abort
 		`SELECT stream, status, reason, toUnixTimestamp64Milli(latest_at) AS latest_at,
 		toUnixTimestamp64Milli(observed_at) AS observed_at, events
 		FROM ui_ingestion_health WHERE days = 1 AND has({streams:Array(String)}, stream) ORDER BY stream`,
-		{ param_streams: `[${STREAMS.map((stream) => `'${stream}'`).join(",")}]` },
+		{ param_streams: stringArray(STREAMS) },
 		signal,
 	);
 	const at = (ms: string | null) => (ms === null ? null : new Date(Number(ms)).toISOString());
@@ -922,7 +922,7 @@ export async function runawaySessions(readonly: Connection, signal: AbortSignal,
 		ORDER BY cost DESC,ended_at DESC LIMIT 50`,
 		{
 			param_cutoff: cutoff,
-			param_roles: `[${[...applied.keys()].map((role) => `'${role}'`).join(",")}]`,
+			param_roles: stringArray(applied.keys()),
 			param_costs: `[${[...applied.values()].join(",")}]`,
 		},
 		signal,

@@ -8,8 +8,8 @@ import { delimiter, join } from "node:path";
 
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { migrations } from "../src/migrate";
-import { exec, insert, rows } from "../src/shared/clickhouse";
-import { lease, POOL_URL, sharedFixture, startClickHouse } from "./clickhouse";
+import { exec, insert, rows, stringArray } from "../src/shared/clickhouse";
+import { lease, POOL_URL, sharedClickHouse, sharedFixture, startClickHouse } from "./clickhouse";
 import { pull } from "./seed";
 import { NOW } from "./wire/shared";
 
@@ -36,6 +36,14 @@ test("application inserts use acknowledged async buffering by default and permit
 	} finally {
 		await server.stop(true);
 	}
+});
+
+test("string array parameters reach ClickHouse verbatim", async () => {
+	const { db } = await sharedClickHouse();
+	const values = ["plain", "", "it's", "back\\slash", "\\'", "a,b]", "tab\tnew\nline", "\\t", "é\u{1f600}"];
+	const sql = "SELECT {values:Array(String)} AS found";
+	for (const list of [values, []])
+		expect(await rows<{ found: string[] }>(db, sql, { param_values: stringArray(list) })).toEqual([{ found: list }]);
 });
 
 test("a failed shared startup retains its error and leaves no directory behind", async () => {

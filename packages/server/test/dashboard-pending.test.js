@@ -223,3 +223,21 @@ test("dashboard hashes round trip and default to a safe view", () => {
 	expect(display.parseRoute("#system")).toEqual({ page: "system", tab: "ci" });
 	expect(display.parseRoute("#__proto__")).toEqual({ page: "attention" });
 });
+
+test("open PR titles are cut before escaping, and only HTTPS or same-site URLs become links", async () => {
+	const t = `${"x".repeat(55)}<b>`;
+	const activePulls = [{ r: "org/repo", n: 1, t, z: "S", active: true, a: 1 }];
+	const { html } = await render("#models/spend", { "models/spend": { activePulls } });
+	expect(html).toContain(`#1 ${"x".repeat(55)}&lt; <svg`);
+	for (const href of ["https://github.com/org/repo", "/"])
+		expect(display.link(href, "title")).toStartWith(`<a href="${href}"`);
+	for (const href of [
+		"javascript:alert(1)",
+		"http://example.com",
+		"//example.com",
+		"/\\example.com",
+		" https://x",
+		null,
+	])
+		expect(display.link(href, "title")).toBe("title");
+});

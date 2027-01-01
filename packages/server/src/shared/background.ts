@@ -6,6 +6,9 @@ export interface Loop {
 	stop(): Promise<void>;
 }
 
+/** A failure no retry can fix, so a worker drops the item rather than let it block later ones. */
+export class PermanentError extends Error {}
+
 /** Run `work`, which handles its own failures, now and again after the milliseconds each run returns. */
 export function repeat(work: () => Promise<number>): Loop {
 	let timer: ReturnType<typeof setTimeout> | undefined;

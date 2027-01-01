@@ -267,6 +267,7 @@ async function apply(headers: Headers, bytes: Uint8Array, config: Webhook): Prom
 		else if (payload.installation != null)
 			config.invalidateGrants?.({ installation: id(object(payload.installation).id) }, member);
 		else if (payload.repository != null) config.invalidateGrants?.({ repository: id(object(payload.repository).id) });
+		else config.invalidateGrants?.({ owner: string(object(payload.organization).login) }, member);
 	} else if (REPOSITORY_EVENTS.includes(event)) {
 		const delivery = headers.get("x-github-delivery");
 		if (!delivery) return text(400, "missing GitHub delivery");

@@ -1,4 +1,5 @@
 import { type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
+import { PermanentError } from "./background";
 import { type Connection, exec, insert, rows } from "./clickhouse";
 import type { Identity } from "./repositories";
 
@@ -24,6 +25,15 @@ export function pins(body: string) {
 	});
 }
 
+/** The {@link pins} of a pushed lockfile. A commit never changes, so neither does a malformed one. */
+function lockedPins(repository: string, commit: string, lock: string) {
+	try {
+		return pins(lock);
+	} catch (cause) {
+		throw new PermanentError(`${repository}@${commit}: malformed flake.lock`, { cause });
+	}
+}
+
 /** Publish a complete pin snapshot even when the root lockfile has disappeared. */
 export async function writePins(
 	db: Connection,
@@ -33,7 +43,7 @@ export async function writePins(
 	lock: string | undefined,
 ) {
 	const snapshot = { repository, repository_id, commit_sha: commit, pushed_at };
-	const inputs = lock === undefined ? [] : pins(lock);
+	const inputs = lock === undefined ? [] : lockedPins(repository, commit, lock);
 	if (inputs.length)
 		await insert(
 			db,

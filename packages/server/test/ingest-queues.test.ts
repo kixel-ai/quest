@@ -2,12 +2,16 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import { createHash, createHmac } from "node:crypto";
 import { GITHUB_READ_TOKEN } from "@kixel-ai/quest-protocol/ingest/github-token";
 import { PR_STATE } from "@kixel-ai/quest-protocol/pr-state";
+import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { brokerTokens, ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
 import { recovery } from "../src/redelivery";
 import { refEvents } from "../src/refs";
+import { PermanentError } from "../src/shared/background";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
+import { GitHubStatusError } from "../src/shared/github";
 import { RepositoryNames } from "../src/shared/repositories";
+import { writeTree } from "../src/shared/tree";
 import { treeSyncQueue } from "../src/shared/tree-sync-worker";
 import { handleWebhook, type Webhook } from "../src/shared/webhook";
 import { sharedClickHouse } from "./clickhouse";
@@ -111,6 +115,7 @@ test("PR state shares grants, the broker refreshes them, and signed events inval
 		["member", { member, repository }],
 		["membership", { member }],
 		["team", {}],
+		["team", { installation: undefined }],
 		["organization", { action: "member_removed", membership: { user: member } }],
 		["repository", { repository, action: "edited" }],
 		["installation", {}],
@@ -267,8 +272,11 @@ test("an acknowledged push survives failure and restart, blocks newer pushes, an
 			},
 			() => clock,
 		);
+	// A stopped worker still records pushes, as one that dies before reading them would.
+	const dying = worker();
+	await dying.stop();
+	const onRef = refEvents(db, unexpected, dying.enqueue);
 	const first = worker();
-	const onRef = refEvents(db, unexpected, first.enqueue);
 	const push = async (id: number, n: number, seconds: number) => {
 		const response = await deliver(
 			"push",
@@ -376,8 +384,9 @@ test("an aged poisoned tree head gets six attempts before it unblocks a newer pu
 	);
 	const repository = { id: 103, name: "org/r103", created: null };
 	await queue.enqueue(repository, sha(1), iso(start), 1);
+	await queue.schedule();
 	clock = start + 4 * 24 * hour;
-	for (let attempt = 0; attempt < 6; attempt++) {
+	for (let attempt = 0; attempt < 5; attempt++) {
 		const [row] = await rows<{ retry: string }>(
 			db,
 			"SELECT toString(toUnixTimestamp64Milli(next_retry_at)) AS retry FROM pending_tree_syncs FINAL WHERE repository_id=103",
@@ -392,4 +401,140 @@ test("an aged poisoned tree head gets six attempts before it unblocks a newer pu
 	await queue.schedule();
 	await queue.stop();
 	expect(reads.at(-1)).toBe(`103/${sha(2)}`);
+});
+
+/** A queue over the repository `id` whose reads `read` answers, and what it stored and still holds. */
+function treeQueue(id: number, read: (commit: string, token: string) => Map<string, string>) {
+	const clock = { now: start };
+	const reads: string[] = [];
+	const queue = treeSyncQueue(
+		db,
+		{
+			token: async (_, fresh = false) => (fresh ? "fresh" : "cached"),
+			fetchTree: async (_, commit, token) => {
+				reads.push(`${commit}/${token}`);
+				return read(commit, token);
+			},
+		},
+		() => clock.now,
+	);
+	return {
+		clock,
+		reads,
+		queue,
+		push: (n: number) => queue.enqueue({ id, name: `org/r${id}`, created: null }, sha(n), iso(start + n * 1000), 1),
+		pending: async () =>
+			(
+				await rows<{ commit: string }>(
+					db,
+					`SELECT commit FROM pending_tree_syncs FINAL WHERE repository_id=${id} ORDER BY pushed_at`,
+				)
+			).map(({ commit }) => commit),
+		trees: async () =>
+			(
+				await rows<{ commit: string }>(
+					db,
+					`SELECT commit FROM quest_trees FINAL WHERE repository_id=${id} ORDER BY pushed_at`,
+				)
+			).map(({ commit }) => commit),
+	};
+}
+const tree = new Map([["quest/m0/work.md", "# [M] Work\n\n## Goal\n\nDo it."]]);
+
+test("a push syncs without waiting for a sweep, minting a token when the cached one predates its repository", async () => {
+	for (const [id, status] of [
+		[104, 404],
+		[105, 403],
+	] as const) {
+		const stored = Promise.withResolvers<void>();
+		const { push, queue, reads, trees } = treeQueue(id, (_, token) => {
+			if (token === "cached") throw new GitHubStatusError("/tree", status);
+			stored.resolve();
+			return tree;
+		});
+		await push(1);
+		await stored.promise;
+		await queue.stop();
+		expect(reads).toEqual([`${sha(1)}/cached`, `${sha(1)}/fresh`]);
+		expect(await trees()).toEqual([sha(1)]);
+	}
+});
+
+test("pushes that can never sync are dropped without blocking newer ones, and a malformed lockfile keeps its tree", async () => {
+	const errors = spyOn(console, "error").mockImplementation(() => {});
+	try {
+		const { push, queue, reads, pending, trees } = treeQueue(106, (commit) => {
+			if (commit === sha(1)) throw new PermanentError("too large");
+			if (commit === sha(2)) return new Map([...tree, ["flake.lock", "{"]]);
+			if (commit === sha(3)) {
+				const nodes = { root: { inputs: { lib: "lib" } }, lib: {} };
+				return new Map([...tree, ["flake.lock", JSON.stringify({ root: "root", nodes })]]);
+			}
+			return tree;
+		});
+		for (const n of [1, 2, 3, 4]) await push(n);
+		await queue.schedule();
+		await queue.stop();
+		expect(reads.sort()).toEqual([1, 2, 3, 4].map((n) => `${sha(n)}/cached`));
+		expect(await pending()).toEqual([]);
+		expect(await trees()).toEqual([2, 3, 4].map(sha));
+	} finally {
+		errors.mockRestore();
+	}
+});
+
+test("a commit still missing after a backoff is dropped, while an outage keeps waiting", async () => {
+	const errors = spyOn(console, "error").mockImplementation(() => {});
+	try {
+		let status = 503;
+		const { clock, push, queue, pending, trees } = treeQueue(107, (commit) => {
+			if (commit === sha(1)) throw new GitHubStatusError("/tree", status);
+			return tree;
+		});
+		await push(1);
+		await push(2);
+		await queue.schedule();
+		clock.now += hour;
+		await queue.schedule();
+		expect(await pending()).toEqual([1, 2].map(sha));
+		status = 404;
+		clock.now += hour;
+		await queue.schedule();
+		expect(await pending()).toEqual([]);
+		expect(await trees()).toEqual([sha(2)]);
+
+		// GitHub can lag behind the push it just announced, so the first 404 only waits.
+		let visible = false;
+		const late = treeQueue(108, () => {
+			if (!visible) throw new GitHubStatusError("/tree", 404);
+			return tree;
+		});
+		await late.push(1);
+		await late.queue.schedule();
+		expect(await late.pending()).toEqual([sha(1)]);
+		visible = true;
+		late.clock.now += hour;
+		await late.queue.schedule();
+		expect(await late.trees()).toEqual([sha(1)]);
+		await Promise.all([queue.stop(), late.queue.stop()]);
+	} finally {
+		errors.mockRestore();
+	}
+});
+
+test("a push counts for its UTC day, whatever zone it or the server is in", async () => {
+	stubEnv("TZ", "Asia/Tokyo");
+	try {
+		for (const [id, at] of [
+			[109, "2026-01-01 02:00:00.000"],
+			[110, "2026-01-02T01:00:00+09:00"],
+		] as const) {
+			await writeTree(db, { id, name: `org/r${id}`, created: null }, sha(1), at, tree, new Map());
+			expect(
+				await rows(db, `SELECT toString(day) AS day, ready FROM quest_daily_counts FINAL WHERE repository_id=${id}`),
+			).toEqual([{ day: "2026-01-01", ready: 1 }]);
+		}
+	} finally {
+		unstubAllEnvs();
+	}
 });

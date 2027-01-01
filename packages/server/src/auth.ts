@@ -59,7 +59,7 @@ export function tokenDigests(list: string, setting = "QUEST_QUERY_TOKEN_SHA256")
 
 /** A token's holder, named as `login:githubId@host`. */
 function holder(text: string, what: string): Sender {
-	const match = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})):([1-9]\d{0,15})@([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/.exec(text);
+	const match = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})):([1-9]\d{0,14})@([A-Za-z0-9][A-Za-z0-9._-]{0,99})$/.exec(text);
 	if (match === null)
 		throw new Error(`${what} is not \`login:githubId@host=<sha256>\` with a GitHub login, its user ID, and host`);
 	return { person: match[1]!, githubId: Number(match[2]), host: match[3]! };

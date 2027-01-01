@@ -243,7 +243,7 @@ export function spendTab() {
 							["Repository", "PR", "Size", "Activity", "API spend"],
 							D.activePulls.map((x) => [
 								projectLink(x.r),
-								prLink(x.r, x.n, `#${x.n} ${e(x.t || "").slice(0, 56)}`),
+								prLink(x.r, x.n, `#${x.n} ${e((x.t || "").slice(0, 56))}`),
 								e(x.z || "—"),
 								x.active ? pill("Active", "gold") : '<span class="muted">Idle</span>',
 								money(x.a),

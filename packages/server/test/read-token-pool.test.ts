@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { githubApp } from "@kixel-ai/quest-protocol/github-app";
+import { stubGlobal } from "@kixel-ai/quest-test-support/stubs";
 import { github } from "../src/shared/github";
 import { AllAppsExhaustedError, parseReadApps, readTokenPool } from "../src/shared/read-token-pool";
 import { pem, pushApps, spent } from "./push-apps";
@@ -225,6 +226,70 @@ describe("readTokenPool", () => {
 		expect(minted).toBe(2);
 	});
 
+	for (const other of ["rate-limited", "unavailable"])
+		test(`a twice-rejected replacement is served while the other covering App is ${other}`, async () => {
+			const errors = spyOn(console, "error").mockImplementation(() => {});
+			try {
+				let down = false;
+				let minted = 0;
+				const primary = await makeApp(
+					1,
+					() => Response.json({ token: `token-${++minted}`, expires_at: new Date(NOW + 3_600_000).toISOString() }),
+					() => NOW,
+				);
+				const extra = await makeApp(
+					2,
+					(path) => {
+						if (path === "/app/installations")
+							return Response.json([{ id: 2, account: { login: "org" }, repository_selection: "all" }]);
+						if (path === "/rate_limit")
+							return Response.json({ resources: { core: { remaining: 0, reset: NOW / 1000 + 600 } } });
+						if (down) return new Response(null, { status: 502 });
+						return Response.json({ token: "extra", expires_at: new Date(NOW + 3_600_000).toISOString() });
+					},
+					() => NOW,
+				);
+				const pool = readTokenPool([{ ...primary, primary: true }, extra]);
+				const read = (rejected?: string, exhausted?: string[]) =>
+					pool.readToken(1, 7, NOW, rejected && sha256(rejected), { repositoryName: "org/repo", exhausted });
+				expect((await read()).token).toBe("token-1");
+				if (other === "rate-limited") {
+					expect((await read()).token).toBe("extra");
+					await read(undefined, [sha256("extra")]);
+				}
+				down = true;
+				expect((await read("token-1")).token).toBe("token-2");
+				expect((await read("token-2")).token).toBe("token-2");
+				expect(minted).toBe(2);
+			} finally {
+				errors.mockRestore();
+			}
+		});
+
+	test("core exhaustion is confirmed after GraphQL has already cooled the installation", async () => {
+		const reset = NOW / 1000 + 600;
+		let core = 5000;
+		const app = await makeApp(
+			1,
+			(path) =>
+				path === "/rate_limit"
+					? Response.json({
+							resources: { core: { remaining: core, reset }, graphql: { remaining: 0, reset } },
+						})
+					: Response.json({ token: "first", expires_at: new Date(NOW + 3_600_000).toISOString() }),
+			() => NOW,
+		);
+		const pool = readTokenPool([{ ...app, primary: true }]);
+		await pool.readToken(1, 7, NOW);
+		const report = () => pool.readToken(1, 7, NOW, undefined, { exhausted: [sha256("first")] });
+		const candidates = async () => (await pool.installations(1, "org/repo", NOW)).candidates.length;
+		await expect(report()).rejects.toBeInstanceOf(AllAppsExhaustedError);
+		expect(await candidates()).toBe(1);
+		core = 0;
+		await expect(report()).rejects.toBeInstanceOf(AllAppsExhaustedError);
+		expect(await candidates()).toBe(0);
+	});
+
 	test("core and GraphQL recover independently when both are spent", async () => {
 		const core = NOW + 120_000;
 		const graphql = NOW + 240_000;
@@ -311,6 +376,42 @@ describe("readTokenPool", () => {
 		fresh: true,
 		now: NOW,
 	};
+
+	test("concurrent extra-App push checks share one mint, and one replacement of a rejected token", async () => {
+		const senders = [11, 12, 13, 14];
+		const key = pem();
+		let minted = 0;
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			const path = new URL(input).pathname;
+			const token = new Headers(init?.headers).get("authorization")!.slice("Bearer ".length);
+			if (path === "/app/installations")
+				return Response.json([{ id: 2, account: { login: "org" }, repository_selection: "all" }]);
+			if (path === "/app/installations/1/access_tokens") return new Response(null, { status: 502 });
+			if (path === "/app/installations/2/access_tokens")
+				return Response.json({
+					token: `extra-${++minted}`,
+					expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+				});
+			const sender = Number(/^\/user\/(\d+)$/.exec(path)?.[1] ?? /\/user(\d+)\//.exec(path)?.[1]);
+			// The last refusal arrives after the first ones already replaced the token.
+			if (token === "extra-1") {
+				if (sender === senders.at(-1)) await Bun.sleep(20);
+				return new Response(null, { status: 401 });
+			}
+			return path.startsWith("/user/")
+				? Response.json({ id: sender, login: `user${sender}` })
+				: Response.json({ permission: "write", user: { id: sender } });
+		});
+		const errors = spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const gh = await github(1, key, async () => {}, { readApps: [{ id: 2, pem: key }] });
+			const answers = senders.map((sender) => gh.canPush({ ...check, repositoryName: "org/repo", sender }));
+			expect(await Promise.all(answers)).toEqual(senders.map(() => true));
+			expect(minted).toBe(2);
+		} finally {
+			errors.mockRestore();
+		}
+	});
 
 	test("canPush fails over on primary REST exhaustion and cools that installation for read tokens", async () => {
 		const seen: string[] = [];

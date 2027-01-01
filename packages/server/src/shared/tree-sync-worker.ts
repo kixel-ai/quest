@@ -1,6 +1,6 @@
-import { repeat, singleFlight } from "./background";
+import { PermanentError, repeat, singleFlight } from "./background";
 import { type Connection, insert, rows } from "./clickhouse";
-import type { GitHub } from "./github";
+import { type GitHub, GitHubStatusError } from "./github";
 import type { Identity } from "./repositories";
 import { snapshot } from "./sync-tree";
 
@@ -9,7 +9,7 @@ const CONCURRENCY = 3;
 // Match the redelivery sweep's initial follow-up and maximum backoff.
 const RETRY_MS = 30_000;
 const MAX_RETRY_MS = 3_600_000;
-// A malformed or otherwise permanently unreadable push must not block every later push forever. This matches
+// An unreadable push whose failure is not known to be permanent must not block every later push forever. This matches
 // GitHub's webhook redelivery retention, after which a delivery is already considered lost by the server.
 const MAX_PENDING_AGE_MS = 3 * 24 * 3_600_000;
 
@@ -38,17 +38,27 @@ export function treeSyncQueue(db: Connection, gh: Pick<GitHub, "token" | "fetchT
 				next_retry_at: queued_at,
 			},
 		]);
+		void worker.schedule();
 	}
 
 	async function processPush(row: Pending) {
 		const attempts = row.attempts + 1;
 		const self = { id: row.repository_id, name: row.repository, created: null };
+		const sync = async (fresh: boolean) =>
+			snapshot(db, self, row.commit, row.pushed_at, await gh.token(row.installation, fresh), { read: gh.fetchTree });
 		try {
-			await snapshot(db, self, row.commit, row.pushed_at, await gh.token(row.installation), { read: gh.fetchTree });
+			await sync(false).catch((error: unknown) => {
+				// A token reads only the repositories its installation held when it was minted, so a new one needs its own.
+				if (!(error instanceof GitHubStatusError) || (error.status !== 403 && error.status !== 404)) throw error;
+				return sync(true);
+			});
 		} catch (error) {
 			console.error(`syncing ${row.repository}@${row.commit} failed`, error);
-			if (row.attempts >= 5 && now() - Date.parse(row.queued_at) >= MAX_PENDING_AGE_MS) {
-				console.error(`giving up tree sync ${row.repository}@${row.commit} after it blocked the repository queue`);
+			// GitHub may answer 404 for a commit just pushed. One still missing after a backoff is gone.
+			const gone = error instanceof GitHubStatusError && error.status === 404 && row.attempts > 0;
+			const expired = row.attempts >= 5 && now() - Date.parse(row.queued_at) >= MAX_PENDING_AGE_MS;
+			if (error instanceof PermanentError || gone || expired) {
+				console.error(`giving up tree sync ${row.repository}@${row.commit} so later pushes proceed`);
 				await insert(db, "pending_tree_syncs", [{ ...row, attempts, done: 1 }]);
 				return;
 			}

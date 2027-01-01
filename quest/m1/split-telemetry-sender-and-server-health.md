@@ -25,7 +25,6 @@ Decided 2026-12-31 (maintainer, `/quest-plan` after codebase bug hunt): ✅ spli
 
 ## Required
 
-- [Fix server read-token broker, tree-sync blocking, and dashboard escaping bugs](/quest/m0/fix-server-broker-and-tree-sync-bugs.md) - fixes live broker/tree-sync/dashboard bugs before splitting server health and adding proof suites
 - [Fix CLI telemetry wedges, pr-state batching, and host-log bugs](/quest/m0/fix-cli-telemetry-wedges-and-pr-state.md) - fixes live `send.ts`/`host-logs.ts`/`pr-state.ts` bugs before decomposing `send.ts`
 
 ## Related

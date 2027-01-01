@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { json, text } from "@kixel-ai/quest-protocol/http";
 import type { Verify } from "../src/access";
 import { classify, GAPS, QUEUE_STALL_MINUTES, type SharedHealth, STREAM_STATUSES, streamPolicy } from "../src/health";
-import { type Connection, send } from "../src/shared/clickhouse";
+import { type Connection, send, stringArray } from "../src/shared/clickhouse";
 import { memo } from "../src/shared/coalesce";
 import { pool } from "../src/shared/limits";
 import { type Page, pages } from "./pages";
@@ -66,8 +66,7 @@ export interface DashboardConfig {
 export function dashboard(verify: Verify, { db, health, metaRepos = [], now = Date.now }: DashboardConfig) {
 	const { config: healthConfig } = health;
 	const stall = healthConfig.queueStallMinutes ?? QUEUE_STALL_MINUTES;
-	// Validated names hold no quote to escape.
-	const meta = `[${metaRepos.map((name) => `'${name}'`).join(",")}]`;
+	const meta = stringArray(metaRepos);
 	type Loaded = Awaited<ReturnType<typeof load>>;
 	const shared = { ttl: SHARED_MS, now };
 	const cache = memo<Loaded>({ ...shared, max: Object.keys(pages).length });
@@ -195,10 +194,11 @@ export function dashboard(verify: Verify, { db, health, metaRepos = [], now = Da
 				if (!result) return text(404, "unknown repository", headers);
 				return json(200, result, headers);
 			}
-			if (!["1", "7", "30"].includes(searchParams.get("days") ?? defaults.days)) return text(400, "invalid window");
+			if (!["1", "7", "30"].includes(searchParams.get("days") ?? defaults.days))
+				return text(400, "invalid window", headers);
 			// Bound the visible slice even for high-cardinality reports.
 			const offset = searchParams.get("offset") ?? "0";
-			if (!/^\d{1,6}$/.test(offset)) return text(400, "invalid offset");
+			if (!/^\d{1,6}$/.test(offset)) return text(400, "invalid offset", headers);
 			const sql = `SELECT * FROM (${queries[report].sql}) LIMIT 101 OFFSET {offset:UInt32}`;
 			const params = { ...parameters(searchParams), param_offset: offset };
 			const rows = await reports.get(JSON.stringify([report, params]), () => query(sql, params));

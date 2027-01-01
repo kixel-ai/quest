@@ -329,6 +329,12 @@ test("triage is a permanent denial for reads and writes", async () => {
 	expect((await handle(request(INGEST.ci.path, "host-token", ci[0]))).status).toBe(422);
 });
 
+test("a token holder's GitHub ID is refused before it could lose precision", () => {
+	const holder = (id: string) => ingestTokens(`dev:${id}@desk=${digest("a")}`)[0]!.sender.githubId;
+	expect(holder("9".repeat(15))).toBe(999_999_999_999_999);
+	expect(() => holder("9".repeat(16))).toThrow("GitHub login");
+});
+
 test("live GitHub endpoints limit each authenticated token before work and refill over time", async () => {
 	let now = NOW;
 	const tokens = ingestTokens(`dev:1@desk=${digest("a")},dev:1@desk=${digest("b")}`);

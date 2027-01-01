@@ -7,7 +7,7 @@ import {
 } from "@kixel-ai/quest-protocol/task-cache";
 import type { IngestConfig } from "../admission";
 import { bearer, match } from "../auth";
-import { budgeted, type Connection, insert, rows } from "../shared/clickhouse";
+import { budgeted, type Connection, insert, rows, stringArray } from "../shared/clickhouse";
 
 export const path = TASK_CACHE_EVENTS_PATH;
 export const admission = "cache-token";
@@ -28,7 +28,7 @@ async function knownTasks(db: Connection, event: TaskCacheEvent): Promise<Set<st
 		db,
 		`SELECT DISTINCT task FROM task_cache_events
 		WHERE repository = {repository:String} AND task IN {tasks:Array(String)} AND (authenticated OR hits > 0)`,
-		{ param_repository: event.repository, param_tasks: `[${tasks.map((task) => `'${task}'`).join(",")}]` },
+		{ param_repository: event.repository, param_tasks: stringArray(tasks) },
 	);
 	for (const { task } of retained) known.add(task);
 	return known;
