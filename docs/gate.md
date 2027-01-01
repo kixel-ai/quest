@@ -411,7 +411,7 @@ to bound its wait across pressure blips. On `fleet.retryAfterMs`, [rank
 again with fresh probes](pull-requests/next.md#choose-a-host) by that deadline
 even when a background admission is still waiting.
 
-Before dispatch, run `quest admit --try` on the target host. On busy
+Before an ad-hoc dispatch, run `quest admit --try` on the target host. A `quest next --apply` dispatch is already admitted and carries its lease. On busy
 (exit 3), leave one `quest admit` waiting in the background there while
 other work continues. Each success admits one dispatch, which stays `pending` for
 five minutes, about as long as an agent takes to start its first build, and

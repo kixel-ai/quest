@@ -1,4 +1,5 @@
 import { type Command, Option } from "commander";
+import type { LandRequest } from "../../pr/hold";
 import { requireUserAsked } from "../arguments";
 import { type Cli, OWNERSHIP, PR_ARGUMENT, TOKEN, UsageError } from "../cli";
 
@@ -62,7 +63,12 @@ export function registerLand(cli: Cli, pr: Command): void {
 }
 
 /** The same checks, hold handling and automatic gates for an explicit land and a coordinator round. */
-export async function landHead(cli: Cli, value: string, sha: string | undefined, options: LandOptions = {}) {
+export async function landHead(
+	cli: Cli,
+	value: string,
+	sha: string | undefined,
+	options: LandOptions & Pick<LandRequest, "unattended"> = {},
+) {
 	const auto = !(options.pick || options.allowUnreviewed);
 
 	if (sha === undefined || !/^[\da-f]{40}$/i.test(sha))
@@ -83,6 +89,7 @@ export async function landHead(cli: Cli, value: string, sha: string | undefined,
 			picked: recordPick(cli, pull, auto ? "auto_merge" : "manual"),
 			auto,
 			allowUnreviewed: options.allowUnreviewed,
+			unattended: options.unattended,
 			prefix: treePrefix(cli.root()),
 			token,
 			released: () => forget(cli, record, token!),

@@ -678,6 +678,35 @@ describe("merge --land", () => {
 			expect(pull.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} MERGE`);
 		});
 
+		test("an unattended landing refuses an open choice instead of using a merge commit", async () => {
+			for (const methods of [
+				["merge", "squash"],
+				["squash", "rebase"],
+				["merge", "squash", "rebase"],
+			]) {
+				const pull = allowing(...methods);
+				expect(await refused(land(PR, { sha: HEAD, unattended: true, check: clean }, pull.deps()))).toContain(
+					"land it with quest pr land and the method its CONTRIBUTING.md or AGENTS.md names",
+				);
+				expect(pull.writes).toEqual([]);
+			}
+			const hidden = allowing("merge");
+			hidden.methods = {};
+			expect(await refused(land(PR, { sha: HEAD, unattended: true, check: clean }, hidden.deps()))).toContain(
+				"hides its merge methods",
+			);
+			expect(hidden.writes).toEqual([]);
+
+			const only = allowing("squash");
+			await land(PR, { sha: HEAD, unattended: true, check: clean }, only.deps());
+			expect(only.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} SQUASH`);
+			// A base with its own queue applies its own method, so nothing is left open.
+			const gated = allowing("merge", "squash");
+			gated.required = ["quest land"];
+			await land(PR, { sha: HEAD, unattended: true, check: clean }, gated.deps());
+			expect(gated.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} SQUASH Quest-Land-Head: ${HEAD}`);
+		});
+
 		test("also applies with --direct", async () => {
 			const pull = allowing("squash");
 			pull.allowAutoMerge = false;

@@ -12,7 +12,7 @@ import { gone, sessionProcess } from "./hold-owners";
 
 /** What a coordinator saves, whole, on each `quest loop --save`. */
 const loopState = s.object({
-	/** The loop skill now in effect and its arguments, such as `/quest-yolo m0`; `afk` alone says whether the user is away. */
+	/** The loop skill now in effect and its arguments, such as `/quest-yolo m0`, with any `--exclude` selectors; `afk` alone says whether the user is away. */
 	command: s.string(),
 	/** The delegated threads still running, each with its T3 environment (null when local) and the PR or quest it works on. */
 	delegates: s.array(s.object({ thread: s.string(), environment: s.nullable(s.string()), target: s.string() })),

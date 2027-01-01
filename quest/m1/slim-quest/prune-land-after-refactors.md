@@ -19,7 +19,6 @@ Decided 2026-12-30 (maintainer, `/quest-plan` after 24h PR audit) and amended 20
 ## Required
 
 - [Lift land-queue, land-recovery, and land-watch into a pure state machine and model check](/quest/m0/land-pure-state-machine-and-model-check.md) - rewrites `land-queue.ts`, `land-watch.ts`, and `land-recovery.ts` into the pure reducer
-- [Simplify run and yolo skills onto quest next --apply](/quest/m1/cli-redesign/simplify-coordinator-skills.md) - PR #3000 retires legacy coordinator paths
 
 ## Related
 

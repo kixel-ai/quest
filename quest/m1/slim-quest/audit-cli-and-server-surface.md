@@ -24,4 +24,3 @@ Decided 2027-01-01 (maintainer, `/quest-plan` backlog audit): ✅ add a dedicate
 ## Required
 
 - [Contract the host-metrics wire to gate runs and admission waits once slim senders roll out](/quest/m1/slim-quest/slim-host-metrics-and-sender.md) - finishes the in-flight server/dashboard contraction first
-- [Simplify run and yolo skills onto quest next --apply](/quest/m1/cli-redesign/simplify-coordinator-skills.md) - settles post-`--apply` skill command usage before pruning CLI commands

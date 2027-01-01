@@ -418,10 +418,18 @@ export async function finish(
 /**
  * The method an ungated landing uses: the one `named`, which the repository must allow, else the
  * only one it allows, else a merge commit. Settings hidden from the token leave GitHub to refuse.
+ * An `unattended` landing never falls back to a merge commit: it refuses a choice left open.
  */
-function mergeMethod(repository: ObjectValue, named: Method | undefined, url: string): Method {
+function mergeMethod(repository: ObjectValue, named: Method | undefined, url: string, unattended: boolean): Method {
 	const methods = Object.keys(ALLOWS) as Method[];
-	if (methods.some((method) => typeof repository[ALLOWS[method]] !== "boolean")) return named ?? "merge";
+	const open = (why: string) =>
+		new Refusal(
+			`${url} repository ${why}; land it with quest pr land and the method its CONTRIBUTING.md or AGENTS.md names`,
+		);
+	if (methods.some((method) => typeof repository[ALLOWS[method]] !== "boolean")) {
+		if (named === undefined && unattended) throw open("hides its merge methods from this token");
+		return named ?? "merge";
+	}
 	const allowed = methods.filter((method) => repository[ALLOWS[method]] === true);
 	if (named !== undefined) {
 		if (allowed.includes(named)) return named;
@@ -430,6 +438,8 @@ function mergeMethod(repository: ObjectValue, named: Method | undefined, url: st
 		);
 	}
 	if (allowed.length === 1) return allowed[0];
+	if (unattended && allowed.length > 1)
+		throw open(`allows ${allowed.map((method) => METHOD_NAMES[method]).join(", ")}`);
 	if (allowed.includes("merge")) return "merge";
 	if (allowed.length === 0) throw new Refusal(`${url} repository allows no merge method`);
 	throw new Refusal(
@@ -470,6 +480,8 @@ export interface LandRequest {
 	base?: string;
 	/** The method the caller asked for; otherwise {@link mergeMethod} picks one on an ungated base. */
 	method?: Method;
+	/** No one chose a method, so refuse when the repository leaves one open instead of using a merge commit. */
+	unattended?: boolean;
 	/** Merge at once on an ungated base with auto-merge disabled. */
 	direct?: boolean;
 	/**
@@ -514,7 +526,7 @@ export async function land(
 	reader?: RepositoryReader,
 	repositoryReader: RepositoryReader | undefined = reader,
 ): Promise<LandingReceipt> {
-	const { sha, method: named, direct = false, auto = true, prefix = "", token = null } = request;
+	const { sha, method: named, unattended = false, direct = false, auto = true, prefix = "", token = null } = request;
 	if (auto && request.allowUnreviewed)
 		throw new Refusal("--allow-unreviewed cannot land automatically; only a person's emergency landing may use it");
 	const labels = new Labels(
@@ -745,7 +757,7 @@ export async function land(
 		const fresh = await prepare();
 		return picked(await pick(labels, fresh, named ?? "merge"));
 	}
-	const method = mergeMethod(repository, named, snapshot.url);
+	const method = mergeMethod(repository, named, snapshot.url, unattended);
 	if (!direct) {
 		// Otherwise auto-merge must be on.
 		// GitHub shows the merge settings only to writers; fail closed, with a next step.

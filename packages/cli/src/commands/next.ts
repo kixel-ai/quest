@@ -171,7 +171,7 @@ export function registerNext(cli: Cli): void {
 									const { facts, ...rest } = await read(at);
 									return { ...rest, branches: new Map(facts.pulls.map(({ sweep, pull }) => [sweep.url, pull.branch])) };
 								},
-								land: (pr, head) => landHead(cli, pr, head),
+								land: (pr, head) => landHead(cli, pr, head, { unattended: true }),
 								park: (pr) => parkDraft(cli, pr, options.remote),
 								admit: (at) => admitHost(at, process.env),
 							},

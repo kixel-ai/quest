@@ -71,7 +71,7 @@ test("a skill prints its own instructions first, then what it builds on, each on
 
 test("coordinators cover every quest next action", () => {
 	const run = skill("run")!.body;
-	expect(run).toContain("`quest next --json`");
+	expect(run).toContain("`quest next --apply --json`");
 	for (const action of ACTIONS) expect(run, `run.md says nothing of ${action}`).toContain(`\`${action}\``);
 });
 

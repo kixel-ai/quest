@@ -4,7 +4,7 @@
 
 Reclaim inline-budget headroom across Quest's composed skills (`import` at 14,654/15,000 chars before `VISION.md`, `finish` at 13,429/15,000), tighten `description:` YAML frontmatter across all 12 installed skills (`packages/cli/assets/skills/*.md`) to `<= 1,150` bytes total (`name:` + `description:`, ~50% cut from 2,197 bytes) with a catalog-size ceiling test, delete every guide prose rule already enforced mechanically by `pr-body.ts` or `quest hook`, eliminate ~120 `gh pr edit` hook denials per 5 days by naming `quest pr edit` in writer instructions, centralize the repeated human-only gate list (preserving AFK-only holds), trim `Coordination` after PR #3000 lands, and remove rubric duplication between `packages/cli/assets/REVIEW.md` and `packages/cli/src/review/prompt.ts`.
 
-Non-goals: re-editing `run.md`/`yolo.md` ahead of PR #3000 (`/quest/m1/cli-redesign/simplify-coordinator-skills.md`), moving skills to user-global scope or collapsing `afk`/`back`/`finish`, or auto-merging `agent_rules` edits (the implementation PR requires an explicit maintainer pick).
+Non-goals: re-editing `run.md`/`yolo.md` ahead of PR #3000, moving skills to user-global scope or collapsing `afk`/`back`/`finish`, or auto-merging `agent_rules` edits (the implementation PR requires an explicit maintainer pick).
 
 ## Plan
 
@@ -35,7 +35,6 @@ Amended 2026-12-31 (orchestrator, `/quest-import` `#3032`): ✅ fold Alternative
 
 ## Required
 
-- [Simplify run and yolo skills onto quest next --apply](/quest/m1/cli-redesign/simplify-coordinator-skills.md) - `Coordination` trimming builds on `quest next --apply`
 - [Replace shell prose rules with mechanical hooks and rewrite chained git push](/quest/m0/chained-pin-push-and-sleep-poll-hook.md) - `RULES.questBranch` and `RULES.worktreeRemove` must land before deleting their guide prose
 
 ## Closes

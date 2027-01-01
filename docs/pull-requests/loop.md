@@ -26,7 +26,7 @@ quest loop --clear            # delete it once the loop ends
 ```
 
 `--save` takes exactly these fields. `command` is the loop skill now in effect,
-`/quest-finish` once winding down, and never holds `afk`; `environment` names a delegate's T3 Code
+`/quest-finish` once winding down, with any `--exclude` selectors its rounds pass, and never holds `afk`; `environment` names a delegate's T3 Code
 environment when it runs on another machine, and `afk` is when `/quest-afk`
 started. Quest adds the `owner` session and `savedAt`; `quest schema loop` prints every field. Each clone keeps one loop:
 the first session to save owns it, and `--save` and `--clear` from any other exit

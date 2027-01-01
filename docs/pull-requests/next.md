@@ -300,7 +300,9 @@ Read all five arrays, including on exit 1.
 - `applied` records each fast-forward (`from` and `to`), landing, park and
   admission. Reload changed instructions after a fast-forward. Eligible
   `merge_candidate`s use plain `quest pr land <pr> <head>` with the automatic
-  gates. Replaying a merge counts as `already_merged` only for that PR and
+  gates, but where the repository allows several merge methods and no queue picks
+  one, they refuse instead of using a merge commit. Land those yourself with the
+  method its instructions name. Replaying a merge counts as `already_merged` only for that PR and
   exact head. A `stale_blocked_draft` runs `quest pr park`.
   Planning PRs, on `quest-import/*` and `quest-plan/*` branches, never land here.
 - `dispatches` contains admitted work. Launch each `item` on `host` with
