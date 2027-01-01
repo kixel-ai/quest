@@ -104,6 +104,8 @@ async function pullEvent(
 		) ||
 		(action === "edited" && payload.changes != null && object(payload.changes).base != null);
 	const row = pullRow(repository, signed.id, pull, action === "enqueued" ? true : reset ? false : null);
+	// Counted beside the row's own reads, which keep the body parsed.
+	const unsure = afkUnsure(row.body);
 	const review = event === "pull_request_review" ? object(payload.review) : null;
 	// The delivery's repository is as GitHub sent it, so it held the name by the latest instant the payload dates: its
 	// PR's update, a review's submission, or the repository's own update, which a rename moves. v_repository_aliases drops
@@ -118,7 +120,7 @@ async function pullEvent(
 		{
 			repository,
 			repository_id: signed.id,
-			afk_unsure: afkUnsure(row.body),
+			afk_unsure: unsure,
 			waiting: row.wait_items.length,
 			number: row.number,
 			head_sha: row.head_sha,

@@ -155,6 +155,15 @@ describe("the own queue's picks only a person may land", () => {
 		expect(forge.comment(2)).toContain("<!-- quest land: maintainer_wait -->");
 	});
 
+	test("no pick lands a description too complex to read, and its refusal says so", async () => {
+		const { forge, pass } = queueSetup();
+		const pull = forge.pull("One", file, { pull: { body: `${"- ".repeat(4000)}a` } });
+		pull.comments = [picks(pull.head!)];
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(forge.comment(1)).toContain("<!-- quest land: maintainer_wait -->");
+		expect(forge.comment(1)).toContain("too much Markdown to read, so simplify it");
+	});
+
 	test("a contributor's pick stands by the maintainer's comment, and is ejected without it", async () => {
 		const { forge, pass } = queueSetup();
 		forge.pull("Bare", file, { contributor: "outside", edits: true, pull: { unpicked: true } });

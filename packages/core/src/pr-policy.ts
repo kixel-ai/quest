@@ -20,6 +20,7 @@ import {
 	sectionText,
 	settledBy,
 	settlesReview,
+	unreadable,
 } from "./pr-body";
 import type { CheckedWait } from "./unblocked";
 import { isPhysicalWait, onMaintainer, type Wait } from "./waiting";
@@ -545,7 +546,7 @@ const LAND_GATES = {
 		head !== undefined && picked !== undefined && !sameHead(head, picked) ? blocker("head_moved", head) : null,
 	awaiting_pick: ({ awaitingPick }) => (awaitingPick ? blocker("awaiting_pick", AWAITING_PICK_LABEL) : null),
 	maintainer_wait: ({ body = "" }) =>
-		handedBack(body) ? blocker("maintainer_wait", "its body still has a ## Waiting section") : null,
+		handedBack(body) ? blocker("maintainer_wait", unreadable(body) ?? "its body still has a ## Waiting section") : null,
 	held: ({ holds = [], starterHold = null }) =>
 		held({ holds, starterHold }) ? blocker("held", holds[0]?.label ?? null) : null,
 	caused_by: ({ body }) => {

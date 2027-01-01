@@ -33,6 +33,7 @@ import {
 	hasActionWait,
 	openMaintainerWaits,
 	reviewRefused,
+	unreadable,
 	withoutHandBack,
 } from "@kixel-ai/quest-core/pr-body";
 import {
@@ -349,6 +350,8 @@ export async function finish(
 		return null;
 	};
 	const settled = (body: string) => {
+		const complex = unreadable(body);
+		if (complex !== null) throw new Refusal(`${snapshot.url}: ${complex}, then run quest pr ready again`);
 		const review = reviewRefused(body);
 		if (review) throw new Refusal(`${snapshot.url}: ${review}`);
 		const waits = openMaintainerWaits(body);
@@ -849,6 +852,8 @@ function refusal(
 				`${url} is labeled ${AWAITING_PICK_LABEL} since quest pr ready dropped its ## Waiting section, so a person picks it with quest pr land --pick, or removes the label`,
 			);
 		case "maintainer_wait":
+			if (unreadable(snapshot.body) !== null)
+				return new Refusal(`${url}: ${detail}, then run quest pr ready ${url} and land it again`);
 			return new Refusal(
 				`${url} still has a ## Waiting section, which no pick lands; run quest pr ready ${url} once it is settled, then land it again`,
 			);

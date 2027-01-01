@@ -380,6 +380,20 @@ describe("ready", () => {
 		expect(await land(PR, request, pull.deps())).toMatchObject({ outcome: "armed" });
 	});
 
+	test("a description too complex to read is neither made ready nor landed until it is simplified", async () => {
+		const pull = new FakePull();
+		pull.body = `Summary.\n\n${"- ".repeat(4000)}a`;
+		const body = pull.body;
+		const request = { sha: pull.head, check: clean };
+		for (const auto of [true, false])
+			expect(await refused(land(PR, { ...request, auto }, pull.deps()))).toContain(
+				`too much Markdown to read, so simplify it, then run quest pr ready ${URL_}`,
+			);
+		pull.draft = true;
+		expect(await refused(new GitHubWrites(pull.deps(), clean).ready(PR, null))).toContain("too much Markdown to read");
+		expect([pull.writes, pull.draft, pull.body, pull.autoMerge]).toEqual([[], true, body, null]);
+	});
+
 	test("quest pr land --pick removes quest:awaiting-pick once it lands the PR, and only warns when it cannot", async () => {
 		for (const fails of [false, true]) {
 			const pull = new FakePull();

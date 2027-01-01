@@ -10,7 +10,7 @@ import { isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { isHoldLabel } from "@kixel-ai/quest-core/hold";
 import { isLinkOnlyQuestEdit } from "@kixel-ai/quest-core/merge";
-import { afkUnsure, handedBack } from "@kixel-ai/quest-core/pr-body";
+import { afkUnsure, handedBack, unreadable } from "@kixel-ai/quest-core/pr-body";
 import { admissionBlockers, liveBlockers, type PrBlocker, type QueueFacts } from "@kixel-ai/quest-core/pr-policy";
 import {
 	type CheckSpec,
@@ -116,10 +116,13 @@ export function pickBlockers(
 
 /**
  * Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`, or its description
- * holds an unsettled `AFK (unsure)` decision for `/quest-back`.
+ * holds an unsettled `AFK (unsure)` decision for `/quest-back`. A description too complex to read is no hold that ends, so
+ * its pick is refused as `maintainer_wait` instead.
  */
 export const isHeld = (pull: ObjectValue): boolean =>
-	pickBlockers(pull).some(({ code }) => code === "held" || code === "afk_unsure");
+	pickBlockers(pull).some(
+		({ code }) => code === "held" || (code === "afk_unsure" && unreadable(described(pull).body) === null),
+	);
 
 /** Why the live PR description's `## Caused by` blocks landing, or null if it passes. */
 export const causedByRefusal = (pull: ObjectValue): string | null =>

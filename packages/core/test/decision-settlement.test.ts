@@ -213,7 +213,7 @@ test("an ID tells apart entries that use the same links in different places", ()
 test("a body repeating references to a long definition costs about what parsing it does", () => {
 	// Anyone may open a PR, and servers read its body. Hashing the definition per reference took 20 seconds and 3 GB.
 	const definition = `[a]: x "${"t".repeat(30_000)}"\n\n`;
-	const nested = `${definition}${bodyOf(`- Agent: q\n  ${"- ".repeat(40)}${"[a] ".repeat(8_000)}`)}`;
+	const nested = `${definition}${bodyOf(`- Agent: q\n  ${"- ".repeat(40)}${"[a] ".repeat(1_500)}`)}`;
 	expect(decisions(nested)).toHaveLength(41);
 });
 

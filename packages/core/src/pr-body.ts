@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import type { ListItem, Nodes, Paragraph, Root, RootContent } from "mdast";
 
 import { FINDERS, type Finder } from "./breakage";
-import { collectDefinitions, itemParts, markdown, rendered, SIZES, type Size } from "./doc";
+import { collectDefinitions, itemParts, markdown, rendered, SIZES, type Size, TooComplex } from "./doc";
 import { InputError, Refusal } from "./forge";
 import { SEVERITIES, type Severity } from "./reviews";
 import { supersededReferences } from "./supersedes";
@@ -41,12 +41,46 @@ interface Section {
 /** Where a node parsed from text starts and ends. */
 const span = (node: Nodes): [number, number] => [node.position?.start.offset ?? 0, node.position?.end.offset ?? 0];
 
-let last: { body: string; tree: Root } | undefined;
+let last: { body: string; tree: Root | TooComplex } | undefined;
 /** The body's tree, read only. The gates of one PR each read the same body, so the last one is kept. */
 function parsed(body: string): Root {
-	if (last?.body !== body) last = { body, tree: markdown(body) };
+	if (last?.body !== body) last = { body, tree: attempt(body) };
+	if (last.tree instanceof TooComplex) throw last.tree;
 	return last.tree;
 }
+
+function attempt(body: string): Root | TooComplex {
+	try {
+		return markdown(body, "the PR description");
+	} catch (error) {
+		if (error instanceof TooComplex) return error;
+		throw error;
+	}
+}
+
+/** Why `body` is too complex to read, or null. Its readers take {@link STAND_IN} for it, which keeps the PR from landing. */
+export function unreadable(body: string): string | null {
+	try {
+		parsed(body);
+		return null;
+	} catch (error) {
+		if (error instanceof TooComplex) return error.message;
+		throw error;
+	}
+}
+
+/** What an unreadable body says: a step only a person can take, and a decision nobody settled. */
+const STAND_IN = `## Waiting
+
+- Maintainer (action): the PR description nests or marks up too much Markdown to read, so simplify it
+
+## Decisions
+
+- AFK (unsure): the PR description is too complex to read
+`;
+
+/** The body to read for `body`, so that one too complex to read holds its PR instead of saying nothing. */
+const readable = (body: string): string => (unreadable(body) === null ? body : STAND_IN);
 
 /**
  * Each section titled `title`, whatever its case or markup. Only top-level headings count, as Markdown parses them, so
@@ -71,7 +105,8 @@ function sections(body: string, title: PrSection, tree: Root = parsed(body)): Se
 }
 
 /** The source under `body`'s `## <title>` headings, or null without one. */
-export function sectionText(body: string, title: PrSection): string | null {
+export function sectionText(written: string, title: PrSection): string | null {
+	const body = readable(written);
 	const found = sections(body, title);
 	return found.length === 0 ? null : found.map(({ start, end }) => body.slice(start, end)).join("\n");
 }
@@ -86,7 +121,8 @@ interface Item {
 }
 
 /** Every list item in `body`'s `## <title>` sections, in source order. */
-function items(body: string, title: PrSection): Item[] {
+function items(written: string, title: PrSection): Item[] {
+	const body = readable(written);
 	return sections(body, title).flatMap(({ nodes }) => listItems(body, nodes));
 }
 
@@ -108,7 +144,12 @@ function listItems(body: string, nodes: readonly Nodes[]): Item[] {
 }
 
 /** `text` with each line break and the indentation around it as one space. */
-const oneLine = (text: string) => text.trim().replace(/\s*\n\s*/g, " ");
+const oneLine = (text: string) =>
+	text
+		.split("\n")
+		.map((line) => line.trim())
+		.filter(Boolean)
+		.join(" ");
 
 // The checkbox GitHub renders at the start of a task-list item.
 const TASK = /^\[[ xX]\] /;
@@ -118,17 +159,18 @@ const settled = (body: string, item: ListItem) => /^\S+[ \t]+\[[xX]\] /.test(bod
 
 /** Whether a PR body hands its draft back to the maintainer; only the `## Waiting` heading's presence matters. */
 export function handedBack(body: string): boolean {
-	return sections(body, WAITING).length > 0;
+	return sections(readable(body), WAITING).length > 0;
 }
 
 /**
  * Each item a PR body hands back and has not checked off, as `handBackWaits` reads it, with its rendered text, the destinations of the links
  * it holds, and any choice list problem that made it prose.
  */
-export function handBackItems(body: string): WaitItem[] {
+export function handBackItems(written: string): WaitItem[] {
+	const body = readable(written);
 	const found: WaitItem[] = [];
 	const collapse = (value: string) => value.replace(/\s+/g, " ").trim();
-	const tree = markdown(body);
+	const tree = parsed(body);
 	const definitions = collectDefinitions(tree, body);
 	const links = (nodes: Nodes[]): ItemLink[] =>
 		nodes.flatMap((node) => {
@@ -235,7 +277,7 @@ export function openMaintainerWaits(body: string): string[] {
  * physical steps still require a human merge pick.
  */
 export function hasActionWait(body: string): boolean {
-	for (const { nodes } of sections(body, WAITING)) {
+	for (const { nodes } of sections(readable(body), WAITING)) {
 		const listed = nodes.filter((node) => node.type === "list").flatMap((list) => list.children);
 		for (const item of listed) {
 			const parts = itemParts(item);
@@ -286,7 +328,8 @@ const LABEL = /^[*_`\s]*(?:(AFK\s*\(unsure\))|(Maintainer|Orchestrator|Advisor|A
 const WRITTEN = /^(?:\[[ xX]\] )?([*_`]*)(?:AFK[\s*_`]*\([*_`]*unsure[*_`]*\)|[a-z]+)[*_`]*\s*:?\1?\s*/i;
 
 /** Every `## Decisions` item. Case, spacing, and markup are loose, so a near-miss `AFK (unsure)` still holds its PR. */
-export function decisions(body: string): DecisionItem[] {
+export function decisions(written: string): DecisionItem[] {
+	const body = readable(written);
 	const found = items(body, "Decisions");
 	if (found.length === 0) return [];
 	const references = referenced(body);
@@ -471,7 +514,8 @@ function reviewPlace({ text, node }: Item): string | undefined {
 const mechanicalFix = (line: string) => /^mechanical fix by .+: `.*` \(head [a-f0-9]{40}\)$/.test(line);
 
 /** Preserve even uncited leaves for write protection. Only standalone quest-land records are exempt. */
-function readReview(body: string) {
+function readReview(written: string) {
+	const body = readable(written);
 	const places: string[] = [];
 	const questions: string[] = [];
 	const definitions = collectDefinitions(parsed(body), body);
@@ -566,7 +610,8 @@ export function settlesReview(body: string, { orchestrator = false }: { orchestr
 }
 
 /** What `body`'s `## Models` records: each `Size:` line's value, even a blank one, and each `Implementer:` line whole. */
-export function models(body: string): { sizes: string[]; implementers: string[] } {
+export function models(written: string): { sizes: string[]; implementers: string[] } {
+	const body = readable(written);
 	const lines: string[] = [];
 	const visit = (nodes: readonly Nodes[]) => {
 		for (const node of nodes) {
@@ -706,8 +751,15 @@ export function validatePrBodyWrite(
 	options: { before?: string; section?: EditableSection; allowGovernanceBypass: boolean },
 ): string[] {
 	const before = options.before;
+	const complex = unreadable(after);
+	if (complex !== null) return [complex];
 	const reasons = bodyWriteProblems(after, before, options.section);
 	if (options.allowGovernanceBypass) return reasons;
+	if (before !== undefined && unreadable(before) !== null)
+		return [
+			...reasons,
+			"the current PR description is too complex to check this edit against, so only a maintainer can replace it, with QUEST_USER_ASKED=1 or on GitHub",
+		];
 
 	const afterDecisions = decisions(after);
 	if (before === undefined) {
@@ -791,11 +843,11 @@ interface Caused {
 /** The culprit a line starts with, as the guide's link or a bare reference, with the ` - ` that opens what it got wrong. */
 const CULPRIT = /^\[?([\w.-]+\/[\w.-]+)#(\d+)\]?(?:\([^)]*\))?(\s+[-\u2013\u2014:]\s)?/;
 /** The parenthesized group that ends a line, where a Markdown link's parentheses may stand. */
-const GROUP = /\(((?:[^()]|\([^()]*\))*)\)\s*\.?\s*$/;
+const GROUP = /\(((?:[^()]|\([^()]*\))*)\)(?:\s*\.)?$/;
 /** A group's first field naming its finder, `found by [a|an|the] <finder> …`, and what follows the finder. */
 const FOUND = /^\s*found by\s+(?:(?:an?|the)\s+)?([A-Za-z]+)(?![\w-])([^()]*)$/i;
 /** An incident runs to the next valid field, with spaces and semicolons allowed in its ID. */
-const INCIDENT = /^\s*incident\s+(.*?)\s*$/i;
+const INCIDENT = /^\s*incident\s+(.*)$/i;
 const SEVERITY = new RegExp(`^\\s*severity\\s+(${SEVERITIES.join("|")})\\s*$`, "i");
 const REPLACES = /^\s*replaces\s+(\S+)\s*$/i;
 /** A pull request as its URL or a Markdown link to it names it. */
@@ -830,7 +882,8 @@ export function causedBy(body: string): Caused[] {
 		}));
 		const start = fields.findIndex((field) => INCIDENT.test(field));
 		const end = metadata.findIndex(({ severity, replaces }, index) => index > start && (severity || replaces));
-		const incident = start < 0 ? null : INCIDENT.exec(fields.slice(start, end < 0 ? undefined : end).join(";"))?.[1];
+		const incident =
+			start < 0 ? null : INCIDENT.exec(fields.slice(start, end < 0 ? undefined : end).join(";"))?.[1]?.trim();
 		return [
 			{
 				repository: (culprit[1] as string).toLowerCase(),
@@ -889,7 +942,7 @@ export function retires(
 	body: string,
 	{ owner, repo }: { owner: string; repo: string },
 ): { number: number; base: string } | null {
-	for (const node of markdown(body).children) {
+	for (const node of parsed(readable(body)).children) {
 		if (node.type !== "paragraph") continue;
 		const named =
 			/^Retires \S+ once https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+) merges into ([^\s;]+);/.exec(
@@ -925,6 +978,8 @@ export type PrBodyOp =
 export const patchPrBody = (body: string, ops: readonly PrBodyOp[]): string => ops.reduce(patch, body);
 
 function patch(body: string, op: PrBodyOp): string {
+	// Its readers see a stand-in, whose offsets would edit the wrong text.
+	parsed(body);
 	switch (op.op) {
 		case "append":
 			return append(body, op.section, op.item.trim(), op.choices);
@@ -978,7 +1033,7 @@ function replaceSection(body: string, title: "Summary" | "Validation" | "Review"
 		);
 	}
 	if (title === "Summary") {
-		const firstHeading = markdown(body).children.find((node) => node.type === "heading" && node.depth === 2);
+		const firstHeading = parsed(body).children.find((node) => node.type === "heading" && node.depth === 2);
 		const at = firstHeading === undefined ? body.length : body.lastIndexOf("\n", span(firstHeading)[0] - 1) + 1;
 		const prefix = body.slice(0, at);
 		const tree = markdown(prefix);

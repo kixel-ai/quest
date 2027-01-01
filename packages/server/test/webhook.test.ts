@@ -1265,6 +1265,19 @@ test("PR rows serialize structured waits and store AFK uncertainty as a flag", (
 	]);
 });
 
+test("a PR whose body is too complex to read is recorded once, as waiting on the maintainer", async () => {
+	const pr = { ...fix, number: 4041, body: `## Models\n- Size: M\n\n${"- ".repeat(4000)}a` };
+	expect((await deliver("pull_request", event(pr, "opened"), "complex")).status).toBe(204);
+	expect(await rows(db, "SELECT number,afk_unsure,waiting FROM pull_events FINAL WHERE delivery = 'complex'")).toEqual([
+		{ number: 4041, afk_unsure: 1, waiting: 1 },
+	]);
+	const [row] = await rows<{ body: string; size: string | null; kinds: string[] }>(
+		db,
+		"SELECT body,size,arrayMap(w -> w.kind, wait_items) AS kinds FROM pulls FINAL WHERE number = 4041",
+	);
+	expect(row).toEqual({ body: pr.body, size: null, kinds: ["action"] });
+});
+
 test("structured waits refresh open PRs and a previously stored tree at the same SHA", async () => {
 	const name = "org/waits";
 	const self = { name, id: repositoryId(name), created: null };

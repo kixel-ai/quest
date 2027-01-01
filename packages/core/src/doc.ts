@@ -9,6 +9,7 @@ import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
 
+import { Refusal } from "./errors";
 import { comparePaths, depth, escapes, fileName, join, normalize, parent } from "./path";
 
 /**
@@ -540,8 +541,88 @@ export function itemParts(item: ListItem): Part[] {
 		.filter((part) => part !== "");
 }
 
-/** Markdown's tree as GitHub renders it, for quests and PR bodies alike. */
-export function markdown(text: string): Root {
+/** Opens a line's containers: quote markers, list markers, and the indentation that continues a list. */
+const CONTAINERS = /^(?:[ \t>]|[-+*](?=[ \t]|$)|\d{1,9}[.)](?=[ \t]|$))*/;
+
+/** An item that always ends the block above it, since nothing indents it enough to be that block's text. */
+const BULLET = /^ {0,3}[-+*][ \t]+[^ \t]/;
+
+const LETTER = /[A-Za-z0-9]/;
+
+/** Only spaces and tabs end a paragraph; any other space is its text. */
+const BLANK = /^[ \t]*$/;
+
+/** Makes the paragraph above it a heading. */
+const UNDERLINE = /^[ \t>]*(?:=+|-+)[ \t]*$/;
+
+/**
+ * A high estimate of how much structure `text` holds: the lists and quotes around each line and closing before it, the
+ * markers sharing each block, and its underlined headings. Plain prose holds none.
+ */
+export function parseCost(text: string): number {
+	let cost = 0;
+	let open = 0;
+	let blank = true;
+	let block = { lines: 0, length: 0, loose: 0, marks: 0, raw: 0, links: 0, titles: 0 };
+	const close = () => {
+		// Only a link that opens a title reads on past its destination.
+		const reads = block.raw + Math.min(block.links, block.titles);
+		cost += block.marks ** 2 + (reads * block.length) / 4 + block.loose * block.lines;
+		block = { lines: 0, length: 0, loose: 0, marks: 0, raw: 0, links: 0, titles: 0 };
+	};
+	for (const [at, line] of text
+		.replace(/^\uFEFF/, "")
+		.split(/\r\n|\r|\n/)
+		.entries()) {
+		const wasBlank = blank;
+		blank = BLANK.test(line);
+		if (blank) {
+			close();
+			cost += 32 * open;
+			continue;
+		}
+		if (BULLET.test(line)) close();
+		const prefix = CONTAINERS.exec(line)![0];
+		let columns = 0;
+		for (const char of prefix) columns += char === "\t" ? 4 : char === " " ? 1 : 0;
+		const markers = prefix.match(/[>*+-]|\d+/g)?.length ?? 0;
+		// A list continues at two columns or more, and only inside one already open.
+		const depth = markers + Math.min(open, columns >> 1);
+		cost += 8 * depth * (line.length + 1);
+		// The next item of a list with nothing nested in it closes none.
+		if (markers > 0 ? open > (wasBlank ? 0 : 1) : wasBlank && depth < open) cost += at;
+		if (!wasBlank && depth < open) block.loose++;
+		if (UNDERLINE.test(line)) cost += at;
+		// A line past its quote or list can still continue the paragraph inside, which keeps them all open.
+		open = wasBlank ? depth : Math.max(open, depth);
+		block.lines++;
+		block.length += line.length + 1;
+		block.marks += line.match(/`+|[[\]<]/g)?.length ?? 0;
+		for (const { 0: run, index } of line.matchAll(/\*+|_+|~+/g)) {
+			// Underscores inside a word mark nothing up.
+			if (run[0] === "_" && LETTER.test(line[index - 1] ?? "") && LETTER.test(line[index + run.length] ?? "")) continue;
+			block.marks += 2 * Math.ceil(run.length / 2);
+		}
+		// An image holds its text and its alternative, so it counts as several.
+		block.marks += 3 * (line.match(/!\[/g)?.length ?? 0);
+		block.raw += line.match(/<[!?]/g)?.length ?? 0;
+		block.links += line.match(/\]\(/g)?.length ?? 0;
+		block.titles += line.match(/(?:^|[ \t])["'(]/g)?.length ?? 0;
+	}
+	close();
+	return cost;
+}
+
+/** Over three times what the most complex of 20,000 real PR bodies and issues holds, so only generated text passes it. */
+export const PARSE_BUDGET = 2 ** 24;
+
+/** Markdown too deeply nested or marked up to read, so nothing may be concluded from it. */
+export class TooComplex extends Refusal {}
+
+/** Markdown's tree as GitHub renders it, for quests and PR bodies alike. `name` says what it is when it is too complex. */
+export function markdown(text: string, name = "the text"): Root {
+	if (parseCost(text) > PARSE_BUDGET)
+		throw new TooComplex(`${name} nests or marks up too much Markdown to read, so simplify it`);
 	return fromMarkdown(text, {
 		extensions: [gfmStrikethrough(), gfmTable()],
 		mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTableFromMarkdown()],
@@ -594,7 +675,7 @@ function opener(node: Nodes): Nodes | null | undefined {
  * collected at every depth.
  */
 export function parse(path: string, text: string): Doc {
-	const tree = markdown(text);
+	const tree = markdown(text, path);
 	const definitions = collectDefinitions(tree, text);
 
 	let title: Heading | null = null;

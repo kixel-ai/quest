@@ -1,5 +1,5 @@
-import type { Nodes } from "mdast";
-import { collectDefinitions, type Doc, markdown } from "./doc";
+import type { Nodes, Root } from "mdast";
+import { collectDefinitions, type Doc, markdown, TooComplex } from "./doc";
 
 const REPO = "[a-z0-9-]+/[a-z0-9_.-]+";
 const NUMBER = "0*([1-9][0-9]*)";
@@ -25,10 +25,17 @@ export function issueOwners(doc: Doc): { issue: string; line: number }[] {
 
 /**
  * The rendered prose of Markdown `text`, with code, HTML, and other opaque nodes as NUL and blocks on lines of their
- * own. A link shows its URL when `shown` matches it, else NUL.
+ * own. A link shows its URL when `shown` matches it, else NUL. Text too complex to read shows nothing: a PR
+ * whose body it is waits on the maintainer, as the body's own readers say.
  */
 export function visibleText(text: string, shown: RegExp): string {
-	const tree = markdown(text);
+	let tree: Root;
+	try {
+		tree = markdown(text);
+	} catch (error) {
+		if (error instanceof TooComplex) return "\0";
+		throw error;
+	}
 	const definitions = collectDefinitions(tree, text);
 	const visible = (node: Nodes): string => {
 		switch (node.type) {
