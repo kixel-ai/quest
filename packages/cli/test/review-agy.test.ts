@@ -1,13 +1,14 @@
 // Antigravity's CLI as the reviewer that backs up the other two.
 
-import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { inside } from "../src/review/claude-sandbox";
 import { agy, agySettings, agyTurn } from "../src/review/harnesses/agy";
 import type { Context } from "../src/review/harnesses/types";
 import type { Round } from "../src/review/types";
+import * as sysPath from "../src/sys/path";
 import { onTestEnd, tempDir } from "./fixture";
 import { fakes, git, quest, reviewed, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
@@ -96,6 +97,54 @@ fakes("what lies beside the checkout in a place the turn may not read is denied 
 		given.home,
 	])
 		expect(denied).not.toContain(read);
+});
+
+/** What a turn is denied with its diffs in a temporary directory, beside `private`, which `prepare` may close. */
+function deniedBeside(prepare: (path: string) => void) {
+	const given = context();
+	const beside = realpathSync(tempDir());
+	const readable = join(beside, "diffs");
+	const sibling = join(beside, "private");
+	for (const dir of [readable, sibling]) mkdirSync(dir);
+	prepare(sibling);
+	const settings = agySettings({ ...given, readable, env: { ...process.env, TMPDIR: beside } });
+	return { sibling, denied: paths(JSON.parse(settings).permissions.deny) };
+}
+
+// Linux resolves a closed directory's own path, so only an injected failure covers this on every platform.
+for (const [code, denies] of [
+	["EACCES", true],
+	["EPERM", true],
+	["EIO", false],
+	["ELOOP", false],
+	["ENOTDIR", false],
+] as const)
+	fakes(
+		`a neighbor whose path fails to resolve with ${code} ${denies ? "is denied by its own path" : "fails the turn"}`,
+		() => {
+			const real = sysPath.nativeRealpath;
+			const resolving = spyOn(sysPath, "nativeRealpath");
+			onTestEnd(async () => resolving.mockRestore());
+			const refuse = (closed: string) =>
+				resolving.mockImplementation((path) => {
+					if (path === closed) throw Object.assign(new Error(`${code}: realpath '${path}'`), { code });
+					return real(path);
+				});
+			if (denies) {
+				const { sibling, denied } = deniedBeside(refuse);
+				expect(resolving).toHaveBeenCalledWith(sibling);
+				expect(denied).toContain(sibling);
+			} else expect(() => deniedBeside(refuse)).toThrow(code);
+		},
+	);
+
+test.if(process.platform === "darwin")("a neighbor closed to this user is denied by its own path", () => {
+	const { sibling, denied } = deniedBeside((path) => {
+		chmodSync(path, 0o000);
+		onTestEnd(async () => chmodSync(path, 0o700));
+		expect(() => sysPath.nativeRealpath(path)).toThrow("EACCES");
+	});
+	expect(denied).toContain(sibling);
 });
 
 fakes("a turn runs quest's own agent in a workspace of its own, and a resumed one keeps its conversation", () => {

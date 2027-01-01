@@ -55,20 +55,30 @@ export function agySettings(context: Context): string {
 	assertConfinable(paths, "agy");
 	const spelled = (path: string) => [...new Set([path, existsSync(path) ? nativeRealpath(path) : path])];
 	const read = [context.root, ...(context.readable === undefined ? [] : [context.readable])].flatMap(spelled);
+	// macOS refuses to resolve another user's private directory, which the reviewer cannot enter either, so its own path
+	// is the one to deny.
+	const outside = (path: string) => {
+		try {
+			return spelled(path);
+		} catch (error) {
+			if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return [path];
+			throw error;
+		}
+	};
 	// agy matches a rule by where its path leads, so macOS's `/tmp` link hides what `/private/tmp` holds.
-	const holds = (place: string) => spelled(place).some((each) => read.some((path) => inside(path, each)));
+	const holds = (place: string) => outside(place).some((each) => read.some((path) => inside(path, each)));
 	const around = (dir: string): string[] =>
 		read.includes(dir)
 			? []
 			: readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
 					const path = join(dir, entry.name);
 					// A link to, around, or into what the turn reads stays unnamed, since a rule on it would hide what it leads to.
-					if (spelled(path).some((place) => read.some((root) => inside(place, root)))) return [];
+					if (outside(path).some((place) => read.some((root) => inside(place, root)))) return [];
 					if (!holds(path)) return [path];
 					return entry.isDirectory() ? around(path) : [];
 				});
 	const denied = [...confinementDeniedRead(paths, env), ...paths.sources, "/nix/store", "/usr"].flatMap((place) =>
-		holds(place) ? around(nativeRealpath(place)) : spelled(place),
+		holds(place) ? around(nativeRealpath(place)) : outside(place),
 	);
 	return JSON.stringify({
 		agentMode: "",
