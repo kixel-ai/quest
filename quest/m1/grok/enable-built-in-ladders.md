@@ -19,7 +19,6 @@ Add `grok` (`grok-5-beta`) to Quest's built-in `WRITERS` and `REVIEWS` fallback 
 ## Required
 
 - [Grok reviewer harness](/quest/m1/grok/reviewer-harness.md)
-- [Grok server pricing and multipliers](/quest/m1/grok/server-pricing-and-multipliers.md)
 - [Grok token-max pin and telemetry](/quest/m1/grok/token-max-pin-and-telemetry.md)
 
 ## Related

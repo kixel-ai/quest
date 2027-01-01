@@ -27,3 +27,10 @@ server deploy:
   the untiered model, so without the alias the same billable run prices to 0 as
   `missing_catalog_rate`. An explicit catalog row is left as written, and
   unknown tiered labels remain unpriced.
+- As of 2027-01-01, [models.dev](https://models.dev/api.json) lists neither
+  Grok 5 ID. [The server](../../packages/server/src/prices.ts) fills in
+  `xai/grok-5` at [xAI list prices](https://docs.grok.com/developers/pricing)
+  and aliases `xai/grok-5-beta` to it. The beta discount has no published end
+  time. Each upstream row takes precedence when present. Once a refresh adds
+  both IDs, verify that long-context pricing starts at 256,000 prompt tokens
+  inclusive, then remove the local rate and alias.

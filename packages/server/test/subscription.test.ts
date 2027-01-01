@@ -316,6 +316,35 @@ describe("ingest", () => {
 	});
 });
 
+test("Grok 5 sessions use X Ultra multipliers but contribute full API dollars only to the Grok pool", async () => {
+	const day = D0 - 24 * HOUR;
+	const start = iso(day + HOUR);
+	const models = ["grok-5", "grok-5-beta"];
+	await insert(db, "sessions", [
+		...models.map((model) =>
+			session({ harness: "grok", session: model, start, model, cost: 45.5, models: [part(model, 45.5)] }),
+		),
+		session({ harness: "codex", session: "sq-other", start, cost: 5 }),
+	]);
+	// The multiplier applies before the first quota reading arrives.
+	expect(
+		await rows(
+			db,
+			"SELECT model, sub_spend_usd FROM ui_models WHERE model IN ('grok-5', 'grok-5-beta') ORDER BY model",
+		),
+	).toEqual(models.map((model) => ({ model, sub_spend_usd: 1 })));
+	expect(await pools(day)).toEqual([]);
+
+	// Seed the future pool directly. Grok quota collection and its wire format are separate work.
+	await insert(db, "subscription_quota_samples", [
+		sample(day, 0, { provider: "grok", pool: "grok", account: "ultra" }),
+		sample(day, 0, { account: "other" }),
+	]);
+	const [codex, grok] = await pools(day);
+	expect(codex).toMatchObject({ pool: "codex", api_usd: 5, api_complete: true });
+	expect(grok).toMatchObject({ pool: "grok", api_usd: 91, api_complete: true });
+});
+
 function part(model: string, cost: number) {
 	return { model, effort: "high", input: 0, cache_write: 0, cache_read: 0, output: 0, cost, complete: true };
 }

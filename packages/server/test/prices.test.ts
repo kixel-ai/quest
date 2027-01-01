@@ -44,6 +44,30 @@ describe("applyRates", () => {
 		expect(cost(applyRates(own, [], END), alias)).toEqual({ input: 5 });
 		expect(() => applyRates({ google: { models: {} } }, [], END)).toThrow("targets missing model gemini-4-hydrogen");
 	});
+
+	test("upstream Grok 5 rows take precedence over the local list price and alias", () => {
+		const list = () => ({ "grok-5": { cost: { input: 3 } } });
+		const beta = { provider: "xai", model: "grok-5-beta" };
+		const aliased = applyRates({ ...catalog(), xai: { models: list() } }, [], END);
+		expect(cost(aliased, beta)).toEqual({ input: 3 });
+		const models = { ...list(), "grok-5-beta": { cost: { input: 1 } } };
+		const own = applyRates({ ...catalog(), xai: { models } }, [], END);
+		expect(cost(own, { provider: "xai", model: "grok-5" })).toEqual({ input: 3 });
+		expect(cost(own, beta)).toEqual({ input: 1 });
+	});
+});
+
+test("both Grok 5 IDs serve list prices with long context starting at 256k prompt tokens", () => {
+	const catalog = JSON.parse(priceCatalog(Date.parse("2027-01-01T00:00:00Z")).body) as Catalog;
+	for (const model of ["grok-5", "grok-5-beta"]) {
+		// A refresh may add fields. Recheck changes to the billing rates or the inclusive threshold.
+		expect(cost(catalog, { provider: "xai", model })).toMatchObject({
+			input: 2,
+			cache_read: 0.2,
+			output: 6,
+			tiers: [{ tier: { type: "context", size: 255_999 }, input: 4, cache_read: 0.4, output: 12 }],
+		});
+	}
 });
 
 test("the shipped dated rates each hold until they end, then the catalog's own do, under another tag", () => {

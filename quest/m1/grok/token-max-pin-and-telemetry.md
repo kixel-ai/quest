@@ -19,7 +19,3 @@ Update Quest's `token-max` pin, wire `grok` into `packages/cli/src/telemetry/ses
 ## Waiting
 
 - kixel-ai/token-max: ship Grok Build (`grok`) transcript reader and `--harness grok` support in https://github.com/kixel-ai/token-max/issues/586; check with `token-max sessions --harness grok --help` or the issue closing.
-
-## Related
-
-- [Grok server pricing and multipliers](/quest/m1/grok/server-pricing-and-multipliers.md) - supplies `grok-5` / `grok-5-beta` catalog rates

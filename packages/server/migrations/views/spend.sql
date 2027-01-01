@@ -1,5 +1,5 @@
--- Effective API-value-per-dollar multipliers on $200/mo subscriptions (Claude Ultra, ChatGPT Pro 20x, Google AI
--- Ultra 20x), from https://mypriors.com/subsidies (2026-12-28). Claude Ultra figures divide out Anthropic's temporary
+-- Effective API-value-per-dollar multipliers on $200/mo subscriptions from https://mypriors.com/subsidies
+-- (2026-12-28 for Claude Ultra, ChatGPT Pro 20x and Google AI Ultra 20x). Claude Ultra figures divide out Anthropic's temporary
 -- 2x holiday promotion (Dec 21–Jan 3) so historical views stay on steady-state SemiAnalysis measurements; GPT-6.3 Astra
 -- and Gemini 4 Neon reflect matured readings. Models not listed yield NULL in subscription-effective views so unmapped
 -- historical or pay-as-you-go models never mix API dollars into subscription-dollar sums.
@@ -31,9 +31,12 @@ SELECT map(
 	'gemini-4-hydrogen-tiered', 52.20,
 	'gemini-helium', 52.08,
 	'gemini-4', 41.71,
-	'gemini-3.8-flash', 41.71
+	'gemini-3.8-flash', 41.71,
+	-- Preliminary X Ultra measurement at normal limits, https://mypriors.com/subsidies (2027-01-01).
+	'grok-5', 45.50,
+	'grok-5-beta', 45.50
 ) AS multipliers
-COMMENT 'API-value-per-dollar multipliers on $200/mo subscriptions by model ID (mypriors.com/subsidies steady-state, 2026-12-28)';
+COMMENT 'API-value-per-dollar multipliers on $200/mo subscriptions by model ID (mypriors.com/subsidies, 2026-12-28, preliminary X Ultra 2027-01-01)';
 
 -- Each seat window's readings in time order, one per instant whichever hosts sent it, and the burn since the previous
 -- reading. Use rises against the highest earlier reading of the same period, so interleaved hosts' rounding never
@@ -119,16 +122,16 @@ WITH
 	),
 	api AS (
 		SELECT toDate(start) AS day,
-			multiIf(harness = 'codex', 'codex', harness = 'claude', 'claude',
-				harness = 'agy' AND startsWith(ifNull(tupleElement(part, 1), ''), 'gemini'), 'gemini',
-				harness = 'agy' AND tupleElement(part, 1) IS NOT NULL, 'antigravity_claude_gpt', '') AS pool,
+			multiIf(harness != 'agy', harness,
+				startsWith(ifNull(tupleElement(part, 1), ''), 'gemini'), 'gemini',
+				tupleElement(part, 1) IS NOT NULL, 'antigravity_claude_gpt', '') AS pool,
 			sum(tupleElement(part, 2)) AS api_usd, min(complete) AS api_complete
 		FROM (
 			WITH arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, {{spendScale}}
 			SELECT start, harness, cost_complete AND (harness != 'agy' OR cost <= recorded + 1e-9) AS complete,
 				arrayConcat(arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'cost') * scale), models),
 					[(NULL, greatest(0, cost - recorded))]) AS parts
-			FROM v_priced_sessions WHERE harness IN ('codex', 'claude', 'agy')
+			FROM v_priced_sessions WHERE harness IN ('codex', 'claude', 'agy', 'grok')
 		) ARRAY JOIN parts AS part
 		GROUP BY day, pool
 		HAVING pool != ''

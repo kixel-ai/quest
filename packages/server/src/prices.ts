@@ -16,13 +16,28 @@ export interface DatedRate {
 	cost: object;
 }
 
-// Antigravity ACP reports this label for the model that `agy models` calls gemini-4-hydrogen.
-const ALIASES = [{ provider: "google", alias: "gemini-4-hydrogen-tiered", model: "gemini-4-hydrogen" }];
+const ALIASES = [
+	// Antigravity ACP reports this label for the model that `agy models` calls gemini-4-hydrogen.
+	{ provider: "google", alias: "gemini-4-hydrogen-tiered", model: "gemini-4-hydrogen" },
+	{ provider: "xai", alias: "grok-5-beta", model: "grok-5" },
+];
 
 const active = (dated: readonly DatedRate[], now: number) => dated.filter(({ until }) => now < Date.parse(until));
 
-/** Set in `catalog` each of `dated`'s rates in force at `now` (epoch ms), then each alias it lacks a row for. */
+/** Fill missing list prices, apply rates in force at `now` (epoch ms), then fill missing aliases. */
 export function applyRates(catalog: Catalog, dated: readonly DatedRate[], now: number): Catalog {
+	// https://models.dev/api.json lacks both Grok 5 IDs (2027-01-01). Use list prices until it adds them.
+	// https://docs.grok.com/developers/pricing (2027-01-01) gives no beta discount end time.
+	// Long context starts at 256,000 prompt tokens inclusive. token-max selects tiers by input > size.
+	catalog.xai ??= { models: {} };
+	catalog.xai.models["grok-5"] ??= {
+		cost: {
+			input: 2,
+			cache_read: 0.2,
+			output: 6,
+			tiers: [{ tier: { type: "context", size: 255_999 }, input: 4, cache_read: 0.4, output: 12 }],
+		},
+	};
 	for (const { provider, model, cost } of active(dated, now)) {
 		const row = catalog[provider]?.models[model];
 		if (row === undefined)

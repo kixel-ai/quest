@@ -193,7 +193,9 @@ WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 		'claude-opus-4-6', 4.5, 'claude-opus-4-5', 4.5, 'claude-opus-4-5-20251101', 4.5, 'claude-sonnet-4-6', 2.7,
 		'claude-haiku-4-5', 0.9, 'claude-haiku-4-5-20251001', 0.9,
 		'gemini-4-neon', 2.85, 'gemini-4-carbon', 3.8, 'gemini-4-hydrogen', 1.425,
-		'gemini-4-hydrogen-tiered', 1.425, 'gemini-helium', 1.425) AS rates,
+		'gemini-4-hydrogen-tiered', 1.425, 'gemini-helium', 1.425,
+		-- Grok 5 list input less cached input ($2.00 - $0.20), https://docs.grok.com/developers/pricing (2027-01-01).
+		'grok-5', 1.8, 'grok-5-beta', 1.8) AS rates,
 	-- Google halves both Flash models' prices through 2026 (https://ai.google.dev/gemini-api/docs/pricing).
 	(model, at) -> if(model IN ('gemini-3.8-flash', 'gemini-3.6-flash'),
 		if(at < toDateTime64('2027-01-01', 3, 'UTC'), 0.675, 1.35), rates[model]) AS saved
