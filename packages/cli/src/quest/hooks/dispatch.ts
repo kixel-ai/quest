@@ -158,8 +158,9 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					return deny(`Cannot check this command: ${error instanceof Error ? error.message : String(error)}`);
 				}
 			}
-			if (inside) {
+			if (inside || reached !== null) {
 				if (
+					inside &&
 					!deps.codex &&
 					(value.tool_name === "Edit" ||
 						value.tool_name === "Write" ||

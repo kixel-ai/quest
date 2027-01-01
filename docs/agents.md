@@ -130,10 +130,16 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   model.
 - a `git push` whose refspecs lack a `:`, except one that starts the command
   line and pushes the current branch (`git push`, `git push -u origin HEAD`) to
-  its own name. Claude Code and Codex run that one with the explicit refspec
-  filled in. It is still denied when the branch tracks one of another name, or
-  when `push.default` or the remote's own `push` or `mirror` setting could send
-  it elsewhere;
+  its own name. Where the Quest hook is installed, Claude Code and Codex rewrite safe chained pushes in place,
+  including a single literal existing-directory `cd` or `Set-Location` prefix.
+  Antigravity continues to deny chained bare pushes. It is still denied when
+  the branch tracks one of another name, or when `push.default` or the remote's
+  own `push` or `mirror` setting could send it elsewhere. Every other harness and unrewritten command must include the explicit refspec;
+- a POSIX `sleep` or PowerShell `Start-Sleep` (including the `sleep` alias) that
+  totals 5 seconds or more, or any sleep in a `for`, `while`, or `until` loop.
+  Use a blocking command, `quest wait`, or background the wait or gate and end
+  the turn. Prefix with `QUEST_USER_ASKED=1` only when the user explicitly
+  asked for the sleep;
 - a push to the repository's default branch (`origin/HEAD`, or `main` when unset),
   by name, wildcard, bare `:`, `--delete`, `--all`, `--branches`, or `--mirror`,
   with the same `QUEST_USER_ASKED=1` way through as the next rule;
@@ -186,6 +192,19 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   saved its routing with `quest records route`. Nobody answers it, and the
   pending question keeps its T3 thread from settling. A session with only a
   role may still ask.
+
+A rule that turns on the repository, its branches, or a file named by a relative
+path judges a command in the directory the line has moved to. It refuses one
+whose directory the line does not tell: after `pushd`, `popd`, `cd -`, or a `cd`
+or `git -C` to a missing directory or to a path holding a variable,
+substitution, or glob, whatever follows it, as in `cd "$DIR/.."`. So does a `cd`
+that may not have run where it would have moved the line, as in
+`make && cd /a; git push` or `if test -d /a; then cd /a; fi; git push`, and one
+in a loop, or in a function from its definition on. A `cd` or `git -C` to a
+literal absolute path, or one under `~`, makes it known again.
+
+A push is rewritten only when its name cannot be a tag's too, and never in a
+loop or function, which can run after a later command checks out another branch.
 
 Antigravity gets this `PreToolUse` check, running `quest hook --harness agy` on
 its `run_command`, `ask_question`, and `call_mcp_tool` calls. Only T3 delegation

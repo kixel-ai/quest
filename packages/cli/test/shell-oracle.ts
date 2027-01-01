@@ -44,7 +44,10 @@ export interface Oracle {
 	run(line: string, cwd: string): Promise<Invocation[]>;
 }
 
-const STUBS = `git gh quest bun pkill killall stress stress-ng npm apt apt-get dnf brew nix pip sudo direnv`.split(" ");
+const STUBS =
+	`git gh quest bun pkill killall stress stress-ng npm apt apt-get dnf brew nix pip sudo direnv sleep Start-Sleep`.split(
+		" ",
+	);
 /**
  * The names the grammar's lines look up that no sandbox should have: a function whose definition `||` skipped, a line's
  * stray refspec, and the keywords PowerShell takes for programs after `&&` or inside parentheses.
@@ -77,10 +80,11 @@ esac
 exec "$@"
 `;
 
-/** The same record from a native Windows program, since a batch file would read its arguments again. */
+/** The same record from a native Windows program, since a batch file would read its arguments again; `true` keeps none. */
 const WINDOWS_STUB = `using System; using System.IO; using System.Text;
 class Stub { static void Main(string[] args) {
 	string self = System.Reflection.Assembly.GetExecutingAssembly().Location;
+	if (Path.GetFileNameWithoutExtension(self) == "true") return;
 	var text = new StringBuilder();
 	foreach (var field in new[] { Path.GetFileNameWithoutExtension(self), Environment.CurrentDirectory,
 		Environment.GetEnvironmentVariable("QUEST_USER_ASKED") ?? "", args.Length.ToString() })
@@ -98,6 +102,7 @@ const POWERSHELL_SERVER = `$stream = [Net.Sockets.TcpClient]::new('127.0.0.1', [
 $requests = [IO.StreamReader]::new($stream)
 while ($null -ne ($line = $requests.ReadLine())) {
 	$cwd, $text = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line)) -split "\\0", 2
+	while ((Get-Location -Stack).Count) { Pop-Location }
 	Set-Location -LiteralPath $cwd
 	$env:QUEST_USER_ASKED = $null
 	$Error.Clear()
@@ -141,7 +146,7 @@ export async function startOracle(syntax: ShellSyntax, shell: string): Promise<O
 		writeFileSync(source, WINDOWS_STUB);
 		const compiler = join(process.env.SystemRoot!, "Microsoft.NET/Framework64/v4.0.30319/csc.exe");
 		execFileSync(compiler, ["/nologo", `/out:${join(root, "stub.exe")}`, source]);
-		for (const name of STUBS) copyFileSync(join(root, "stub.exe"), join(bin, `${name}.exe`));
+		for (const name of [...STUBS, "true"]) copyFileSync(join(root, "stub.exe"), join(bin, `${name}.exe`));
 		// The real `cmd`, which lines hand scripts to; System32 holds too much else to put on PATH.
 		copyFileSync(join(process.env.SystemRoot!, "System32/cmd.exe"), join(bin, "cmd.exe"));
 	} else {

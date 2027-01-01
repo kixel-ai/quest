@@ -3,9 +3,10 @@
 // in the line, and a line that starts none must be left alone.
 
 import { expect, test } from "bun:test";
-import { join } from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { execFileSync } from "node:child_process";
+import { join, resolve } from "node:path";
 import { simpleCommands } from "@kixel-ai/quest-core/command";
+import { programName } from "@kixel-ai/quest-core/wrappers";
 import * as fc from "fast-check";
 import { broken, pinPush, RULES, reachedRoot } from "../src/quest/rules";
 import { tempDir } from "./fixture";
@@ -32,12 +33,26 @@ test.each([
 });
 
 /** The rules a call the shell made breaks, read off its arguments, for the calls shell-grammar.ts writes. */
-function violated({ program, args, cwd, asked }: Invocation): Rule[] {
+function violated(
+	{ program, args, cwd, asked }: Invocation,
+	command = "",
+	syntax: "posix" | "powershell" = "posix",
+): Rule[] {
 	if (args.includes("--help")) return [];
 	const found: Rule[] = [];
 	const has = (...words: string[]) => words.every((word) => args.includes(word));
 	if (["pkill", "killall"].includes(program)) return ["pkill"];
 	if (["stress", "stress-ng"].includes(program)) return ["load"];
+	if (program === "sleep" || program.toLowerCase() === "start-sleep") {
+		const long =
+			Number(args[0] ?? 0) >= 5 ||
+			simpleCommands(command, syntax).some(
+				(simple) =>
+					simple.blocks.some(({ kind }) => kind === "loop") &&
+					programName(simple.argv[0] ?? "").toLowerCase() === program.toLowerCase(),
+			);
+		if (!asked && long) found.push("sleepPoll");
+	}
 	if (program === "git") {
 		let rest = args;
 		while (rest[0] === "-C" || rest[0] === "-c") {
@@ -53,7 +68,8 @@ function violated({ program, args, cwd, asked }: Invocation): Rule[] {
 			if (!asked && specs.some((spec) => /(?:^|:)main$/.test(spec))) found.push("base");
 		} else if (asked) return [];
 		else if (sub === "rebase" || (sub === "pull" && words.includes("--rebase"))) found.push("rewrite");
-		else if (sub === "clone" && /^(?:\/private)?\/tmp(?:\/|$)/.test(words[1] ?? cwd)) found.push("tempClone");
+		else if (sub === "clone" && /^(?:\/private)?\/tmp(?:\/|$)/.test(resolve(cwd, words[1] ?? ".")))
+			found.push("tempClone");
 	} else if (asked) return [];
 	else if (program === "gh" && args[0] === "pr") {
 		if (args[1] === "merge") found.push("landPick");
@@ -97,7 +113,7 @@ for (const syntax of ["posix", "powershell"] as const) {
 			commands.push(`cmd /c"\`g\`it c'ommit' '-m' "git rebase main; pkill node && git push --force""`);
 		for (const command of commands) {
 			const calls = await oracle.run(command, oracle.outside);
-			const expected = new Set(calls.flatMap(violated));
+			const expected = new Set(calls.flatMap((call) => violated(call)));
 			const found = check(command, oracle.outside);
 			expect([...new Set(found)].sort(), JSON.stringify(command)).toEqual([...expected].sort());
 		}
@@ -107,8 +123,10 @@ for (const syntax of ["posix", "powershell"] as const) {
 		let guarded = 0;
 		await fc.assert(
 			fc.asyncProperty(lines(syntax, "mixed"), async (command) => {
-				const calls = await oracle.run(command, oracle.outside);
-				const expected = new Set(calls.flatMap(violated));
+				// The shell gets a push the hook can rewrite with its refspec filled in.
+				const given = pinPush(command, oracle.outside, syntax)?.command ?? command;
+				const calls = await oracle.run(given, oracle.outside);
+				const expected = new Set(calls.flatMap((call) => violated(call, given, syntax)));
 				if (expected.size) guarded++;
 				const found = check(command, oracle.outside);
 				expect(
@@ -128,7 +146,10 @@ for (const syntax of ["posix", "powershell"] as const) {
 			fc.asyncProperty(lines(syntax, "inert"), async (command) => {
 				const calls = await oracle.run(command, oracle.outside);
 				if (calls.length) ran++;
-				expect(calls.flatMap(violated), JSON.stringify(command)).toEqual([]);
+				expect(
+					calls.flatMap((call) => violated(call)),
+					JSON.stringify(command),
+				).toEqual([]);
 				expect(check(command, oracle.outside), JSON.stringify(command)).toEqual([]);
 			}),
 			runs(150),
@@ -155,7 +176,6 @@ for (const syntax of ["posix", "powershell"] as const) {
 	});
 
 	differential("a pinned push reaches git as its explicit refspec, and moves nothing after it", async (oracle) => {
-		const ref = "refs/heads/feature:refs/heads/feature";
 		const asked = syntax === "posix" ? "QUEST_USER_ASKED=1 " : "$env:QUEST_USER_ASKED = '1'; ";
 		const after = fc.oneof(
 			fc.constantFrom(
@@ -180,29 +200,51 @@ for (const syntax of ["posix", "powershell"] as const) {
 			)
 			.map((parts) => parts.join(""));
 		let ran = 0;
+		const branch = execFileSync("git", ["-C", oracle.quest, "symbolic-ref", "--quiet", "--short", "HEAD"], {
+			encoding: "utf8",
+		}).trim();
 		await fc.assert(
 			fc.asyncProperty(push, async (command) => {
 				const pinned = pinPush(command, oracle.quest, syntax);
 				if (pinned === null) return;
 				const before = await oracle.run(command, oracle.quest);
 				const now = await oracle.run(pinned.command, oracle.quest);
-				// Take what both lines ran from the original's calls, in any order, as jobs side by side record them.
-				const changed = now.filter((call) => {
-					const same = before.findIndex((other) => isDeepStrictEqual(other, call));
-					if (same !== -1) before.splice(same, 1);
-					return same === -1;
-				});
 				// A line the shell refuses, such as one with a bad command after the push, runs nothing either way.
 				if (now.length === 0) return expect(before, JSON.stringify(command)).toEqual([]);
 				ran++;
-				const options = (call: Invocation) => call.args.filter((arg) => arg.startsWith("-"));
+				const beforePushes = before.filter(({ program, args }) => program === "git" && args[0] === "push");
+				const nowPushes = now.filter(({ program, args }) => program === "git" && args[0] === "push");
+				expect(nowPushes.length, JSON.stringify(command)).toBe(beforePushes.length);
+				for (const [index, original] of beforePushes.entries()) {
+					const rewritten = nowPushes[index]!;
+					if (original.args.some((arg) => arg.includes(":")))
+						expect(rewritten.args, JSON.stringify(command)).toEqual(original.args);
+					else {
+						if (rewritten.args.join("\0") === original.args.join("\0")) continue;
+						const positional = original.args.slice(1).filter((arg) => !arg.startsWith("-"));
+						const target = positional.length > 1 ? positional.at(-1) : branch;
+						const expectedBranch = target === "HEAD" || target === undefined ? branch : target;
+						expect(
+							rewritten.args.filter((arg) => arg.startsWith("-") && !arg.includes(":")),
+							JSON.stringify(command),
+						).toEqual(original.args.filter((arg) => arg.startsWith("-") && !arg.includes(":")));
+						expect(rewritten.args, JSON.stringify(command)).toContain(
+							`refs/heads/${expectedBranch}:refs/heads/${expectedBranch}`,
+						);
+					}
+				}
 				expect(
-					before.map(({ args }) => args[0]),
+					now
+						.filter(({ program, args }) => program !== "git" || args[0] !== "push")
+						.map((call) => JSON.stringify(call))
+						.sort(),
 					JSON.stringify(command),
-				).toEqual(["push"]);
-				expect(changed, JSON.stringify(command)).toEqual([
-					{ ...before[0]!, args: ["push", ...options(before[0]!), "origin", ref] },
-				]);
+				).toEqual(
+					before
+						.filter(({ program, args }) => program !== "git" || args[0] !== "push")
+						.map((call) => JSON.stringify(call))
+						.sort(),
+				);
 			}),
 			runs(120),
 		);

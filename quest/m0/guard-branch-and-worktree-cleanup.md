@@ -41,10 +41,6 @@ What made #3044 stall is that the hook answers before the line runs, while the o
   - Cover the six cases, the overrides in POSIX shells and PowerShell, and all three harnesses in `packages/cli/test/rules.test.ts` and `packages/cli/test/hooks-rules.test.ts`.
   - Run `just gate` on Linux, macOS, and Windows. The rules are `agent_rules` paths, so the PR needs a maintainer's pick. Keep the code that approves a deletion under `packages/cli/src/quest/hooks/`, or add its module to `INSTRUCTIONS` in `packages/core/src/paths.ts`, so a later PR cannot loosen it without one.
 
-## Required
-
-- [Replace shell prose rules with mechanical hooks and rewrite chained git push](/quest/m0/chained-pin-push-and-sleep-poll-hook.md) - PR #3044 adds the directory tracking these guards use
-
 ## Related
 
 - [Unify the PreToolUse shell scanner and gh option parser](/quest/m0/harden-hook-shell-and-gh-parsers.md) - the guard reads commands through the scanner it replaces

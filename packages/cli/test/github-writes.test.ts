@@ -36,14 +36,20 @@ test("the shared parser gives external writes and hook rules the same REST targe
 		["api", "-iX", "PATCH", "repos/elsewhere/project/pulls/7", "-f", "body=text"],
 		["api", "-sF", "body=text", "repos/elsewhere/project/issues/7/comments"],
 	])
-		expect(externalGhWrite(args, ".", "mine/project", external), args.join(" ")).toBe(true);
-	expect(externalGhWrite(["api", "repos/mine/project/issues/7/comments"], ".", "mine/project", external)).toBe(false);
-	expect(externalGhWrite(["api", "graphql", "-f", "query=$Q"], ".", "elsewhere/project", external)).toBe(true);
-	expect(externalGhWrite(["api", "graphql", "-f", "query=\0"], ".", "elsewhere/project", external)).toBe(true);
+		expect(externalGhWrite(args, { known: false }, "mine/project", external), args.join(" ")).toBe(true);
+	expect(
+		externalGhWrite(["api", "repos/mine/project/issues/7/comments"], { known: false }, "mine/project", external),
+	).toBe(false);
+	expect(externalGhWrite(["api", "graphql", "-f", "query=$Q"], { known: false }, "elsewhere/project", external)).toBe(
+		true,
+	);
+	expect(externalGhWrite(["api", "graphql", "-f", "query=\0"], { known: false }, "elsewhere/project", external)).toBe(
+		true,
+	);
 	expect(
 		externalGhWrite(
 			["api", "graphql", "-f", "query=query($owner: String!) { repository(owner: $owner) { id } }", "-f", "owner=o"],
-			".",
+			{ known: false },
 			"elsewhere/project",
 			external,
 		),
@@ -52,8 +58,8 @@ test("the shared parser gives external writes and hook rules the same REST targe
 
 test("a GraphQL query on stdin is a write only when it could hold a mutation", () => {
 	const write = (query: string, stdin?: "text") =>
-		externalGhWrite(["api", "graphql", "-F", "query=@-"], ".", "elsewhere/project", () => true, {
-			dir: ".",
+		externalGhWrite(["api", "graphql", "-F", "query=@-"], { known: false }, "elsewhere/project", () => true, {
+			dir: { known: false },
 			stdin,
 			line: `gh api graphql -F query=@- <<'EOF'\n${query}\nEOF`,
 		});
@@ -61,8 +67,8 @@ test("a GraphQL query on stdin is a write only when it could hold a mutation", (
 	expect(write("mutation { addStar(input: {}) { clientMutationId } }", "text")).toBe(true);
 	// GraphQL's own variables are text in a quoted here-document or here-string, and the shell's anywhere else.
 	const input = (line: string) =>
-		externalGhWrite(["api", "graphql", "--input", "-"], ".", "elsewhere/project", () => true, {
-			dir: ".",
+		externalGhWrite(["api", "graphql", "--input", "-"], { known: false }, "elsewhere/project", () => true, {
+			dir: { known: false },
 			stdin: "text",
 			line: `gh api graphql --input - ${line}`,
 		});
@@ -83,7 +89,9 @@ test("a GraphQL query on stdin is a write only when it could hold a mutation", (
 	// A pipe's text is unknown, and the hook's own stdin is not the command's.
 	expect(write("")).toBe(true);
 	for (const option of ["query=@/dev/stdin", "query=@/dev/fd/0"])
-		expect(externalGhWrite(["api", "graphql", "-F", option], ".", "elsewhere/project", () => true)).toBe(true);
+		expect(externalGhWrite(["api", "graphql", "-F", option], { known: false }, "elsewhere/project", () => true)).toBe(
+			true,
+		);
 });
 
 test("subcommand tables keep boolean merge flags and value flags distinct", () => {
@@ -215,4 +223,20 @@ test("the gh parser and every rule on a gh option agree with the help fixture, h
 	);
 	// A rule no case broke would pass for nothing.
 	for (const count of Object.values(judged)) expect(count).toBeGreaterThan(0);
+});
+
+test("only a write that names no repository asks the directory for its owner", () => {
+	const nowhere = { known: true, path: "/nonexistent" } as const;
+	const external = (owner: string) => owner !== "mine";
+	const pull = "https://github.com/mine/project/pull/7";
+	for (const args of [
+		["pr", "comment", "7", "--repo", "mine/project"],
+		["pr", "close", pull],
+		["pr", "view", "7"],
+	])
+		for (const dir of [nowhere, { known: false } as const])
+			expect(externalGhWrite(args, dir, undefined, external), args.join(" ")).toBe(false);
+	// Asking git in a directory that is not there fails.
+	expect(() => externalGhWrite(["pr", "comment", "7"], nowhere, undefined, external)).toThrow();
+	expect(externalGhWrite(["pr", "comment", "7"], { known: false }, undefined, external)).toBe(true);
 });

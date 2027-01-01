@@ -10,6 +10,8 @@ type Text = fc.Arbitrary<string>;
 /** Calls a rule covers, all recognized by their words alone. */
 const GUARDED: string[][] = [
 	["git", "rebase", "main"],
+	["sleep", "5"],
+	["sleep", "1"],
 	["git", "-c", "a.b=c", "rebase", "main"],
 	["git", "-C", "sub", "rebase", "main"],
 	["git", "pull", "--rebase"],

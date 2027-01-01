@@ -2,9 +2,11 @@
 
 import { beforeEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
+import type { ShellSyntax } from "@kixel-ai/quest-core/command";
+import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import {
 	broken as brokenIn,
 	CHECKED_CONTEXT,
@@ -13,7 +15,9 @@ import {
 	POWERSHELL_USER_ASKED,
 	pinPush,
 	RULES,
+	reachedRoot,
 	type ToolCall,
+	UNKNOWN_DIRECTORY,
 	USER_ASKED,
 } from "../src/quest/rules";
 import { CONTEXT } from "../src/quest/skills";
@@ -21,6 +25,11 @@ import { configure, initRepository, tempDir } from "./fixture";
 
 const askable = (rule: string) =>
 	`${rule} If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
+const windows = process.platform === "win32";
+/** The system temp directory as PowerShell reaches it, since only Git Bash has a `/tmp` on Windows. */
+const TEMP = windows ? tmpdir() : "/tmp";
+/** The denial of a command whose directory the line does not tell. */
+const lost = (rule: string) => askable(rule + UNKNOWN_DIRECTORY);
 const agyDenial = (rule: string) =>
 	askable(rule).replace(USER_ASKED, process.platform === "win32" ? POWERSHELL_USER_ASKED : USER_ASKED);
 const DENIED_REWRITE = askable(RULES.rewrite);
@@ -44,11 +53,12 @@ test.each([
 	"git push origin",
 	"git push origin feature",
 	"git push -u origin feature",
-	"git -C repo push origin refs/heads/a:refs/heads/a feature",
 	"direnv exec . git push origin feature",
 	"bash -c 'git push origin feature'",
 	"git push --tags origin feature",
 	"git push --repo origin feature refs/heads/a:refs/heads/a",
+	"git push 2>&1 | tail -5",
+	"git push 2>push.log origin HEAD",
 ])("a push without an explicit refspec is blocked: %s", (command) => {
 	expect(bash(command)).toEqual([RULES.refspec]);
 });
@@ -169,7 +179,6 @@ test.each([
 	"git push --all",
 	"git push --branches origin",
 	"git -C . push origin HEAD:trunk",
-	'git -C "$repo" push origin HEAD:trunk',
 	"bash -c 'git push origin HEAD:trunk'",
 	"git push",
 	"git push -u origin HEAD",
@@ -203,7 +212,15 @@ test("a push to a branch that is not the default passes, judged by the repositor
 	expect(bash("git push origin HEAD:main")).toEqual([askable(RULES.base)]);
 	expect(bash("git push --mirror")).toEqual([askable(RULES.base), DENIED_REWRITE]);
 	// An implicit push of the default from elsewhere is told both, so its explicit form is not tried next.
-	expect(check("cd src && git push origin trunk")).toEqual([RULES.refspec, askable(RULES.base)]);
+	expect(check("cd . && git push origin trunk")).toEqual([askable(RULES.base)]);
+	// Nothing tells these which repository's default the branch could be.
+	for (const command of [
+		"cd src && git push origin a:b",
+		'git -C "$repo" push origin a:b',
+		"pushd / && git -C . push origin a:b",
+	])
+		expect([command, check(command)]).toEqual([command, [lost(RULES.base)]]);
+	expect(check(`pushd / && cd '${other}' && git push origin HEAD:trunk`)).toEqual([]);
 });
 
 test.each([
@@ -213,17 +230,22 @@ test.each([
 	["git push origin HEAD -u", "git push -u origin @"],
 	["git push origin quest/a", "git push origin @"],
 	["git push fork HEAD", "git push fork @"],
-	["git push 2>&1 | tail -5", "git push origin @ 2>&1 | tail -5"],
 	["git push && gh pr view", "git push origin @ && gh pr view"],
 	["  QUEST_DRAFT_CHECKPOINT=1 git push\n", "  QUEST_DRAFT_CHECKPOINT=1 git push origin @\n"],
 	["git push && git switch b", "git push origin @ && git switch b"],
+	["(cd / && git status); git push", "(cd / && git status); git push origin @"],
+	["cd / | cat; git push", null],
+	["cd / & git push", null],
+	["false || cd /; git push", null],
+	["pushd . && git push", null],
+	["cd missing; git push", null],
+	["git push 2>push.log origin HEAD", null],
 ])("a leading push of the current branch passes and gets its refspec: %s", (command, pinned) => {
 	const { dir } = repository("quest/a");
-	expect(brokenIn({ tool: "Bash", input: { command } }, dir)).toEqual([]);
-	expect(pinPush(command, dir)).toEqual({
-		branch: "quest/a",
-		command: pinned.replace("@", "refs/heads/quest/a:refs/heads/quest/a"),
-	});
+	expect(brokenIn({ tool: "Bash", input: { command } }, dir)).toEqual(pinned === null ? [RULES.refspec] : []);
+	expect(pinPush(command, dir)).toEqual(
+		pinned && { branch: "quest/a", command: pinned.replace("@", "refs/heads/quest/a:refs/heads/quest/a") },
+	);
 });
 
 test.each([
@@ -235,9 +257,7 @@ test.each([
 	"git switch b && git push",
 	"git checkout b; git push origin HEAD",
 	"git push && git switch b && git push",
-	"git push origin b",
 	"git push origin HEAD b",
-	'git push origin "HEAD"',
 	"git push $remote",
 	"git push origin $(git switch b)",
 	"git push -o ci.skip",
@@ -246,7 +266,78 @@ test.each([
 ])("a push that could be of another branch still needs its refspec: %s", (command) => {
 	const { dir } = repository("a");
 	expect(brokenIn({ tool: "Bash", input: { command } }, dir)).toEqual([RULES.refspec]);
-	expect(brokenIn({ tool: "run_command", input: { CommandLine: command } }, dir)).toEqual([RULES.refspec]);
+	const agy = (syntax: ShellSyntax) => brokenIn({ tool: "run_command", input: { CommandLine: command }, syntax }, dir);
+	expect(agy("posix")).toEqual([RULES.refspec]);
+	// PowerShell's parentheses start no subshell, so what they hold is judged as a bare leading push.
+	expect(agy("powershell")).toEqual(command === "(git push)" ? [] : [RULES.refspec]);
+});
+
+test("rewriting harnesses pin eligible explicit branches, while Antigravity keeps the denial", () => {
+	const { dir } = repository("a");
+	for (const command of ["git push origin feature", "true && git push origin feature", `git push 'origin' 'feature'`]) {
+		const pinned = pinPush(command, dir);
+		expect(pinned?.command).toContain("refs/heads/feature:refs/heads/feature");
+	}
+	expect(brokenIn({ tool: "run_command", input: { CommandLine: "git push origin feature" } }, dir)).toEqual([
+		RULES.refspec,
+	]);
+});
+
+test("pinPush invalidates later implicit pushes after a branch, directory, substitution, or tag change", () => {
+	const { dir } = repository("a");
+	for (const command of ["echo $(git switch b) && git push", "git tag v1 && git push origin v1", "git push origin +a"])
+		expect(pinPush(command, dir)).toBeNull();
+	const first = pinPush("git push origin a && git switch b && git push", dir);
+	expect(first?.command).toBe("git push origin refs/heads/a:refs/heads/a && git switch b && git push");
+});
+
+test("a push whose source is also a tag, or may be by then, is left alone", () => {
+	const { dir, git } = repository("a");
+	git("commit", "--allow-empty", "-qm", "a");
+	git("branch", "release");
+	git("branch", "free");
+	for (const name of ["a", "release"]) git("tag", name);
+	for (const command of ["git push origin a", "git push origin release", "cd . && git push origin release"])
+		expect([command, pinPush(command, dir)]).toEqual([command, null]);
+	// `HEAD`, and a push that names nothing, mean the branch.
+	for (const command of ["git push origin HEAD", "git push"])
+		expect(pinPush(command, dir)?.command).toBe("git push origin refs/heads/a:refs/heads/a");
+	expect(pinPush("git push origin free", dir)?.command).toBe("git push origin refs/heads/free:refs/heads/free");
+	git("tag", "-d", "a");
+	expect(pinPush("git push origin a", dir)?.branch).toBe("a");
+	expect(pinPush("git tag a && git push origin a", dir)).toBeNull();
+});
+
+test("a push in a loop or a function is left alone, since a later command may switch branches before it runs", () => {
+	const { dir } = repository("a");
+	for (const command of [
+		"for i in 1 2; do git push; git switch b; done",
+		"f() { git push; }; git switch b; f",
+		"(git push)",
+	])
+		expect([command, pinPush(command, dir)]).toEqual([command, null]);
+});
+
+test.each([
+	["sleep 5", true],
+	["sleep .5m", true],
+	["sleep 2 2", false],
+	["echo sleep 10", false],
+	["for f in x; do grep sleep $f; done", false],
+	["while sleep 1; do :; done", true],
+])("sleepPoll checks the executable and loop context: %s", (command, denied) => {
+	expect(
+		bash(command).some((rule) => rule.startsWith(RULES.sleepPoll)),
+		command,
+	).toBe(denied);
+});
+
+test("sleepPoll honors only the explicit user override", () => {
+	expect(bash(`${USER_ASKED} sleep 5`)).toEqual([]);
+	const { dir } = repository("quest/a");
+	expect(
+		brokenIn({ tool: "PowerShell", input: { command: `${POWERSHELL_USER_ASKED} Start-Sleep -Seconds 5` } }, dir),
+	).toEqual([]);
 });
 
 const tracks = (branch: string) => `[branch "a"]\nremote = origin\nmerge = refs/heads/${branch}\n`;
@@ -312,9 +403,9 @@ test("a rebase is blocked unless the user asked, or it ends one", () => {
 	expect(bash("gh pr merge 5 --rebase")).toEqual([askable(RULES.landPick)]);
 });
 
-const denies = (rule: string, command: string) => {
+const denies = (rule: string, command: string, agy = command) => {
 	expect(bash(command)).toEqual([askable(rule)]);
-	expect(broken({ tool: "run_command", input: { CommandLine: command } })).toEqual([agyDenial(rule)]);
+	expect(broken({ tool: "run_command", input: { CommandLine: agy } })).toEqual([agyDenial(rule)]);
 	expect(bash(`${USER_ASKED} ${command}`)).toEqual([]);
 };
 
@@ -361,13 +452,15 @@ test("a global install is pointed at Nix only where the checkout's root has a fl
 	const nested = join(dir, "packages", "a");
 	mkdirSync(nested, { recursive: true });
 	const command = "npm install -g typescript";
-	const check = (cwd: string, reached?: string) => brokenIn({ tool: "Bash", input: { command } }, cwd, reached);
+	const check = (cwd: string) => brokenIn({ tool: "Bash", input: { command } }, cwd);
 	// A flake below the root is not the repository's.
 	writeFileSync(join(nested, "flake.nix"), "");
 	expect(check(nested)).toEqual([askable(GLOBAL_INSTALL.other)]);
 	writeFileSync(join(dir, "flake.nix"), "");
 	expect(check(nested)).toEqual([askable(GLOBAL_INSTALL.flake)]);
-	expect(check(outside, dir)).toEqual([askable(GLOBAL_INSTALL.flake)]);
+	expect(brokenIn({ tool: "Bash", input: { command: `cd '${nested}' && ${command}` } }, outside, dir)).toEqual([
+		askable(GLOBAL_INSTALL.flake),
+	]);
 	expect(brokenIn({ tool: "run_command", input: { CommandLine: command, Cwd: nested } }, outside)).toEqual([
 		agyDenial(GLOBAL_INSTALL.flake),
 	]);
@@ -396,11 +489,11 @@ test("a global install follows the checkout after a cd, including a nested shell
 		expect(check(other, command)).toEqual([askable(GLOBAL_INSTALL.flake)]);
 });
 
-test("a reached checkout supplies global-install advice when cd uses an unresolved path", () => {
+test("a global install from an unknown directory gets the advice for either checkout", () => {
 	const flake = repository("a").dir;
 	writeFileSync(join(flake, "flake.nix"), "");
 	const command = `cd '$REPO' && npm install -g typescript`;
-	expect(brokenIn({ tool: "Bash", input: { command } }, outside, flake)).toEqual([askable(GLOBAL_INSTALL.flake)]);
+	expect(brokenIn({ tool: "Bash", input: { command } }, outside, flake)).toEqual([askable(RULES.globalInstall)]);
 });
 
 test.each([
@@ -438,28 +531,174 @@ test.each([
 	"git clone https://example.com/a.git %TMP%/a",
 	'git clone https://example.com/a.git "$env:TEMP\\a"',
 	"git clone https://example.com/a.git $Env:Tmp\\a",
-	"git -C $env:TEMP clone https://example.com/a.git",
 	"git clone https://example.com/a.git /home/../tmp/a",
 	"git -C /tmp clone https://example.com/a.git",
 	"git -C /tmp clone https://example.com/a.git a",
-	"git -C / -C tmp clone https://example.com/a.git",
 	"gh repo clone owner/a /tmp/a -- --depth 1",
 ])("a clone into a system temp directory is blocked unless the user asked: %s", (command) => {
-	denies(RULES.tempClone, command);
+	denies(RULES.tempClone, command, command.replace("-C /tmp ", `-C ${TEMP} `));
 });
 
 test("a clone right after a cd into a system temp directory is blocked", () => {
 	const url = "https://example.com/a.git";
+	// A `cd` to a missing directory leads nowhere known, and macOS has no `/srv`. Windows has neither.
+	const elsewhere = windows ? import.meta.dirname.replaceAll("\\", "/") : "/usr";
+	// Git Bash's `/` is where Git is installed, whose `tmp` is not the one `/tmp` leads to.
+	expect(bash(`git -C / -C tmp clone ${url}`)).toEqual([(windows ? lost : askable)(RULES.tempClone)]);
+	expect(bash(`git -C $env:TEMP clone ${url}`)).toEqual([lost(RULES.tempClone)]);
 	expect(bash(`cd /tmp && git clone ${url}`)).toEqual([askable(RULES.tempClone)]);
 	expect(bash(`cd /tmp && bash -c 'git clone ${url} a'`)).toEqual([askable(RULES.tempClone)]);
-	expect(bash(`cd '$TMPDIR' && bash -c 'git clone ${url} a'`)).toEqual([askable(RULES.tempClone)]);
+	expect(bash(`cd '$TMPDIR' && bash -c 'git clone ${url} a'`)).toEqual([lost(RULES.tempClone)]);
 	expect(bash(`cd /tmp && ${USER_ASKED} git clone ${url}`)).toEqual([]);
 	expect(bash(`cd /tmp && git clone ${url} ~/work/a`)).toEqual([]);
-	expect(bash(`cd /tmp && cd /srv && git clone ${url}`)).toEqual([]);
+	expect(bash(`cd /tmp && cd ${elsewhere} && git clone ${url}`)).toEqual([]);
 	expect(bash(`x=$(cd /tmp && ls); git clone ${url}`)).toEqual([]);
 	expect(bash(`(cd /tmp && ls); git clone ${url} .tmp/a`)).toEqual([]);
-	expect(bash(`cd /tmp && ls && cd - && git clone ${url} .tmp/a`)).toEqual([]);
-	expect(bash(`cd /tmp; cd "$(git rev-parse --show-toplevel)" && git clone ${url} .tmp/a`)).toEqual([]);
+	// Where these land is unknown, so the clone could be in the temp directory they left.
+	for (const back of ["cd -", "popd", 'cd "$(git rev-parse --show-toplevel)"']) {
+		expect(bash(`cd /tmp; ${back} && git clone ${url} .tmp/a`), back).toEqual([lost(RULES.tempClone)]);
+		expect(bash(`cd /tmp; ${back} && git clone ${url} ~/work/a`), back).toEqual([]);
+	}
+});
+
+// Runs on every platform, so Git Bash's `/tmp` is held to the same verdicts as Linux's own.
+test("a command in the temp directory is judged by the repository there", () => {
+	const main = repository("feature", "main");
+	main.git("commit", "-q", "--allow-empty", "-m", "work");
+	main.git("remote", "set-url", "origin", "https://github.com/o/r.git");
+	main.git("branch", "main");
+	main.git("update-ref", "refs/remotes/origin/main", "HEAD");
+	const spelled = (dir: string) => {
+		const inside = relative(realpathSync.native(tmpdir()), realpathSync.native(dir)).replaceAll("\\", "/");
+		return windows ? `/tmp/${inside}` : dir;
+	};
+	writeFileSync(join(main.dir, "done.md"), "Done.\n");
+	writeFileSync(join(main.dir, "pick.md"), "Maintainer decision: land it\n");
+	const url = "https://example.com/a.git";
+	const at = spelled(main.dir);
+	const cases: [string, string, (keyof typeof RULES)[]][] = [
+		[at, "git push origin feature:refs/heads/feature", []],
+		[at, "git push origin feature:refs/heads/main", ["base"]],
+		[at, "git rebase main", ["rewrite"]],
+		[at, "gh pr comment 5 --body ok", []],
+		[at, "gh pr comment 5 --body-file done.md", []],
+		[at, "gh pr comment 5 --body-file pick.md", ["landPick"]],
+		[at, "gh pr edit 5 --body ok", ["ghPrEdit"]],
+		[at, "gh pr merge 5", ["landPick"]],
+		[at, "quest pr land 5 --pick", ["landPick"]],
+		["/tmp", "git push origin feature:refs/heads/feature", []],
+		["/tmp", `git clone ${url}`, ["tempClone"]],
+		["/tmp", `git clone ${url} a`, ["tempClone"]],
+		["/tmp", `git clone ${url} ../a`, []],
+	];
+	for (const [dir, command, rules] of cases) {
+		const lines = [`cd ${dir} && ${command}`, `cd ${dir}; ${command}`];
+		if (command.startsWith("git ")) lines.push(command.replace("git", `git -C ${dir}`));
+		for (const line of lines)
+			expect(
+				brokenIn({ tool: "Bash", input: { command: line } }, outside, null, { ...local, GH_REPO: undefined }),
+				line,
+			).toEqual(rules.map((rule) => askable(RULES[rule])));
+	}
+	expect(brokenIn({ tool: "Bash", input: { command: `cd ${at} && npm install -g x` } }, outside, null, local)).toEqual([
+		askable(GLOBAL_INSTALL.other),
+	]);
+});
+
+test.skipIf(!windows)(
+	"Windows' own temp directory is one under any name, and each shell reads `/tmp` its own way",
+	() => {
+		const url = "https://example.com/a.git";
+		for (const temp of [tmpdir(), tmpdir().replaceAll("\\", "/"), tmpdir().toUpperCase()]) {
+			expect(powershell(`git clone ${url} ${temp}/a`), temp).toEqual([askable(RULES.tempClone)]);
+			expect(powershell(`cd ${temp}; git clone ${url}`), temp).toEqual([askable(RULES.tempClone)]);
+			expect(bash(`git -C '${temp}' clone ${url}`), temp).toEqual([askable(RULES.tempClone)]);
+			expect(powershell(`git clone ${url} ${temp}-other/a`), temp).toEqual([]);
+		}
+		const push = "git push origin a:refs/heads/a";
+		expect(bash(`cd /tmp && ${push}`)).toEqual([]);
+		expect(bash(`cd /tmp && git push origin a:refs/heads/main`)).toEqual([askable(RULES.base)]);
+		// These fail, so what follows runs where the line started.
+		for (const path of ["/tmp", "/c/Windows"])
+			expect(powershell(`cd ${path}; ${push}`), path).toEqual([lost(RULES.base)]);
+		for (const path of ["/", "/Windows", "/Users"])
+			expect(bash(`cd ${path}; ${push}`), path).toEqual([lost(RULES.base)]);
+	},
+);
+
+test("on Windows a path without its drive is found as PowerShell reads it", () => {
+	const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+	// Only the drive's letter is missing from it, which Linux and macOS have none of.
+	const rooted = (dir: string) => realpathSync.native(dir).replace(/^[A-Z]:/i, "");
+	const { dir } = repository("feature", "main");
+	writeFileSync(join(dir, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	const spellings = [rooted(dir), rooted(dir).replaceAll("/", "\\"), rooted(dir).replaceAll("\\", "/")];
+	const temp = `${rooted(tmpdir())}/a`;
+	try {
+		Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+		for (const path of spellings) {
+			const command = `quest --root ${path} check; gh pr merge 5 -R owner/repo`;
+			const call = { tool: "PowerShell", input: { command }, syntax: "powershell" as const };
+			expect(reachedRoot(call, outside)?.replaceAll("\\", "/"), path).toEndWith(rooted(dir).replaceAll("\\", "/"));
+		}
+		for (const path of [temp, temp.replaceAll("/", "\\")]) {
+			const command = `git clone https://example.com/a.git ${path}`;
+			expect(brokenIn({ tool: "PowerShell", input: { command } }, outside), path).toHaveLength(1);
+		}
+	} finally {
+		Object.defineProperty(process, "platform", platform);
+	}
+});
+
+test.skipIf(!windows)("a path without its drive is on the command's, whichever drive the hook runs on", () => {
+	const main = repository("feature", "main");
+	writeFileSync(join(main.dir, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	const rooted = (dir: string) => realpathSync.native(dir).replace(/^[A-Z]:/i, "");
+	const here = process.cwd();
+	const drives = [..."CDEFGHIJKLMNOPQRSTUVWXYZ"].map((letter) => `${letter}:\\`);
+	const real = drives.filter((drive) => existsSync(drive));
+	// A directory on a drive that is not there is one this process cannot be on.
+	const missing = drives.filter((drive) => !real.includes(drive)).at(-1)!;
+	const clone = `git clone https://example.com/a.git ${rooted(tmpdir())}\\a`;
+	const named = `quest --root ${rooted(main.dir)} check; gh pr merge 5 -R owner/repo`;
+	const denied = (rule: string) => askable(rule).replace(USER_ASKED, POWERSHELL_USER_ASKED);
+	const reached = (command: string, cwd: string) =>
+		reachedRoot({ tool: "PowerShell", input: { command }, syntax: "powershell" }, cwd);
+	const run = (command: string, cwd = outside) =>
+		brokenIn({ tool: "PowerShell", input: { command } }, cwd, null, local);
+	try {
+		for (const drive of real) {
+			process.chdir(drive);
+			expect(run(clone), drive).toEqual([denied(RULES.tempClone)]);
+			expect(run(`cd $X; ${clone}`), drive).toEqual([denied(RULES.tempClone + UNKNOWN_DIRECTORY)]);
+			expect(run(clone, `${missing}work`), drive).toEqual([]);
+			expect(reached(named, outside), drive).not.toBeNull();
+			expect(reached(`cd $X; ${named}`, outside), drive).not.toBeNull();
+			expect(reached(named, `${missing}work`), drive).toBeNull();
+			expect(run(`git -C ${rooted(main.dir)} push origin a:refs/heads/a`), drive).toEqual([]);
+			expect(run(`cd $X; cd ${rooted(main.dir)}; git push origin a:refs/heads/a`), drive).toEqual([
+				denied(RULES.base + UNKNOWN_DIRECTORY),
+			]);
+			expect(run(`cd ${missing[0]}:work; git push origin a:refs/heads/a`), drive).toEqual([
+				denied(RULES.base + UNKNOWN_DIRECTORY),
+			]);
+		}
+	} finally {
+		process.chdir(here);
+	}
+});
+
+test("directory-stack commands invalidate pinning in both shell syntaxes", () => {
+	const { dir } = repository("quest/a");
+	for (const command of ["pushd /tmp && git push", "popd && git push"])
+		expect(pinPush(command, dir), command).toBeNull();
+	for (const command of [
+		"Push-Location /tmp; git push",
+		"Pop-Location; git push",
+		"pushd /tmp; git push",
+		"popd; git push",
+	])
+		expect(pinPush(command, dir), command).toBeNull();
 });
 
 test.each([
@@ -577,7 +816,7 @@ test("a substitution beside a command leaves its directory and its refspec pin a
 	expect(bash(`echo $(cd /tmp; ${clone})`)).toEqual([askable(RULES.tempClone)]);
 	expect(bash(`echo $(cd /tmp; ${clone} > "$(date)")`)).toEqual([askable(RULES.tempClone)]);
 	expect(bash(`echo $(cd /tmp); ${clone}`)).toEqual([]);
-	expect(powershell(`cd /tmp; $u = 'https://'+'x'; ${clone}`)).toEqual([askable(RULES.tempClone)]);
+	expect(powershell(`cd ${TEMP}; $u = 'https://'+'x'; ${clone}`)).toEqual([askable(RULES.tempClone)]);
 	const { dir } = repository("a");
 	const check = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir);
 	expect(pinPush('git push 2> "$(mktemp)"', dir)?.command).toBe(
@@ -591,7 +830,7 @@ test("a substitution beside a command leaves its directory and its refspec pin a
 test.each(["$x = & git", "$x += & git", "[void](git", "[string]$x = git"])(
 	"PowerShell's %s after a cd keeps the directory the command runs in",
 	(git) => {
-		const clone = `cd /tmp; ${git} clone https://example.com/a.git${git.includes("(") ? ")" : ""}`;
+		const clone = `cd ${TEMP}; ${git} clone https://example.com/a.git${git.includes("(") ? ")" : ""}`;
 		expect(powershell(clone)).toEqual([askable(RULES.tempClone)]);
 	},
 );
@@ -629,8 +868,8 @@ test.each<[string, string]>([
 	["git push origin HEAD:main", askable(RULES.base)],
 	["git clone https://example.com/a.git $env:TEMP\\a", askable(RULES.tempClone)],
 	[`git clone https://example.com/a.git \${env:TEMP}\\a`, askable(RULES.tempClone)],
-	["cd $env:TEMP; git clone https://example.com/a.git", askable(RULES.tempClone)],
-	["Set-Location -Path $env:TEMP\r\ngit clone https://example.com/a.git", askable(RULES.tempClone)],
+	["cd $env:TEMP; git clone https://example.com/a.git", lost(RULES.tempClone)],
+	["Set-Location -Path $env:TEMP\r\ngit clone https://example.com/a.git", lost(RULES.tempClone)],
 	["npm.cmd i -g typescript", askable(GLOBAL_INSTALL.other)],
 ])("PowerShell breaks the rule Bash would, unless the user asked: %j", (command, rule) => {
 	expect(powershell(command)).toEqual([rule]);
@@ -693,7 +932,6 @@ test("an assignment between a cd and its push keeps the directory the push runs 
 test.each<[command: string, pinned: string | null]>([
 	["git push", "git push origin @"],
 	["Git.exe push -u origin HEAD\r\nls", "Git.exe push -u origin @\r\nls"],
-	["git push 2>&1 | Select-Object -Last 5", "git push origin @ 2>&1 | Select-Object -Last 5"],
 	["$env:QUEST_USER_ASKED='1'; git push; ls", "$env:QUEST_USER_ASKED='1'; git push origin @; ls"],
 	[`\${env:QUEST_USER_ASKED} = '1'; git push`, `\${env:QUEST_USER_ASKED} = '1'; git push origin @`],
 	["$env:GIT_DIR='C:\\b'; git push", null],
@@ -715,7 +953,7 @@ test("Bash reads a CRLF script's rules, pins its push in place, and follows quot
 	expect(bash("git rebase\r\n")).toEqual([DENIED_REWRITE]);
 	expect(bash("git push origin a:a --no-verify\r\nls")).toEqual([askable(RULES.noVerify)]);
 	expect(bash("cat <<'EOF'\r\ngit rebase main\r\nEOF\r\ngit status\r\n")).toEqual([]);
-	expect(bash("git -C '\\tmp' clone https://example.com/a.git")).toEqual([askable(RULES.tempClone)]);
+	expect(bash("git -C '\\tmp' clone https://example.com/a.git")).toEqual([lost(RULES.tempClone)]);
 });
 
 test.each([
@@ -1005,8 +1243,19 @@ test("a pick in a file is read before it is posted, from where the command runs"
 	for (const [command, rule] of [
 		["cd sub && gh api /graphql -F query=@merge.graphql", RULES.landPick],
 		["cd sub && gh api /graphql -F query=@update.graphql", RULES.ghPrEdit],
+		[`pushd / && cd '${join(dir, "sub")}' && gh api /graphql -F query=@merge.graphql`, RULES.landPick],
 	] as const)
 		expect([command, run(command)]).toEqual([command, [askable(rule)]]);
+	// A file named relative to an unknown directory cannot be read, and an absolute one still can.
+	expect(run("pushd sub && gh api /graphql -F query=@merge.graphql")).toEqual([
+		lost(RULES.landPick),
+		lost(RULES.ghPrEdit),
+	]);
+	expect(run("pushd sub && gh pr comment 5 --body-file ../note.md")).toEqual([lost(RULES.landPick)]);
+	expect(run("pushd sub && quest pr comment 5 --body-file ../note.md")).toEqual([lost(RULES.landPick)]);
+	expect(run("pushd sub && gh pr comment 5 -F - < ../note.md")).toEqual([lost(RULES.landPick)]);
+	expect(run(`pushd sub && gh pr comment 5 --body-file '${join(dir, "note.md")}'`)).toEqual([]);
+	expect(run(`pushd sub && gh pr comment 5 --body-file '${join(dir, "pick.md")}'`)).toEqual([lost(RULES.landPick)]);
 	for (const command of [
 		"gh pr comment 5 --body-file pick.md",
 		"gh pr comment 5 --body-file=pick.md",
@@ -1161,20 +1410,21 @@ test("a fork's gh base and GH_REPO select targets without authorizing them", () 
 	expect(run(`quest pr comment ${foreign}`, allowed)).toEqual([]);
 });
 
-test("gh uses the reached checkout after intermediate commands and unresolved directory changes", () => {
+test("gh is judged by the checkout a literal cd enters, and an implicit write refused where one is unknown", () => {
 	const repo = initRepository();
 	configure(repo, { "remote.origin.url": "https://github.com/mine/project.git" });
 	const env = githubEnv();
 	const start = tempDir();
 	const run = (command: string) => brokenIn({ tool: "Bash", input: { command } }, start, repo, env);
-	const commands = [
-		`cd "${repo}" && git status && gh pr create`,
-		'cd "$WT" && gh pr create',
-		'cd "$(git rev-parse --show-toplevel)" && gh issue comment 7',
-	];
-	for (const command of commands) expect(run(command), command).toEqual([]);
+	const entered = `cd "${repo}" && git status && gh pr create`;
+	expect(run(entered)).toEqual([]);
 	configure(repo, { "remote.upstream.url": "https://github.com/elsewhere/project.git" });
-	for (const command of commands) expect(run(command), command).toEqual([askable(RULES.externalOrg)]);
+	expect(run(entered)).toEqual([askable(RULES.externalOrg)]);
+	for (const move of ['cd "$WT"', 'cd "$(git rev-parse --show-toplevel)"', "pushd /", "cd -"]) {
+		expect(run(`${move} && gh pr create`), move).toEqual([lost(RULES.externalOrg)]);
+		for (const command of ["gh pr create -R mine/project", "gh pr view 7", "GH_REPO=mine/project gh pr comment 7"])
+			expect(run(`${move} && ${command}`), command).toEqual([]);
+	}
 });
 
 test("invalid authorizedOrgs fails loudly on a write and leaves reads alone", () => {

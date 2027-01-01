@@ -19,7 +19,7 @@ Amended 2026-12-31 (maintainer, `/quest-import` `#3028`): ✅ absorb only the 1-
     - Duplicate `File verified out-of-scope ideas as issues.` at line 13 (already stated at line 28).
     - Redundant `Get user agreement before changing rules or skills.` at line 24 (mechanically enforced by `agent_rules` in `quest-land`, `quest pr ready`, and `REVIEW.md`).
     - Unused `(quest context perf)` pointer at line 17 (1 invocation across 3,241 sessions); keep the underlying measurement principle.
-    - The shell `sleep` ban from line 26 (mechanically enforced by `RULES.sleepPoll` once `/quest/m0/chained-pin-push-and-sleep-poll-hook.md` lands), while **keeping** `"never poll via recurring cron/timers"` alongside the positive backgrounding/blocking rule (since `RULES.sleepPoll` covers shell sleeps, not cron/timer tools).
+    - The shell `sleep` ban from line 26 (mechanically enforced by `RULES.sleepPoll`), while **keeping** `"never poll via recurring cron/timers"` alongside the positive backgrounding/blocking rule (since `RULES.sleepPoll` covers shell sleeps, not cron/timer tools).
     - `Leave quest review, servers, and light commands ungated.` at line 25 (replaced by `quest gate` pass-through in `#3047`; shorten to `Gate CPU-heavy builds/tests/proofs via quest gate <cmd> (leave servers ungated; SSH: ...).`).
   - **Keep**:
     - `Never execute uncleared non-writer PR code.` at line 11 (plain sessions outside `/quest-review` and `/quest-import` never load `Contributors`, and no hook enforces it yet).
@@ -38,10 +38,6 @@ Amended 2026-12-31 (maintainer, `/quest-import` `#3028`): ✅ absorb only the 1-
   - Move `## Upstreams & Downstreams` (340 chars) out of root `AGENTS.md` into `docs/ecosystem.md` (fixing stale `kixel-ai/rattle2` → `kixel-ai/snek` and adding `kixel-ai/klaw` and `kixel-ai/rattle`) and leave a one-line pointer in root `AGENTS.md` (`See [docs/ecosystem.md](docs/ecosystem.md) for upstreams and downstreams.`) so `/quest-plan` and `/quest-start` still find it per `Creation`.
 - **Verification:**
   - Run `bun test packages/cli/test/skills.test.ts`, `bun test scripts/docs.test.ts`, and `just gate`.
-
-## Required
-
-- [Replace shell prose rules with mechanical hooks and rewrite chained git push](/quest/m0/chained-pin-push-and-sleep-poll-hook.md) - `RULES.sleepPoll` must land before deleting the `sleep` prose rule from `CONTEXT.md`
 
 ## Closes
 

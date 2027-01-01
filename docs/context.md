@@ -29,7 +29,7 @@ Repo instructions add to these and win on conflict. Topic packs: `quest context 
 
 ## Checked
 
-- Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it. Only a `git push` that starts the command line may leave it out, to push the current branch to its own name when it tracks no other.
+- Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it. Where the Quest hook is installed, Claude Code and Codex rewrite a safe chained push of the current branch to its own name. Every other harness and unrewritten command must include the explicit refspec.
 - Never push to the repository's default branch, by name or with `--all` or `--mirror`; push a feature branch and open a pull request instead.
 - Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.
 - Push without `--no-verify`, and fix what the pre-push hook reports instead.
@@ -43,3 +43,4 @@ Repo instructions add to these and win on conflict. Topic packs: `quest context 
 - Never install packages globally with `apt`, `dnf`, `brew`, `npm -g`, `pip --user`, or `nix profile`. With a `flake.nix`, use its dev shell, adding tools builds need, or `nix shell nixpkgs#<tool>` for a one-off; otherwise use the repository's local toolchain, or ask the user first.
 - Never clone into a system temp directory such as `/tmp` or `$TMPDIR`; put a throwaway clone under your checkout's `.tmp/`.
 - In a question dialog, start or end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options, except a yes/no question of fact such as "Is the screen on?".
+- Do not poll with `sleep` or `Start-Sleep` for 5 seconds or more, or from a shell loop. Use a blocking command, `quest wait`, or background the long wait or gate and end the turn so the harness wakes you.

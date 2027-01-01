@@ -35,7 +35,6 @@ Amended 2026-12-31 (orchestrator, `/quest-import` `#3032`): ✅ fold Alternative
 
 ## Required
 
-- [Replace shell prose rules with mechanical hooks and rewrite chained git push](/quest/m0/chained-pin-push-and-sleep-poll-hook.md) - adds the hook rules the new guards build on
 - [Guard quest branch deletion and worktree removal before they lose work](/quest/m0/guard-branch-and-worktree-cleanup.md) - its branch and worktree guards must land before deleting their guide prose
 
 ## Closes

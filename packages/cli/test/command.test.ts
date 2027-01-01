@@ -173,7 +173,7 @@ test.each<[script: string, commands: string[][], syntax: ShellSyntax]>([
 	["cat $(echo $((1 << 2))\n) && ls", [["echo", "\0"], ["cat", "\0"], ["ls"]], "posix"],
 	[
 		"echo $(case a in a) case b in b) ls;; esac;; esac) x",
-		[["case", "a", "in", "a"], ["case", "b", "in", "b"], ["ls"], ["esac"], ["esac"], ["echo", "\0", "x"]],
+		[["case", "a", "in"], ["case", "b", "in"], ["ls"], ["esac"], ["esac"], ["echo", "\0", "x"]],
 		"posix",
 	],
 	["cat <<\\EOF\n$(git push)\nEOF", [["cat"]], "posix"],
@@ -204,7 +204,7 @@ test.each<[script: string, commands: string[][], syntax: ShellSyntax]>([
 	["echo $((git push); ls)", [["git", "push"], ["ls"], ["echo", "\0"]], "posix"],
 	[
 		"echo $(case x in x) git push;; esac) a",
-		[["case", "x", "in", "x"], ["git", "push"], ["esac"], ["echo", "\0", "a"]],
+		[["case", "x", "in"], ["git", "push"], ["esac"], ["echo", "\0", "a"]],
 		"posix",
 	],
 	["& ‘git’ “push” 'it’’s'", [["git", "push", "it’s"]], "powershell"],
@@ -239,7 +239,7 @@ test("backticks close at the first unescaped delimiter even around comments and 
 test("deep nesting is read in time that does not double with each level", () => {
 	expect(simpleCommands(`echo ${"$((".repeat(60)}`)).toHaveLength(60);
 	const sums = `echo ${"$((1 + ".repeat(60)}1${"))".repeat(60)}`;
-	expect(simpleCommands(sums)).toEqual([{ argv: ["echo", "\0"], end: sums.length, depth: 0 }]);
+	expect(simpleCommands(sums)).toMatchObject([{ argv: ["echo", "\0"], end: sums.length, depth: 0 }]);
 });
 
 test("unclosed substitutions nested in arithmetic return without recursion", () => {

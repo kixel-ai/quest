@@ -1,4 +1,4 @@
-import type { SimpleCommand } from "./command";
+import type { Block, SimpleCommand } from "./command";
 
 /**
  * The simple commands of a script Windows' `cmd` runs, each word as a program built with Microsoft's C runtime splits
@@ -11,6 +11,10 @@ export function cmdCommands(script: string): SimpleCommand[] {
 	// `cmd /c` stops at the first line break, even inside quotes, and drops carriage returns.
 	const line = script.split("\n", 1)[0]!.replaceAll("\r", "");
 	let text = "";
+	let start = 0;
+	let joined: SimpleCommand["joined"];
+	// A group runs in place, but may hang on the `if` or `for` before it.
+	const blocks: Block[] = [];
 	let stdin: SimpleCommand["stdin"];
 	let writes: string[] = [];
 	let i = 0;
@@ -27,15 +31,20 @@ export function cmdCommands(script: string): SimpleCommand[] {
 	const endCommand = () => {
 		// `@` only silences the echo of a command.
 		const argv = splitArguments(text.replace(/^[\s,;=@]+/, ""));
-		if (argv.length)
+		if (argv.length) {
 			commands.push({
 				argv,
+				start,
 				end: i,
 				depth: 0,
+				blocks: [...blocks],
+				...(joined !== undefined && { joined }),
+				...(joined === "|" && { detached: true }),
 				...(stdin !== undefined && { stdin }),
 				...(writes.length > 0 && { writes }),
 			});
-		else {
+			joined = undefined;
+		} else {
 			// A redirection after a group, such as `(a & b) > file`, takes what its commands write.
 			const last = commands.at(-1);
 			if (last && writes.length) last.writes = [...(last.writes ?? []), ...writes];
@@ -49,7 +58,15 @@ export function cmdCommands(script: string): SimpleCommand[] {
 		const operator = line[i];
 		if (operator !== "<" && operator !== ">") {
 			endCommand();
-			i++;
+			const pair = line.slice(i, i + 2);
+			if (pair === "&&" || pair === "||") joined = pair;
+			else if (operator === "|") {
+				joined = operator;
+				if (commands.length) commands.at(-1)!.detached = true;
+			} else if (operator === "(") blocks.push({ kind: "maybe" });
+			else if (operator === ")") blocks.pop();
+			i += joined === pair ? 2 : 1;
+			start = i;
 			continue;
 		}
 		// A digit that is a word of its own names the stream.

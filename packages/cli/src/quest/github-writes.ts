@@ -5,6 +5,7 @@ import { originRepository, parsePull, readRemote, remoteRepository } from "../pr
 import { git } from "../sys/git";
 import { readConfig } from "../sys/user-config";
 import { type CommandInput, namedText, STDIN_FILES } from "./command-input";
+import type { Directory } from "./directory";
 
 /** A tool call trusts the original checkout, even if a command changes directory or selects a fork parent. */
 export function externalOwner(repo: string, env: NodeJS.ProcessEnv) {
@@ -447,7 +448,7 @@ export function apiGraphqlText(args: string[], input: CommandInput): string[] {
 
 export function externalGhWrite(
 	args: string[],
-	dir: string,
+	dir: Directory,
 	ghRepo: string | undefined,
 	external: (owner: string) => boolean,
 	input: CommandInput = { dir, line: "" },
@@ -455,7 +456,7 @@ export function externalGhWrite(
 	const parsed = parseGhArguments(args);
 	const { words, repo } = parsed;
 	const [group, command = "", ...positionals] = words;
-	const implicit = () => (ghRepo ? repoOwner(ghRepo) : defaultOwner(dir));
+	const implicit = () => (ghRepo ? repoOwner(ghRepo) : dir.known ? defaultOwner(dir.path) : null);
 	if (group === "api") {
 		const method = (parsed.method ?? (parsed.hasBody ? "POST" : "GET")).toUpperCase();
 		if (method === "GET") return false;
@@ -474,15 +475,16 @@ export function externalGhWrite(
 				piped ||
 				text.includes(UNREADABLE_FILE) ||
 				parsed.fields.some(({ name, value }) => name === "query" && (value.includes("\0") || isVariable(value)));
-			return (
-				(unknown || text.some((part) => /\bmutation\b/.test(part))) && external(repo ? repoOwner(repo) : implicit())
-			);
+			if (!unknown && !text.some((part) => /\bmutation\b/.test(part))) return false;
+			const target = repo ? repoOwner(repo) : implicit();
+			return target === null || external(target);
 		}
 		const owner = /^(?:https:\/\/api\.github\.com)?\/?repos\/([^/]+)\/[^/]+\/(?:issues|pulls)(?:[/?]|$)/i.exec(
 			command,
 		)?.[1];
 		if (!owner) return false;
-		return external(owner === "{owner}" || owner === ":owner" ? implicit() : owner);
+		const target = owner === "{owner}" || owner === ":owner" ? implicit() : owner;
+		return target === null || external(target);
 	}
 	if ((group !== "issue" && group !== "pr") || !GH_WRITES.has(command)) return false;
 	let explicit = repo !== undefined;
@@ -493,5 +495,7 @@ export function externalGhWrite(
 		if (external(owner)) return true;
 		explicit = true;
 	}
-	return !explicit && external(implicit());
+	if (explicit) return false;
+	const target = implicit();
+	return target === null || external(target);
 }

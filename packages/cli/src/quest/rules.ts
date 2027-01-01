@@ -2,8 +2,9 @@
 // agent's tool calls and turn ends by `quest hook` instead of read as prose.
 // Each check judges only what the call or stop itself shows.
 
-import { existsSync, readFileSync } from "node:fs";
-import { basename, dirname, join, posix, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { type ScriptSyntax, type ShellSyntax, type SimpleCommand, simpleCommands } from "@kixel-ai/quest-core/command";
 import { isReference, lines } from "@kixel-ai/quest-core/init";
 import { maintainerDecision } from "@kixel-ai/quest-core/land-pick";
@@ -18,7 +19,8 @@ import {
 } from "@kixel-ai/quest-core/wrappers";
 import { GitError, git as runGit } from "../sys/git";
 import { checkoutRoot } from "../sys/path";
-import { type CommandInput, locate, namedText, STDIN_FILES } from "./command-input";
+import { type CommandInput, namedText, STDIN_FILES } from "./command-input";
+import { type Directory, enter, follow, isRelative, known, moves, readings } from "./directory";
 import {
 	apiGraphqlText,
 	apiInput,
@@ -60,7 +62,7 @@ export const GLOBAL_INSTALL = {
 /** Each checked rule, as `quest hook` gives it when denying a call that breaks it, but for `GLOBAL_INSTALL`. */
 export const RULES = {
 	refspec:
-		"Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it. Only a `git push` that starts the command line may leave it out, to push the current branch to its own name when it tracks no other.",
+		"Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it. Where the Quest hook is installed, Claude Code and Codex rewrite a safe chained push of the current branch to its own name. Every other harness and unrewritten command must include the explicit refspec.",
 	base: "Never push to the repository's default branch, by name or with `--all` or `--mirror`; push a feature branch and open a pull request instead.",
 	rewrite:
 		"Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.",
@@ -82,6 +84,8 @@ export const RULES = {
 		"Never clone into a system temp directory such as `/tmp` or `$TMPDIR`; put a throwaway clone under your checkout's `.tmp/`.",
 	recommend:
 		'In a question dialog, start or end each option you recommend with `(Recommended)`, and recommend one in every question with two or more options, except a yes/no question of fact such as "Is the screen on?".',
+	sleepPoll:
+		"Do not poll with `sleep` or `Start-Sleep` for 5 seconds or more, or from a shell loop. Use a blocking command, `quest wait`, or background the long wait or gate and end the turn so the harness wakes you.",
 } as const;
 
 /**
@@ -250,11 +254,19 @@ const ASKABLE: ReadonlySet<Rule> = new Set<Rule>([
 	"globalInstall",
 	"tempClone",
 	"ghPrEdit",
+	"sleepPoll",
 ]);
 
 /** The way through a denial, for a command written in `syntax` that the user asked for. */
 const asked = (syntax: ShellSyntax) =>
 	` If the user asked for this in their own words, prefix the command with ${askedPrefix(syntax)}.`;
+
+/** The rules that turn on the directory a command runs in, so refuse one whose directory is unknown. */
+const BY_DIRECTORY: ReadonlySet<Rule> = new Set<Rule>(["base", "externalOrg", "landPick", "ghPrEdit", "tempClone"]);
+
+/** What the denial of a `BY_DIRECTORY` rule adds when the line runs a command in an unknown directory. */
+export const UNKNOWN_DIRECTORY =
+	" Part of this line runs in a directory that cannot be told from it, which is refused as if it broke the rule: start the line with `cd` to the literal absolute path of a directory already there and `&&`, or name the target with `git -C <path>` or `gh --repo`.";
 
 /** A tool call as Claude Code, Codex, and Antigravity hand it to a `PreToolUse` hook. */
 export interface ToolCall {
@@ -289,17 +301,6 @@ function shellCall({ tool, input, syntax = callSyntax(tool) }: ToolCall, cwd: st
 	return { line, syntax, start: resolve(cwd, typeof input.Cwd === "string" ? input.Cwd : "") };
 }
 
-/** The programs that change directory in each shell. */
-const CHANGES_DIRECTORY: Record<ScriptSyntax, readonly string[]> = {
-	posix: ["cd"],
-	powershell: ["cd", "chdir", "sl", "set-location"],
-	cmd: ["cd", "chdir"],
-};
-
-/** An option of those programs, which names no directory. */
-const isDirectoryOption = (arg: string, syntax: ScriptSyntax) =>
-	syntax === "cmd" ? /^\/d$/i.test(arg) : arg.startsWith("-");
-
 /**
  * The root of the first checkout using Quest that `call`, made from a directory `cwd` outside any, enters or names with
  * `cd`, `git -C`, or `quest --root` in a command line that runs `git`, `gh`, or `quest`, so `broken` judges it too, or
@@ -308,58 +309,69 @@ const isDirectoryOption = (arg: string, syntax: ScriptSyntax) =>
 export function reachedRoot(call: ToolCall, cwd: string): string | null {
 	const run = shellCall(call, cwd);
 	if (run === null || !/git|gh|quest/i.test(run.line)) return null;
-	const targets = { dirs: new Set([""]), runs: false };
-	collectTargets(run.line, run.syntax, "", targets);
+	const targets = { dirs: new Set([run.start]), runs: false };
+	collectTargets(run.line, run.syntax, known(run.start), targets);
 	if (!targets.runs) return null;
 	for (const dir of targets.dirs) {
-		const root = questRoot(locate(run.start, dir));
+		const root = questRoot(dir);
 		if (root !== null) return root;
 	}
 	return null;
 }
 
 /**
- * Add each directory `line`, run from `cwd`, enters or names to `targets`, and whether it runs `git`, `gh`, or `quest`.
- * A `cd` in a subshell also moves the commands after it, but every directory entered counts, so none is lost.
+ * Add each directory `line`, run from `from`, enters or names to `targets`, and whether it runs `git`, `gh`, or `quest`.
+ * One named counts even where the shell may not get there, as with Git Bash's `/c/` in PowerShell, so none is lost.
  */
 function collectTargets(
 	line: string,
 	syntax: ScriptSyntax,
-	cwd: string,
+	from: Directory,
 	targets: { dirs: Set<string>; runs: boolean },
 ) {
-	for (const simple of simpleCommands(line, syntax)) {
+	const commands = simpleCommands(line, syntax);
+	const places = follow(commands, syntax, from);
+	for (const [index, simple] of commands.entries()) {
+		const named: string[] = [];
 		const { argv } = unwrap(simple.argv, {
 			quest: (_, all) => {
 				targets.runs = true;
 				for (const [i, arg] of all.entries()) {
 					if (arg === "--") break;
 					const root = arg === "--root" ? all[i + 1] : /^--root=(.*)$/s.exec(arg)?.[1];
-					if (root !== undefined) targets.dirs.add(within(cwd, root));
+					if (root !== undefined) named.push(root);
 				}
 			},
 		});
+		const cwd = places[index]!;
+		if (cwd.known) targets.dirs.add(cwd.path);
 		const script = shellScript(argv);
-		if (script !== undefined) {
-			collectTargets(script, shellScriptSyntax(argv), cwd, targets);
-			continue;
-		}
+		if (script !== undefined) collectTargets(script, shellScriptSyntax(argv), cwd, targets);
 		const [name = "", ...args] = argv;
 		const program = programName(name);
-		if (CHANGES_DIRECTORY[syntax].includes(program)) {
-			// `cd -` and other options name no directory; a bare `cd` goes home.
-			cwd = within(cwd, args.find((arg) => !isDirectoryOption(arg, syntax)) ?? (args.length > 0 ? "." : "~"));
-			targets.dirs.add(cwd);
+		if (moves(argv, syntax)) {
+			named.push(...args.filter((arg) => !arg.startsWith("-")));
+			// Alone, pwsh's `cd` goes home, where Windows PowerShell's stays.
+			if (args.length === 0 && syntax === "powershell") named.push("~");
 		} else if (program === "git") {
 			targets.runs = true;
-			targets.dirs.add(gitDirectory(args, cwd).cwd);
+			const { cwd: worksIn } = gitDirectory(args, cwd, syntax);
+			if (worksIn.known) targets.dirs.add(worksIn.path);
+			named.push(...args.filter((_, i) => args[i - 1] === "-C"));
 		} else if (program === "gh") targets.runs = true;
+		for (const path of named) {
+			const here = readings(cwd, path);
+			// On Windows one whose drive, or directory on it, is unknown could be in that of any directory so far.
+			const found =
+				here.length > 0 || isRelative(path) ? here : [...targets.dirs].flatMap((dir) => readings(known(dir), path));
+			for (const dir of found) targets.dirs.add(dir);
+		}
 	}
 }
 
 /**
  * The rules `call`, made from the directory `cwd`, breaks, each said once, in the order of `RULES`. `reached` is the
- * checkout a call from outside any works in (see `reachedRoot`).
+ * checkout a call from outside any works in (see `reachedRoot`), whose owner its GitHub writes may name.
  */
 export function broken(
 	call: ToolCall,
@@ -368,17 +380,23 @@ export function broken(
 	env: NodeJS.ProcessEnv = process.env,
 ): string[] {
 	const found = new Set<Rule>();
-	const globalInstallDirs: string[] = [];
+	const globalInstallDirs: Directory[] = [];
 	const run = shellCall(call, cwd);
-	const repo = reached ?? run?.start ?? cwd;
+	const checks: Checks = {
+		start: run?.start ?? cwd,
+		external: externalOwner(reached ?? run?.start ?? cwd, env),
+		globalInstallDirs,
+		lost: false,
+	};
 	if (run !== null)
 		shell(
 			run.line,
 			run.syntax,
 			found,
-			run.start,
-			{ repo, external: externalOwner(repo, env), globalInstallDirs },
+			known(run.start),
+			checks,
 			env.GH_REPO,
+			call.tool === "Bash" || call.tool === "PowerShell",
 		);
 	switch (call.tool) {
 		// Claude Code's question dialog, Codex's, and Antigravity's.
@@ -394,7 +412,10 @@ export function broken(
 		.map((key) => {
 			const syntax = run?.syntax ?? "posix";
 			if (key === "ghJobLogs") return ghJobLogsRule(syntax);
-			const rule = key === "globalInstall" ? globalInstall(globalInstallDirs) : RULES[key];
+			const rule =
+				key === "globalInstall"
+					? globalInstall(globalInstallDirs)
+					: RULES[key] + (checks.lost && BY_DIRECTORY.has(key) ? UNKNOWN_DIRECTORY : "");
 			return ASKABLE.has(key) ? rule + asked(syntax) : rule;
 		});
 }
@@ -422,44 +443,52 @@ function hasOptionValueAwareHelp(
 	return false;
 }
 
-/** The global-install denial for `dirs`, pointing at Nix only when every checkout has a `flake.nix`. */
-function globalInstall(dirs: readonly string[]): string {
-	return dirs.every((dir) => existsSync(join(checkoutRoot(dir), "flake.nix")))
+/** The global-install denial for `dirs`, pointing at Nix only when every checkout has a `flake.nix`, and at either when one is unknown. */
+function globalInstall(dirs: readonly Directory[]): string {
+	const paths = dirs.flatMap((dir) => (dir.known ? [dir.path] : []));
+	if (paths.length < dirs.length) return RULES.globalInstall;
+	return paths.every((path) => existsSync(join(checkoutRoot(path), "flake.nix")))
 		? GLOBAL_INSTALL.flake
 		: GLOBAL_INSTALL.other;
 }
 
+/** What `shell` checks a command line with, and collects beside the rules it breaks. */
+interface Checks {
+	/** The directory the call starts in. */
+	start: string;
+	external: (owner: string) => boolean;
+	globalInstallDirs: Directory[];
+	/** Whether a `git`, `gh`, or `quest` on the line runs in an unknown directory. */
+	lost: boolean;
+	/** The names of files the lines around a script write. */
+	written?: ReadonlySet<string>;
+}
+
 /**
- * Check each simple command in a shell command line run from `start`, following `sh -c` into its script, which inherits `inherited`
- * and follows a `cd` to `entered`, if any. A push whose directory is unknown is judged in `repo`. Only a `cd` right before a command tells where it runs: following one any
- * further would take subshells, `cd -`, and `popd` too.
+ * Check each simple command in a shell command line run from `from`, following `sh -c` into its script, which inherits
+ * `inherited`. A rule that turns on the repository, or a file named relative to the directory, refuses a command whose
+ * directory is unknown (see `follow`).
  */
 function shell(
 	line: string,
 	syntax: ScriptSyntax,
 	found: Set<Rule>,
-	start: string,
-	context: {
-		repo: string;
-		external: (owner: string) => boolean;
-		globalInstallDirs: string[];
-		written?: ReadonlySet<string>;
-	},
+	from: Directory,
+	checks: Checks,
 	ghRepo: string | undefined,
+	rewriteChained: boolean,
 	inherited?: boolean,
-	entered = "",
 ) {
-	const { repo, external, globalInstallDirs } = context;
+	const { start, external, globalInstallDirs } = checks;
 	// Only a call's own command line can hold a push that `pinPush` reads, never a script's inside it.
-	let pinned = inherited === undefined && syntax !== "cmd" ? pinPush(line, start, syntax) : null;
+	const pinned = inherited === undefined && syntax !== "cmd" ? pins(line, syntax, from, rewriteChained) : null;
 	// PowerShell's statement attesting that the user asked for the command right after it.
 	let attested: SimpleCommand | null = null;
-	// The directory the last command entered at each depth of substitution, "" when it entered none.
-	const directories = [entered];
 	const commands = simpleCommands(line, syntax);
-	const written = new Set(context.written);
+	const places = follow(commands, syntax, from);
+	const written = new Set<string>(checks.written);
 	for (const { writes = [] } of commands) for (const file of writes) written.add(basename(file));
-	for (const simple of commands) {
+	for (const [index, simple] of commands.entries()) {
 		const env = new Set<string>();
 		// A substitution's commands are listed before the command holding it, which the statement is for.
 		const substituted = attested !== null && simple.depth > attested.depth;
@@ -479,12 +508,8 @@ function shell(
 			// PowerShell runs `NAME=value` as a program, so it attests nothing there.
 			...(syntax === "posix" && { env }),
 		});
-		// A substitution starts where the command holding it runs, and moves nothing outside itself.
-		const cwd = directories
-			.slice(0, simple.depth + 1)
-			.filter((dir) => dir !== undefined)
-			.at(-1)!;
-		const input: CommandInput = { dir: locate(start, cwd), stdin: simple.stdin, line, written };
+		const cwd = places[index]!;
+		const input: CommandInput = { dir: cwd, stdin: simple.stdin, line, written };
 		let target = ghRepo;
 		for (const word of env) if (word.startsWith("GH_REPO=")) target = word.slice("GH_REPO=".length);
 		if (argv[0] === "export") {
@@ -493,26 +518,20 @@ function shell(
 		// A command's own assignment, whatever its value, replaces what it inherits.
 		const own = [...env].filter((word) => word.startsWith("QUEST_USER_ASKED=")).at(-1);
 		const asked = own === undefined ? inherited === true : own === USER_ASKED;
+		if (!cwd.known && (quests.length > 0 || programName(argv[0] ?? "") === "gh")) checks.lost = true;
 		if (!asked && quests.some((args) => externalQuestWrite(args, external))) found.add("externalOrg");
 		if (!asked && quests.some((args) => questLandPick(args, input))) found.add("landPick");
-		const next = CHANGES_DIRECTORY[syntax].includes(programName(argv[0] ?? "")) ? enteredDirectory(argv, syntax) : "";
-		directories.length = simple.depth;
-		// PowerShell's `$x = 'a' + 'b'` reads like a command's output kept in a variable, but moves nothing.
-		directories[simple.depth] = next || (syntax === "powershell" && assigns(simple.argv) ? cwd : "");
+		if (
+			!asked &&
+			(commandSleep(argv, syntax) ||
+				(simple.blocks.some(({ kind }) => kind === "loop") && sleepInvocation(argv, syntax)))
+		)
+			found.add("sleepPoll");
 		const script = shellScript(argv);
 		if (script !== undefined) {
-			const nestedDir = cwd === "" ? start : locate(start, cwd);
-			const known = cwd !== "" && existsSync(nestedDir);
-			shell(
-				script,
-				shellScriptSyntax(argv),
-				found,
-				known ? nestedDir : start,
-				{ ...context, written },
-				target,
-				asked,
-				known ? nestedDir : cwd,
-			);
+			const nested = { ...checks, written };
+			shell(script, shellScriptSyntax(argv), found, cwd, nested, target, rewriteChained, asked);
+			if (nested.lost) checks.lost = true;
 			continue;
 		}
 		const [name, ...args] = argv;
@@ -528,8 +547,7 @@ function shell(
 			if (!help("--version", "-V")) found.add("load");
 		} else if (program === "gh") {
 			if (help()) continue;
-			if (!asked && externalGhWrite(args, commandDirectory(start, cwd, repo), target, external, input))
-				found.add("externalOrg");
+			if (!asked && externalGhWrite(args, cwd, target, external, input)) found.add("externalOrg");
 			if (!asked && ghJobLogs(args)) found.add("ghJobLogs");
 			if (!asked && ghLandPick(args, input)) found.add("landPick");
 			// `xargs` reads the redirected stdin itself, for arguments.
@@ -537,24 +555,15 @@ function shell(
 			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin) && (asked || !directPrEdit))
 				found.add("ghBodyFile");
 			if (!asked && directPrEdit) found.add("ghPrEdit");
-			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd))
+			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd, start))
 				found.add("tempClone");
 		} else if (program === "git") {
-			git(args, asked, found, cwd, { start, repo }, simple.depth === 0 ? pinned : null);
-			// Nothing but assignments comes before a push `pinPush` reads, so it is the line's first `git` of its own.
-			if (simple.depth === 0) pinned = null;
+			git(args, asked, found, cwd, syntax, checks, simple.depth === 0 ? pinned?.branches.get(simple.start) : undefined);
 		} else if (!asked && !help() && installsGlobally(program, args)) {
 			found.add("globalInstall");
-			globalInstallDirs.push(commandDirectory(start, cwd, repo));
+			globalInstallDirs.push(cwd);
 		}
 	}
-}
-
-/** If the shell alone knows a cd target, judge the command in the checkout this call reached. */
-function commandDirectory(start: string, cwd: string, repo: string): string {
-	if (!cwd) return repo;
-	const dir = locate(start, cwd);
-	return existsSync(dir) ? dir : repo;
 }
 
 /**
@@ -577,11 +586,6 @@ function attests(argv: string[]): boolean {
 		/^(?:\$env:QUEST_USER_ASKED|\$\{env:QUEST_USER_ASKED\})$/i.test(variable!) &&
 		value === "1"
 	);
-}
-
-/** The directory a `cd` names, or "" for none. PowerShell may name its parameter first, as in `-LiteralPath C:\a`. */
-function enteredDirectory(argv: string[], syntax: ScriptSyntax): string {
-	return (syntax === "posix" ? argv[1] : argv.slice(1).find((arg) => !isDirectoryOption(arg, syntax))) ?? "";
 }
 
 /** Options of the package managers below that take the next word and can precede a subcommand. */
@@ -657,15 +661,36 @@ const CLONE_VALUE_OPTIONS = new Set(
 	--upload-pack --upstream-remote-name`.split(/\s+/),
 );
 
-/** Whether the clone `args` describe, run from `cwd`, lands in a system temp directory. */
-function clonesToTemp(args: string[], cwd: string): boolean {
+/** Whether the clone `args` describe, run in `cwd` by a call that starts in `start`, lands in a system temp directory. */
+function clonesToTemp(args: string[], cwd: Directory, start: string): boolean {
 	const positionals: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		if (CLONE_VALUE_OPTIONS.has(args[i]!)) i++;
 		else if (!args[i]!.startsWith("-")) positionals.push(args[i]!);
 	}
 	const [source, destination = "."] = positionals;
-	return source !== undefined && TEMP.test(within(cwd, destination));
+	if (source === undefined) return false;
+	if (!isRelative(destination)) return TEMP.test(within("", destination)) || inWindowsTemp(cwd, destination);
+	if (!cwd.known) return true;
+	// A call already working in a temp directory may clone beside its work.
+	const entered = relative(start, cwd.path);
+	if (!/^\.\.(?:[\\/]|$)/.test(entered) && !isAbsolute(entered)) return TEMP.test(within(entered, destination));
+	return TEMP.test(within(cwd.path, destination)) || inWindowsTemp(cwd, destination);
+}
+
+/**
+ * Whether `path` in `cwd` is in Windows' temp directory, which is under the user's own rather than at a `TEMP` path. One
+ * whose drive, or directory on it, is unknown could be in the temp directory's.
+ */
+function inWindowsTemp(cwd: Directory, path: string): boolean {
+	// As `TEMP` does, take a home directory for none.
+	if (process.platform !== "win32" || path.startsWith("~")) return false;
+	const here = readings(cwd, path);
+	return (here.length > 0 ? here : readings(known(tmpdir()), path)).some((to) => {
+		// Only what is there resolves to one spelling, of short names, case, and links.
+		while (!existsSync(to) && dirname(to) !== to) to = dirname(to);
+		return `${canonicalPath(to)}/`.startsWith(`${canonicalPath(tmpdir())}/`);
+	});
 }
 
 function ghJobLogs(args: string[]): boolean {
@@ -900,34 +925,37 @@ const GIT_VALUE_OPTIONS = new Set([
 	"--config-env",
 ]);
 
-/** Where `git argv`, run from `cwd`, works once its `-C` options apply, and its arguments from the subcommand on. */
-function gitDirectory(argv: string[], cwd: string): { cwd: string; rest: string[] } {
+/** Where `git argv`, run in `cwd` by the shell reading `syntax`, works once its `-C` options apply, and its arguments from the subcommand on. */
+function gitDirectory(argv: string[], cwd: Directory, syntax: ScriptSyntax): { cwd: Directory; rest: string[] } {
 	let i = 0;
 	while (i < argv.length && argv[i]!.startsWith("-")) {
 		const option = argv[i]!;
-		if (option === "-C" && argv[i + 1] !== undefined) cwd = within(cwd, argv[i + 1]!);
-		else if (option.startsWith("-C") && option.length > 2) cwd = within(cwd, option.slice(2));
+		if (option === "-C" && argv[i + 1] !== undefined) cwd = enter(cwd, argv[i + 1]!, syntax, true);
+		else if (option.startsWith("-C") && option.length > 2) cwd = enter(cwd, option.slice(2), syntax, true);
 		i += GIT_VALUE_OPTIONS.has(option) ? 2 : 1;
 	}
 	return { cwd, rest: argv.slice(i) };
 }
 
+/** Check `git argv`, run in `from`, where `pinned` is the branch `pinPush` names for a push that names none. */
 function git(
 	argv: string[],
 	asked: boolean,
 	found: Set<Rule>,
-	from: string,
-	{ start, repo }: { start: string; repo: string },
-	pinned: PinnedPush | null,
+	from: Directory,
+	syntax: ScriptSyntax,
+	checks: Checks,
+	pinned: string | undefined,
 ) {
-	const { cwd, rest } = gitDirectory(argv, from);
+	const { cwd, rest } = gitDirectory(argv, from, syntax);
+	if (!cwd.known) checks.lost = true;
 	const [sub, ...args] = rest;
 	// Help is an option, never a value passed to `--push-option` or another value-taking flag.
 	if (hasOptionValueAwareHelp(argv, ["--help", "-h"], PUSH_VALUE_OPTIONS)) return;
 	if (sub === "push") {
-		push(args, asked, found, commandDirectory(start, cwd, repo), pinned);
+		push(args, asked, found, cwd, pinned);
 	} else if (sub === "clone") {
-		if (!asked && clonesToTemp(args, cwd)) found.add("tempClone");
+		if (!asked && clonesToTemp(args, cwd, checks.start)) found.add("tempClone");
 	} else if (sub === "rebase") {
 		if (!asked && !args.some((arg) => ["--abort", "--quit", "--show-current-patch"].includes(arg)))
 			found.add("rewrite");
@@ -940,7 +968,7 @@ function git(
 /** `git push` options that take the next word. */
 const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
 
-function push(args: string[], asked: boolean, found: Set<Rule>, dir: string, pinned: PinnedPush | null) {
+function push(args: string[], asked: boolean, found: Set<Rule>, dir: Directory, pinned: string | undefined) {
 	const positionals: string[] = [];
 	const flags: string[] = [];
 	let repo = false;
@@ -966,15 +994,16 @@ function push(args: string[], asked: boolean, found: Set<Rule>, dir: string, pin
 	// `--tags` pushes every tag beside any refspecs given, which still need a `:`.
 	const tagsOnly = flags.includes("--tags") && refspecs.length === 0;
 	const implicit = refspecs.length === 0 || refspecs.some((spec) => !spec.includes(":"));
-	if (!whole && !deleting && !tagsOnly && implicit && pinned === null) found.add("refspec");
+	if (!whole && !deleting && !tagsOnly && implicit && pinned === undefined) found.add("refspec");
 	if (asked) return;
 	const targets = refspecs.map((spec) => spec.replace(/^\+/, "").replace(/^[^:]*:/, ""));
-	if (pinned !== null) targets.push(pinned.branch);
+	if (pinned !== undefined) targets.push(pinned);
 	// Asking git for the default branch is worth it only when a target could be one. `:` alone pushes every
 	// branch both sides have.
 	if (whole || targets.includes("")) found.add("base");
 	else if (targets.length > 0) {
-		const base = defaultBranch(dir);
+		if (!dir.known) return found.add("base");
+		const base = defaultBranch(dir.path);
 		if (targets.some((target) => targetsBranch(target, base))) found.add("base");
 	}
 }
@@ -986,6 +1015,18 @@ function targetsBranch(target: string, branch: string): boolean {
 	const [before, after] = full.split("*");
 	if (after === undefined) return full === ref;
 	return ref.length >= before!.length + after.length && ref.startsWith(before!) && ref.endsWith(after);
+}
+
+function canonicalPath(path: string): string {
+	const normalize = (value: string) => {
+		const result = value.replaceAll("\\", "/");
+		return process.platform === "win32" ? result.toLowerCase() : result;
+	};
+	try {
+		return normalize(realpathSync.native(path));
+	} catch {
+		return normalize(resolve(path));
+	}
 }
 
 /** What git prints for `args` in `dir`, or "" when it fails, as outside a repository or on a detached HEAD. */
@@ -1006,18 +1047,54 @@ function defaultBranch(dir: string): string {
 	);
 }
 
-/** A push of the current branch to its own name, and the command line that says so with an explicit refspec. */
-interface PinnedPush {
-	branch: string;
+/** The branch each rewritten `git push` sends, by where the push starts, and the command line naming them all. */
+interface Pins {
+	branches: Map<number, string>;
 	command: string;
 }
 
-/** A `git push` starting a command line in each shell, with nothing before it but Quest's own variables. */
-const LEADING_PUSH: Record<ShellSyntax, RegExp> = {
-	posix: /^\s*(?:QUEST_\w+=[\w./-]*[ \t]+)*(?i:git(?:\.exe)?)[ \t]+push(?![^\s;&|)<>])/,
-	powershell:
-		/^\s*(?:(?i:\$env:QUEST_\w+|\$\{env:QUEST_\w+\})[ \t]*=[ \t]*(['"]?)[\w./-]+\1[ \t]*(?:;|\r?\n)\s*)*(?i:git(?:\.exe)?)[ \t]+push(?![^\s;&|)<>])/,
-};
+/** Whether a parsed command invokes a long sleep. Loop membership is supplied by the command parser. */
+function commandSleep(argv: string[], syntax: ScriptSyntax): boolean {
+	const program = programName(argv[0] ?? "");
+	if (syntax === "posix" ? program !== "sleep" : !["start-sleep", "sleep"].includes(program)) return false;
+	const args = argv.slice(1);
+	if (syntax === "posix") {
+		let total = 0;
+		for (const arg of args) {
+			if (/^infinity$/i.test(arg)) return true;
+			const match = /^(\d*(?:\.\d+)?)([smhd]?)$/i.exec(arg);
+			if (!match) return false;
+			total += Number(match[1]) * ({ "": 1, s: 1, m: 60, h: 3600, d: 86400 }[match[2]!.toLowerCase()] ?? 0);
+		}
+		return total >= 5;
+	}
+	let positional = false;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		const parameter = /^-([a-z]+)(?::(.*))?$/i.exec(arg);
+		const name = parameter?.[1]?.toLowerCase();
+		const value = parameter?.[2] ?? args[++i] ?? "";
+		if (name !== undefined && ("seconds".startsWith(name) || name === "s")) return Number(value) >= 5;
+		if (name !== undefined && ("milliseconds".startsWith(name) || name === "ms" || name === "m"))
+			return Number(value) >= 5000;
+		if (name !== undefined && "duration".startsWith(name)) {
+			const time = /^(?:(\d+):)?(\d+):(\d+(?:\.\d+)?)$/.exec(value);
+			if (time) return Number(time[1] ?? 0) * 3600 + Number(time[2]) * 60 + Number(time[3]) >= 5;
+			if (/^\d+(?:\.\d+)?$/.test(value)) return Number(value) >= 5;
+			return true;
+		}
+		if (!arg.startsWith("-") && !positional) {
+			positional = true;
+			if (Number(arg) >= 5) return true;
+		}
+	}
+	return false;
+}
+
+function sleepInvocation(argv: string[], syntax: ScriptSyntax): boolean {
+	const program = programName(argv[0] ?? "");
+	return syntax === "powershell" ? ["start-sleep", "sleep"].includes(program) : program === "sleep";
+}
 
 /** `git push` options that take no value and change no target. */
 const PLAIN_PUSH_OPTIONS = new Set(
@@ -1029,49 +1106,150 @@ const PLAIN_PUSH_OPTIONS = new Set(
 const PLAIN_WORD = /^[\w./:@+-]+$/;
 
 /**
- * The push of the current branch that starts the command line `line`, written in `syntax` and run from `cwd`, when it names no refspec or
- * only `HEAD` or that branch, and git's configuration sends it to the branch's own name; otherwise null. Nothing
- * runs before it, so the branch checked out in `cwd` is the one it pushes. A branch tracking one of another name is
- * null, since its own name could make a stray remote branch.
+ * The command line `line`, written in `syntax` and run from `cwd`, with an explicit refspec in each top-level `git push`
+ * that names no more than a remote and a branch, and the first branch so pushed; or null when there is none to rewrite.
+ * Each must run in a known directory whose configuration sends the branch to its own name: a branch tracking one of
+ * another name is left alone, since its own could make a stray remote branch. Without `chained`, only a push of the
+ * current branch that starts the line counts.
  */
-export function pinPush(line: string, cwd: string, syntax: ShellSyntax = "posix"): PinnedPush | null {
-	const prefix = LEADING_PUSH[syntax].exec(line)?.[0];
-	if (prefix === undefined) return null;
-	// PowerShell's assignments are statements of their own.
-	const first = simpleCommands(line, syntax).find((simple) => simple.depth === 0 && simple.end >= prefix.length);
-	if (first === undefined) return null;
-	const args = line
-		.slice(prefix.length, first.end)
-		.split(/[ \t]+/)
-		.filter(Boolean);
-	// Quoting, a continuation, or a redirection among the arguments leaves the text unlike what git gets.
-	if (args.join(" ") !== first.argv.slice(first.argv.indexOf("push") + 1).join(" ")) return null;
-	const options = args.filter((arg) => arg.startsWith("-"));
-	const [named, refspec, ...extra] = args.filter((arg) => !arg.startsWith("-"));
-	if (extra.length > 0 || options.some((option) => !PLAIN_PUSH_OPTIONS.has(option))) return null;
+export function pinPush(
+	line: string,
+	cwd: string,
+	syntax: ShellSyntax = "posix",
+	chained = true,
+): { branch: string; command: string } | null {
+	const found = pins(line, syntax, known(cwd), chained);
+	return found && { branch: found.branches.values().next().value!, command: found.command };
+}
 
-	const branch = gitOutput(cwd, ["symbolic-ref", "--quiet", "HEAD"]).replace(/^refs\/heads\//, "");
-	if (!PLAIN_WORD.test(branch) || (refspec !== undefined && refspec !== "HEAD" && refspec !== branch)) return null;
+function pins(line: string, syntax: ShellSyntax, from: Directory, chained: boolean): Pins | null {
+	const commands = simpleCommands(line, syntax);
+	const places = follow(commands, syntax, from);
+	const pushes: { start: number; end: number; text: string; branch: string }[] = [];
+	// Whether the commands so far leave the branch checked out, the repository git finds, and every tag as they were.
+	let headKept = true;
+	let repositoryKept = true;
+	let tagsKept = true;
+	let first: number | undefined;
+	for (const [index, { argv, start, end, depth, blocks }] of commands.entries()) {
+		if (depth > 0) continue;
+		const cwd = places[index]!;
+		first ??= start;
+		const at = argv.findIndex((word) => !(syntax === "posix" ? /^QUEST_\w+=/.test(word) : word === "&"));
+		const [name = "", ...args] = argv.slice(Math.max(at, 0));
+		const program = programName(name);
+		if (program === "git" && args[0] === "push") {
+			const text = line.slice(start, end);
+			const pushed = /^.*?\bpush(?=\s)|^.*\bpush$/i.exec(text)?.[0];
+			// A push in a loop or a function can run after a later command checks out another branch.
+			if (blocks.some(({ kind }) => ["subshell", "loop", "later"].includes(kind))) continue;
+			// A continuation or a redirection among the arguments leaves the text unlike what git gets.
+			if (pushed === undefined || /[<>]|[\\`]\r?\n|\$'/.test(text)) continue;
+			if (!cwd.known || !repositoryKept) continue;
+			const pin = pinCandidate(args.slice(1), cwd.path, headKept, chained, tagsKept);
+			if (pin !== null) pushes.push({ start, end, text: `${pushed} ${pin.args.join(" ")}`, branch: pin.branch });
+			continue;
+		}
+		if (moves(unwrap(argv).argv, syntax)) continue;
+		if (argv.some((word) => /^(?:\$env:)?(?:GH_REPO|GIT_DIR|GIT_WORK_TREE|PWD)(?:=|$)/i.test(word)))
+			repositoryKept = false;
+		if (!safePrefix(argv, syntax)) headKept = false;
+		if (program === "git" && args[0] === "tag") tagsKept = false;
+	}
+	if (pushes.length === 0 || (!chained && (pushes.length > 1 || pushes[0]!.start !== first))) return null;
+	return {
+		branches: new Map(pushes.map(({ start, branch }) => [start, branch])),
+		command: pushes.reduceRight((text, push) => text.slice(0, push.start) + push.text + text.slice(push.end), line),
+	};
+}
+
+function safePrefix(argv: string[], syntax: ShellSyntax): boolean {
+	if (argv.some((word) => word.includes("\0"))) return false;
+	let index = 0;
+	if (syntax === "posix") {
+		while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[index] ?? "")) {
+			if (!/^QUEST_\w+=/.test(argv[index]!)) return false;
+			index++;
+		}
+	}
+	if (index === argv.length) return true;
+	const [name, ...args] = argv.slice(index);
+	const program = programName(name ?? "");
+	if (program === "echo" || program === "true") return true;
+	if (syntax === "powershell" && runsNothing(argv))
+		return attests(argv) || /^\$\{?env:QUEST_\w+\}?$/i.test(argv[0] ?? "");
+	if (program === "quest") return args[0] === "check";
+	if (program !== "git") return false;
+	return ["add", "rm", "commit", "status", "diff", "fetch"].includes(args[0] ?? "");
+}
+
+/**
+ * The branch `git push args` sends from `dir`, and its arguments with that branch's refspec, or null when it may send
+ * another, or a tag. Only while `headKept` is the branch now checked out the one pushed, only when `chained` may another
+ * be named, and only while `tagsKept` can a name be told to be no tag's.
+ */
+function pinCandidate(
+	args: string[],
+	dir: string,
+	headKept: boolean,
+	chained: boolean,
+	tagsKept: boolean,
+): { branch: string; args: string[] } | null {
+	const options: string[] = [];
+	const positionals: string[] = [];
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") {
+			positionals.push(...args.slice(i + 1));
+			break;
+		}
+		if (arg.startsWith("-")) {
+			if (!PLAIN_PUSH_OPTIONS.has(arg)) return null;
+			options.push(arg);
+		} else positionals.push(arg);
+	}
+	if (positionals.length > 2 || positionals.some((arg) => !PLAIN_WORD.test(arg))) return null;
+	const [remoteArg, branchArg] = positionals;
+	const branch = gitOutput(dir, ["symbolic-ref", "--quiet", "HEAD"]).replace(/^refs\/heads\//, "");
+	if (!PLAIN_WORD.test(branch)) return null;
 	const config = new Map<string, string>();
-	for (const entry of gitOutput(cwd, ["config", "-z", "--get-regexp", "^(push|remote|branch)\\."]).split("\0")) {
+	for (const entry of gitOutput(dir, ["config", "-z", "--get-regexp", "^(push|remote|branch)\\."]).split("\0")) {
 		const at = entry.indexOf("\n");
-		config.set(at === -1 ? entry : entry.slice(0, at), at === -1 ? "true" : entry.slice(at + 1));
+		if (entry) config.set(at === -1 ? entry : entry.slice(0, at), at === -1 ? "true" : entry.slice(at + 1));
 	}
 	const merge = config.get(`branch.${branch}.merge`);
 	if (merge !== undefined && merge !== `refs/heads/${branch}`) return null;
-	if (refspec === undefined && ["nothing", "matching"].includes(config.get("push.default") ?? "")) return null;
 	const remotes = [...config.keys()].flatMap((key) => /^remote\.(.+)\.url$/s.exec(key)?.[1] ?? []);
 	const remote =
-		named ??
+		remoteArg ??
 		config.get(`branch.${branch}.pushremote`) ??
 		config.get("remote.pushdefault") ??
 		config.get(`branch.${branch}.remote`) ??
 		(remotes.length === 1 ? remotes[0]! : "origin");
-	// A remote's own refspecs or mirroring decide what a push without an explicit refspec sends.
-	if (config.has(`remote.${remote}.push`) || config.has(`remote.${remote}.mirror`)) return null;
-	if (remote === "." || !PLAIN_WORD.test(remote)) return null;
-	// Git sets up tracking for `push.autoSetupRemote` only when the push names no refspec.
-	if (refspec === undefined && merge === undefined && config.get("push.autosetupremote") === "true") options.push("-u");
-	const pushed = [...options, remote, `refs/heads/${branch}:refs/heads/${branch}`].join(" ");
-	return { branch, command: `${line.slice(0, prefix.length)} ${pushed}${line.slice(first.end)}` };
+	if (
+		!PLAIN_WORD.test(remote) ||
+		remote === "." ||
+		config.has(`remote.${remote}.push`) ||
+		config.has(`remote.${remote}.mirror`)
+	)
+		return null;
+	const named = branchArg === "@" ? "HEAD" : branchArg;
+	const refspec = (name: string) => `refs/heads/${name}:refs/heads/${name}`;
+	if (named !== undefined && named !== "HEAD") {
+		if (/[:+]|^refs\//.test(named)) return null;
+		// Git takes a name that is also a tag's for either.
+		if (!tagsKept || gitOutput(dir, ["show-ref", "--verify", `refs/tags/${named}`])) return null;
+	}
+	if (named !== undefined && named !== "HEAD" && !(named === branch && headKept)) {
+		const upstream = config.get(`branch.${named}.merge`);
+		if (!chained || (upstream !== undefined && upstream !== `refs/heads/${named}`)) return null;
+		return { branch: named, args: [...options, remote, refspec(named)] };
+	}
+	if (!headKept) return null;
+	if (named === undefined) {
+		if (["nothing", "matching"].includes(config.get("push.default") ?? "")) return null;
+		// Git sets up tracking for `push.autoSetupRemote` only when the push names no refspec.
+		if (merge === undefined && config.get("push.autosetupremote") === "true") options.push("-u");
+	}
+	return { branch, args: [...options, remote, refspec(branch)] };
 }

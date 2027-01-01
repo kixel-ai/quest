@@ -145,6 +145,7 @@ test("agent instructions, skills, and context match across harnesses and shipped
 		"packages/cli/src/quest/context.ts",
 		"packages/cli/src/quest/rules.ts",
 		"packages/cli/src/quest/command-input.ts",
+		"packages/cli/src/quest/directory.ts",
 		"packages/cli/src/quest/skills.ts",
 		"packages/cli/src/review/prompt.ts",
 		"packages/cli/src/quest/hooks/shared.ts",

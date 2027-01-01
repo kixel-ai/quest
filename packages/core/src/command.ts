@@ -270,12 +270,49 @@ function skipBodies(
 	return at;
 }
 
+/**
+ * What holds some of a script's commands, by how they run: in a `subshell`; `once`, in place; `maybe`, as a branch, or
+ * as a substitution PowerShell runs in the shell itself; in a `try`, perhaps in part; in a `loop`, any number of times;
+ * or `later`, when and where a function or script block is called.
+ */
+export interface Block {
+	kind: "subshell" | "once" | "maybe" | "try" | "loop" | "later";
+}
+
+/** A block being read: the word or character that closes it, none for one its construct's next word ends. */
+interface Open {
+	block: Block;
+	closes?: string;
+	/** Whether a `case` reads patterns next. */
+	patterns?: boolean;
+}
+
+/** The reserved words a POSIX command can follow in the same simple command. */
+const LEADS = new Set(["!", "time", "coproc", "{", "if", "then", "elif", "else", "while", "until", "do"]);
+
+/** How the script block after PowerShell words `header` runs; one that is a value, or an argument, may run later. */
+function scriptBlock(header: string[]): Block["kind"] {
+	const [first = ""] = header[1] === "=" ? header.slice(2) : header;
+	if (/^(?:for|foreach|foreach-object|%|while|do)$/i.test(first)) return "loop";
+	if (/^(?:if|elseif|else|switch|catch)$/i.test(first)) return "maybe";
+	if (/^try$/i.test(first)) return "try";
+	return /^(?:[&.]|finally)$/i.test(first) ? "once" : "later";
+}
+
 /** One simple command of a shell script: its words with quotes removed, and the offset just past its last word. */
 export interface SimpleCommand {
 	argv: string[];
+	/** The offset of its first word in the source script. */
+	start: number;
 	end: number;
 	/** How many command or process substitutions it runs inside: 0 at the script's top level. */
 	depth: number;
+	/** The blocks it runs inside, outermost first; commands in the same block share the object. */
+	blocks: Block[];
+	/** The operator that joins it to what comes before; none at the start of a list, as after a `;` or a line break. */
+	joined?: "&&" | "||" | "|";
+	/** Whether it is, or its closing word ends, part of a pipeline or background list that runs in a subshell of its own. */
+	detached?: true;
 	/** Its last stdin redirection: a file `<` names, or text a here-document or here-string gives; none when inherited. */
 	stdin?: { file: string } | "text";
 	/** The files its output is redirected to, if any. */
@@ -301,41 +338,116 @@ function readCommands(
 	place: (at: number) => number,
 	depth: number,
 	data = false,
+	outer: Block[] = [],
+	before?: SimpleCommand["joined"],
 ): SimpleCommand[] {
 	const powershell = syntax === "powershell";
 	const commands: SimpleCommand[] = [];
+	const open: Open[] = [];
+	const blocks = (): Block[] => [...outer, ...open.map(({ block }) => block)];
+	/** The blocks of a substitution, which PowerShell runs in the shell itself. */
+	const inside = (): Block[] => [...blocks(), { kind: powershell ? "maybe" : "subshell" }];
+	// Whether the next block is a function's body, and the block a reserved word of the current command closes.
+	let defines = false;
+	let closing: number | null = null;
+	/** Open a block, in one of its own when it is a function's body. */
+	const begin = (kind: Block["kind"], closes?: string) => {
+		if (defines) open.push({ block: { kind: "later" }, closes: "()" });
+		defines = false;
+		open.push({ block: { kind }, closes });
+	};
+	/** End the blocks within the innermost one `closes` closes, and return its index, or -1. */
+	const within = (closes: string): number => {
+		const at = open.map((each) => each.closes).lastIndexOf(closes);
+		if (at !== -1) open.length = at + 1;
+		return at;
+	};
+	/** End the block at `at`, with the function it is the body of. */
+	const finish = (at: number) => {
+		if (at !== -1) open.length = open[at - 1]?.closes === "()" ? at - 1 : at;
+	};
+	/** Open or close what the POSIX reserved word `name`, where a command starts, does. */
+	const reserve = (name: string) => {
+		if (name === "if") begin("once", "fi");
+		else if (name === "while" || name === "until") begin("loop", "done");
+		else if (name === "for" || name === "select") begin("once", "done");
+		else if (name === "case") begin("once", "esac");
+		else if (name === "{") begin("once", "}");
+		else if (name === "then" || name === "elif" || name === "else") {
+			if (within("fi") !== -1) begin("maybe");
+		} else if (name === "do") {
+			const at = within("done");
+			if (at !== -1 && open[at]!.block.kind !== "loop") begin("loop");
+		} else if (["fi", "done", "esac", "}"].includes(name)) closing = within(name);
+	};
+	// The PowerShell words before the script block that may come next, and those before each open parenthesis.
+	let header: string[] = [];
+	const headers: string[][] = [];
+	// Where the current list starts in `commands`, and what joins the command being read to it.
+	let list = 0;
+	let joined = before;
 	let current: string[] = [];
+	let start = 0;
 	let end = 0;
 	let stdin: SimpleCommand["stdin"];
 	let writes: string[] = [];
 	let word: string | null = null;
+	// Whether the word holds no quote, escape, or expansion, so can be a reserved one.
+	let bare = true;
 	const heredocs: Heredoc[] = [];
 	const endWord = () => {
 		if (word !== null) {
-			current.push(word);
+			const text = word;
+			word = null;
+			const reserved = !powershell && bare;
+			if (reserved && text === "{" && current.at(-2) === "function") {
+				endCommand();
+				start = place(i - 1);
+			}
+			const reading = open.at(-1);
+			if (reserved && (reading?.patterns ? text === "esac" : current.every((each) => LEADS.has(each)))) reserve(text);
+			current.push(text);
 			// A quote the script never closes leaves `i` past its end.
 			end = place(Math.min(i, n));
+			if (reserved && text === "in" && current.at(-3) === "case" && reading?.closes === "esac") {
+				endCommand();
+				reading.patterns = true;
+			}
 		}
 		word = null;
+		bare = true;
 	};
 	const endCommand = () => {
 		endWord();
-		if (current.length)
+		if (current.length) {
 			commands.push({
 				argv: current,
+				start,
 				end,
 				depth,
+				blocks: blocks(),
+				...(joined !== undefined && { joined }),
+				...(!powershell && joined === "|" && { detached: true }),
 				...(stdin !== undefined && { stdin }),
 				...(writes.length > 0 && { writes }),
 			});
-		else {
+			joined = undefined;
+			header = current;
+			if (!powershell && current.at(-2) === "function") defines = true;
+		} else {
 			// A redirection after a group, such as `(a; b) > file`, takes what its commands write.
 			const last = commands.at(-1);
 			if (last && writes.length) last.writes = [...(last.writes ?? []), ...writes];
 		}
+		if (closing !== null) finish(closing);
+		closing = null;
 		current = [];
+		start = 0;
 		writes = [];
 		stdin = undefined;
+	};
+	const markStart = () => {
+		if (current.length === 0 && word === null) start = place(i);
 	};
 	let i = 0;
 	const n = script.length;
@@ -345,7 +457,10 @@ function readCommands(
 	 */
 	const substitute = (from: number, close: number, data = false) => {
 		const stop = close === -1 ? n : close;
-		commands.push(...readCommands(script.slice(from, stop), syntax, (at) => place(from + at), depth + 1, data));
+		commands.push(
+			...readCommands(script.slice(from, stop), syntax, (at) => place(from + at), depth + 1, data, inside(), joined),
+		);
+		bare = false;
 		word = `${word ?? ""}\0`;
 		i = stop + 1;
 	};
@@ -359,7 +474,9 @@ function readCommands(
 			text += script[at];
 			origins.push(at);
 		}
-		commands.push(...readCommands(text, syntax, (at) => place(at === 0 ? from : origins[at - 1]! + 1), depth + 1));
+		const origin = (at: number) => place(at === 0 ? from : origins[at - 1]! + 1);
+		commands.push(...readCommands(text, syntax, origin, depth + 1, false, inside(), joined));
+		bare = false;
 		word = `${word ?? ""}\0`;
 		i = stop + 1;
 	};
@@ -396,6 +513,7 @@ function readCommands(
 	/** Read double-quoted text, whose literal text stays data while a substitution inside runs commands. */
 	const expand = (quoted: Expandable) => {
 		word ??= "";
+		bare = false;
 		i = quoted.from;
 		while (i < n && !quoted.closes(i)) {
 			if (expansion(quoted)) continue;
@@ -429,6 +547,16 @@ function readCommands(
 		word = null;
 		return text;
 	};
+	/** Whether the `(` at `i` is a function's, after its name. */
+	const definition = (): boolean => {
+		const words = word === null ? current : [...current, word];
+		return (
+			/^\([ \t]*\)/.test(script.slice(i)) &&
+			words.length > 0 &&
+			!words.at(-1)!.includes("=") &&
+			words.slice(0, -1).every((each) => LEADS.has(each) || each === "function")
+		);
+	};
 	if (data) {
 		expand({ from: 0, closes: () => false, length: 0, doubled: false });
 		return commands;
@@ -440,8 +568,12 @@ function readCommands(
 		if (pastBreak(script, i) > i) {
 			endCommand();
 			i = skipBodies(script, pastBreak(script, i), heredocs, (from, to) =>
-				commands.push(...readCommands(script.slice(from, to), syntax, (at) => place(from + at), depth + 1, true)),
+				commands.push(
+					...readCommands(script.slice(from, to), syntax, (at) => place(from + at), depth + 1, true, blocks()),
+				),
 			);
+			// A line break after an operator goes on with the list, which a later `&` takes whole.
+			if (joined === undefined) list = commands.length;
 		} else if (c === " " || c === "\t") {
 			endWord();
 			i++;
@@ -451,16 +583,22 @@ function readCommands(
 			endWord();
 			i = pastBlockComment(script, i);
 		} else if (literal !== null) {
+			markStart();
 			const opens = word === null && c !== "`";
-			if (literal[0] !== null) word = (word ?? "") + literal[0];
+			if (literal[0] !== null) {
+				word = (word ?? "") + literal[0];
+				bare = false;
+			}
 			i = literal[1];
 			// A quote that opens a PowerShell word also ends it. A path after one is no command there, but goes on in cmd.
 			if (powershell && opens && script[i] !== "\\") endWord();
 		} else if (quoted !== null) {
+			markStart();
 			const opens = word === null;
 			expand(quoted);
 			if (powershell && opens && script[i] !== "\\") endWord();
 		} else if (powershell && c === "$" && script[i + 1] === "{") {
+			markStart();
 			const close = script.indexOf("}", i);
 			word = (word ?? "") + script.slice(i, close === -1 ? n : close + 1);
 			i = close === -1 ? n : close + 1;
@@ -470,14 +608,17 @@ function readCommands(
 			current.length === (word === null ? 1 : 0) &&
 			VARIABLE.test(word ?? current[0]!)
 		) {
+			markStart();
 			endWord();
 			word = assignment(script, i)!;
 			i += word.length;
 			endWord();
 		} else if ((c === "<" || c === ">") && script[i + 1] === "(") {
+			markStart();
 			// A process substitution stands as a file name in its word.
 			substitute(i + 2, scan(script, i + 2, syntax));
 		} else if (c === "<" || c === ">" || (c === "&" && script[i + 1] === ">")) {
+			markStart();
 			// A redirection: a file descriptor before it, its operator, and its target are no part of the command.
 			let fd = 0;
 			if (word !== null && (/^\d+$/.test(word) || (powershell && word === "*"))) {
@@ -520,10 +661,50 @@ function readCommands(
 			}
 		} else if (expansion(null)) {
 			// Read as part of its word.
+		} else if (open.at(-1)?.patterns && "(|)".includes(c)) {
+			// A pattern is no command.
+			word = null;
+			bare = true;
+			current = [];
+			if (c === ")") {
+				open.at(-1)!.patterns = false;
+				begin("maybe");
+			}
+			i++;
+		} else if (
+			!powershell &&
+			/^;(?:;&?|&)/.test(script.slice(i, i + 3)) &&
+			open.some((each) => each.closes === "esac")
+		) {
+			endCommand();
+			open[within("esac")]!.patterns = true;
+			list = commands.length;
+			i += script.startsWith(";;&", i) ? 3 : 2;
+		} else if (!powershell && c === "(" && definition()) {
+			endCommand();
+			defines = true;
+			i = script.indexOf(")", i) + 1;
 		} else if ((powershell ? ";&|(){}" : ";&|()").includes(c)) {
 			endCommand();
-			i++;
+			const pair = script.slice(i, i + 2);
+			if (pair === "&&" || pair === "||") joined = pair;
+			else if (c === "|") joined = c;
+			if (powershell) {
+				if (c === "(") headers.push(header);
+				else if (c === "{") begin(scriptBlock(header), "}");
+				else if (c === "}") finish(within("}"));
+				header = c === ")" ? (headers.pop() ?? []) : c === "&" ? [c] : [];
+			} else {
+				if (c === "(") begin("subshell", ")");
+				else if (c === ")") finish(within(")"));
+				else if (joined === "|" && commands.length) commands.at(-1)!.detached = true;
+				else if (c === "&" && joined === undefined) for (const each of commands.slice(list)) each.detached = true;
+				if (joined === undefined) list = commands.length;
+			}
+			// `|&` pipes stderr too.
+			i += joined === pair || pair === "|&" ? 2 : 1;
 		} else {
+			markStart();
 			word = (word ?? "") + c;
 			i++;
 		}

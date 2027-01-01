@@ -74,6 +74,77 @@ test("PreToolUse gives a leading push its refspec in Claude Code and Codex, and 
 	);
 });
 
+test("PreToolUse rewrites safe chained pushes from inside and outside a checkout, while Antigravity denies", () => {
+	const root = initRepository();
+	writeFileSync(join(root, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/a"]);
+	const deps = sampled();
+	const command = "true && git push origin feature";
+	const inside = JSON.parse(
+		hook({ hook_event_name: "PreToolUse", cwd: root, tool_name: "Bash", tool_input: { command } }, deps),
+	).hookSpecificOutput;
+	expect(inside.updatedInput.command).toContain("refs/heads/feature:refs/heads/feature");
+	const outside = tempDir();
+	const reached = JSON.parse(
+		hook(
+			{
+				hook_event_name: "PreToolUse",
+				cwd: outside,
+				tool_name: "Bash",
+				tool_input: { command: `cd '${root}' && git push` },
+			},
+			deps,
+		),
+	).hookSpecificOutput;
+	expect(reached.updatedInput.command).toContain("refs/heads/a:refs/heads/a");
+	expect(agyDenial(agyHook(agyInput(root, "run_command", { CommandLine: "git push && git push" })))).toContain(
+		"refspec",
+	);
+	const stackOutside = tempDir();
+	const stack = hook(
+		{
+			hook_event_name: "PreToolUse",
+			cwd: stackOutside,
+			tool_name: "Bash",
+			tool_input: { command: `pushd '${root}' && git push` },
+		},
+		deps,
+	);
+	expect(JSON.parse(stack).hookSpecificOutput.permissionDecision).toBe("deny");
+	expect(
+		hook(
+			{
+				hook_event_name: "PreToolUse",
+				cwd: root,
+				tool_name: "Bash",
+				tool_input: { command: "pushd packages && gh pr view 7" },
+			},
+			deps,
+		),
+	).toBe("");
+});
+
+test("PreToolUse applies the sleep guard with its PowerShell override", () => {
+	const root = initRepository();
+	writeFileSync(join(root, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/quest/a"]);
+	const deps = sampled();
+	const sleep = JSON.parse(
+		hook({ hook_event_name: "PreToolUse", cwd: root, tool_name: "Bash", tool_input: { command: "sleep 5" } }, deps),
+	).hookSpecificOutput;
+	expect(sleep.permissionDecisionReason).toContain("sleep");
+	const askedText = hook(
+		{
+			hook_event_name: "PreToolUse",
+			cwd: root,
+			tool_name: "PowerShell",
+			tool_input: { command: `${POWERSHELL_USER_ASKED} Start-Sleep -Seconds 5` },
+		},
+		{ ...deps, platform: "win32" },
+	);
+	expect(askedText === "" || JSON.parse(askedText).hookSpecificOutput.permissionDecision !== "deny").toBe(true);
+});
+
 test.each([
 	["Claude Code's PowerShell tool", "PowerShell", {}],
 	["Codex on native Windows", "Bash", { codex: true, platform: "win32" }],
@@ -467,6 +538,11 @@ test("PreToolUse checks a command that reaches into a Quest repository from outs
 		`echo "git -C ${quest}"; git rebase main`,
 	])
 		expect([command, denials(command)]).toEqual([command, all(false)]);
+	// A bare `cd` goes home in PowerShell too, on every platform that has its tool.
+	for (const command of ["cd && git rebase main", "Set-Location; git rebase main", "pwsh -c 'cd; git rebase main'"]) {
+		const call = { hook_event_name: "PreToolUse", cwd, session_id: "s1", tool_name: "PowerShell" };
+		expect(hook({ ...call, tool_input: { command } }, { env }), command).toContain('"deny"');
+	}
 	// Antigravity's call can start in a directory of its own.
 	expect(denials("git rebase main", { Cwd: quest })).toEqual({ claude: false, codex: false, agy: true });
 	expect(spawned).not.toHaveBeenCalled();
@@ -486,10 +562,9 @@ test("PreToolUse judges a push from outside a Quest repository by the default br
 			const command = `${enter} && git push origin HEAD:refs/heads/${branch}`;
 			const call = { hook_event_name: "PreToolUse", cwd, session_id: "s1", tool_name: "Bash", tool_input: { command } };
 			expect([command, hook(call, sampled()).includes('"deny"')]).toEqual([command, denied]);
-			expect([command, agyHook(agyInput(cwd, "run_command", { CommandLine: command })) !== ""]).toEqual([
-				command,
-				denied,
-			]);
+			// PowerShell, Antigravity's shell on Windows, spells `-P` out.
+			const line = process.platform === "win32" ? command.replace("cd -P ", "cd -Path ") : command;
+			expect([line, agyHook(agyInput(cwd, "run_command", { CommandLine: line })) !== ""]).toEqual([line, denied]);
 		}
 });
 
