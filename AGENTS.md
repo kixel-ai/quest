@@ -4,7 +4,7 @@ Quest is the public CLI for the quest-tree contract, PR workflow, and skills; te
 - Plan maintainer host work (services, runners, deploys) in `kixel-ai/dotfiles` (private), not here; refer to hosts here by role only.
 - Ask before editing `VISION.md`, `AGENTS.md`, or `packages/cli/assets/` (`agent_rules` blocks auto-merge on instructions and assets); audit cross-host transcripts before adding or tightening behavioral prose rules.
 - Built-in `ADVICE` never routes to Codex/Astra (`packages/cli/test/models.test.ts`; host `models.json` overrides stay open for single-provider users).
-- Run at most one writer and one reviewer experiment at a time (`packages/cli/test/experiments.test.ts`), split 75/25 by independent hash; judge on 7-day `## Caused by` escapes, wall-clock cycle time/rounds, and fixed findings—never trade away quality or speed to pinch tokens.
+- Run at most one writer and one reviewer experiment at a time (`packages/cli/test/experiments.test.ts`), split 75/25 by independent hash; judge on 7-day `## Caused by` escapes, wall-clock cycle time/rounds, and fixed findings—propose model and effort tuning to use the smartest option that just barely spends weekly quota before reset (host `models.json` for quota overrides, never trading away quality or speed to pinch tokens).
 
 ## Upstreams & Downstreams
 
