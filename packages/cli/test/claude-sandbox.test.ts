@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { worktreeEnvironment } from "../src/review/base";
-import { claudeSandbox, confinementPaths, inside } from "../src/review/claude-sandbox";
+import { claudeSandbox, confinementDeniedRead, confinementPaths, inside } from "../src/review/claude-sandbox";
 import { ReviewerUnavailableError } from "../src/review/errors";
+import { linuxReviewDirectory } from "../src/review/harness";
 import { agySettings } from "../src/review/harnesses/agy";
 import { claude, claudeFlags } from "../src/review/harnesses/claude";
 import { codexPermissions } from "../src/review/harnesses/codex";
@@ -253,6 +254,25 @@ test("required programs under home stay readable without admitting arbitrary PAT
 	expect(programs).toContain(bin);
 	if (process.platform !== "win32") expect(programs).toContain(install);
 	for (const denied of [privateBin, home, cache, runtime]) expect(programs).not.toContain(denied);
+});
+
+test.skipIf(process.platform === "win32")("QUEST_REVIEW_DIR is hidden beside the shared review directory", () => {
+	const { home, root } = layout();
+	// Outside the home and temporary directories, so no other rule hides it.
+	const reviews = realpathSync(mkdtempSync("/var/tmp/quest-test-"));
+	onTestEnd(async () => rmSync(reviews, { recursive: true }));
+	const bin = join(reviews, "bin");
+	mkdirSync(bin);
+	writeFileSync(join(bin, "rg"), "", { mode: 0o755 });
+	const env = { HOME: home, QUEST_REVIEW_DIR: reviews, PATH: [bin, process.env.PATH].join(delimiter) };
+	expect(dirname(diffDirectory(env, "seat"))).toBe(reviews);
+	const { filesystem, credentials } = confine(root, env).sandbox;
+	expect(filesystem.denyRead).toContain(reviews);
+	expect(filesystem.allowRead).not.toContain(bin);
+	expect(credentials.envVars).toContainEqual({ name: "QUEST_REVIEW_DIR", mode: "deny" });
+	const denied = confinementDeniedRead(confinementPaths(root, env), env);
+	expect(denied).toContain(reviews);
+	if (linuxReviewDirectory) expect(denied).toContain(linuxReviewDirectory);
 });
 
 test.skipIf(process.platform !== "linux")("nested denied temporary paths collapse to their outer mask", () => {

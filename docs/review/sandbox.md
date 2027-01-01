@@ -17,7 +17,10 @@ execpolicy rules. Before each review, the sandbox must read a checkout under
 files in the home, login, runtime and temporary directories. On Linux it must
 also run Codex from inside the login directory. Quest stages detached Linux
 checkouts and patches under a private directory in `/var/tmp` so the sandbox
-can keep `/tmp` and the runtime directory masked. If any check fails, Codex
+can keep `/tmp` and the runtime directory masked. `QUEST_REVIEW_DIR`
+replaces that directory, as Quest's own tests do, and the sandbox hides both. It must be
+an absolute path to a directory only Quest uses, since Quest makes it private to you, and on
+Linux it must lie outside `/tmp` and the runtime directory for the real sandboxes to work. If any check fails, Codex
 is unavailable. Claude Code uses only read tools and
 [Bash in a sandbox](../review.md#claude-codes-sandbox). Its instructions say the base's files and
 `REVIEW.md` are all it needs, and that it runs no builds, tests, or `quest`

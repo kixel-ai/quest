@@ -12,7 +12,7 @@ import { privateDirectory } from "../sys/state-io";
 import { queryPath } from "../telemetry/query";
 import { brokerPath, ingestPath } from "../telemetry/tokens";
 import { ReviewerUnavailableError } from "./errors";
-import { linuxReviewDirectory, type ReviewHarness } from "./harness";
+import { linuxReviewDirectory, type ReviewHarness, reviewDirectoryOverride } from "./harness";
 import { gitSettings, KEPT_ENVIRONMENT } from "./sandbox-env";
 
 /** The variables a reviewer's commands keep; every other is withheld, since any may hold a credential. */
@@ -152,6 +152,7 @@ export function confinementPaths(
 		env.TEMP,
 		env.TMP,
 		linuxReviewDirectory,
+		reviewDirectoryOverride(env),
 	]).filter((dir) => !homes.some((each) => inside(each, dir)));
 	hidden.push(
 		...resolved([
@@ -196,6 +197,7 @@ export function confinementPaths(
 export function confinementDeniedRead(paths: ConfinementPaths, env: NodeJS.ProcessEnv): string[] {
 	return [
 		linuxReviewDirectory,
+		reviewDirectoryOverride(env),
 		paths.home,
 		...(paths.parent ?? []),
 		...(process.platform === "win32" ? [] : [env.HOME]),

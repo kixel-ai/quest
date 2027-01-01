@@ -1,5 +1,5 @@
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { gitSettings, keptEnvironmentNames } from "./sandbox-env";
 
 /** The CLIs that review PRs. */
@@ -127,6 +127,14 @@ export function agentDirectory(env = process.env): string {
 /** bwrap cannot mount a checkout or patch beneath a masked /tmp or XDG_RUNTIME_DIR. */
 export const linuxReviewDirectory =
 	process.platform === "linux" ? join("/var/tmp", `quest-review-${process.getuid!()}`) : undefined;
+
+/** The directory `QUEST_REVIEW_DIR` names in place of the shared one, whose dead snapshots any review may reap. */
+export function reviewDirectoryOverride(env: NodeJS.ProcessEnv): string | undefined {
+	const dir = env.QUEST_REVIEW_DIR;
+	if (dir !== undefined && !isAbsolute(dir))
+		throw new Error(`QUEST_REVIEW_DIR must be an absolute path: ${JSON.stringify(dir)}`);
+	return dir;
+}
 
 /** The longest line of agent output read; a longer one is dropped rather than held. */
 export const LINE_LIMIT = 16 * 1024 * 1024;

@@ -92,6 +92,9 @@ fakes("a probe reuses one readiness check for its environment until it ages out,
 	expect(checks).toHaveLength(9);
 	await read({ SSH_CONNECTION: "a 2 b 22" }, READINESS_TTL_MS);
 	expect(checks).toHaveLength(9);
+	// Where a review runs decides whether a CLI can be confined there.
+	await read({ QUEST_REVIEW_DIR: "/reviews" }, READINESS_TTL_MS);
+	expect(checks).toHaveLength(12);
 });
 
 fakes("readiness tells a missing CLI from a logged-out one, with no model call", async () => {

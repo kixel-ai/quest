@@ -3,12 +3,13 @@
 import { afterEach, expect } from "bun:test";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { sessionFile } from "../src/review/state";
 import { alive } from "../src/sys/program";
 import { acquire, unlock } from "../src/sys/state-io";
+import { tempDir } from "./fixture";
 import { fakes, git, quest, review, reviewed, type Setup, setup, spawned, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
@@ -173,6 +174,9 @@ fakes("a review refuses changes made while it waited its turn, before any review
 
 /** Start an audit whose Codex hangs, resolving once its turn runs, with the CLI's process and Codex's PID. */
 async function hanging(s: Setup) {
+	// Any other review on this host may reap a dead snapshot in the shared directory. Outside HOME, which the sandbox hides.
+	const reviews = tempDir();
+	stubEnv("QUEST_REVIEW_DIR", reviews);
 	const pid = join(s.bin, "..", "pid");
 	const fifo = join(s.bin, "..", "ready");
 	execFileSync("mkfifo", [fifo]);
@@ -202,7 +206,9 @@ async function hanging(s: Setup) {
 	const codex = await new Promise<number>((resolve) => {
 		createReadStream(fifo, "utf8").once("data", (text) => resolve(Number(text)));
 	});
-	return { cli, codex, dir: readFileSync(`${pid}.cwd`, "utf8").trim(), exited: exited.finally(restore) };
+	const dir = readFileSync(`${pid}.cwd`, "utf8").trim();
+	expect(dirname(dir)).toBe(reviews);
+	return { cli, codex, dir, exited: exited.finally(restore) };
 }
 
 const worktrees = (repo: string) =>

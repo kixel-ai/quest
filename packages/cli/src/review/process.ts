@@ -6,12 +6,19 @@ import { nativeRealpath } from "../sys/path";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped } from "../sys/program";
 import { privateDirectory } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewRefusal } from "./errors";
-import { agentDirectory, boundedLines, LINE_LIMIT, linuxReviewDirectory, type ReviewHarness } from "./harness";
+import {
+	agentDirectory,
+	boundedLines,
+	LINE_LIMIT,
+	linuxReviewDirectory,
+	type ReviewHarness,
+	reviewDirectoryOverride,
+} from "./harness";
 import type { Reader } from "./harnesses/types";
 import { digest } from "./values";
 
 export function reviewDirectory(env: NodeJS.ProcessEnv): string {
-	return nativeRealpath(privateDirectory(linuxReviewDirectory ?? agentDirectory(env)));
+	return nativeRealpath(privateDirectory(reviewDirectoryOverride(env) ?? linuxReviewDirectory ?? agentDirectory(env)));
 }
 
 /** A stable, per-seat directory outside the Git store, whose private Quest state stays hidden in the sandbox. */
