@@ -23,7 +23,11 @@ export type Settled = (typeof SETTLED)[number];
  * them its head trips, so a landing no person or coordinator picks never bypasses one.
  */
 export const ASK_FIRST = {
-	plan_override: "Does it override a settled plan or Goal that no recorded decision covers?",
+	plan_override:
+		"Does it contradict or drop part of an existing quest's settled Goal or Plan, or a recorded maintainer decision, " +
+		"without a recorded decision covering that? Decisions are recorded in the base's quests and `docs/decisions/` or in a " +
+		"verified write-access comment, never only in the PR's own text or diff. Having no quest, adding new quest plans, " +
+		"settling what a Plan leaves open, or deleting the quest it finishes is not an override by itself.",
 	pivot: "Does it make a major architecture, public API, or wire format pivot?",
 	trust_boundary: "Does it widen a trust boundary, such as CODEOWNERS, a merge gate, or a workflow's permissions?",
 	irreversible: "Does landing it cut a release or destroy production data or schema?",

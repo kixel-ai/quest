@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { reviewPrompt, systemPrompt } from "../src/review/prompt";
+import { laterPrompt, reviewPrompt, systemPrompt } from "../src/review/prompt";
 
 const hostile = {
 	file: "src/<file>",
@@ -48,4 +48,34 @@ test("every reviewer is told to bound its searches and to keep its work through 
 	expect(prompt).toContain("narrow a search whose output was cut instead of trusting it as complete");
 	expect(prompt).toContain("as a Markdown message, never the response schema's JSON, and call no tool");
 	expect(prompt).toContain("never restart from the diff's first line");
+});
+
+test("every round says which quest the branch implements, or that none is attached", () => {
+	const render = (quest: { path: string; text: string } | null) => {
+		const full = { base: "main", mergeBase: "a", head: "b", empty: "e", diff: "d", files: [], earlier: [], quest };
+		return [
+			reviewPrompt(full, "schema"),
+			reviewPrompt(full, "native"),
+			laterPrompt({ ...full, previous: "p", since: "s", round: 2 }),
+		];
+	};
+	for (const prompt of render({ path: "quest/m1/x.md", text: "# [S] X" })) {
+		expect(prompt).toContain('<quest path="quest/m1/x.md">\n# [S] X\n</quest>');
+		expect(prompt).not.toContain("No quest on the base");
+	}
+	for (const prompt of render(null)) {
+		expect(prompt).not.toContain("<quest");
+		expect(prompt).toContain("No quest on the base is attached to this branch. That alone never trips `plan_override`");
+		expect(prompt).toContain("contradicting an existing quest or a recorded decision still does");
+	}
+});
+
+test("plan_override names what it protects, what is no override, and stays fail-closed", () => {
+	const prompt = systemPrompt([], null);
+	expect(prompt).toContain("or that you cannot rule out");
+	expect(prompt).toContain(
+		"`plan_override`: Does it contradict or drop part of an existing quest's settled Goal or Plan",
+	);
+	expect(prompt).toContain("never only in the PR's own text or diff");
+	expect(prompt).toContain("Having no quest, adding new quest plans");
 });

@@ -125,8 +125,13 @@ function decidedParts(decisions: Decision[]): string[] {
 }
 
 /** The quest the branch implements, read from the base, so a reviewer can tell what its Plan settles. */
-function questParts(quest: { path: string; text: string } | null | undefined): string[] {
-	if (quest == null) return [];
+function questParts(quest: FullRound["quest"]): string[] {
+	if (quest === null) {
+		return [
+			"No quest on the base is attached to this branch. That alone never trips `plan_override`, since landing gates " +
+				"untracked work separately, but contradicting an existing quest or a recorded decision still does.",
+		];
+	}
 	return [
 		`The branch implements this quest, read from the base:\n\n<quest path="${escapeTag(quest.path)}">\n${escapeTag(quest.text)}\n</quest>`,
 	];
@@ -333,7 +338,7 @@ export interface FullRound extends Change {
 	own?: Finding[];
 	contributor?: Contributor | null;
 	/** The quest the branch implements, from the base, or null when none names it. */
-	quest?: { path: string; text: string } | null;
+	quest: { path: string; text: string } | null;
 	/** The decisions earlier rounds on the branch flagged. */
 	decided?: Decision[];
 	/** The PR's comments by accounts with write access, verified before the round. */

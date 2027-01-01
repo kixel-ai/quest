@@ -299,7 +299,7 @@ test("the instructions hold every static rule, and nothing that varies between P
 	expect(systemPrompt([root], null)).not.toContain("<review-rules>");
 
 	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
-	const full = { ...change, diff: "/d/change.patch", earlier: [], files: [root, nested] };
+	const full = { ...change, diff: "/d/change.patch", earlier: [], files: [root, nested], quest: null };
 	const later = laterPrompt({ ...full, previous: "ccc", since: "/d/since.patch", round: 2 });
 	for (const prompt of [reviewPrompt(full, "schema"), reviewPrompt(full, "native"), later]) {
 		expect(prompt).toContain('<instructions path="src/AGENTS.md">\nNested rule.\n</instructions>');
@@ -315,6 +315,7 @@ test("contributorPrompt shows a contributor's whole body, and a later round show
 			...change,
 			diff: "/d/change.patch",
 			files: [],
+			quest: null,
 			earlier: [],
 			contributor: { login: "stranger", body: "Fix." },
 		},
@@ -326,6 +327,7 @@ test("contributorPrompt shows a contributor's whole body, and a later round show
 	const later = laterPrompt({
 		...change,
 		files: [],
+		quest: null,
 		previous: "ccc",
 		diff: "/d/change.patch",
 		since: "/d/since.patch",
@@ -340,6 +342,7 @@ test("contributorPrompt shows a contributor's whole body, and a later round show
 		laterPrompt({
 			...change,
 			files: [],
+			quest: null,
 			previous: "ccc",
 			diff: "/d/change.patch",
 			since: "/d/since.patch",

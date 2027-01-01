@@ -45,4 +45,3 @@ Amended 2026-12-31 (orchestrator, `/quest-import` `#3032`): ✅ fold Alternative
 ## Related
 
 - [Direct agent-to-agent follow-up intake](/quest/m1/auto-import-t3-intake.md) - later extends `import.md` once host intake deploys
-- [Reduce false-positive plan_override askFirst triggers](/quest/m1/reduce-plan-override-false-positives.md) - complementary `prompt.ts`/`askFirst` tightening tracked separately
