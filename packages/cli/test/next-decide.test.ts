@@ -1,7 +1,7 @@
 // The action `quest next` gives one PR from its status.
 
 import { afterEach, expect, mock, test } from "bun:test";
-import { decisions, handBackWaits } from "@kixel-ai/quest-core/pr-body";
+import { handBackWaits } from "@kixel-ai/quest-core/pr-body";
 import { back } from "../src/pr/back";
 import { reporter } from "../src/pr/next/checks";
 import type { PullState } from "../src/pr/next/gather";
@@ -31,7 +31,6 @@ import {
 afterEach(() => {
 	mock.restore();
 });
-const OWN_CHOICE = "## Decisions\n\n- Agent: a\n";
 const bot = { author: { login: "dependabot", access: "read" as const }, securityPassExempt: true };
 
 test("a PR that passes every mechanical gate is a merge candidate, never an approved merge", () => {
@@ -356,10 +355,7 @@ const cases: [string, Given, string][] = [
 	],
 	[
 		"a plan PR's own choice the maintainer settled",
-		{
-			branch: "quest-plan/x",
-			body: `${OWN_CHOICE}- Maintainer: [settles ${decisions(OWN_CHOICE)[0]!.id}] confirmed\n`,
-		},
+		{ branch: "quest-plan/x", body: "## Decisions\n\n- Maintainer: a\n" },
 		"merge_candidate: gates_passed [plan_choices]",
 	],
 	[

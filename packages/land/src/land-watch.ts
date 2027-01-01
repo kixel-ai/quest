@@ -30,7 +30,6 @@ import {
 	type CandidateCheck,
 	type Entry,
 	isHeld,
-	judgeSettlements,
 	type LandMethod,
 	type Plan,
 	pickBlockers,
@@ -599,7 +598,6 @@ async function dequeueSignaled(
 		const head = string(pull.headRefOid);
 		const found = read.get(number);
 		const signals = found !== undefined && found.head === head ? found.signals : [];
-		await judgeSettlements(github, repository, pull);
 		if (!pickEnds(pull, signals)) continue;
 		const now = await readPull(github, string(pull.id));
 		if (now.state !== "OPEN" || string(now.baseRefName) !== base || string(now.headRefOid) !== head) continue;
@@ -955,8 +953,6 @@ async function handle(
 	const head = known ?? current;
 	// A hold recorded for this removal, as before a crash, ends the pick even once it clears.
 	const prior = readRemoval(state, number);
-	const [owner, repo] = repository.split("/");
-	await judgeSettlements(github, { owner: owner!, repo: repo! }, pull);
 	const held = (prior?.event === string(event.id) && prior.verdict === "held") || isHeld(pull);
 	const { pick, queued } = head === current ? first : await pickOf(github, string(pull.id), event, head, app, own);
 	const verdict: Verdict =
@@ -1002,6 +998,7 @@ async function handle(
 			: "";
 	const autoMerge = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
 	const commitBody = autoMerge?.commitBody;
+	const [owner, repo] = repository.split("/");
 	const entry: Entry = {
 		id: string(pull.id),
 		number,

@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/forge";
-import { decisions } from "@kixel-ai/quest-core/pr-body";
+import { decisionToken } from "@kixel-ai/quest-core/pr-body";
 import { type GitHubDependencies, GitHubReader } from "@kixel-ai/quest-github/client";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { main } from "../src/main";
@@ -346,7 +346,7 @@ describe("quest pr decide and caused-by", () => {
 	async function run(
 		body: string,
 		args: string[],
-		{ commentFails = false, races = [] as string[], agent = false, decides = "maintainer", association = "OWNER" } = {},
+		{ commentFails = false, races = [] as string[], agent = false, decides = "maintainer" } = {},
 	) {
 		const comments: string[] = [];
 		let writes = 0;
@@ -364,11 +364,7 @@ describe("quest pr decide and caused-by", () => {
 					title: "title",
 					state: "open",
 					base: { ref: "main", repo: { full_name: "example/project" } },
-					user: { login: "maintainer", type: "User" },
-					author_association: association,
 				});
-			if (url.pathname === "/repos/example/project/collaborators/maintainer/permission")
-				return Response.json({ permission: "read", role_name: "read", user: { id: 1 } });
 			if (url.pathname === "/repos/example/project/pulls/3" && method === "PATCH") {
 				writes++;
 				const race = races.shift();
@@ -598,10 +594,11 @@ describe("quest pr decide and caused-by", () => {
 
 	describe("--settle", () => {
 		const body = "## Decisions\n\n- Agent: a\n- AFK (unsure): b\n";
-		const [agent, unsure] = decisions(body).map(({ id }) => id) as [string, string];
+		const agent = decisionToken(body, 1)!;
+		const unsure = decisionToken(body, 2)!;
 		const orchestrator = { decides: "orchestrator", agent: true };
 
-		test("lists the unsettled ones without an ID, which needs no attestation", async () => {
+		test("lists the unsettled ones without a value, which needs no attestation", async () => {
 			for (const args of [["--settle"], ["--by", "maintainer", "--settle"], ["--settle", "--by", "orchestrator"]]) {
 				const listed = await run(body, ["decide", ...args], orchestrator);
 				expect(listed).toMatchObject({ code: 3, writes: 0, body });
@@ -609,66 +606,62 @@ describe("quest pr decide and caused-by", () => {
 			}
 		});
 
-		test("appends the orchestrator's entry where the base delegates, then repeats as nothing", async () => {
-			const args = ["decide", "--settle", agent, "--by", "orchestrator", "--text", "fits", "--comment"];
-			const line = `- Orchestrator: [settles ${agent}] fits\n`;
-			const settled = await run(body, args, orchestrator);
-			expect(settled).toMatchObject({ code: 0, stdout: `${line}${URL_}#c\n`, body: `${body}${line}` });
-			expect(settled.comments).toEqual([`Orchestrator decision: [settles ${agent}] fits`]);
-			const again = await run(settled.body, ["decide", "--settle", agent, "--by", "orchestrator"], orchestrator);
-			expect(again).toMatchObject({ code: 0, stdout: line, writes: 0, comments: [] });
+		test("relabels the entry as the orchestrator's where the base delegates, once", async () => {
+			const args = ["decide", "--settle", agent, "--by", "orchestrator"];
+			const settled = await run(body, [...args, "--comment"], orchestrator);
+			expect(settled).toMatchObject({
+				code: 0,
+				stdout: `- Orchestrator: a\n${URL_}#c\n`,
+				body: body.replace("Agent", "Orchestrator"),
+				comments: ["Orchestrator decision: a"],
+			});
+			expect(await run(settled.body, [...args, "--comment"], orchestrator)).toMatchObject({
+				code: 3,
+				writes: 0,
+				comments: [],
+			});
+			const reworded = await run(body, [...args, "--text", "a, which fits"], orchestrator);
+			expect(reworded.body).toBe(body.replace("Agent: a", "Orchestrator: a, which fits"));
 			const refused = await run(body, args, { agent: true });
-			expect(refused).toMatchObject({ code: 3, writes: 0, comments: [] });
+			expect(refused).toMatchObject({ code: 3, writes: 0 });
 			expect(refused.stderr).toContain("the base does not set");
 		});
 
 		test("leaves AFK (unsure) to the maintainer, whom an agent must attest to", async () => {
-			const settle = ["decide", "--settle", unsure];
+			const settle = ["decide", "--settle", unsure.toUpperCase()];
 			expect(await run(body, [...settle, "--by", "orchestrator"], orchestrator)).toMatchObject({ code: 3, writes: 0 });
 			expect(await run(body, settle, orchestrator)).toMatchObject({ code: 2, writes: 0 });
 			stubEnv("QUEST_USER_ASKED", "1");
 			expect(await run(body, settle, orchestrator)).toMatchObject({
 				code: 0,
-				body: `${body}- Maintainer: [settles ${unsure}] confirmed\n`,
+				body: body.replace("AFK (unsure)", "Maintainer"),
 			});
 		});
 
-		test("posts no comment for an entry it did not write, above all a maintainer's", async () => {
-			const settled = `${body}- Maintainer: [settles ${agent}] mine\n`;
-			for (const by of ["orchestrator", "maintainer"]) {
-				stubEnv("QUEST_USER_ASKED", by === "maintainer" ? "1" : undefined);
-				const again = await run(settled, ["decide", "--settle", agent, "--by", by, "--comment"], orchestrator);
-				expect(again).toMatchObject({
-					code: 0,
-					stdout: `- Maintainer: [settles ${agent}] mine\n`,
-					writes: 0,
-					comments: [],
-				});
+		test("keeps a concurrent edit, and gives up when that edit changed or moved the decision", async () => {
+			const settle = ["decide", "--settle", unsure];
+			const raced = await run(body, settle, { races: ["- Agent: c\n"] });
+			expect(raced).toMatchObject({ code: 0, body: `${body.replace("AFK (unsure)", "Maintainer")}- Agent: c\n` });
+			const changed = await run(body, settle, { races: ["  - unless c\n"] });
+			expect(changed).toMatchObject({ code: 3, body: `${body}  - unless c\n` });
+			expect(changed.stderr).toContain("changed, moved, or was settled");
+			const moved = body.replace("- Agent", "- Agent: new\n- Agent");
+			expect(await run(moved, settle)).toMatchObject({ code: 3, writes: 0, body: moved });
+		});
+
+		test("needs --text for an entry citing what ## Review flags, through either flag", async () => {
+			const flagged = "## Review\n\n- `pick` `a.ts:1`: keep?\n\n## Decisions\n\n- AFK (unsure): keep `a.ts:1`\n";
+			for (const named of [
+				["--settle", decisionToken(flagged, 1)!],
+				["--settle-afk", "--index", "1"],
+			]) {
+				const refused = await run(flagged, ["decide", ...named]);
+				expect(refused).toMatchObject({ code: 3, writes: 0 });
+				expect(refused.stderr).toContain("pass --text");
+				expect((await run(flagged, ["decide", ...named, "--text", "keep `a.ts:1`"])).body).toBe(
+					flagged.replace("AFK (unsure)", "Maintainer"),
+				);
 			}
-		});
-
-		test("refuses where the author cannot push, whose body settles nothing", async () => {
-			stubEnv("QUEST_USER_ASKED", "1");
-			const contributor = { agent: true, association: "CONTRIBUTOR" };
-			const refused = await run(body, ["decide", "--settle", unsure], contributor);
-			expect(refused).toMatchObject({ code: 3, writes: 0, body });
-			expect(refused.stderr).toContain("--settle-afk");
-			stubEnv("QUEST_USER_ASKED", "1");
-			expect(await run(body, ["decide", "--settle-afk", "--index", "2"], contributor)).toMatchObject({ code: 0 });
-		});
-
-		test("keeps a concurrent edit, and gives up when that edit changed the decision", async () => {
-			const settle = ["decide", "--settle", agent, "--by", "orchestrator"];
-			const raced = await run(body, settle, { ...orchestrator, races: ["- Agent: c\n"] });
-			expect(raced).toMatchObject({
-				code: 0,
-				body: `${body}- Agent: c\n- Orchestrator: [settles ${agent}] confirmed\n`,
-			});
-			const moved = "- AFK (unsure): b\n  - nested\n";
-			const changed = await run(body, ["decide", "--settle", unsure], { races: ["  - nested\n"] });
-			expect(changed.code).toBe(3);
-			expect(changed.body).toContain(moved);
-			expect(changed.body).not.toContain("settles");
 		});
 	});
 
@@ -697,10 +690,12 @@ describe("quest pr decide and caused-by", () => {
 		[["decide", "--by", "orchestrator", "--settle-afk", "--index", "1"]],
 		[["decide", "--by", "agent", "--settle-afk", "--index", "1"]],
 		[["decide", "--by", "agent", "--text", "x", "--index", "1"]],
-		[["decide", "--settle", "a".repeat(32), "--by", "agent"]],
-		[["decide", "--settle", "a".repeat(32), "--settle-afk"]],
-		[["decide", "--settle", "a".repeat(32), "--index", "1"]],
-		[["decide", "--settle", "a".repeat(8)]],
+		[["decide", "--settle", "1:0a1b2c3d", "--by", "agent"]],
+		[["decide", "--settle", "1:0a1b2c3d", "--settle-afk"]],
+		[["decide", "--settle", "1:0a1b2c3d", "--index", "1"]],
+		[["decide", "--settle", "1"]],
+		[["decide", "--settle", "0a1b2c3d"]],
+		[["decide", "--settle", "0:0a1b2c3d"]],
 		[["decide", "--settle="]],
 		[["caused-by", "#1", "--found", "check", "--severity", "low", ...why]],
 		[["caused-by", "a/b#1", "--found", "luck", "--severity", "low", ...why]],

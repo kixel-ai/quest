@@ -17,11 +17,11 @@ import {
 	recordedSize,
 	retires,
 	sectionText,
-	settlesReview,
 	unreadable,
 	validatePrBodyWrite,
 	withoutHandBack,
 } from "../src/pr-body";
+import { settlesReview } from "../src/pr-body-policy";
 import { evaluatePr } from "../src/pr-policy";
 import { supersededPulls } from "../src/supersedes";
 

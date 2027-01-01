@@ -707,7 +707,7 @@ function settlesAsMaintainer(args: string[]): boolean {
 		else if (arg.startsWith("--by=")) by = arg.slice("--by=".length);
 		else if (arg === "--text" || arg === "--index") i++;
 		else if (arg.startsWith("--settle=")) names = true;
-		// Whatever follows is its ID to the command, even one the shell has yet to expand.
+		// Whatever follows names a decision to the command, even one the shell has yet to expand.
 		else if (arg === "--settle" && args[i + 1] !== undefined && !args[i + 1]!.startsWith("-")) names = true;
 	}
 	// A list needs the flag itself, not the value of another option.

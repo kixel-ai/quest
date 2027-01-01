@@ -6,9 +6,12 @@ import {
 	type Caused,
 	causedBy,
 	causedByRefused,
+	DECIDERS,
 	type Decider,
 	type DecisionItem,
+	decisionCitations,
 	decisions,
+	decisionToken,
 	type EditableSection,
 	handBackItems,
 	handedBack,
@@ -18,6 +21,7 @@ import {
 	type PrSection,
 	readReview,
 	recordedSize,
+	reviewPlaces,
 	reviewRefused,
 	sections,
 	settled,
@@ -31,6 +35,85 @@ import { WAITING } from "./waiting";
 export function maySettle(settler: Decider | null, by: Decider | null, orchestrator: boolean): boolean {
 	if (by === "agent" || by === "afk") return settler === "maintainer" || (orchestrator && settler === "orchestrator");
 	return settler === "maintainer" && (by === "afk-unsure" || by === "orchestrator");
+}
+
+/** Each flagged location needs at least as many settling entries as there are items citing it. */
+export function settlesReview(body: string, { orchestrator = false }: { orchestrator?: boolean } = {}): boolean {
+	const cited = new Map<string, number>();
+	for (const place of reviewPlaces(body)) cited.set(place, (cited.get(place) ?? 0) + 1);
+	if (!cited.size) return false;
+	const settled = decisionCitations(body).filter(
+		({ by }) => by === "maintainer" || (orchestrator && by === "orchestrator"),
+	);
+	return [...cited].every(([place, count]) => settled.filter(({ places }) => places.has(place)).length >= count);
+}
+
+/** Who may settle another's decision. */
+export type Settler = "maintainer" | "orchestrator";
+
+/** The choice `by` confirms by relabeling its entry as their own. */
+export interface Settlement {
+	/** Its place in `## Decisions`, from 1; null only lists the unsettled ones, as a refusal. */
+	index: number | null;
+	/** The {@link decisionToken} it was listed with, which must still name it; null trusts `index` alone. */
+	expect: string | null;
+	by: Settler;
+	/** What the entry says from now on, or null to keep its words. */
+	text: string | null;
+	/** Whether the base sets `[repo] decisions = "orchestrator"`. */
+	orchestrator: boolean;
+	/** Consider only `AFK (unsure):` entries, as the deprecated `--settle-afk` does. */
+	unsure: boolean;
+}
+
+/** The entries of `body`'s `## Decisions` that nobody the base lets decide has settled. */
+export const unsettledDecisions = (body: string, orchestrator: boolean): DecisionItem[] =>
+	decisions(body).filter(
+		({ by }) => by === "agent" || by === "afk" || by === "afk-unsure" || (by === "orchestrator" && !orchestrator),
+	);
+
+/** Why `settlement` may not relabel a decision in `body`, naming those it could, or null when it may. */
+export function settleRefused(
+	body: string,
+	{ index, expect, by, text, orchestrator, unsure }: Settlement,
+): string | null {
+	const kind = unsure ? "AFK (unsure) decision" : "decision";
+	const open = unsettledDecisions(body, orchestrator).filter((each) => !unsure || each.by === "afk-unsure");
+	const listed = (why: string) =>
+		open.length === 0
+			? `the PR has no ${kind} left to settle`
+			: `${why}:\n${open
+					.map((each) =>
+						unsure
+							? `${each.index}: ${each.text}`
+							: `${decisionToken(body, each.index)}: ${DECIDERS[each.by!]}: ${each.text}`,
+					)
+					.join("\n")}`;
+	if (index === null) return listed(`name one ${kind} to settle`);
+	const entry = decisions(body)[index - 1];
+	if (entry === undefined || (expect !== null && expect !== decisionToken(body, index)))
+		return listed(
+			expect === null
+				? `the PR has no decision ${index}; name one of these`
+				: `decision ${expect} changed, moved, or was settled since it was listed; read the live ones and name one`,
+		);
+	const label = entry.by === null ? "unlabeled" : `${DECIDERS[entry.by]}:`;
+	if (unsure && entry.by !== "afk-unsure")
+		return listed(`decision ${index} is not an unsettled AFK (unsure) one; pick the --index of one of these`);
+	if (!maySettle("maintainer", entry.by, orchestrator)) return `decision ${index} is ${label}, which needs no settling`;
+	if (!maySettle(by, entry.by, orchestrator))
+		return `only the maintainer may settle decision ${index}, which is ${label}${
+			orchestrator || !maySettle(by, entry.by, true)
+				? ""
+				: ', since the base does not set [repo] decisions = "orchestrator"'
+		}`;
+	if (text !== null) return null;
+	// A settler's entry also answers each flagged decision it cites, which whoever confirms this one may not have read.
+	const flagged = new Set(readReview(body).places);
+	const cited = [...decisionCitations(body)[index - 1]!.places].filter((place) => flagged.has(place));
+	return cited.length === 0
+		? null
+		: `decision ${index} cites ${cited.join(", ")}, which ## Review flags, so keeping its words would answer that too; pass --text, citing the location only to settle both`;
 }
 
 const sizeRank = (size: Size): number => SIZES.indexOf(size);

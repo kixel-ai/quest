@@ -2,12 +2,12 @@
 // fence, a quote, or raw HTML is text, and edited so all prose outside the targeted section stays byte for byte.
 
 import { createHash } from "node:crypto";
-import type { ListItem, Nodes, Paragraph, Root, RootContent } from "mdast";
+import type { ListItem, Nodes, Root, RootContent } from "mdast";
 
 import { FINDERS, type Finder } from "./breakage";
 import { collectDefinitions, itemParts, markdown, rendered, SIZES, type Size, TooComplex } from "./doc";
 import { InputError, Refusal } from "./forge";
-import { maySettle } from "./pr-body-policy";
+import { type Settlement, settleRefused } from "./pr-body-policy";
 import { SEVERITIES, type Severity } from "./reviews";
 import {
 	type ItemLink,
@@ -327,10 +327,6 @@ export interface DecisionItem {
 	by: Decider | null;
 	/** What was decided, as written after the label. */
 	text: string;
-	/** What a `[settles <id>]` citation names it by: a hash of who decided and everything it says. */
-	id: string;
-	/** The entries it explicitly settles, by ID. Only a plain `Maintainer:` or `Orchestrator:` entry holds any. */
-	settles: ReadonlySet<string>;
 }
 
 const LABEL = /^[*_`\s]*(?:(AFK\s*\(unsure\))|(Maintainer|Orchestrator|Advisor|AFK|Agent|Triage)\b)/i;
@@ -338,92 +334,23 @@ const LABEL = /^[*_`\s]*(?:(AFK\s*\(unsure\))|(Maintainer|Orchestrator|Advisor|A
 const WRITTEN = /^(?:\[[ xX]\] )?([*_`]*)(?:AFK[\s*_`]*\([*_`]*unsure[*_`]*\)|[a-z]+)[*_`]*\s*:?\1?\s*/i;
 
 /** Every `## Decisions` item. Case, spacing, and markup are loose, so a near-miss `AFK (unsure)` still holds its PR. */
-export function decisions(written: string): DecisionItem[] {
-	const body = readable(written);
-	const found = items(body, "Decisions");
-	if (found.length === 0) return [];
-	const references = referenced(body);
-	const copies = new Map<string, number>();
-	return found.map(({ text: source, node }, at) => {
+export const decisions = (body: string): DecisionItem[] =>
+	items(body, "Decisions").map(({ text, node }, at) => {
 		const by = decider(node);
-		const text = by === null ? source : source.replace(WRITTEN, "");
-		// Code blocks, nested items, and link targets are part of the decision, though `text` leaves them out.
-		const rest = node.children.filter(({ type }) => type === "list" || type === "code");
-		const parts = [text, ...rest.map((child) => body.slice(...span(child))), ...references(node)];
-		// Long enough that no author can write a second decision with the ID of a settled one.
-		const hash = digest([by ?? "", ...parts]).slice(0, 32);
-		const copy = (copies.get(hash) ?? 0) + 1;
-		copies.set(hash, copy);
-		return { index: at + 1, by, text, id: copy === 1 ? hash : `${hash}-${copy}`, settles: settlements(node) };
+		return { index: at + 1, by, text: by === null ? text : text.replace(WRITTEN, "") };
 	});
-}
-
-/** A hash of `parts`, ignoring how each is wrapped and indented. */
-const digest = (parts: readonly string[]): string =>
-	createHash("sha256")
-		.update(parts.map((part) => part.trim().replace(/\s+/g, " ")).join("\0"))
-		.digest("hex");
 
 /**
- * Reads a digest of each link, image, and footnote definition a node uses, since an edit there changes what it says. Each
- * is hashed once and read once per node, so a body repeating references to a long one costs no more than its length. The
- * node's own source, which its reader hashes too, says which reference uses which.
+ * What names the decision at `index` to `quest pr decide --settle`: `<index>:<8-hex>`, where the digits hash all it
+ * says, nested items and code included, so an edit to it or a shift of its index since it was listed is caught. It is
+ * only ever compared with the live body, and never written there. Null when there is no such decision.
  */
-function referenced(body: string): (node: Nodes) => Iterable<string> {
-	const definitions = new Map<string, string>();
-	const collect = (node: Nodes) => {
-		if (node.type === "definition" || node.type === "footnoteDefinition") {
-			const key = `${node.type === "definition" ? "" : "^"}${node.identifier}`;
-			if (!definitions.has(key)) definitions.set(key, digest([body.slice(...span(node))]));
-		}
-		if ("children" in node) for (const child of node.children) collect(child);
-	};
-	collect(parsed(body));
-	return (node) => {
-		const used = new Set<string>();
-		const read = (node: Nodes) => {
-			const key =
-				node.type === "linkReference" || node.type === "imageReference"
-					? node.identifier
-					: node.type === "footnoteReference"
-						? `^${node.identifier}`
-						: undefined;
-			const own = key === undefined ? undefined : definitions.get(key);
-			if (own !== undefined) used.add(own);
-			if ("children" in node) for (const child of node.children) read(child);
-		};
-		read(node);
-		return used;
-	};
-}
-
-const DECISION_ID = "[0-9a-f]{32}(?:-[1-9]\\d*)?";
-/** Whether `value` is written as a decision's ID, whatever the body holds. */
-export const isDecisionId = (value: string): boolean => new RegExp(`^${DECISION_ID}$`).test(value);
-/** One whole citation. A bracket holding anything else settles nothing. */
-const SETTLES = new RegExp(`\\[settles:?\\s+(${DECISION_ID}(?:(?:\\s*,\\s*|\\s+)${DECISION_ID})*)\\s*\\]`, "gi");
-/** The label a settling entry opens with. {@link LABEL} is loose so that it blocks more; this settles, so it is exact. */
-const SETTLER = /^(?:Maintainer|Orchestrator):/i;
-
-/**
- * The IDs an entry cites as `[settles <id>]` in the plain text of its first paragraph. Code, links, struck-through text,
- * and a paragraph with raw HTML, which can hide text, cite nothing.
- */
-function settlements({ children: [lead] }: ListItem): ReadonlySet<string> {
-	if (lead?.type !== "paragraph") return new Set();
-	let html = false;
-	const visible = (node: Nodes): string => {
-		if (node.type === "html") html = true;
-		if (node.type === "text") return node.value;
-		if (node.type === "break") return " ";
-		return node.type === "paragraph" || node.type === "strong" || node.type === "emphasis"
-			? node.children.map(visible).join("")
-			: "\0";
-	};
-	const text = visible(lead);
-	// The label may be a code span, as `quest pr decide` also reads it.
-	if (html || !SETTLER.test(rendered(lead))) return new Set();
-	return new Set([...text.matchAll(SETTLES)].flatMap(([, ids]) => ids!.toLowerCase().split(/[\s,]+/)));
+export function decisionToken(written: string, index: number): string | null {
+	const body = readable(written);
+	const item = items(body, "Decisions")[index - 1];
+	if (item === undefined) return null;
+	const said = oneLine(body.slice(...span(item.node)));
+	return `${index}:${createHash("sha256").update(said).digest("hex").slice(0, 8)}`;
 }
 
 function decider(item: ListItem): Decider | null {
@@ -434,32 +361,8 @@ function decider(item: ListItem): Decider | null {
 	return label[1] !== undefined ? "afk-unsure" : (label[2]!.toLowerCase() as Decider);
 }
 
-/** Who a base lets settle decisions, and whether the PR's author may write for them. */
-interface Settling {
-	/** Whether the base sets `[repo] decisions = "orchestrator"`. */
-	orchestrator?: boolean;
-	/** False when the PR's author cannot push, since they wrote whatever its body says settled it. */
-	trusted?: boolean;
-}
-
-/**
- * The entry among `all` that settles `entry`: one allowed to that cites its exact ID. Nothing settles by proximity, by
- * index, or through another entry.
- */
-export function settledBy<Entry extends Pick<DecisionItem, "by" | "id" | "settles">>(
-	entry: Pick<DecisionItem, "by" | "id">,
-	all: readonly Entry[],
-	{ orchestrator = false, trusted = true }: Settling = {},
-): Entry | undefined {
-	if (!trusted) return undefined;
-	return all.find(({ by, settles }) => settles.has(entry.id) && maySettle(by, entry.by, orchestrator));
-}
-
 /** How many unsettled `AFK (unsure):` items `body`'s `## Decisions` holds; any keeps its PR from landing. */
-export function afkUnsure(body: string, { trusted }: Pick<Settling, "trusted"> = {}): number {
-	const all = decisions(body);
-	return all.filter((entry) => entry.by === "afk-unsure" && !settledBy(entry, all, { trusted })).length;
-}
+export const afkUnsure = (body: string): number => decisions(body).filter(({ by }) => by === "afk-unsure").length;
 
 interface Citation {
 	value: string;
@@ -600,17 +503,6 @@ export function decisionCitations(body: string) {
 				.map(({ value }) => value),
 		),
 	}));
-}
-
-/** Each flagged location needs at least as many settling entries as there are items citing it. */
-export function settlesReview(body: string, { orchestrator = false }: { orchestrator?: boolean } = {}): boolean {
-	const cited = new Map<string, number>();
-	for (const place of reviewPlaces(body)) cited.set(place, (cited.get(place) ?? 0) + 1);
-	if (!cited.size) return false;
-	const settled = decisionCitations(body).filter(
-		({ by }) => by === "maintainer" || (orchestrator && by === "orchestrator"),
-	);
-	return [...cited].every(([place, count]) => settled.filter(({ places }) => places.has(place)).length >= count);
 }
 
 /** What `body`'s `## Models` records: each `Size:` line's value, even a blank one, and each `Implementer:` line whole. */
@@ -803,9 +695,6 @@ export function retires(
 	return null;
 }
 
-/** Who may settle another's decision. */
-export type Settler = "maintainer" | "orchestrator";
-
 /** One edit of a PR body. */
 export type PrBodyOp =
 	/** Add a list item, one line without its marker, with `choices` nested below it, unless the section already holds it. */
@@ -814,10 +703,8 @@ export type PrBodyOp =
 	| { op: "cause"; caused: NewCaused }
 	/** Add a paragraph at the section's start. */
 	| { op: "prepend"; section: PrSection; text: string }
-	/** Relabel the `AFK (unsure)` decision at `index` as the maintainer's, saying `text` instead when given. */
-	| { op: "settle"; index: number; text: string | null }
-	/** Add the `by` entry that settles decision `id`, or refuse listing the unsettled ones when it is null. */
-	| { op: "settleDecision"; id: string | null; by: Settler; text: string | null; orchestrator: boolean }
+	/** Relabel one decision in place as `by`'s, saying `text` instead when given, or refuse as {@link settleRefused} does. */
+	| ({ op: "settle" } & Settlement)
 	/** Replace the prose under a safe, non-governance section, preserving every other byte. */
 	| { op: "replaceSection"; section: EditableSection; text: string }
 	/** Remove every section of that title, heading included. */
@@ -837,9 +724,7 @@ function patch(body: string, op: PrBodyOp): string {
 		case "prepend":
 			return insert(body, op.section, op.text, ({ start }) => start);
 		case "settle":
-			return settle(body, op.index, op.text?.trim() ?? null);
-		case "settleDecision":
-			return settleDecision(body, op);
+			return settle(body, { ...op, text: op.text?.trim() ?? null });
 		case "replaceSection":
 			return replaceSection(body, op.section, op.text);
 		case "drop":
@@ -979,89 +864,36 @@ function cause(body: string, caused: NewCaused): string {
 	return patched;
 }
 
-function settle(body: string, index: number, text: string | null): string {
-	const before = decisions(body);
-	// One a citation already settled stays open to this, since no citation counts where the author cannot push.
-	const unsure = before.filter(({ by }) => by === "afk-unsure");
-	if (!unsure.some((decision) => decision.index === index))
-		throw new Refusal(
-			unsure.length === 0
-				? "the PR has no AFK (unsure) decision left to settle"
-				: `decision ${index} is not an unsettled AFK (unsure) one; pick the --index of one of these:\n${unsure.map((each) => `${each.index}: ${each.text}`).join("\n")}`,
-		);
+/** The label of a decision someone may settle, as written, with the markup around it. */
+const SETTLEABLE = /^((?:\[[ xX]\] )?[*_`]*)(?:AFK([*_`]*)\s*\(unsure\)|AFK|Agent|Orchestrator)/i;
+
+function settle(body: string, settlement: Settlement): string {
+	const refused = settleRefused(body, settlement);
+	if (refused !== null) throw new Refusal(refused);
+	const { by, text } = settlement;
+	const at = settlement.index! - 1;
 	if (text !== null && (text === "" || /[\r\n]/.test(text)))
 		throw new InputError("a decision must be one nonempty line");
-	const lead = items(body, "Decisions")[index - 1]!.node.children[0] as Paragraph;
-	const [from, to] = span(lead);
-	const source = body.slice(from, to);
-	const written =
-		text !== null
-			? `${DECIDERS.maintainer}: ${text}`
-			: source.replace(
-					/^((?:\[[ xX]\] )?[*_`]*)AFK([*_`]*)\s*(?:\(unsure\))/i,
-					(_, open: string, close: string) => `${open}${DECIDERS.maintainer}${close}`,
-				);
-	const patched = body.slice(0, from) + written + body.slice(to);
-	const after = decisions(patched);
-	const settled = after[index - 1];
-	if (
-		after.length !== before.length ||
-		settled?.by !== "maintainer" ||
-		after.some((each, i) => i !== index - 1 && each.by !== before[i]!.by)
-	)
-		throw new Refusal(`cannot relabel decision ${index} as written; settle it with --text`);
-	// Its author wrote the citation, so relabeling would settle a decision the maintainer never saw.
-	if (text === null && settled.settles.size > 0)
-		throw new Refusal(`decision ${index} cites others as settled; settle it with --text`);
-	return patched;
-}
-
-/** The entry that lets `by` leave decision `id` alone: the maintainer's own, or for the orchestrator either's. */
-export function settlement(
-	body: string,
-	{ id, by, orchestrator }: { id: string; by: Settler; orchestrator: boolean },
-): DecisionItem | undefined {
-	const all = decisions(body);
-	const entry = all.find((each) => each.id === id);
-	return entry && settledBy(entry, by === "maintainer" ? all.filter((each) => each.by === by) : all, { orchestrator });
-}
-
-function settleDecision(
-	body: string,
-	{ id, by, text, orchestrator }: Extract<PrBodyOp, { op: "settleDecision" }>,
-): string {
-	const all = decisions(body);
-	const open = all.filter(
-		(entry) =>
-			(entry.by === "agent" ||
-				entry.by === "afk" ||
-				entry.by === "afk-unsure" ||
-				(entry.by === "orchestrator" && !orchestrator)) &&
-			!settledBy(entry, all, { orchestrator }),
-	);
-	const listed = open.map((entry) => `${entry.id}: ${DECIDERS[entry.by!]}: ${entry.text}`).join("\n");
-	const entry = id === null ? undefined : all.find((each) => each.id === id);
-	if (id === null || entry === undefined)
+	const before = decisions(body);
+	const { children } = items(body, "Decisions")[at]!.node;
+	let patched = body;
+	// What `text` replaces includes any further paragraph, which would otherwise read as its settler's own words.
+	if (text !== null)
+		for (let i = children.length - 1; i > 0; i--)
+			if (children[i]!.type !== "list" && children[i]!.type !== "code")
+				patched = patched.slice(0, span(children[i - 1]!)[1]) + patched.slice(span(children[i]!)[1]);
+	const [from, to] = span(children[0]!);
+	const lead =
+		text === null
+			? body.slice(from, to).replace(SETTLEABLE, (_, open: string, close = "") => `${open}${DECIDERS[by]}${close}`)
+			: `${DECIDERS[by]}: ${text}`;
+	patched = patched.slice(0, from) + lead + patched.slice(to);
+	const expected = before.map((each, i) => (i === at ? { ...each, by, text: text ?? each.text } : each));
+	if (JSON.stringify(decisions(patched)) !== JSON.stringify(expected))
 		throw new Refusal(
-			open.length === 0
-				? "the PR has no decision left to settle"
-				: `${id === null ? "name one decision to settle" : `no decision has the ID ${id}`}:\n${listed}`,
+			text === null
+				? `cannot relabel decision ${at + 1} as written; settle it with --text`
+				: `decision ${at + 1} would not read back as given; use a --text with plainer Markdown`,
 		);
-	if (settlement(body, { id, by, orchestrator })) return body;
-	if (!maySettle(by, entry.by, orchestrator)) {
-		const label = entry.by === null ? "unlabeled" : `${DECIDERS[entry.by]}:`;
-		if (!maySettle("maintainer", entry.by, orchestrator)) throw new Refusal(`a ${label} decision needs no settling`);
-		throw new Refusal(
-			orchestrator || entry.by === "afk-unsure" || entry.by === "orchestrator"
-				? `only the maintainer may settle ${label} decision ${id}`
-				: `only the maintainer may settle ${label} decision ${id}, since the base does not set [repo] decisions = "orchestrator"`,
-		);
-	}
-	const patched = append(body, "Decisions", `${DECIDERS[by]}: [settles ${id}] ${text?.trim() || "confirmed"}`);
-	const after = decisions(patched);
-	const added = settlement(patched, { id, by, orchestrator });
-	// A reason citing another ID would settle it without naming it to --settle.
-	if (added === undefined || added.settles.size !== 1 || after.length !== all.length + 1)
-		throw new Refusal(`cannot settle decision ${id} as written; use a --text with no [settles] citation or markup`);
 	return patched;
 }

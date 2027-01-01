@@ -11,17 +11,15 @@ import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
 import { BACK_SYNC, PROMOTION } from "./manifest";
 import { instructionHits, instructionReason, protectedPathReason } from "./paths";
 import {
-	afkUnsure as countUnsure,
 	decisionCitations,
 	handedBack,
 	listsReview,
 	reviewPlaces,
 	reviewRefused,
 	sectionText,
-	settledBy,
-	settlesReview,
 	unreadable,
 } from "./pr-body";
+import { settlesReview } from "./pr-body-policy";
 import type { CheckedWait } from "./unblocked";
 import { isPhysicalWait, onMaintainer, type Wait } from "./waiting";
 
@@ -378,23 +376,16 @@ export const orchestratorSettlesReview = (
 /**
  * Whether `body`'s `## Decisions` holds an entry that leaves a `quest-plan/*` or `quest-import/*` choice unpicked:
  * always `agent`, `afk`, or `afk-unsure`; on a maintainer-decides repo, also any `orchestrator` entry that does not
- * name a location cited in `## Review` under {@link orchestratorSettlesReview}. One that {@link settledBy} finds an
- * authorized citation for is picked, unless the PR's author cannot push.
+ * name a location cited in `## Review` under {@link orchestratorSettlesReview}.
  */
 function hasUnpickedDecision(
 	body: string,
-	{ orchestrator, reviewOrch, trusted }: { orchestrator: boolean; reviewOrch: boolean; trusted: boolean },
+	{ orchestrator, reviewOrch }: { orchestrator: boolean; reviewOrch: boolean },
 ): boolean {
 	const flagged = !orchestrator && reviewOrch ? reviewPlaces(body) : [];
-	const all = decisionCitations(body);
-	return all.some((entry) => {
-		const { by, places } = entry;
-		const unpicked =
-			by === "agent" ||
-			by === "afk" ||
-			by === "afk-unsure" ||
-			(by === "orchestrator" && !orchestrator && !flagged.some((place) => places.has(place)));
-		return unpicked && !settledBy(entry, all, { orchestrator, trusted });
+	return decisionCitations(body).some(({ by, places }) => {
+		if (by === "agent" || by === "afk" || by === "afk-unsure") return true;
+		return by === "orchestrator" && !orchestrator && !flagged.some((place) => places.has(place));
 	});
 }
 
@@ -560,11 +551,7 @@ const LAND_GATES = {
 					"conventional_title",
 					`its title is no Conventional Commit, which its base requires by ${source}; run quest pr edit <pr> --title "<type>(<scope>): <summary>"`,
 				),
-	afk_unsure: ({ afkUnsure = 0, trusted, body = "" }) => {
-		// The count credits settlements, which an author who cannot push may have written for themselves.
-		const unsure = trusted === false ? Math.max(afkUnsure, countUnsure(body, { trusted })) : afkUnsure;
-		return unsure > 0 ? blocker("afk_unsure", String(unsure)) : null;
-	},
+	afk_unsure: ({ afkUnsure = 0 }) => (afkUnsure > 0 ? blocker("afk_unsure", String(afkUnsure)) : null),
 	failed_checks: ({ checks }) => {
 		const failed = checks === undefined ? [] : failing(checks);
 		return failed.length > 0 ? blocker("failed_checks", named(failed)) : null;
@@ -802,11 +789,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		facts.locked === true && blocker("review_lock", "an online reviewer's checkpoint locks it"),
 		LAND_GATES.maintainer_wait(facts) ?? false,
 		routine === "plan" &&
-			hasUnpickedDecision(body, {
-				orchestrator,
-				reviewOrch: flagged && reviewOrch,
-				trusted: facts.author?.access === "write",
-			}) &&
+			hasUnpickedDecision(body, { orchestrator, reviewOrch: flagged && reviewOrch }) &&
 			blocker(
 				"unsettled_choices",
 				`its ## Decisions records choices the ${orchestrator ? "maintainer or orchestrator" : "maintainer"} did not pick`,
@@ -834,16 +817,13 @@ type Triage = Pick<TriageVerdict, "action" | "blockers"> & Partial<TriageVerdict
 
 /** The one next action for an open PR, by the first of its gates that applies. */
 function triage(facts: TriageFacts): Triage {
-	const { body, author, waits, viewer, reviewRecord: record, landingStopped: stopped } = facts;
+	const { body, author, waits, viewer, reviewRecord: record, landingStopped: stopped, afkUnsure = 0 } = facts;
 	if (LAND_GATES.head_moved(facts))
 		return { action: "wait", blockers: [blocker("head_moved", `now ${facts.head}; run quest next again`)] };
 	const findings = facts.checks.failing.some(({ name }) => name === REVIEW_CONTEXT);
 	const threads = facts.resolvesThreads ? facts.threads : [];
 	const requested = LAND_GATES.changes_requested(facts);
-	const writer = author?.access === "write";
-	// Whose body settles its own decisions, as landing judges it: a writer's, or a bot's from the base repository.
-	const trusted = writer || facts.securityPassExempt;
-	const unsure = LAND_GATES.afk_unsure({ ...facts, trusted });
+	const unsure = LAND_GATES.afk_unsure(facts);
 	const blocked = findings || requested !== null || facts.signals.length > 0 || threads.length > 0 || unsure !== null;
 	// Auto-merge on a head GitHub has not named may be on an older one, so its pick hides nothing that blocks this one.
 	const unverified = facts.autoMerge?.head === null;
@@ -870,9 +850,10 @@ function triage(facts: TriageFacts): Triage {
 	const unread = counted ? null : (facts.reviewUnread ?? null);
 	const documents =
 		facts.files.length > 0 && facts.files.every((path) => DOCUMENT.test(path) && instructionHits([path]).length === 0);
+	const writer = author?.access === "write";
 	const own = !viewer.push && author?.login.toLowerCase() === viewer.login.toLowerCase();
 	// Only writers (and security-pass-exempt bots) can act on orchestrator decisions; a fork author without push access cannot.
-	const orchestrator = facts.orchestratorDecisions === true && trusted;
+	const orchestrator = facts.orchestratorDecisions === true && (writer || facts.securityPassExempt);
 	const untracked: PrJudgeGate[] =
 		facts.tracked || documents || facts.securityPassExempt || (writer && orchestrator) ? [] : ["untracked_feature"];
 	const review = (found: PrBlocker<TriageCode>): Triage => ({
@@ -913,7 +894,7 @@ function triage(facts: TriageFacts): Triage {
 	if (facts.locked)
 		return orchestrator
 			? { ...decide(blocker("review_lock"), ...faults), waits }
-			: { ...ask(blocker("review_lock"), ...faults), decidable: unsure === null, waits };
+			: { ...ask(blocker("review_lock"), ...faults), decidable: afkUnsure === 0, waits };
 	// Ahead of its waits, since `/quest-afk` or an orchestrator may decide those.
 	if (findings && facts.stall !== null)
 		return orchestrator
@@ -999,7 +980,7 @@ function triage(facts: TriageFacts): Triage {
 		if (!listed) return review(blocker("decisions_pending", "## Review names none"));
 		return orchestrator ? decide(pendingDecision) : ask(pendingDecision);
 	}
-	if (planning && hasUnpickedDecision(body, { orchestrator, reviewOrch: listed && reviewOrch, trusted }))
+	if (planning && hasUnpickedDecision(body, { orchestrator, reviewOrch: listed && reviewOrch }))
 		return orchestrator ? decide(blocker("unsettled_choices")) : ask(blocker("unsettled_choices"));
 	const miswritten = [LAND_GATES.caused_by(facts), LAND_GATES.conventional_title(facts)].filter(
 		(gate) => gate !== null,

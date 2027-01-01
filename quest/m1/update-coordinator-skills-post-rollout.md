@@ -2,7 +2,7 @@
 
 ## Goal
 
-Update `packages/cli/assets/skills/{run,yolo,review}.md` in one coordinated post-rollout `agent_rules` PR once `/quest/m0/unify-pr-decide-settlement.md` and the fleet CLI release carrying `#3043` (`--review-hosts` / `readOnly`) and unified `--settle <index>:<8-hex>` have both rolled out, while keeping composed skills within `INLINE_LIMIT / 2`.
+Update `packages/cli/assets/skills/{run,yolo,review}.md` in one coordinated post-rollout `agent_rules` PR once the fleet CLI release carrying `#3043` (`--review-hosts` / `readOnly`) and unified `--settle <index>:<8-hex>` has rolled out, while keeping composed skills within `INLINE_LIMIT / 2`.
 
 Non-goals: removing `--settle-afk` or editing `packages/cli/assets/skills/back.md`, adding runtime CLI capability-probing prose to skills, or auto-merging `packages/cli/assets/skills/` edits.
 
@@ -20,10 +20,6 @@ Amended 2027-01-01 (`#3000`): the `--exclude` and planning-merge wording for `#3
 - **Governance & verification:**
   - Editing `packages/cli/assets/skills/` and `packages/cli/assets/AGENTS.md` matches `agent_rules` (`AGENTS.md`), so audit recent cross-host coordinator transcripts before finalizing prose and expect a maintainer `--pick` on the implementing PR.
   - Keep composed `run`, `yolo`, and `review` within `INLINE_LIMIT / 2` in `packages/cli/test/skills.test.ts:79-83`, refresh skill stubs (`bun run --silent quest init`), and run `just gate`.
-
-## Required
-
-- [Unify quest pr decide settlement onto one index-based relabel flow](/quest/m0/unify-pr-decide-settlement.md) - settles unified `--settle <index>:<8-hex>` before updating `run.md`
 
 ## Waiting
 

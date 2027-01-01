@@ -12,14 +12,14 @@ import {
 import { issueReferences } from "@kixel-ai/quest-core/issues";
 import {
 	type DecisionItem,
+	decisions,
 	type EditableSection,
 	handedBack,
 	type PrBodyOp,
 	patchPrBody,
-	type Settler,
 	sectionText,
-	settlement,
 } from "@kixel-ai/quest-core/pr-body";
+import type { Settlement } from "@kixel-ai/quest-core/pr-body-policy";
 import {
 	CLOCK_SKEW,
 	GitHub,
@@ -31,8 +31,6 @@ import {
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
-import { passExempt } from "@kixel-ai/quest-github/review-trust";
-import { authorOf } from "@kixel-ai/quest-github/signals";
 import { checkBodyWrite, type PatchMeta, patchBody } from "./body";
 import { type EnqueueOptions, enqueue } from "./enqueue";
 import { finish, type LandRequest, land, release, type TakeOptions, take } from "./hold";
@@ -179,7 +177,6 @@ export class GitHubWrites {
 							case "append":
 								return [op.item, ...(op.choices ?? [])];
 							case "settle":
-							case "settleDecision":
 								return op.text === null ? [] : [op.text];
 							case "prepend":
 							case "replaceSection":
@@ -196,31 +193,14 @@ export class GitHubWrites {
 		);
 	}
 
-	/**
-	 * Settle decision `id` as `by` and return the entry that does, and whether this `added` it rather than finding it
-	 * there. The base says whether the orchestrator may. Refuses with the unsettled ones when `id` is null, and where the
-	 * PR's author cannot push, since no entry in their body settles anything.
-	 */
-	async settleDecision(
-		pull: PullRequest,
-		{ id, by, text }: { id: string | null; by: Settler; text: string | null },
-	): Promise<{ entry: DecisionItem; added: boolean }> {
+	/** Relabel one decision as its settler's and return it. The base says whether the orchestrator may. */
+	async settle(pull: PullRequest, settlement: Omit<Settlement, "orchestrator">): Promise<DecisionItem> {
 		const reader = await this.#readerFor(pull);
 		const row = object(await (await reader.request(`${repositoryPath(pull)}/pulls/${pull.number}`)).json());
 		const { orchestrator } = await baseDecisions(reader, pull, string(object(row.base).ref));
-		if (id !== null) {
-			const author = await authorOf(reader, pull, row);
-			if (!author.writer && !passExempt(author))
-				throw new Refusal(
-					`${author.login} cannot push to ${pull.owner}/${pull.repo}, so nothing settles in the body they wrote; relabel an AFK (unsure) decision with --settle-afk, or pick the PR`,
-				);
-			const entry = settlement(author.body, { id, by, orchestrator });
-			if (entry) return { entry, added: false };
-		}
-		const body = await this.patch(pull, [{ op: "settleDecision", id, by, text, orchestrator }]);
-		const entry = settlement(body, { id: id!, by, orchestrator })!;
-		// Another session may have settled it first, perhaps as someone else.
-		return { entry, added: entry.by === by };
+		const body = await this.patch(pull, [{ op: "settle", ...settlement, orchestrator }]);
+		// A settlement naming no index only ever refuses.
+		return decisions(body)[settlement.index! - 1]!;
 	}
 
 	/** Comment on a PR, or reply in the review thread `thread` names; returns the comment's URL. */

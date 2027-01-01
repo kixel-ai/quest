@@ -49,9 +49,9 @@ same moment can still lose one. `--by` takes `maintainer`, `orchestrator`,
 `afk`, `afk-unsure`, `agent`, or `triage`.
 
 Inside an agent session, prefix `quest pr decide --by maintainer`,
-`--settle <id>` without `--by orchestrator`, indexed AFK settlements, and `quest pr comment` bodies opening with
-`Maintainer decision:` with `QUEST_USER_ASKED=1` only for the user's explicit
-decision. Listing unsettled items and recording orchestrator decisions need no prefix.
+`--settle <index>:<hash>` without `--by orchestrator`, indexed AFK settlements,
+and `quest pr comment` bodies opening with `Maintainer decision:` with
+`QUEST_USER_ASKED=1` only for the user's explicit decision. Listing unsettled items and recording orchestrator decisions need no prefix.
 
 `quest pr edit --body` validates a complete replacement and refuses malformed
 `## Caused by` or `## Waiting` content, `Implementer:` entries, and agent edits
@@ -85,34 +85,39 @@ existing `## Decisions` line. A maintainer can repair that body with
 
 `quest pr decide 12 --settle` exits 3 and lists the unsettled `Agent:`, `AFK:`,
 and `AFK (unsure):` entries, and `Orchestrator:` ones where the maintainer
-decides, each with its ID. `--settle <id>` keeps that entry and adds one that
-cites it, with `--text` as the reason or `confirmed`:
+decides, each after its `<index>:<hash>`:
 
-```markdown
-- Agent: keep the flag
-- Orchestrator: [settles 4c1f0a…] dotfiles passes it
+```text
+1:4c1f0a92: Agent: keep the flag
 ```
+
+`quest pr decide 12 --settle 1:4c1f0a92 --by orchestrator` then relabels that
+entry in place, here as `- Orchestrator: keep the flag`. `--text` replaces its
+words. This works the same on every PR, whoever wrote it, and GitHub's edit
+history keeps the original.
 
 `--by maintainer`, the default, settles any of them. `--by orchestrator` settles
 only `Agent:` and `AFK:` entries, and only where the base sets
-`[repo] decisions = "orchestrator"`. Settling one twice writes
-and posts nothing.
+`[repo] decisions = "orchestrator"`.
 
-An ID is 32 hex digits that hash who decided and all the entry says, nested items
-and code included, so editing a settled entry opens it again. Identical entries
-get `-2`, `-3`, and so on, and each needs its own settlement. A hand-written
-citation counts only as plain text in the first paragraph of an entry opening
-with exactly `Maintainer:` or `Orchestrator:`. Nothing settles in the body of a
-PR whose author cannot push, so `--settle <id>` refuses there; relabel its
-`AFK (unsure):` entries as below.
+Items count from 1, nested ones included, and settling one shifts no other. The
+hash covers all an entry says, nested items and code included, so settling
+refuses once the entry changes or another takes its place. List them again and
+read what changed. No hash is written to the PR.
 
-`quest pr decide 12 --settle-afk --index 2` relabels the second
-`## Decisions` item from `AFK (unsure):` to `Maintainer:`, and `--text` replaces
-what it says, which an entry citing other IDs requires. `--by` then defaults to
-`maintainer`, the only value it takes. Items count from 1, nested ones included,
-and settling one shifts no other; without `--index` it exits 3 and lists the unsettled ones. `--comment`
-also posts a maintainer or orchestrator decision as a `Maintainer decision:` or
-`Orchestrator decision:` comment, which
+An entry that cites a location `## Review` flags needs `--text`, because a
+settled entry citing it also answers that review decision. Cite the location in
+`--text` only to settle both. A settled entry that names a quest's path likewise
+[picks that quest](own.md), so read it for both, and use `--text` to leave the
+path out. An `AFK:` entry someone settled is no longer listed in
+[`mergedAfk`](next.md).
+
+`quest pr decide 12 --settle-afk --index 2` is the deprecated form for
+`AFK (unsure):` entries alone. It checks no hash, and without `--index` it lists
+them.
+
+`--comment` also posts a maintainer or orchestrator decision, settled or new, as
+a `Maintainer decision:` or `Orchestrator decision:` comment, which
 [holds the head](../merge-queue.md#signals-that-hold-a-head) until answered. Only a
 maintainer's `land <sha>` or `land unreviewed <sha>` holds nothing: it
 [picks that head](own.md#what-only-a-person-may-land).

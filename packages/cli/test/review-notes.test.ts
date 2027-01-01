@@ -3,7 +3,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
-import { settlesReview } from "@kixel-ai/quest-core/pr-body";
+import { settlesReview } from "@kixel-ai/quest-core/pr-body-policy";
 import { boundComments, WRITER_COMMENT_BUDGET } from "@kixel-ai/quest-github/review-trust";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { roundLines } from "../src/review/report";

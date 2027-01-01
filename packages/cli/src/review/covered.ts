@@ -1,7 +1,7 @@
 // `quest review --if-needed`: whether an earlier review already covers the head.
 import type { Status } from "@kixel-ai/quest-core/forge";
 import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
-import { settlesReview } from "@kixel-ai/quest-core/pr-body";
+import { settlesReview } from "@kixel-ai/quest-core/pr-body-policy";
 import { needsFreshReview, orchestratorSettlesReview, reviewCounts } from "@kixel-ai/quest-core/pr-policy";
 import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import type { GitContext } from "../pr/github";

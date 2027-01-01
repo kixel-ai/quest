@@ -17,10 +17,10 @@ import {
 	recordedSize,
 	retirementBody,
 	retires,
-	settlesReview,
 	validatePrBodyWrite,
 	withoutHandBack,
 } from "../src/pr-body";
+import { settlesReview } from "../src/pr-body-policy";
 
 const deciders = (...items: string[]) =>
 	decisions(`## Decisions\n\n${items.map((item) => `- ${item}`).join("\n")}\n`).map(({ by, text }) => [by, text]);
@@ -276,7 +276,7 @@ test("settlesReview accepts Orchestrator: entries only when orchestrator is enab
 	const body = "## Review\n\n- `pick` `a.ts:1`: choose\n\n## Decisions\n\n- Orchestrator: `a.ts:1` stays\n";
 	expect(settlesReview(body)).toBe(false);
 	expect(settlesReview(body, { orchestrator: true })).toBe(true);
-	expect(decisions(body)).toMatchObject([{ index: 1, by: "orchestrator", text: "`a.ts:1` stays" }]);
+	expect(decisions(body)).toEqual([{ index: 1, by: "orchestrator", text: "`a.ts:1` stays" }]);
 });
 
 test("hasActionWait flags checked-off and open Maintainer (action)/(PC) items but not decisions or outside waits", () => {
@@ -519,6 +519,8 @@ describe("## Caused by", () => {
 });
 
 describe("patchPrBody", () => {
+	const settleUnsure = (index: number, text: string | null = null) =>
+		({ op: "settle", index, expect: null, by: "maintainer", text, orchestrator: false, unsure: true }) as const;
 	const add = (body: string, item = "Agent: new") => patchPrBody(body, [{ op: "append", section: "Decisions", item }]);
 
 	test("appends to the section's list, keeping its marker, line endings, and what follows", () => {
@@ -552,9 +554,7 @@ describe("patchPrBody", () => {
 					const wrap = (middle: string) => (before + middle + after).replaceAll("\n", eol);
 					const body = wrap(section);
 					expect(add(body)).toBe(wrap(section.replace("— c\n", "— c\n- Agent: new\n")));
-					expect(patchPrBody(body, [{ op: "settle", index: 2, text: null }])).toBe(
-						wrap(section.replace("AFK (unsure)", "Maintainer")),
-					);
+					expect(patchPrBody(body, [settleUnsure(2)])).toBe(wrap(section.replace("AFK (unsure)", "Maintainer")));
 					// Prose after the list belongs to the section, so only what a heading starts outlives it.
 					if (after === "" || after.startsWith("## "))
 						expect(patchPrBody(body, [{ op: "drop", section: "Decisions" }])).toBe(wrap(""));
@@ -569,7 +569,7 @@ describe("patchPrBody", () => {
 
 	test("settles only the AFK (unsure) item named, keeping its markup, or replaces what it says", () => {
 		const settle = (body: string, index: number, text: string | null = null) =>
-			patchPrBody(body, [{ op: "settle", index, text }]);
+			patchPrBody(body, [settleUnsure(index, text)]);
 		const body = "## Decisions\n\n- **AFK (unsure): x** — why\n  - nested\n- Agent: y\n- **AFK** (unsure): z\n";
 		expect(settle(body, 1)).toBe(body.replace("AFK (unsure): x", "Maintainer: x"));
 		// The nested item counts, so the last one is the fourth.

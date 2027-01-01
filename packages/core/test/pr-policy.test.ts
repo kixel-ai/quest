@@ -2,7 +2,8 @@
 import { expect, test } from "bun:test";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";
 
-import { handBackWaits, settlesReview } from "../src/pr-body";
+import { handBackWaits } from "../src/pr-body";
+import { settlesReview } from "../src/pr-body-policy";
 import {
 	destructiveMigrationReason,
 	type EnqueueFacts,
