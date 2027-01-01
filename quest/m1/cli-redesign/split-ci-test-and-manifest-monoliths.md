@@ -19,3 +19,7 @@ Decided 2026-12-31 (maintainer, `/quest-plan` after codebase bug hunt): ✅ spli
   - Replace the hand-rolled regex tokenizer in `selectsWorkspace()` (`manifest.ts:1229-1291`, which misses single-quoted `'$QUEST_CARGO_PACKAGES'` and `mbx`/`quest gate`/`time`/`xvfb-run` wrappers) with `simpleCommands()` from `@kixel-ai/quest-core/command`, and fix `checkReports()` (`manifest.ts:1303-1333`) to allow identical report paths on platform-disjoint tasks.
   - Add a `fast-check` + `shell-oracle.ts` differential test proving `selectsWorkspace()` agrees with real Cargo/Bun command invocations across quotes and wrappers.
 - **Verification:** `just gate` passes with all new scheduler and differential suites green.
+
+## Required
+
+- [Cut build-system emulators from quest test back to coarse fail-closed hashing](/quest/m0/ci/cut-test-build-system-emulators.md) - pause open PR #3100 and cut the JS/Cargo/mise emulators before splitting the remaining monoliths
