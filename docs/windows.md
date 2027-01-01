@@ -85,6 +85,9 @@ Quest does not bundle or start an agent. Install the native tools separately:
 - [Codex on Windows](https://developers.openai.com/codex/windows) supports
   native PowerShell and Windows sandboxing. Follow its current device and
   enterprise-policy requirements.
+  An OpenSSH session cannot follow the junction its installer puts on `PATH`, so
+  Quest then runs the newest release in `packages\standalone\releases` under
+  `%CODEX_HOME%` or `%USERPROFILE%\.codex`.
 
 [Quest's hooks](agents.md#configure-your-agent) check PowerShell commands from
 both and from Antigravity. They also check commands inside `cmd /c`, Git Bash's

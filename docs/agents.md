@@ -255,7 +255,7 @@ fails when it is unset.
 When no agent configuration is found, setup names `claude`, `codex`, and `agy`
 as the configurations to install or enable. It warns when `quest` is not on the
 agent's `PATH`. Codex hooks can still be installed for an app or editor-only
-Codex home. If `codex` is not on `PATH`, `quest setup status` reports the
+Codex home. If `codex` is not found, `quest setup status` reports the
 installed hooks and tells you to verify trust with `/hooks` in Codex.
 
 It keeps your other settings, refuses a malformed file unchanged, writes each

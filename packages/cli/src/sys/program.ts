@@ -2,12 +2,14 @@
 // directory it runs in, on POSIX and native Windows alike.
 
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
+import { accessSync, constants, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // The full Bun ambient types augment Node's globals, including the fetch API the CLI mocks in tests.
 declare const Bun: {
+	semver: { order(a: string, b: string): -1 | 0 | 1 };
 	spawn<In extends "pipe" | "ignore" | Blob>(
 		command: string[],
 		options: {
@@ -96,20 +98,103 @@ function launchable(path: string, platform: NodeJS.Platform): boolean {
  * PATHEXT's launchable extensions on Windows. Relative PATH entries are
  * skipped, and so is the current directory, which Windows searches before
  * PATH: a checkout could otherwise supply its own `claude` and receive a key.
+ * On Windows, `codex` behind an unreadable PATH entry is its newest release.
  */
 export function which(name: string, env: NodeJS.ProcessEnv): string | undefined {
 	const found = pathProgram(name, env);
 	return found === undefined ? undefined : realpathSync(found);
 }
 
-/** An executable on PATH, preserving the directory the shell searches before resolving symlinks. */
+/** `which`, preserving the directory the shell searches before resolving symlinks. */
 export function pathProgram(name: string, env: NodeJS.ProcessEnv): string | undefined {
-	const platform = process.platform;
-	const extensions =
-		platform === "win32"
-			? (variable(env, "PATHEXT", platform) ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((ext) => LAUNCHABLE.test(ext))
-			: [""];
-	return findProgram(name, env, extensions);
+	const found = findProgram(name, env, pathExtensions(env));
+	if (found !== undefined || name !== "codex" || refusedEntry(name, env) === undefined) return found;
+	return codexRelease(env);
+}
+
+/** The extensions to try after a program's name: PATHEXT's launchable ones on Windows. */
+const pathExtensions = (env: NodeJS.ProcessEnv): string[] =>
+	process.platform === "win32"
+		? (variable(env, "PATHEXT", "win32") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((ext) => LAUNCHABLE.test(ext))
+		: [""];
+
+/**
+ * What a file Windows refuses to open fails with, unlike an absent one. An OpenSSH session gets
+ * ERROR_UNTRUSTED_MOUNT_POINT through a junction its user made, which Bun calls EUNKNOWN and Node UNKNOWN.
+ */
+const REFUSED = new Set(["EACCES", "EPERM", "EUNKNOWN", "UNKNOWN"]);
+
+/** The first PATH entry Windows refused to look for `name` in, and the error's code. */
+function refusedEntry(name: string, env: NodeJS.ProcessEnv): { entry: string; code: string } | undefined {
+	if (process.platform !== "win32") return undefined;
+	for (const candidate of candidates(name, env, pathExtensions(env), "win32")) {
+		try {
+			statSync(candidate);
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code ?? "";
+			if (REFUSED.has(code)) return { entry: win32.dirname(candidate), code };
+		}
+	}
+	return undefined;
+}
+
+/** Where Codex's Windows installer keeps releases: in CODEX_HOME if it was set then, else in the user's `.codex`. */
+function codexReleases(env: NodeJS.ProcessEnv): string[] {
+	const profile = variable(env, "USERPROFILE", "win32") ?? homedir();
+	return (
+		[variable(env, "CODEX_HOME", "win32") ?? "", profile && `${profile}\\.codex`]
+			// `\\dir` and `C:dir` are relative to the working directory's drive or to a drive's working directory.
+			.filter((home) => /^([a-z]:[\\/]|\\\\)/i.test(home))
+			.map((home) => win32.join(home, "packages\\standalone\\releases"))
+	);
+}
+
+/**
+ * The names of Codex's release directories, newest first, such as `0.180.0-x86_64-pc-windows-msvc`. Others, such as
+ * one still being installed, are left out.
+ * @internal
+ */
+export function newestReleases(names: string[]): string[] {
+	const version = (name: string) =>
+		/^(\d+\.\d+\.\d+(?:-[a-z]+(?:\.\d+)*)?)(?:-(?:x86_64|aarch64)-pc-windows-msvc)?$/.exec(name)?.[1];
+	return names
+		.flatMap((name) => {
+			const found = version(name);
+			return found === undefined ? [] : [{ name, version: found }];
+		})
+		.sort((a, b) => Bun.semver.order(b.version, a.version))
+		.map(({ name }) => name);
+}
+
+/** The newest release Codex's Windows installer left, as a resolved absolute path in no checkout. */
+function codexRelease(env: NodeJS.ProcessEnv): string | undefined {
+	for (const releases of codexReleases(env)) {
+		let names: string[];
+		try {
+			names = readdirSync(releases);
+		} catch {
+			continue;
+		}
+		for (const name of newestReleases(names)) {
+			const program = win32.join(releases, name, "bin\\codex.exe");
+			if (!launchable(program, "win32")) continue;
+			const real = realpathSync(program);
+			if (!inCheckout(real)) return real;
+		}
+	}
+	return undefined;
+}
+
+/** Whether `path` lies in a Git checkout, whose author could have supplied it, or in a directory that hides whether it does. */
+function inCheckout(path: string): boolean {
+	for (let dir = win32.dirname(path); ; dir = win32.dirname(dir)) {
+		try {
+			if (lstatSync(win32.join(dir, ".git"), { throwIfNoEntry: false }) !== undefined) return true;
+		} catch {
+			return true;
+		}
+		if (dir === win32.dirname(dir)) return false;
+	}
 }
 
 /** The executable on PATH, keeping its link so a service follows upgrades behind the link. */
@@ -124,14 +209,16 @@ function findProgram(
 	platform: NodeJS.Platform = process.platform,
 	accept: (path: string) => boolean = () => true,
 ): string | undefined {
-	const path = platform === "win32" ? win32 : posix;
-	for (const entry of absoluteEntries(variable(env, "PATH", platform) ?? "", platform)) {
-		for (const ext of extensions) {
-			const candidate = path.join(directory(entry, platform), name + ext);
-			if (accept(candidate) && launchable(candidate, platform)) return candidate;
-		}
-	}
+	for (const candidate of candidates(name, env, extensions, platform))
+		if (accept(candidate) && launchable(candidate, platform)) return candidate;
 	return undefined;
+}
+
+/** Every path `name` could have on PATH, in the order they are tried. */
+function* candidates(name: string, env: NodeJS.ProcessEnv, extensions: string[], platform: NodeJS.Platform) {
+	const path = platform === "win32" ? win32 : posix;
+	for (const entry of absoluteEntries(variable(env, "PATH", platform) ?? "", platform))
+		for (const ext of extensions) yield path.join(directory(entry, platform), name + ext);
 }
 
 const NPM_HEADER = "@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n";
@@ -208,11 +295,26 @@ export function directProgram(
 	return { file: node, args: [...(nodeFlag === undefined ? [] : [nodeFlag]), target, ...args], env };
 }
 
-/** `which`, or an error naming the missing program. */
+/** `which`, or an error saying why the program was not found. */
 export function requireProgram(name: string, env: NodeJS.ProcessEnv): string {
 	const found = which(name, env);
-	if (found === undefined) throw new Error(`${name} is not installed: no ${name} on PATH`);
+	if (found === undefined) throw new Error(whyMissing(name, env));
 	return found;
+}
+
+/** Why `which` finds no `name`: it is not on PATH, or Windows refused to look there. */
+export function whyMissing(name: string, env: NodeJS.ProcessEnv): string {
+	const refused = refusedEntry(name, env);
+	const missing = `${name} is not installed: no ${name} on PATH`;
+	if (refused === undefined) return missing;
+	const why = `Windows refused to open PATH's ${refused.entry} (${refused.code})`;
+	// Windows refuses every name behind a junction alike, so this entry need not be where the program is.
+	if (name !== "codex") return `${missing}, though ${why}`;
+	return (
+		`codex cannot be read: ${why}, and no release outside a checkout is in ` +
+		`${codexReleases(env).join(" or ") || "an absolute home directory"}. ` +
+		"OpenSSH sessions cannot follow a junction its user made, so put the directory it leads to on PATH"
+	);
 }
 
 /** Whether `path` is a Windows launcher that starts WSL's Bash, whose Linux tools and paths no Windows task can use. */

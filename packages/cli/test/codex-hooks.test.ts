@@ -213,7 +213,7 @@ test("Codex's hooks are listed through a link to a shim that picks its tool by t
 });
 
 test("listing Codex's hooks without Codex on PATH says so", async () => {
-	await expect(listHooks({ PATH: tempDir() }, tempDir())).rejects.toThrow("codex is not on PATH");
+	await expect(listHooks({ PATH: tempDir() }, tempDir())).rejects.toThrow("codex is not installed: no codex on PATH");
 });
 
 test("trust is unknown, never trusted, when Codex cannot be asked or lists other hooks", async () => {

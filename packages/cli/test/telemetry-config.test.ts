@@ -184,7 +184,7 @@ test("setup finds an editor-only Codex home without creating Claude settings", (
 	const status = setup(env, "status");
 	expect(status.code).toBe(0);
 	expect(status.out).toContain(`Codex hooks are installed in ${hooks}`);
-	expect(status.out).toContain("codex is not on PATH to verify trust");
+	expect(status.out).toContain("their trust is unverified: codex is not installed: no codex on PATH");
 	expect(status.out).toContain("/hooks in Codex");
 	expect(status.err).toContain("quest is not on PATH");
 	const settings = JSON.parse(readFileSync(hooks, "utf8"));

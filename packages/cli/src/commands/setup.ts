@@ -16,7 +16,7 @@ export function registerSetup(cli: Cli): void {
 	const setupStatus = async (): Promise<boolean> => {
 		const { codexHooks, describe, listHooks } = await import("../quest/codex-hooks");
 		const { hookState } = await import("../quest/hooks/settings");
-		const { which } = await import("../sys/program");
+		const { which, whyMissing } = await import("../sys/program");
 		const { version } = await import("../sys/version");
 		const found = await discover();
 		let ok = found.length > 0;
@@ -37,7 +37,7 @@ export function registerSetup(cli: Cli): void {
 			}
 			if (state === "current" && target.kind === "codex")
 				print(
-					`Codex hooks are installed in ${target.path}, but codex is not on PATH to verify trust. Run /hooks in Codex.`,
+					`Codex hooks are installed in ${target.path}, but their trust is unverified: ${whyMissing("codex", process.env)}. Run /hooks in Codex.`,
 				);
 			else if (state === "current") print(`${target.name}: ${target.path} holds Quest's hooks`);
 			else {
@@ -102,8 +102,8 @@ export function registerSetup(cli: Cli): void {
 		.command("status")
 		.summary("Report whether each agent has Quest's current hooks")
 		.description(
-			"Check the hooks of each detected agent without changing them. When codex is on PATH, also check " +
-				"whether it trusts them. Otherwise, verify trust with /hooks in Codex.\n\n" +
+			"Check the hooks of each detected agent without changing them. When codex is found, also check whether " +
+				"it trusts them. Otherwise, verify trust with /hooks in Codex.\n\n" +
 				"Exits 0 if all checks pass, or 1 if any fail or no agent is detected.",
 		)
 		.action(() => settle(setupStatus(), (ok) => (ok ? 0 : 1)));

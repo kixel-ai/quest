@@ -6,7 +6,14 @@
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { nativeRealpath } from "../sys/path";
-import { directProgram, pathProgram, programCommand, programEnvironment, signalProcess } from "../sys/program";
+import {
+	directProgram,
+	pathProgram,
+	programCommand,
+	programEnvironment,
+	signalProcess,
+	whyMissing,
+} from "../sys/program";
 import { version } from "../sys/version";
 import { CODEX_HOOK_COMMAND } from "./hooks/codex";
 import { hookState } from "./hooks/settings";
@@ -134,7 +141,7 @@ function codexProgram(env: NodeJS.ProcessEnv, args: string[]) {
 	const safe = programEnvironment(env);
 	// Through its link, since a mise or Volta shim picks its tool by the name it runs under.
 	const program = pathProgram("codex", safe);
-	if (program === undefined) throw new Error("codex is not on PATH");
+	if (program === undefined) throw new Error(whyMissing("codex", safe));
 	try {
 		return { ...directProgram(program, args, safe), windowsVerbatimArguments: false };
 	} catch {
