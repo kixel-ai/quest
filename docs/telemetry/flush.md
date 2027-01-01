@@ -43,7 +43,7 @@ run `quest records flush` from an hourly OS timer, in the foreground. It starts 
 background process, which systemd would kill with the timer's service. A killed flush abandons only
 its current pass, which the next one repeats without waiting out the interval. Each
 request to Kixel Quest or GitHub is given up on after 30 seconds at most, so a stalled one never holds the
-lock. A queued file that is not JSON, or a session stop missing its fields, moves to `corrupt/` beside it, which the next stop says. A flush that fails outside a pass,
+lock. A queued or heartbeat file that is not JSON, or one missing its fields, moves to `corrupt/` beside it, which the next stop says. A flush that fails outside a pass,
 as when it cannot take its lock, leaves the failure for the next stop to say.
 
 A session whose routing was saved by `quest records route` or `quest review` is sent with its `routing`.
@@ -62,7 +62,7 @@ to `/ingest/host-metrics`. Set `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` or us
 The upload contains only `host`, `at`, `gateRuns`, and `admitWaits`. A gate run
 keeps its `repository` only when the server's `GET /ingest/repositories` lists it
 at posting time. Otherwise the field is null. While that list cannot be read,
-nothing is posted. The flush reports how many malformed or expired log lines it skipped.
+nothing is posted. The flush reports how many malformed, expired, or oversized log lines it skipped.
 `quest records flush` samples no OS or cache-server metrics.
 Linux cgroup v2 scopes report lower-bound CPU milliseconds and peak memory bytes for gate runs. Other platforms and hosts without a readable scope leave those fields null. Uploads stay queued under
 `$XDG_STATE_HOME/quest/records/host-metrics` through an outage, an unreadable repository list, a 403, a 404, or a 5xx,

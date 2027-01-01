@@ -2,13 +2,14 @@
 
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseUpload, type Routing } from "@kixel-ai/quest-core/record";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { agyHook } from "../src/quest/hooks/agy";
 import { hook } from "../src/quest/hooks/dispatch";
 import { reachBranch, readRole, saveRouting, saveStarted } from "../src/review/routing";
+import { digest } from "../src/sys/user-config";
 import { queue } from "../src/telemetry/queue";
 import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";
 import { claudeResumeLineage } from "../src/telemetry/session-logs";
@@ -511,7 +512,7 @@ test("a session whose checkout is deleted names the repository and branch it sta
 			...(fork
 				? []
 				: [
-						["pushedToFork", "fix/x", ["acme/proj:fix/x", "me/proj:fix/x", "acme/proj:fix/x", "me/proj:fix/x"]],
+						["pushedToFork", "fix/x", ["acme/proj:fix/x", "me/proj:fix/x"]],
 						["borrower", "fix/x", ["acme/proj:fix/x"]],
 					]),
 		]);
@@ -533,7 +534,7 @@ test("a session that took a PR names it on its branch", async () => {
 	const { deps, uploads } = sender(env, 200, [session("s1", "main", { files: [transcript()] })]);
 	await sendPass(deps);
 	expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, reached(r)])).toEqual([
-		["s1", ["acme/proj:main", "acme/proj:patch-1#40", "acme/proj:main"]],
+		["s1", ["acme/proj:main", "acme/proj:patch-1#40"]],
 	]);
 });
 
@@ -670,7 +671,7 @@ test("an Antigravity conversation its hooks kept is sent on its branch from toke
 	expect(records.map((r) => [r.harness, r.session, reached(r), r.branch, r.cost, r.complete, r.routing])).toEqual([
 		["agy", "c1", ["acme/proj:quest/m0/a", "acme/proj:t3code/start"], "quest/m0/a", 7, true, routing],
 		// A model token-max cannot price leaves the child's cost a lower bound.
-		["agy", "child", ["acme/proj:quest/m0/a", "acme/proj:quest/m0/a"], "quest/m0/a", 0, false, null],
+		["agy", "child", ["acme/proj:quest/m0/a"], "quest/m0/a", 0, false, null],
 	]);
 });
 
@@ -949,4 +950,35 @@ test.each([
 	expect(said()).toEqual([]);
 	expect(requests).toEqual([]);
 	expect(windows).toEqual([]);
+});
+
+test("malformed heartbeat files are moved aside and said, and the rest still beats", async () => {
+	const env = home();
+	const root = checkout();
+	const sent = sender(env, 200, [session("s1", "quest/m0/a")]);
+	await heartbeat(sent.deps);
+	queue(stopped(root), env);
+	await sendPass(sent.deps);
+	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "heartbeat", digest(`${URL_}/ingest`));
+	const [good] = readdirSync(join(dir, "ended"));
+	const broken = {
+		"cut.json": '{"repos',
+		"empty.json": "",
+		"shape.json": '{"harness":"claude"}',
+		// A session under another's name would be sent twice and never removed.
+		"copy.json": readFileSync(join(dir, "ended", good!), "utf8"),
+	};
+	for (const [name, text] of Object.entries(broken)) writeFileSync(join(dir, "ended", name), text);
+	writeFileSync(join(dir, "last.json"), '{"last":');
+	// Without a readable last beat the next is due at once.
+	expect(await heartbeat(sent.deps)).toEqual([{ endpoint: `${URL_}/ingest/heartbeats`, ended: 1 }]);
+	expect(sent.beats.at(-1)!.body.ended.map((e) => e.session)).toEqual(["s1"]);
+	for (const [name, text] of Object.entries(broken))
+		expect(readFileSync(join(dir, "ended", "corrupt", name), "utf8")).toBe(text);
+	expect(readFileSync(join(dir, "corrupt", "last.json"), "utf8")).toBe('{"last":');
+	const [notice] = queue(stopped(root), env).notices;
+	for (const name of ["last.json", ...Object.keys(broken)]) expect(notice).toContain(name);
+	expect(await heartbeat(sent.deps)).toEqual([]);
+	sent.clock.now += HEARTBEAT_INTERVAL;
+	expect(await heartbeat(sent.deps)).toEqual([{ endpoint: `${URL_}/ingest/heartbeats`, ended: 0 }]);
 });

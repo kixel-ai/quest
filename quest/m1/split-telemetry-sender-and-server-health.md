@@ -23,10 +23,6 @@ Decided 2026-12-31 (maintainer, `/quest-plan` after codebase bug hunt): ✅ spli
   - **Dashboard UI Escaping Fuzzer:** feed adversarial strings (`&<>"'`, >56-char HTML-heavy titles, `javascript:` URLs, unknown enum values) through every `dashboards/ui/*.js` renderer and assert zero unescaped HTML, zero truncated entities, and safe link schemes.
 - **Verification:** `just gate` (including `test-server-packages` and `server-skew`).
 
-## Required
-
-- [Fix CLI telemetry wedges, pr-state batching, and host-log bugs](/quest/m0/fix-cli-telemetry-wedges-and-pr-state.md) - fixes live `send.ts`/`host-logs.ts`/`pr-state.ts` bugs before decomposing `send.ts`
-
 ## Related
 
 - [health: distinguish actively bisecting merge queues from stalled queued PRs](https://github.com/kixel-ai/quest/issues/3009) - complementary `/api/health` check change

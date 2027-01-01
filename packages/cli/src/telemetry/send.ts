@@ -114,31 +114,50 @@ const beatEndedDirectory = (env: NodeJS.ProcessEnv, url: string) => join(beatDir
 const beatEndedPath = (env: NodeJS.ProcessEnv, url: string, ended: EndedSession) =>
 	join(beatEndedDirectory(env, url), `${digest(endedKey(ended))}.json`);
 
-function readBeat(env: NodeJS.ProcessEnv, url: string): Beat {
-	let last: number | null = null;
+/** A file's JSON as `parse` reads it, or null when it is missing, or malformed and so moved aside with a warning in `corrupt`. */
+function readBeatFile<T>(path: string, corrupt: string[], parse: (value: unknown) => T): T | null {
+	let text: string;
 	try {
-		const value = JSON.parse(readFileSync(beatLastPath(env, url), "utf8")) as { last?: unknown };
-		if (typeof value.last !== "number" || !Number.isFinite(value.last))
-			throw new Error(`${beatLastPath(env, url)} holds no timestamp`);
-		last = value.last;
+		text = readFileSync(path, "utf8");
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
 	}
+	try {
+		return parse(JSON.parse(text));
+	} catch (error) {
+		corrupt.push(quarantine(path, error));
+		return null;
+	}
+}
+
+/** The heartbeat state for `url`, and a warning for each malformed file moved aside, so none stops the host's heartbeats. */
+function readBeat(env: NodeJS.ProcessEnv, url: string): { beat: Beat; corrupt: string[] } {
+	const corrupt: string[] = [];
+	const last = readBeatFile(beatLastPath(env, url), corrupt, (value) => {
+		if (!isObject(value) || typeof value.last !== "number" || !Number.isFinite(value.last))
+			throw new Error("it holds no timestamp");
+		return value.last;
+	});
 	const ended: { at: number; ended: EndedSession }[] = [];
 	try {
 		for (const name of readdirSync(beatEndedDirectory(env, url)).filter((name) => name.endsWith(".json"))) {
 			const path = join(beatEndedDirectory(env, url), name);
-			try {
-				ended.push({ at: statSync(path).mtimeMs, ended: JSON.parse(readFileSync(path, "utf8")) as EndedSession });
-			} catch (error) {
-				// noteEnded may win the unlink race after the directory was read.
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-			}
+			// noteEnded may win the unlink race after the directory was read.
+			const stat = statSync(path, { throwIfNoEntry: false });
+			if (stat === undefined) continue;
+			const each = readBeatFile(path, corrupt, (value) => {
+				const session = parseHeartbeat({ ended: [value] }).ended[0]!;
+				// One under another's name would be named twice, or never removed once sent.
+				if (beatEndedPath(env, url, session) !== path) throw new Error("it is not named for its session");
+				return session;
+			});
+			if (each !== null) ended.push({ at: stat.mtimeMs, ended: each });
 		}
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	return { url, last, ended: ended.sort((a, b) => a.at - b.at).map(({ ended: each }) => each) };
+	return { beat: { url, last, ended: ended.sort((a, b) => a.at - b.at).map(({ ended: each }) => each) }, corrupt };
 }
 
 function writeBeatLast(env: NodeJS.ProcessEnv, beat: Beat): void {
@@ -242,7 +261,8 @@ export async function heartbeat(
 	const url = `${target.url}/ingest`;
 	const { token } = target;
 	if (existsSync(refusal(deps.env, url, token))) return [];
-	const beat = readBeat(deps.env, url);
+	const { beat, corrupt } = readBeat(deps.env, url);
+	if (corrupt.length) writeFailure(deps.env, corrupt.join("; "));
 	if (beat.last !== null && deps.now() - beat.last < HEARTBEAT_INTERVAL) return [];
 	const endpoint = `${url}/heartbeats`;
 	try {
@@ -281,7 +301,10 @@ export async function heartbeat(
 			);
 		return [{ endpoint, ended: body.ended.length }];
 	} catch (error) {
-		const failure = `heartbeats were not sent: ${error instanceof Error ? error.message : String(error)}`;
+		const failure = [
+			...corrupt,
+			`heartbeats were not sent: ${error instanceof Error ? error.message : String(error)}`,
+		].join("; ");
 		writeFailure(deps.env, failure);
 		throw new Error(failure);
 	}
@@ -415,7 +438,7 @@ async function sendOnce(deps: SendDependencies, dir: string, log: (line: string)
 		// A refused token can send nothing, nor fetch the catalog that says what to reprice.
 		if (!existsSync(refusal(deps.env, `${target.url}/ingest`, target.token))) {
 			try {
-				await requeueRepriced(deps, pricing, out);
+				await requeueRepriced(deps, `${target.url}/ingest`, pricing, out);
 			} catch (error) {
 				if (error instanceof Interrupted) throw error;
 				if (
@@ -802,7 +825,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, prices: Pricing, 
 				if (session) {
 					if (await elsewhere(destinations(session), q.pending.pushed)) {
 						settle(q);
-						forget(deps.env, id, q.pending);
+						forget(deps.env, groupId(q.pending), q.pending);
 						continue;
 					}
 					verified.push(q);
@@ -834,7 +857,7 @@ async function sendTo(deps: SendDependencies, ready: Prepared, prices: Pricing, 
 					continue;
 				}
 				settle(q);
-				if (forget(deps.env, id, q.pending)) continue;
+				if (forget(deps.env, groupId(q.pending), q.pending)) continue;
 				notes.push(
 					`token-max lists no ${q.pending.harness} session ${q.pending.session} on this host, so its record was dropped`,
 				);
@@ -962,7 +985,9 @@ async function sendTo(deps: SendDependencies, ready: Prepared, prices: Pricing, 
 			}
 			const dropped = new Set([...records].flatMap(([s, record]) => (refused.has(record) ? [s] : [])));
 			clearBackoff(deps.env, id);
-			remember(deps.env, id, { group, emit, byId, records, pricing });
+			// A record the endpoint never stored has no price to correct, so it alone queues nothing again.
+			const stored = new Map([...records].filter(([s]) => !dropped.has(s)));
+			remember(deps.env, { group, emit, byId, records: stored, pricing });
 			const exhausted = new Set<Session>();
 			for (const q of group) {
 				if (unlisted.has(q)) continue;
@@ -1295,16 +1320,17 @@ function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 }
 
 /**
- * Decide afresh, for each session of `group` the upload sent, whether to remember it: when any record of the tree it was
- * sent with, its own and its sub-agents', was priced incompletely, since a sub-agent queues no stop of its own to resend.
+ * Decide afresh, for each session of `group` the upload sent, whether to remember it: when any stored record of the tree
+ * it was sent with, its own and its sub-agents', was priced incompletely, since a sub-agent queues no stop of its own to
+ * resend. Each stop is remembered or forgotten under its own group, which may not be the one it was reunited with.
  */
 function remember(
 	env: NodeJS.ProcessEnv,
-	id: string,
 	sent: {
 		group: { pending: Pending }[];
 		emit: Set<Session>;
 		byId: Map<string, Session>;
+		/** The records stored. */
 		records: Map<Session, SessionRecord>;
 		/** The {@link SendDependencies.pricingKey} that priced `records`. */
 		pricing: string | null;
@@ -1325,13 +1351,15 @@ function remember(
 			const record = sent.records.get(s);
 			return record === undefined || priced(record);
 		});
-		if (exact) forget(env, id, pending);
-		else
+		const id = exact ? null : groupId(pending);
+		if (id !== null)
 			writeObject(rememberedPath(env, id, pending), {
 				pending,
 				files: root.files,
 				incomplete: sent.pricing,
 			} satisfies Remembered);
+		for (const { pending: copy } of sent.group)
+			if (`${copy.harness}\0${copy.session}` === name && groupId(copy) !== id) forget(env, groupId(copy), copy);
 	}
 }
 
@@ -1347,9 +1375,10 @@ function forget(env: NodeJS.ProcessEnv, id: string, pending: Pending): boolean {
  * Queue again, once, each remembered session priced incompletely by a token-max or catalog other than the one in use,
  * so a catalog with a model's rates prices it, for this pass to send, marked priced by the current ones so a later
  * pass under them leaves the session be. One whose transcript is gone, so token-max cannot price it again, is forgotten
- * instead. Asks token-max and the server nothing when none is remembered so.
+ * instead. One sent to a server other than `url` waits for a pass that posts there. Asks token-max and the server nothing
+ * when none is remembered so.
  */
-async function requeueRepriced(deps: SendDependencies, prices: Pricing, out: Pass): Promise<void> {
+async function requeueRepriced(deps: SendDependencies, url: string, prices: Pricing, out: Pass): Promise<void> {
 	const dir = join(stateDirectory(deps.env), "remembered");
 	if (!existsSync(dir)) return;
 	const cutoff = deps.now() - ROUTING_AGE;
@@ -1385,6 +1414,7 @@ async function requeueRepriced(deps: SendDependencies, prices: Pricing, out: Pas
 			rmSync(path, { force: true });
 			return;
 		}
+		if (kept.pending.url !== url) return;
 		const pricing = await prices.key();
 		if (pricing === null || kept.incomplete === pricing) return;
 		const queued = randomUUID();

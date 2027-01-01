@@ -144,7 +144,6 @@ test("a review fails on a refused token, a malformed answer, or invalid settings
 		[() => new Response("", { status: 302 }), "HTTP 302"],
 		[() => new Response("bad request", { status: 400 }), "HTTP 400: bad request"],
 		[() => new Response("unauthorized", { status: 401 }), "HTTP 401: unauthorized"],
-		[() => new Response("not JSON"), "JSON"],
 		[() => Response.json({ ...answer, progress: [] }), "progress does not answer each ref"],
 	] as const)
 		await expect(reading(respond)).rejects.toThrow(message);

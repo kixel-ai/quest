@@ -450,13 +450,14 @@ fakes("review warns and uses local history only when Kixel Quest gives no answer
 	});
 	try {
 		const args = ["--root", s.repo, "review", "--new"];
-		for (status of [400, 401, 200]) {
+		for (status of [400, 401]) {
 			const run = await quest(...args);
 			expect(run.code).toBe(1);
-			expect(run.stderr).toContain(status === 200 ? "JSON" : `HTTP ${status}`);
+			expect(run.stderr).toContain(`HTTP ${status}`);
 		}
 		expect(s.calls()).toBeEmpty();
-		for (status of [429, 530]) {
+		// A proxy's page may answer 200.
+		for (status of [429, 530, 200]) {
 			const before = s.calls().length;
 			const run = await quest(...args);
 			expect(run.code, run.stderr).toBe(0);

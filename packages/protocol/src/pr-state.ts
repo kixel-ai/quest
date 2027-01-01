@@ -11,7 +11,7 @@ export const PR_STATE = { path: "/ingest/pr-state", limit: 2 * 1024 * 1024 } as 
 export const PR_STATE_REFS = 100;
 
 /** The most repositories one request may name, since the server asks GitHub about the asker's access to each. */
-const PR_STATE_REPOSITORIES = 25;
+export const PR_STATE_REPOSITORIES = 25;
 
 /** A GitHub node ID or commit SHA. */
 const nodeId = s.string({ pattern: /^[A-Za-z0-9_+/=-]{1,128}$/, expected: "a GitHub node ID" });

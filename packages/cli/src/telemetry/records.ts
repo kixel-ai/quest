@@ -122,7 +122,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 
 /**
  * The branches the server matches `session` to a PR by, once for each repository in `known`: those it reached, latest
- * first, then the one it started on. The server prefers the branch left last, then the one listed first.
+ * first, then the one it started on unless it is among them. The server prefers the branch left last, then the one
+ * listed first.
  *
  * A branch taken with its PR heads that one alone, so it is left out when the PR is in another repository. A review
  * that recorded on no PR counts first on the branch it reviewed, and only from where its checkout pushes: a stranger
@@ -137,12 +138,17 @@ function sentBranches(
 ): NonNullable<SessionRecord["reachedBranches"]> {
 	const at = (name: string, first: number, last: number, repositories: string[], pull: number | null = null) =>
 		repositories.map((headRepository) => ({ name, first: iso(first), last: iso(last), headRepository, pull }));
-	const reached = reachedBranches(session, start);
+	// It was on the branch it started on from its start, however late that branch was noted.
+	const reached = reachedBranches(session, start).map((b) =>
+		b.name === start?.branch ? { ...b, first: Math.min(b.first, session.start) } : b,
+	);
 	const pinned = pin && pin.pull === null ? pin : null;
 	const last = Math.max(session.end, ...reached.map((b) => b.last));
 	const others = [
 		...reached,
-		...(start?.branch ? [{ name: start.branch, first: session.start, last: session.start }] : []),
+		...(start?.branch && !reached.some((b) => b.name === start.branch)
+			? [{ name: start.branch, first: session.start, last: session.start }]
+			: []),
 	].filter((b) => b.name !== pinned?.branch);
 	return [
 		...(pinned ? at(pinned.branch, session.start, last, [pinned.pushed]) : []),

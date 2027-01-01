@@ -3,6 +3,7 @@
 import {
 	PR_STATE,
 	PR_STATE_REFS,
+	PR_STATE_REPOSITORIES,
 	type PrStateRequest,
 	type PrStateResponse,
 	type PullProgress,
@@ -21,7 +22,10 @@ export interface PrStateDependencies {
 	fetch: typeof fetch;
 }
 
-/** The server was unreachable, unavailable, throttled the request, or refused this token on a named PR. */
+/**
+ * The server was unreachable, unavailable, or hidden by a proxy's page, throttled the request, or refused this token on a
+ * named PR.
+ */
 class PrStateUnavailableError extends Error {}
 
 /**
@@ -46,7 +50,18 @@ export async function prState(request: PrStateRequest, deps: PrStateDependencies
 		})
 		.catch(unavailable);
 	const text = await response.text().catch(unavailable);
-	if (response.ok) return parsePrStateResponse(JSON.parse(text), request);
+	if (response.ok) {
+		let answer: unknown;
+		try {
+			answer = JSON.parse(text);
+		} catch {
+			// A proxy's sign-in or error page, which says nothing of the server behind it.
+			throw new PrStateUnavailableError(
+				`${endpoint} answered HTTP ${response.status} without JSON: ${text.trim().slice(0, 500)}`,
+			);
+		}
+		return parsePrStateResponse(answer, request);
+	}
 	const message = `${endpoint} answered HTTP ${response.status}: ${text.trim().slice(0, 500)}`;
 	if (response.status === 403 || response.status === 429 || response.status >= 500)
 		throw new PrStateUnavailableError(message);
@@ -59,6 +74,24 @@ export interface PullState {
 	progress: PullProgress;
 }
 
+/** Split `pulls`, in order, into lists one request may each hold. */
+function batched(pulls: readonly PullRef[]): PullRef[][] {
+	const batches: PullRef[][] = [];
+	let batch: PullRef[] = [];
+	let repositories = new Set<number>();
+	for (const pull of pulls) {
+		const crowded = repositories.size === PR_STATE_REPOSITORIES && !repositories.has(pull.repositoryId);
+		if (batch.length === 0 || batch.length === PR_STATE_REFS || crowded) {
+			batch = [];
+			batches.push(batch);
+			repositories = new Set();
+		}
+		batch.push(pull);
+		repositories.add(pull.repositoryId);
+	}
+	return batches;
+}
+
 /**
  * Read each of `pulls` in order, null for all in a batch that cannot be read, which it warns of, and for every one
  * without an ingest token. No failure stops the caller, whose plan only tunes by the answer.
@@ -67,10 +100,8 @@ export async function pullStates(
 	pulls: readonly PullRef[],
 	deps: PrStateDependencies & { warn: (line: string) => void },
 ): Promise<(PullState | null)[]> {
-	const batches: PullRef[][] = [];
-	for (let i = 0; i < pulls.length; i += PR_STATE_REFS) batches.push(pulls.slice(i, i + PR_STATE_REFS));
 	const read = await Promise.all(
-		batches.map(async (batch): Promise<(PullState | null)[]> => {
+		batched(pulls).map(async (batch): Promise<(PullState | null)[]> => {
 			try {
 				if (ingestTarget(deps.env) === null) return batch.map(() => null);
 				const { writers, progress } = await prState({ pulls: batch }, deps);

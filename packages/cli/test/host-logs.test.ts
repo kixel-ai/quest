@@ -343,6 +343,29 @@ test("an earlier version's local-only fields are never drained into the upload",
 	expect(lists.gateRuns).toEqual([gateRun(T0)]);
 });
 
+test("an entry too large for an upload of its own is skipped, while one that only ran out of room waits", () => {
+	const dir = tempDir();
+	const big = { ...gateRun(T0 + 1), crate: `@kixel-ai/${"p".repeat(150)}` };
+	const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) + 1;
+	write(
+		join(dir, "2026-11-30.jsonl"),
+		[gateRun(T0), big, gateRun(T0 + 2)].map((run) => `${JSON.stringify(run)}\n`).join(""),
+	);
+	const bytes = size(gateRun(T0));
+	expect(size(big)).toBeGreaterThan(bytes);
+	const drain = (from: Parameters<typeof drainLog>[1]) => {
+		const lists = { gateRuns: [] as HostMetricsUpload["gateRuns"], admitWaits: [] };
+		const { cursor, skipped, reason } = drainLog(dir, from, T0 + HOUR, lists, { bytes });
+		return { cursor, skipped, reason, starts: lists.gateRuns.map((run) => run.start) };
+	};
+	const first = drain(undefined);
+	expect(first).toMatchObject({ skipped: 0, starts: [iso(T0)] });
+	const second = drain(first.cursor);
+	expect(second).toMatchObject({ skipped: 1, starts: [iso(T0 + 2)] });
+	expect(second.reason).toContain(`over the ${bytes} an upload has room for`);
+	expect(drain(second.cursor)).toMatchObject({ skipped: 0, starts: [] });
+});
+
 /** A host opted in to host metrics, whose ingest server answers posts with `answers` and covers `covered`, or cannot list them. */
 function optedIn(
 	answers: (() => Response)[] = [],
@@ -591,7 +614,7 @@ test("host metrics wait, repositories intact, while the covered repositories can
 		fetch: (async () => new Response("down", { status })) as unknown as typeof fetch,
 	});
 	expect(await hostLogsPass(failing(503))).toEqual([
-		expect.stringContaining("skipped 1 malformed or expired host-runs log lines"),
+		expect.stringContaining("skipped 1 malformed, expired, or oversized host-runs log lines"),
 		expect.stringContaining("host metrics stay queued"),
 	]);
 	expect(host.queue()).toHaveLength(1);
@@ -608,4 +631,48 @@ test("host metrics wait, repositories intact, while the covered repositories can
 	expect((await hostLogsPass(failing(401))).at(-1)).toContain("401");
 	expect(await hostLogsPass(host.deps)).toEqual([]);
 	expect(host.queue()).toHaveLength(1);
+});
+
+test("uploads queued in one millisecond are all kept, and the queue drains oldest first", async () => {
+	const down = () => new Response("down", { status: 503 });
+	const host = optedIn([down]);
+	for (const start of [T0, T0 + 1]) {
+		host.log(gateRun(start), T0);
+		await hostLogsPass(host.deps);
+	}
+	expect(host.queue()).toHaveLength(2);
+	for (const start of [T0 + 2, T0 + 3]) {
+		host.clock.now += 1;
+		host.log(gateRun(start), T0);
+		await hostLogsPass(host.deps);
+	}
+	host.posted.length = 0;
+	host.clock.now += 60_000;
+	await hostLogsPass(host.deps);
+	const starts = host.posted.flatMap(({ body }) => body.gateRuns.map((run) => run.start));
+	expect(starts.slice(0, 2).sort()).toEqual([iso(T0), iso(T0 + 1)]);
+	expect(starts.slice(2)).toEqual([iso(T0 + 2), iso(T0 + 3)]);
+	expect(host.queue()).toEqual([]);
+});
+
+test("an upload sent resets the backoff the next failure of the same pass starts from", async () => {
+	const down = () => new Response("down", { status: 503 });
+	const host = optedIn([down, down, () => new Response(null, { status: 204 }), down]);
+	host.log(gateRun(T0), T0);
+	await hostLogsPass(host.deps);
+	host.clock.now += 60_000;
+	host.log(gateRun(T0 + 1), T0);
+	// The second failure waits two minutes.
+	await hostLogsPass(host.deps);
+	host.clock.now += 60_000;
+	await hostLogsPass(host.deps);
+	expect(host.posted).toHaveLength(2);
+	host.clock.now += 60_000;
+	await hostLogsPass(host.deps);
+	expect(host.posted).toHaveLength(4);
+	expect(host.queue()).toHaveLength(1);
+	host.clock.now += 60_000;
+	await hostLogsPass(host.deps);
+	expect(host.posted).toHaveLength(5);
+	expect(host.queue()).toEqual([]);
 });

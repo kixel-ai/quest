@@ -1,6 +1,7 @@
 // Sessions sent again once token-max can price them.
 
 import { expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseUpload } from "@kixel-ai/quest-core/record";
@@ -13,9 +14,12 @@ import type { Session } from "../src/telemetry/sessions";
 import { tempDir } from "./fixture";
 import {
 	checkout,
+	ENDPOINT,
+	forkOfAcme,
 	home,
 	pending,
 	pricesResponse,
+	quarantined,
 	remembered,
 	sender,
 	session,
@@ -303,3 +307,76 @@ test("an incomplete session whose transcript is gone is forgotten, not queued, o
 	expect(pending(env)).toEqual([]);
 	expect(remembered(env)).toEqual([]);
 });
+
+test("a session whose unpriced record is refused is not remembered, while its stored sub-agent's still is", async () => {
+	for (const child of [false, true]) {
+		const env = home();
+		queue(stopped(checkout()), env);
+		const sessions = [unpriced(session("s1", "quest/m0/a", { files: [transcript()] }))];
+		if (child) sessions.push(unpriced(session("sub", "quest/m0/a", { parent: "s1", files: [transcript()] })));
+		const pass = sender(env, 200, sessions);
+		const answer = pass.deps.fetch;
+		pass.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+			String(input) === ENDPOINT && String(init?.body).includes('"session":"s1"')
+				? new Response("bad record", { status: 400 })
+				: answer(input, init)) as typeof fetch;
+		await sendPass(pass.deps);
+		expect(Object.keys(quarantined(env))).toEqual(["s1"]);
+		expect(remembered(env)).toEqual(child ? ["s1"] : []);
+	}
+});
+
+test("a remembered session waits for the server it was sent to", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const s = session("s1", "quest/m0/a", { files: [transcript()] });
+	await sendPass(sender(env, 200, [unpriced(s)]).deps);
+
+	const other = sender(env, 200, [repriced(s)]);
+	other.deps.env = { ...env, QUEST_INGEST_URL: "https://other.example", QUEST_INGEST_TOKEN: "other" };
+	other.deps.pricingKey = async () => "0.2.0";
+	expect(await sendPass(other.deps)).toEqual([]);
+	expect(pending(env)).toEqual([]);
+	expect(remembered(env)).toEqual(["s1"]);
+
+	const back = sender(env, 200, [repriced(s)]);
+	back.deps.pricingKey = async () => "0.2.0";
+	await sendPass(back.deps);
+	expect(back.uploads).toHaveLength(1);
+	expect(remembered(env)).toEqual([]);
+});
+
+test.each(["priced", "unpriced", "gone"])(
+	"a stop reunited with its review's settles under its own group: %s",
+	async (then) => {
+		const env = home();
+		const root = checkout();
+		const s = session("rev", "fix/y", { files: [transcript()] });
+		const review = (pull: string | null) =>
+			queue(
+				{ harness: "claude", session: "rev", cwd: root, start: s.start, pull, branch: "fix/y", role: "reviewing" },
+				env,
+			);
+		review(null);
+		await sendPass(sender(env, 200, [unpriced(s)]).deps);
+		expect(remembered(env)).toEqual(["rev"]);
+
+		// Resumed once its checkout pushes to a fork, its review records on a PR, in a group of its own.
+		review(null);
+		execFileSync("git", ["-C", root, "remote", "set-url", "--push", "origin", "https://github.com/me/proj.git"]);
+		review("https://github.com/acme/proj/pull/8");
+		const sent = sender(env, 200, { priced: [repriced(s)], unpriced: [unpriced(s)], gone: [] }[then]!);
+		forkOfAcme(sent.deps);
+		await sendPass(sent.deps);
+		if (then === "gone") await sendPass(sent.deps);
+		expect(pending(env)).toEqual([]);
+		expect(sent.uploads).toHaveLength(then === "gone" ? 0 : 1);
+		// At most one copy is kept, the one naming the PR.
+		expect(remembered(env)).toEqual(then === "unpriced" ? ["rev"] : []);
+		if (then === "unpriced")
+			expect(rememberedFiles(env).get("rev")!.pending).toMatchObject({
+				pushed: "me/proj",
+				reviewed: { pull: "https://github.com/acme/proj/pull/8" },
+			});
+	},
+);

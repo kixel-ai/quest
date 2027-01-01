@@ -490,16 +490,29 @@ describe("buildRecords", () => {
 		expect(build([writer], { started }).get(writer)).toMatchObject({
 			role: "implementing",
 			branch: "quest/m0/a",
-			reachedBranches: [
-				sent("quest/m0/a", "10:10:00", "10:50:00"),
-				sent("t3code/x", "10:00:00", "10:05:00"),
-				sent("t3code/x", "10:00:00", "10:00:00"),
-			],
+			reachedBranches: [sent("quest/m0/a", "10:10:00", "10:50:00"), sent("t3code/x", "10:00:00", "10:05:00")],
 		});
 		expect(build([writer]).get(writer)).toMatchObject({
 			branch: "t3code/x",
 			reachedBranches: [sent("t3code/x", "10:00:00", "10:00:00")],
 		});
+	});
+
+	test("the branch a session started on is sent once, from its start, however late it was noted", () => {
+		const s = session("s", { branches: [branch("fix", "10:20:00", "10:30:00")] });
+		const started = (pull?: string) => () => ({
+			origin: "acme/proj",
+			repositories: ["acme/proj"],
+			branch: "fix",
+			branches: [{ ...branch("fix", "10:25:00", "10:40:00"), ...(pull && { pull }) }],
+		});
+		const reached = (pull?: string) => build([s], { started: started(pull) }).get(s)!.reachedBranches;
+		expect(reached()).toEqual([sent("fix", "10:00:00", "10:40:00")]);
+		expect(reached("https://github.com/acme/proj/pull/4")).toEqual([
+			sent("fix", "10:00:00", "10:40:00", "acme/proj", 4),
+		]);
+		// Taken with another repository's PR, it names none here either as the branch it started on.
+		expect(reached("https://github.com/other/proj/pull/4")).toEqual([]);
 	});
 
 	test("a branch is sent once per repository at the same instants, and none where the repository is unknown", () => {

@@ -1,7 +1,7 @@
 // Uploading an opted-in host's gate runs and agent admission waits, which `quest gate` and `quest admit` log under
 // `$XDG_STATE_HOME/quest/host-runs/`, to the ingest server's `POST /ingest/host-metrics`. Each `quest records flush`
 // queues what was logged since and posts the queue, which keeps through an outage until a week old.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -85,7 +85,7 @@ function take(lists: Lists, entry: Lists[keyof Lists][number], budget: { bytes: 
 	return true;
 }
 
-/** Where a drain stopped, and the lines it passed over as malformed or expired, with why the first was. */
+/** Where a drain stopped, and the lines it passed over as malformed, expired, or oversized, with why the first was. */
 interface Drained {
 	cursor: Cursor | undefined;
 	skipped: number;
@@ -95,7 +95,8 @@ interface Drained {
 /**
  * The entries of `dir`'s daily logs past `cursor`, into `lists`, and the cursor after the last one taken. Only whole
  * lines count, so a line still being written waits for the next drain; a line that is malformed or older than a
- * week is skipped and counted. It stops at the first entry `take` refuses, which the next drain takes first.
+ * week is skipped and counted, as is one too large for an upload of its own. It stops at any other entry `take` refuses,
+ * which the next drain takes first.
  */
 export function drainLog(
 	dir: string,
@@ -128,8 +129,12 @@ export function drainLog(
 					drained.reason ??= (error as Error).message;
 				}
 				// Advance past older cache-savings lines without spending the upload budget.
-				if (entry && entry.kind !== "run" && !take(lists, entry, budget))
-					return { ...drained, cursor: { day, offset } };
+				if (entry && entry.kind !== "run" && !take(lists, entry, budget)) {
+					// With nothing taken, no later drain has more room for it.
+					if (lists.gateRuns.length > 0 || lists.admitWaits.length > 0) return { ...drained, cursor: { day, offset } };
+					drained.skipped++;
+					drained.reason ??= `its ${end - offset} bytes are over the ${budget.bytes} an upload has room for`;
+				}
 			}
 			offset = end + 1;
 		}
@@ -215,7 +220,7 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 	if (consent === undefined) return lines;
 	const queue = queuePath(env, target.url);
 	if (!existsSync(queue)) return lines;
-	const retry = readJson<{ next: number; backoff: number }>(retryPath(env, target.url));
+	let retry = readJson<{ next: number; backoff: number }>(retryPath(env, target.url));
 	if (retry !== undefined && deps.now() < retry.next) return lines;
 	const names = readdirSync(queue)
 		.filter((name) => name.endsWith(".json"))
@@ -258,6 +263,7 @@ async function drainQueue(deps: HostLogsDependencies, target: { url: string; tok
 			if (settled) {
 				rmSync(path, { force: true });
 				rmSync(retryPath(env, target.url), { force: true });
+				retry = undefined;
 				if (outcome === "sent") lines.push(`sent host metrics ${name} to ${target.url}/ingest/host-metrics`);
 			} else if (outcome === "refused") {
 				// A target replaced while the post was in flight, by a new token or another server, keeps the queue for when
@@ -327,12 +333,13 @@ export async function hostLogsPass(deps: HostLogsDependencies): Promise<string[]
 		if (!emptyHostMetrics(upload)) {
 			const queue = queuePath(env, target.url);
 			mkdirSync(queue, { recursive: true, mode: 0o700 });
-			writeAtomic(join(queue, `${now}.json`), JSON.stringify(upload));
+			// Sorts by when it was queued, and never replaces one queued in the same millisecond.
+			writeAtomic(join(queue, `${now}-${randomUUID()}.json`), JSON.stringify(upload));
 		}
 		writeAtomic(cursorsPath(env), JSON.stringify(cursors));
 	});
 	const lines = await drainQueue(deps, target);
 	if (skipped > 0)
-		lines.unshift(`skipped ${skipped} malformed or expired host-runs log lines, the first since ${reason}`);
+		lines.unshift(`skipped ${skipped} malformed, expired, or oversized host-runs log lines, the first since ${reason}`);
 	return lines;
 }
