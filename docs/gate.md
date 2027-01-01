@@ -51,14 +51,14 @@ remote command.
 ## Reservations
 
 Each command reserves CPUs and memory from its start to its end. The defaults
-are 4 CPUs and the smaller of 4 GiB or a quarter of the host's memory. Learned
-peaks can raise either reservation. Use these options to set them explicitly.
+are 4 CPUs and the smaller of 4 GiB or a quarter of the host's memory. A learned
+peak can raise the memory reservation. Use these options to set either reservation explicitly.
 
 - `--cpus <count>` sets the CPUs. It does not limit what the command may use.
 - `--memory <size>` sets the most memory it will use, with a unit: `K`, `M`, `G`,
   and `T`, or `KiB` to `TiB`, are powers of 1024, and `KB` to `TB` of 1000. A
-  command that declares at most 1 GiB defaults to 1 CPU and qualifies as
-  light within the CPU limits below.
+  command that declares at most 1 GiB reserves 1 CPU by default, and is light
+  unless `--cpus` is above 1.
 
 In [`quest test`](ci.md), a task's `cpus` and `memory` do the same.
 Declared `cpus` also sets its automatic `QUEST_WORKERS`, even above the JS
@@ -71,41 +71,15 @@ light without declaring anything, unless it is a Cargo workspace task or uses th
 
 A command that declares more than the host has says so and reserves all of it.
 
-### Local peak CPU
-
-An explicit `--cpus` or `quest.toml` `cpus` always wins. Otherwise, on Linux
-with a systemd scope, Quest samples the process tree's cgroup v2 `cpu.stat`
-about once a second. It divides CPU time used by wall time over sliding
-five-second windows, taking the highest result rounded up to whole cores.
-Late polls can stretch a window to ten seconds. Short runs count their
-observed CPU time over five seconds, treating the remaining time as idle.
-
-Quest reserves the 90th percentile of the last 20 measured peaks, at least
-the default and at most the host CPU budget. Each sample expires after 14
-days, so a weekly task can use its previous peak and an idle one starts fresh.
-Without measurements the defaults stand. The gate and `quest admit` count
-these reservations even before CPU pressure rises.
-
-Successful runs, deadlines and failures above the default contribute peaks.
-Quest skips explicit CPU reservations and runs where `quest test` granted more
-`QUEST_WORKERS` than the original default, even if the learned reservation was
-higher. Learned CPUs are reserved before dividing spare workers and do
-not raise the starting worker count. This keeps spare workers from turning
-into permanent reservations.
-
-Learning never qualifies a task to pass others in line. A light task can
-still pass with a learned peak of 2 CPUs, allowing for a fraction of a core
-beside one worker. A higher peak, or an explicit declaration above 1 CPU,
-takes away that privilege.
-
 ### Local peak memory
 
 An explicit `--memory` or `quest.toml` `memory` always wins. Otherwise Quest
 reserves at least the default above (1 GiB for a light task) or the 90th
 percentile of the last 20 measured peaks plus 10%, whichever is greater. It
 rounds up to whole bytes and caps the reservation at the host's usable memory,
-including Linux cgroup limits. Even one sample counts. A light task whose
-prediction grows past 1 GiB loses the privilege of passing others in line.
+including Linux cgroup limits. Even one sample counts. Learning never reduces
+CPU reservations or qualifies a command to pass others in line. A light task
+whose prediction grows past 1 GiB loses that privilege.
 
 On Linux, Quest samples the command's systemd scope. It keeps the most memory in
 use minus active and inactive file cache, plus swap. Short spikes between samples can be missed. On Windows the Job
@@ -114,66 +88,20 @@ without scopes, Quest uses declarations and defaults. A single process's peak
 would miss parallel workers.
 
 Successful runs, exit 137 and other failures above the default memory
-reservation contribute samples.
-
-### Oversized declarations
-
-A reservation far above what a command uses keeps others waiting for room that
-sits idle. After a successful run, the outermost gate prints one notice when an
-explicit `--cpus` or `--memory`, or the `quest.toml` equivalent, was at least
-three times the measured peak:
-
-```text
-quest gate: this command reserved 32 GiB of memory and 16 CPUs but its processes peaked at 100 MiB (at most 200 MiB in its last 3 runs) and 1 CPU. Omit --memory and --cpus to let Quest learn what it needs, unless a cold run needs more.
-```
-
-It only advises: an explicit reservation still always wins, however small the
-learned peaks are. The notice needs all of these:
-
-- The command itself ran for at least five seconds, the window a CPU peak is
-  averaged over, and exited 0. Cancelled runs, CI, and `quest-land`
-  print nothing.
-- It held more than the default: 4 CPUs, or the smaller of 4 GiB or a quarter of
-  the host's memory. Quest judges what the command held, after cutting a
-  declaration to what the host has.
-- For memory, at least three runs are in its [profile](#local-profiles), and the
-  reservation is three times the highest of them. A cold build therefore
-  keeps warm ones quiet until 20 more runs have passed.
-- For CPUs, `quest test` gave the task at least as many `QUEST_WORKERS` as it
-  reserved.
-- It is not a workspace task, which declares once for units of every size.
-
-Only the command's own processes count. Work it hands to a daemon, such as the
-Nix daemon or a container engine, does not show, so keep a declaration made for
-that work.
-
-A command that runs other gates has no profile, so one run decides, measured
-across its whole process tree on Linux. Gates that run for under a second may
-be missed, so that peak is a lower bound. The notice then suggests trimming the
-declaration, since omitting it would teach Quest nothing. For a `quest.toml` task
-it suggests lowering `memory` or `cpus` toward what the task's heaviest run
-needs. Nothing is printed where the peak is not measured: CPUs off Linux, and on
-Windows the memory of a command that runs other gates.
-
-### Local profiles
-
-For both resources, external cancellations and nested standalone
+reservation contribute samples. External cancellations and nested standalone
 gates contribute none. Neither does a run in which a nested gate ran, such as
 `git push` with a gated hook or `just test`: the nested commands may hold
 reservations of their own, which a peak learned from the whole tree would count
 twice. Such a wrapper keeps its default or declared reservation.
 
-Profiles stay on this host under `$XDG_STATE_HOME/quest/gate`, separate from
-leases. Memory uses `profiles-v1-<host>.sqlite` and CPU uses
-`cpu-profiles-v1-<host>.sqlite`. To reset CPU history immediately, remove
-the CPU database and its `-wal` and `-shm` files while no gates are running.
+Profiles stay on this host in
+`$XDG_STATE_HOME/quest/gate/profiles-v1-<host>.sqlite`, separate from leases.
 They work without telemetry consent and are never uploaded. Sibling worktrees
 and PID namespaces sharing that directory reuse the same profiles. Quest
 identifies a repository by its origin's `owner/repo`, then by its common Git
 directory, or by the working directory outside Git. It keys a test by task and,
 for a single workspace unit, member name. A standalone gate stores only a
-SHA-256 digest of the command arguments after removing wrappers. The CPU
-database hashes both the repository and command keys.
+SHA-256 digest of the command arguments after removing wrappers.
 
 ## Admission
 

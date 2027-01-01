@@ -330,12 +330,7 @@ function wave(
 		if (verdict.wait) break;
 		own.state = "running";
 		admitted.push(next);
-		const workers = leasedWorkers(next, admitted, ready, callerCpus, {
-			grantedCpus: own.cpus,
-			baselineCpus: COMMAND_CPUS,
-			cpuBudget,
-			leases,
-		});
+		const workers = leasedWorkers(next, admitted, ready, callerCpus, { grantedCpus: own.cpus, cpuBudget, leases });
 		const running = leases.reduce((n, each) => n + each.cpus, 0);
 		const floor = Math.min(callerCpus, Math.max(1, Math.floor((own.cpus * cpuBudget) / Math.max(cpuBudget, running))));
 		expect(workers).toBeGreaterThanOrEqual(floor);

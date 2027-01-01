@@ -25,7 +25,7 @@ function localKey(cwd: string): string {
 
 /** One task, workspace unit or standalone command, across this repository's worktrees on this host. */
 export class MemoryProfile extends GateDatabase {
-	readonly key: readonly [string, string];
+	private readonly key: [string, string];
 
 	constructor(env: NodeJS.ProcessEnv, cwd: string, command: string[], profileKey?: string, origin = repository(cwd)) {
 		super(
@@ -56,20 +56,6 @@ export class MemoryProfile extends GateDatabase {
 		if (!row) return 0;
 		if (!Number.isSafeInteger(row.p90_bytes) || row.p90_bytes <= 0) throw new Error("invalid memory profile peak");
 		return Math.min(total, Math.ceil(row.p90_bytes * 1.1));
-	}
-
-	/** The highest of the last 20 measurements, which a p90 forgets once enough lighter runs follow a cold build. */
-	recorded(): { maxPeakBytes: number; sampleCount: number } {
-		const row = this.run((db) =>
-			db
-				.query<{ samples_json: string; sample_count: number }, [string, string]>(
-					"SELECT samples_json, sample_count FROM memory_profiles WHERE repo_key = ? AND command_key = ?",
-				)
-				.get(...this.key),
-		);
-		if (!row) return { maxPeakBytes: 0, sampleCount: 0 };
-		const samples: number[] = JSON.parse(row.samples_json);
-		return { maxPeakBytes: Math.max(...samples), sampleCount: row.sample_count };
 	}
 
 	/** Keep OOMs (including a compiler killed under Cargo) but skip cheap usage and compile failures. */

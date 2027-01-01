@@ -1506,9 +1506,7 @@ test.if(posix)(
 /** The task queued in the run's own ledger. Only hosts that can measure a tree also open a profile. */
 function gateFiles(state: string) {
 	const files = [expect.stringMatching(/^gate-v1-.*\.sqlite$/)];
-	const scope = scopeUnit();
-	if (scope) files.unshift(expect.stringMatching(/^cpu-profiles-v1-.*\.sqlite$/));
-	if (process.platform === "win32" || scope) files.push(expect.stringMatching(/^profiles-v1-.*\.sqlite$/));
+	if (process.platform === "win32" || scopeUnit()) files.push(expect.stringMatching(/^profiles-v1-.*\.sqlite$/));
 	const found = readdirSync(join(state, "quest", "gate")).filter((file) => file.endsWith(".sqlite"));
 	expect(found.sort()).toEqual(files);
 }

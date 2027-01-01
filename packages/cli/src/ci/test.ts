@@ -1486,10 +1486,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				ready.push({
 					units,
 					task,
-					profileKey:
-						task.workspace !== null && units.length === 1
-							? `task:${task.name}:${first.member!.name}`
-							: `task:${task.name}`,
 					cancel,
 					weight: task.cpus ?? files ?? base,
 					order: files ?? task.cpus ?? base,
@@ -1532,8 +1528,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					cpus: task.cpus ?? undefined,
 					memory: task.memory ?? undefined,
 					quick: queued.quick,
-					profileKey: queued.profileKey,
-					learnedCpus: queued.learnedCpus,
+					profileKey:
+						workspaceTask && batch.length === 1 ? `task:${task.name}:${first.member!.name}` : `task:${task.name}`,
 					run: {
 						cwd: top,
 						env,
@@ -1552,15 +1548,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						admitted: (grant) => {
 							if (grant) queued.cpus = grant.grantedCpus;
 							admitted.add(queued);
-							// Freeze the same estimates for sharing and admission. Otherwise a later 12-core
-							// batch could look like four here and give eight of its workers away.
-							if (workers === undefined && grant?.predictCpus) {
-								for (const sibling of ready) {
-									if (sibling.task.cpus !== null || sibling.learnedCpus !== undefined) continue;
-									sibling.learnedCpus = grant.predictCpus(sibling.profileKey);
-									sibling.cpus = Math.max(sibling.cpus, sibling.learnedCpus);
-								}
-							}
 							const share =
 								workers === undefined
 									? leasedWorkers(
@@ -1775,8 +1762,6 @@ type Outcome = (typeof OUTCOMES)[number];
 
 type Batch = Omit<WorkerBatch, "task"> & {
 	task: ManifestTask;
-	profileKey: string;
-	learnedCpus?: number;
 	units: Unit[];
 	cancel: Canceller;
 	/** Sort order, independent of worker weight for JS suites with explicit CPU reservations. */

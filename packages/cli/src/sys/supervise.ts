@@ -200,31 +200,13 @@ export function parseMemoryPeak(text: string): number | undefined {
 
 export interface SuperviseMetrics {
 	cpuMs: number | null;
-	/** Local admission only. Whole cores sustained by a scope without nested gates. */
-	peakCpus: number | null;
 	peakMemBytes: number | null;
 	/**
 	 * Local admission only. On Linux this excludes reclaimable file cache and includes swap. Null when a nested gate ran:
 	 * its command may hold a reservation of its own, which one learned from the whole tree would count again.
 	 */
 	peakRssBytes: number | null;
-	/** What `peakCpus` and `peakRssBytes` measure, but of the whole tree, nested gates included. Never learned from. */
-	observedPeakCpus: number | null;
-	observedPeakRssBytes: number | null;
-	/** Whether a nested gate ran, or may have. */
-	nestedChildren: boolean;
 }
-
-/** What a run reports where nothing measures it. */
-export const NO_METRICS: SuperviseMetrics = {
-	cpuMs: null,
-	peakCpus: null,
-	peakMemBytes: null,
-	peakRssBytes: null,
-	observedPeakCpus: null,
-	observedPeakRssBytes: null,
-	nestedChildren: false,
-};
 
 interface CgroupSample {
 	cpuUsec?: number;
@@ -261,34 +243,6 @@ export function scopeMemory(unit: string, names?: Iterable<string>): number | un
 	return nested.reduce((sum, name) => sum + (held(join(slice, name)) ?? 0), own);
 }
 
-/** The span a CPU peak is averaged over. */
-export const CPU_WINDOW_MS = 5_000;
-
-/** Use half of Linux's shortest PSI period to see bursts before its ten-second average catches up.
- * Compare with the latest poll at least five seconds ago, using elapsed time even when a poll ran late. */
-export class CpuWindow {
-	private readonly samples: { ms: number; usage: number }[];
-	peak: number | null = null;
-
-	constructor(started: number) {
-		// The supervisor creates a fresh scope for this command.
-		this.samples = [{ ms: started, usage: 0 }];
-	}
-
-	sample(ms: number, usage: number): void {
-		const window = CPU_WINDOW_MS;
-		this.samples.push({ ms, usage });
-		while (this.samples.length > 1 && this.samples[1]!.ms <= ms - window) this.samples.shift();
-		const first = this.samples[0]!;
-		const elapsed = ms - first.ms;
-		if (elapsed > 2 * window) return;
-		// Short builds count too. Pad the initial window with idle time so that a momentary
-		// spike doesn't become a full-window reservation.
-		const cores = Math.ceil((usage - first.usage) / (Math.max(window, elapsed) * 1000));
-		this.peak = Math.max(this.peak ?? 0, cores);
-	}
-}
-
 /** Poll a systemd scope and nested scope siblings while preserving counters from scopes that exit between polls. */
 export class CgroupMonitor {
 	private readonly cpu = new Map<string, number>();
@@ -301,7 +255,6 @@ export class CgroupMonitor {
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private interval = DRAIN_MS;
 	private readonly started = performance.now();
-	private readonly window = new CpuWindow(this.started);
 	private polling = true;
 
 	private reported = -Infinity;
@@ -351,7 +304,6 @@ export class CgroupMonitor {
 				this.memoryMax = Math.max(this.memoryMax, sample.peakMemBytes ?? 0);
 			}
 			this.memoryMax = Math.max(this.memoryMax, simultaneous);
-			if (this.parentCpuSeen) this.window.sample(performance.now(), this.cpuUsec());
 			if (parentCounters) this.interval = CGROUP_POLL_MS;
 			else if (performance.now() - this.started >= CGROUP_DISCOVERY_MS) {
 				this.polling = false;
@@ -370,11 +322,6 @@ export class CgroupMonitor {
 			// Telemetry is best effort. A transient read failure must never change a gate's outcome.
 			return;
 		}
-	}
-
-	/** The CPU time of every scope seen so far, which never falls as they exit. */
-	private cpuUsec(): number {
-		return [...this.cpu.values()].reduce((sum, value) => sum + value, 0);
 	}
 
 	private schedule(): void {
@@ -410,13 +357,12 @@ export class CgroupMonitor {
 			this.directory = undefined;
 		}
 		return {
-			cpuMs: this.parentCpuSeen ? Math.round(this.cpuUsec() / 1000) : null,
-			peakCpus: this.nested ? null : this.window.peak,
+			cpuMs:
+				this.parentCpuSeen && this.cpu.size > 0
+					? Math.round([...this.cpu.values()].reduce((sum, value) => sum + value, 0) / 1000)
+					: null,
 			peakMemBytes: this.parentMemorySeen ? this.memoryMax : null,
 			peakRssBytes: this.nested ? null : this.peakRssBytes,
-			observedPeakCpus: this.window.peak,
-			observedPeakRssBytes: this.peakRssBytes,
-			nestedChildren: this.nested,
 		};
 	}
 }
@@ -624,7 +570,7 @@ export async function supervise(
 	} finally {
 		unfollow();
 		const metrics = monitor?.finish();
-		onMetrics?.(metrics ?? NO_METRICS);
+		onMetrics?.(metrics ?? { cpuMs: null, peakMemBytes: null, peakRssBytes: null });
 		try {
 			if (unit) await stopScope(unit);
 			else {
@@ -676,17 +622,12 @@ export async function job(
 		const inner = metrics ? { ...env, [PEAK]: metrics } : env;
 		const status = await runJob(stubbed(command, inner, childEnv, metrics), cancel, placement, outputFile);
 		let peakRssBytes: number | null = null;
-		let nestedChildren = false;
 		try {
-			if (metrics) {
-				const reported = readFileSync(metrics, "utf8");
-				nestedChildren = reported === "nested";
-				peakRssBytes = parseMemoryPeak(reported) ?? null;
-			}
+			if (metrics) peakRssBytes = parseMemoryPeak(readFileSync(metrics, "utf8")) ?? null;
 		} catch {
 			// The stub may have been killed or unable to query the job.
 		}
-		onMetrics?.({ ...NO_METRICS, peakRssBytes, observedPeakRssBytes: peakRssBytes, nestedChildren });
+		onMetrics?.({ cpuMs: null, peakMemBytes: null, peakRssBytes });
 		return status;
 	} finally {
 		try {

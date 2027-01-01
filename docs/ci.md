@@ -262,13 +262,12 @@ to declared `cpus`, then four. A task's time starts at admission.
 
 At launch, a task that declares `cpus` gets its reserved count in
 `QUEST_WORKERS`, even above the usual 24-worker JS cap. Other tasks start
-with their default CPU count and share spare CPUs by weight, up to 24 workers
-per JS batch. Learned peaks reduce the spare CPUs available without raising
-the default worker count. On Linux, automatic Bun commands use the same 24-worker cap,
+with their reservations and share spare CPUs by weight, up to 24 workers
+per JS batch. On Linux, automatic Bun commands use the same 24-worker cap,
 including non-workspace script tasks. Other platforms keep their available
 CPU count. All automatic counts respect the host budget and the CPUs the
 caller can use. If priority or nested commands overcommit the host, new
-tasks scale their starting worker counts down proportionally, with at least one worker.
+tasks scale their reservations down proportionally, with at least one worker.
 
 Each other process running non-light commands counts once when dividing
 spare capacity. All running reservations count, including light commands.

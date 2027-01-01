@@ -6,13 +6,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { CpuProfiles } from "../src/ci/cpu-profile";
 import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_MEMORY, thisHost } from "../src/ci/gate";
 import { LeaseLedger } from "../src/ci/lease-ledger";
 import { nativeOs } from "../src/ci/manifest";
 import { inDevShell, test as questTest, type TestOptions, workerShare } from "../src/ci/test";
 import { canceller } from "../src/sys/interrupt";
-import * as supervision from "../src/sys/supervise";
 import { startTime } from "../src/sys/supervise";
 import { initRepository, tempDir } from "./fixture";
 import { admittedEnv, hold, ids, queue, STALLED, stateOf, testLedger } from "./gate-shared";
@@ -514,65 +512,17 @@ test.if(posix)("an entered shell that holds all of a task's own counts as it, an
 	expect(inDevShell(env, top, { name: "js", drv: "/js.drv" })).toBe(false);
 });
 
-test.each([
-	[32, 12],
-	[128, 44],
-	[16, 12],
-])("ready batches share %i CPUs after reserving the next build's learned peak", async (budget, peak) => {
-	Object.defineProperty(thisHost, "cpuBudget", { value: budget, configurable: true });
-	const dir = repository({ "quest.toml": task("a", "true") + task("b", "true") });
-	const env = { XDG_STATE_HOME: tempDir() };
-	const cpu = new CpuProfiles(env, realpathSync(join(dir, ".git")));
-	const grants: number[] = [];
-	const scope = spyOn(supervision, "scopeUnit").mockReturnValue(join(dir, "test.scope"));
-	const monitor = spyOn(supervision, "supervise").mockImplementation(async (_cmd, inner, _cancel, options) => {
-		grants.push(Number(inner.QUEST_WORKERS));
-		options?.onMetrics?.({ ...supervision.NO_METRICS, peakCpus: budget });
-		return 0;
-	});
-	try {
-		cpu.record("task:b", peak, true, COMMAND_CPUS);
-		const out = await run(dir, env);
-		expect(out.code, out.stderr).toBe(0);
-		expect(out.started).toEqual(["a", "b"]);
-		const extra = (budget - COMMAND_CPUS - peak) / 2;
-		expect(grants).toEqual([COMMAND_CPUS + extra, COMMAND_CPUS + extra]);
-		expect(cpu.prediction("task:a")).toBe(extra ? 0 : budget);
-		expect(cpu.prediction("task:b")).toBe(extra ? peak : budget);
-	} finally {
-		monitor.mockRestore();
-		scope.mockRestore();
-		cpu.close();
-	}
-});
-
-test.if(posix)("a task hears that it declares too much, except in CI, even where it cannot see CI", async () => {
-	const dir = repository({ "quest.toml": task("a", "true", "cpus = 16\nci = false") });
-	const now = performance.now.bind(performance);
-	let passed = 0;
-	const clock = spyOn(performance, "now").mockImplementation(() => now() + passed);
-	const scope = spyOn(supervision, "scopeUnit").mockReturnValue(join(dir, "test.scope"));
-	const seen: (string | undefined)[] = [];
-	const monitor = spyOn(supervision, "supervise").mockImplementation(async (_cmd, inner, _cancel, options) => {
-		seen.push(inner.CI);
-		passed += 5_000;
-		options?.onMetrics?.({ ...supervision.NO_METRICS, observedPeakCpus: 1 });
-		return 0;
-	});
-	try {
-		for (const [env, advised] of [
-			[{}, true],
-			[{ CI: "true" }, false],
-			[{ QUEST_LAND_BASE: "main" }, false],
-		] as const) {
-			const out = await run(dir, env);
-			expect(out.code, out.stderr).toBe(0);
-			expect(out.stderr.includes("Lower cpus in quest.toml")).toBe(advised);
-		}
-		expect(seen).toEqual([undefined, undefined, undefined]);
-	} finally {
-		monitor.mockRestore();
-		scope.mockRestore();
-		clock.mockRestore();
+test.if(posix)("repeated failures are tracked except in CI, even for a task that cannot see CI", async () => {
+	const dir = repository({ "quest.toml": task("a", "exit 7", "ci = false") });
+	for (const [caller, tracked] of [
+		[{}, true],
+		[{ CI: "true" }, false],
+		[{ QUEST_LAND_BASE: "main" }, false],
+	] as const) {
+		const env = { XDG_STATE_HOME: tempDir(), ...caller };
+		await run(dir, env);
+		const { code, stdout, stderr } = await run(dir, env);
+		expect(code).toBe(1);
+		expect((stdout + stderr).includes("failed 2 times in a row")).toBe(tracked);
 	}
 });
