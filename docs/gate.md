@@ -15,7 +15,10 @@ Gate a command by the CPU it may use, not by how long it runs. Leave model
 calls, such as `quest review`, long-running servers, and quick tools such as
 formatters out of the gate: the first two wait rather than compute, a server
 would hold its CPUs for its lifetime, and a quick tool would only wait for room
-it barely uses.
+it barely uses. Unless given `--cpus` or `--memory`, `quest gate` runs
+`quest review`, `quest check`, and `quest wait` at once and says so on stderr,
+with no reservation, log entry, or repeated-failure notice; the deadline,
+`--tail`, cancellation, and cleanup below still apply.
 
 Arguments, working directory, environment, terminal streams, and the exit
 status pass through. Quest never loads the working directory's `.env` files, as
@@ -216,7 +219,8 @@ Quest. How far ownership reaches depends on the host:
   own session; only a process that asks another service manager to start it
   escapes. A nested gate's scope ends with the enclosing one. A gate that is
   killed outright leaves its scope running until the next gate reads the ledger or,
-  at the latest, a minute past the deadline.
+  at the latest, a minute past the deadline. One around an ungated `quest`
+  subcommand, which the ledger never holds, ends only by the latter.
 - macOS, and Linux without such a user manager (as in most containers and on
   Ubuntu 22.04), run the command under `nice -n 10` and own its process group,
   those of a nested gate, and any other group a member's descendants started,

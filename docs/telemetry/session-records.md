@@ -68,7 +68,7 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   on a `quest/` branch, coordinating when its sub-agents have PRs, and
   interactive elsewhere.
 - `waits` holds each wait a tool timed: `gate-queue` and `gate-run` for an
-  outermost `quest gate`, `pull` for `quest wait pr` with the first activity it
+  outermost `quest gate` that `gated` lists, `pull` for `quest wait pr` with the first activity it
   printed as `until` (null on timeout), `merge-queue` for `quest wait land`
   and any `quest wait pr` that ended on `merged`, `removed_from_merge_queue`,
   `auto_merge_disabled`, or `auto-merge:moved`.
@@ -87,7 +87,8 @@ latest upload, since one flush at a time sends a session's uploads, in order. Th
   that reported turns retain their original `unknown_ms`, which excludes time
   previously classified as active or idle. Lifetime PR totals sum those stored
   values alongside newer measurements.
-- `gated` lists each outermost `quest gate` run: its `command`, when it
+- `gated` lists each outermost `quest gate` run, except the `quest` subcommands
+  it [runs ungated](../gate.md): its `command`, when it
   asked to start, when it was `admitted` (null when it ended queued), when it
   ended, and `cpu`, a lower-bound CPU measurement from Linux cgroup v2 scopes,
   null where the host could not read a scope. The gate logs

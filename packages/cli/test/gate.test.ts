@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, mock, test, vi } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
@@ -480,7 +480,11 @@ test.each([
 });
 
 /** Runs a gate with `options` on `host`, returning what its command's lease reserved and what the gate said. */
-async function reserves(options: { cpus?: number; memory?: number }, host = testHost({ commands: 8 })) {
+async function reserves(
+	options: { cpus?: number; memory?: number },
+	host = testHost({ commands: 8 }),
+	command = [process.execPath, "-e", "0"],
+) {
 	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 	let held: Lease[] = [];
 	const run = {
@@ -496,7 +500,7 @@ async function reserves(options: { cpus?: number; memory?: number }, host = test
 		tree: () => null,
 	};
 	try {
-		expect(await gate([process.execPath, "-e", "0"], { ...options, host, run })).toBe(0);
+		expect(await gate(command, { ...options, host, run })).toBe(0);
 		return { held, said: stderr.mock.calls.map(([text]) => text) };
 	} finally {
 		stderr.mockRestore();
@@ -528,6 +532,97 @@ test("a gate that declares more than the host has says so once, and reserves all
 		"quest gate: this command reserves 100 GiB, but the host has 64 GiB, so it reserves all of it",
 		"quest gate: this command reserves 12 CPUs, but the host has 8, so it reserves them all",
 	]);
+});
+
+// The stubs are shell scripts, which Windows cannot start by name.
+describe.skipIf(process.platform === "win32")("Quest's own subcommands that need no CPU", () => {
+	const notice = (sub: string) => `quest gate: running \`quest ${sub}\` ungated (not CPU-bound)`;
+
+	/** Puts programs running `script` first on PATH, for a gate standing alone. */
+	function stubs(script: string) {
+		outermost();
+		const dir = tempDir();
+		for (const name of ["quest", "bun", "cargo", "just"]) {
+			writeFileSync(join(dir, name), `#!/bin/sh\n${script}\n`);
+			chmodSync(join(dir, name), 0o755);
+		}
+		stubEnv("PATH", `${dir}:${process.env.PATH}`);
+	}
+	/** Whether the gate kept any state: a ledger, memory profile, wait log, or failure count. */
+	const kept = () => existsSync(join(process.env.XDG_STATE_HOME!, "quest"));
+
+	test.each([
+		["review", ["quest", "review", "--size", "S"]],
+		["check", ["quest", "check"]],
+		["check", ["quest", "--root", "elsewhere", "check", "--fix"]],
+		["check", ["bun", "run", "--silent", "quest", "check"]],
+		["check", ["env", "A=b", "quest", "check"]],
+		["wait", ["quest", "wait", "pr", "1"]],
+	])("run `quest %s` without admission, a log, or any state: %j", (sub, command) => {
+		stubs('echo "$@"; echo last; exit 7');
+		stubEnv("CLAUDE_CODE_SESSION_ID", "session");
+		const attempt = () =>
+			spawnSync(process.execPath, [config, bin, "gate", "--tail", "1", ...command], { encoding: "utf8" });
+		for (const { status, stdout, stderr } of [attempt(), attempt()])
+			expect([status, stdout, stderr]).toEqual([7, "last\n", `${notice(sub)}\n`]);
+		expect(kept()).toBe(false);
+	});
+
+	test("still reserve what the caller declares, as does everything else", async () => {
+		stubs("exit 0");
+		const check = ["quest", "check"];
+		expect(await reserves({}, undefined, check)).toEqual({ held: [], said: [notice("check")] });
+		expect((await reserves({ cpus: 2 }, undefined, check)).held).toMatchObject([{ cpus: 2 }]);
+		expect((await reserves({ memory: GiB }, undefined, check)).held).toMatchObject([{ predictedBytes: GiB }]);
+		for (const command of [
+			["cargo", "test"],
+			["cargo", "check"],
+			["just", "gate"],
+			["bun", "test"],
+			["bun", "run", "check"],
+			["quest", "test", "check"],
+			["quest"],
+			["sh", "-c", "quest check && cargo test"],
+		]) {
+			const { held, said } = await reserves({}, undefined, command);
+			expect([command, held.length, said]).toEqual([command, 1, []]);
+		}
+	});
+
+	test("stop at an explicit deadline, or the default one unless nested", async () => {
+		stubs("exec sleep 1000");
+		const standard = 55 * 60_000;
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			expect(await gate(["quest", "wait"], { timeout: 20 })).toBe(124);
+			const timers = holdTimers(standard);
+			const waiting = gate(["quest", "wait"]);
+			timers.fire(standard);
+			expect(await waiting).toBe(124);
+			unstubAllGlobals();
+
+			stubs("exit 3");
+			admitted();
+			const nested = holdTimers(standard);
+			expect(await gate(["quest", "check"])).toBe(3);
+			expect(nested.armed(standard)).toBe(false);
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
+	test("stop once the gate's parent exits", async () => {
+		const ready = join(tempDir(), "ready");
+		stubs(`echo $$ > ${quote(ready)}; exec sleep 1000`);
+		const started = pipeReceipt(ready);
+		const args = JSON.stringify([config, bin, "gate", "quest", "wait"]);
+		const script = `require("node:child_process").spawn(process.execPath, ${args}, { stdio: "ignore" });`;
+		const parent = spawn(process.execPath, ["-e", script], { stdio: "ignore" });
+		const pid = Number(await started);
+		parent.kill("SIGKILL");
+		await until(() => stopped(pid));
+		expect(kept()).toBe(false);
+	});
 });
 
 test("an admitted agent's first gate takes its lease over, and a second beside it holds its own", async () => {

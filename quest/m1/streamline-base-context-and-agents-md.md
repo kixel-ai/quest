@@ -42,7 +42,6 @@ Amended 2026-12-31 (maintainer, `/quest-import` `#3028`): ✅ absorb only the 1-
 ## Required
 
 - [Replace shell prose rules with mechanical hooks and rewrite chained git push](/quest/m0/chained-pin-push-and-sleep-poll-hook.md) - `RULES.sleepPoll` must land before deleting the `sleep` prose rule from `CONTEXT.md`
-- [Pass through quest review and quest check ungated in quest gate](/quest/m0/ci/pass-through-ungated-quest-subcommands.md) - mechanical `quest gate` pass-through must land before dropping `quest review`/`quest check` from `CONTEXT.md`
 
 ## Closes
 

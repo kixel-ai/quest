@@ -8,11 +8,18 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isCommandName } from "@kixel-ai/quest-core/command";
 import { type GateWaited, UNMEASURED, type WaitReason } from "@kixel-ai/quest-core/host-metrics";
-import { programName, unwrap } from "@kixel-ai/quest-core/wrappers";
+import { programName, questCommand, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { logWait } from "../pr/waits";
 import { type Canceller, cancelled, interrupts } from "../sys/interrupt";
 import { envSessions } from "../sys/session";
-import { CANCEL_GRACE, type Placement, type SuperviseMetrics, scopeUnit, supervise } from "../sys/supervise";
+import {
+	CANCEL_GRACE,
+	type Placement,
+	type SuperviseMetrics,
+	type SuperviseOptions,
+	scopeUnit,
+	supervise,
+} from "../sys/supervise";
 import { gateContext, gateSource, isoTime, logHostRun } from "../telemetry/host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
 import { repeated, worktree } from "./failures";
@@ -491,6 +498,17 @@ export function commandName(command: string[]): string {
 	return [`${name} ${sub}`, name].find(isCommandName) ?? "?";
 }
 
+/** Quest's own subcommands that mostly wait, on models or the forge, or finish quickly, so none needs a reservation. */
+const UNGATED = new Set(["review", "check", "wait"]);
+
+/** The `quest` subcommand in `command` that runs without admission, if it is one. */
+function ungatedSubcommand(command: string[]): string | undefined {
+	const [program, ...args] = unwrap(command).argv;
+	if (program === undefined || programName(program) !== "quest") return undefined;
+	const [sub] = questCommand(args);
+	return sub !== undefined && UNGATED.has(sub) ? sub : undefined;
+}
+
 /** How `gate` runs its command. */
 interface GateOptions {
 	/** Command budget in milliseconds, starting once it is admitted. */
@@ -533,6 +551,9 @@ export interface GateGrant {
 	leases: Lease[];
 }
 
+/** Prints one of a standalone gate's own lines. */
+const toStderr = (text: string) => void process.stderr.write(`${text}\n`);
+
 /** What one gate observed of its run, for its logs. */
 interface Observed extends SuperviseMetrics {
 	/** Wall-clock milliseconds when the command was admitted. */
@@ -545,7 +566,10 @@ interface Observed extends SuperviseMetrics {
 
 /** Run from the CLI. A cancelled command reports its cancellation, and an expired one exits 124. */
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
-	const { env = process.env, say = (text: string) => void process.stderr.write(`${text}\n`) } = options.run ?? {};
+	// An explicit reservation is the caller's call.
+	const sub = options.cpus === undefined && options.memory === undefined ? ungatedSubcommand(command) : undefined;
+	if (sub !== undefined) return ungated(command, options, sub);
+	const { env = process.env, say = toStderr } = options.run ?? {};
 	const ledger = new LeaseLedger({ env });
 	// A nested gate runs inside the already admitted command, which its outermost gate logs. One whose lease this ledger
 	// does not hold, as in a sandbox with process IDs of its own, stands alone.
@@ -586,14 +610,10 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 		const learn = profile !== undefined && (!nested || options.run !== undefined);
 		status = await gated(command, options, {
 			env,
-			ledger,
-			enclosing,
 			cancel,
-			observed,
-			say,
-			reservation,
+			nested,
 			unit,
-			measure: measure || learn,
+			admission: { ledger, enclosing, observed, say, reservation, measure: measure || learn },
 		});
 		if (learn && (!cancel.signal.aborted || cancel.signal.reason === EXPIRED))
 			profiling(say, () => profile?.record(observed.peakRssBytes, status, baseline));
@@ -658,25 +678,43 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	return status;
 }
 
-/** What `gate` settled before running its command. */
-interface Gated extends Pick<GateRun, "env" | "cancel" | "say"> {
-	ledger: LeaseLedger;
-	/** The lease of the gate around this one, if any, which already logs, prioritizes, and bounds the command. */
-	enclosing: string | undefined;
-	observed: Observed;
-	reservation: ReturnType<typeof sized>["reservation"];
-	unit?: string;
-	/** Whether the logs or the memory profile consume metrics after the command exits. */
-	measure: boolean;
+/** Run Quest's own `sub` at once, owned and bounded as any gated command, but with no lease, profile, or log. */
+async function ungated(command: string[], options: GateOptions, sub: string): Promise<number> {
+	const { env = process.env, say = toStderr } = options.run ?? {};
+	say(`quest gate: running \`quest ${sub}\` ungated (not CPU-bound)`);
+	const own = options.run ? undefined : interrupts();
+	try {
+		const cancel = options.run?.cancel ?? own!;
+		// Only the ledger could tell an enclosing gate that is gone, which this never opens.
+		return await gated(command, options, { env, cancel, nested: Boolean(env[LEASE]), unit: scopeUnit(env) });
+	} finally {
+		own?.close();
+	}
 }
 
-/** Admit the command, then run it under its deadline, noting what the logs need in `observed`. */
+/** What `gate` settled before running its command. */
+interface Gated extends Pick<GateRun, "env" | "cancel"> {
+	/** Whether a gate around this one already bounds the command. */
+	nested: boolean;
+	unit?: string;
+	/** How the command waits for room and is logged, or absent for one that runs at once. */
+	admission?: Pick<GateRun, "say"> & {
+		ledger: LeaseLedger;
+		/** The lease of the gate around this one, if any, which already logs, prioritizes, and bounds the command. */
+		enclosing: string | undefined;
+		observed: Observed;
+		reservation: ReturnType<typeof sized>["reservation"];
+		/** Whether the logs or the memory profile consume metrics after the command exits. */
+		measure: boolean;
+	};
+}
+
+/** Admit the command if it needs it, then run it under its deadline, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
 	{ host = thisHost, timeout, tail, run }: GateOptions,
-	{ env, ledger, enclosing, cancel, observed, say, reservation, unit, measure }: Gated,
+	{ env, cancel, nested, unit, admission }: Gated,
 ): Promise<number> {
-	const nested = enclosing !== undefined;
 	const priority = env[PRIORITY] === "1";
 	const parent = process.ppid;
 	let grace: ReturnType<typeof setTimeout> | undefined;
@@ -692,36 +730,48 @@ async function gated(
 			}, POLL_MS);
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let lease: string | undefined;
-	let inheritsParent = false;
+	let started = false;
 	try {
-		lease = await admit(ledger, host, cancel.signal, {
-			unit: unit ?? null,
-			priority,
-			parentId: enclosing ?? null,
-			agent: env[ADMIT_LEASE],
-			...reservation,
-			waited: observed.waited,
-			notice: notices(observed, say),
-		});
-		const id = lease;
-		inheritsParent = ledger.running(id)?.inheritsParent ?? false;
-		observed.admitted = Date.now();
-		if (!nested) timeout ??= DEFAULT_TIMEOUT;
-		// CI runs each command once, with nobody to advise, and an enclosing gate tracks a `quest gate` nested in it.
-		if (gateContext(env) === undefined && (run || !nested)) observed.tree = run ? run.tree() : worktree(process.cwd());
-		if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
-		const inner: NodeJS.ProcessEnv = {
-			...env,
-			...run?.admitted({
+		let grant: GateGrant | undefined;
+		let usage: Pick<SuperviseOptions, "onUsage" | "onMetrics"> = {};
+		if (admission) {
+			const { ledger, enclosing, observed, say, reservation, measure } = admission;
+			const id = await admit(ledger, host, cancel.signal, {
+				unit: unit ?? null,
+				priority,
+				parentId: enclosing ?? null,
+				agent: env[ADMIT_LEASE],
+				...reservation,
+				waited: observed.waited,
+				notice: notices(observed, say),
+			});
+			lease = id;
+			started = true;
+			const inheritsParent = ledger.running(id)?.inheritsParent ?? false;
+			observed.admitted = Date.now();
+			// CI runs each command once, with nobody to advise, and an enclosing gate tracks a `quest gate` nested in it.
+			if (gateContext(env) === undefined && (run || !nested))
+				observed.tree = run ? run.tree() : worktree(process.cwd());
+			grant = {
 				grantedCpus: reservation.cpus,
 				cpuBudget: host.cpuBudget,
 				// A run dividing an explicit worker budget needs no lease read.
 				get leases() {
 					return ledger.snapshot();
 				},
-			}),
-			[LEASE]: id,
-		};
+			};
+			usage = {
+				onUsage: inheritsParent ? undefined : (bytes) => ledger.measure(id, bytes),
+				onMetrics: measure ? (metrics) => void Object.assign(observed, metrics) : undefined,
+			};
+		} else {
+			cancel.signal.throwIfAborted();
+			started = true;
+		}
+		if (!nested) timeout ??= DEFAULT_TIMEOUT;
+		if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
+		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(grant) };
+		if (lease !== undefined) inner[LEASE] = lease;
 		// mbx otherwise takes its configured priority, which agents' hosts may lower.
 		if (priority) inner.MBX_SCHEDULER_PRIORITY ??= "normal";
 		const status = await tailed(tail, (output) =>
@@ -733,16 +783,15 @@ async function gated(
 				nested,
 				unit,
 				timeout,
-				onUsage: inheritsParent ? undefined : (bytes) => ledger.measure(id, bytes),
-				onMetrics: measure ? (metrics) => void Object.assign(observed, metrics) : undefined,
+				...usage,
 			}),
 		);
 		if (!cancel.signal.aborted) return status;
 	} catch (error) {
-		// Only a wait for admission ends in an error by being cancelled.
-		if (!cancel.signal.aborted || lease !== undefined) throw error;
+		// Only a command that has yet to start ends in an error by being cancelled.
+		if (!cancel.signal.aborted || started) throw error;
 	} finally {
-		if (lease !== undefined) ledger.release(lease);
+		if (lease !== undefined) admission?.ledger.release(lease);
 		clearInterval(watcher);
 		clearTimeout(deadline);
 		clearTimeout(grace);
