@@ -5,10 +5,12 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
-import { CONTEXT_PACKS, contextPacks } from "../src/quest/context";
+import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
+import { CONTEXT_PACKS, contextPacks, repositoryContext } from "../src/quest/context";
 import { agyHook } from "../src/quest/hooks/agy";
 import { CODEX_POLL_RULE } from "../src/quest/hooks/codex";
 import { hook, LOADED_NOTE } from "../src/quest/hooks/dispatch";
+import { setup } from "../src/quest/hooks/settings";
 import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
 import { CHECKED_CONTEXT } from "../src/quest/rules";
 import { init } from "../src/quest/setup";
@@ -27,7 +29,7 @@ import * as upgrades from "../src/sys/upgrade";
 import * as release from "../src/telemetry/release";
 import { cachedStale, staleRelease } from "../src/telemetry/release";
 import { initRepository, run, tempDir } from "./fixture";
-import { checkout } from "./hooks-fixture";
+import { checkout, claude } from "./hooks-fixture";
 
 afterEach(() => {
 	mock.restore();
@@ -302,6 +304,42 @@ test("quest context prints the rules for a hookless harness, lists its packs, an
 	expect(missing.stderr).toContain("no context pack named nope");
 	expect((await run("--root", root, "context", "--list", "rust")).stderr).toContain("--list takes no names");
 });
+
+test.each([
+	["Cargo.toml", "rust"],
+	["package.json", "ts"],
+	["flake.nix", "nix"],
+	["pyproject.toml", "python"],
+])(
+	"quest context adds the language pack for %s at the checkout's root, from any directory in it",
+	async (file, pack) => {
+		stubEnv("CLAUDE_PID", undefined);
+		const deep = checkout(null);
+		const root = dirname(dirname(deep));
+		writeFileSync(join(root, file), "");
+		writeFileSync(join(root, "quest.toml"), '[repo]\ndecisions = "orchestrator"\n');
+		const expected = `${CONTEXT}\n${CHECKED_CONTEXT}\n${contextPacks([pack])}\n${repositoryContext(root)}\n`;
+		expect(repositoryContext(root)).toContain("orchestrator decisions");
+		for (const dir of [root, deep]) expect((await run("--root", dir, "context")).stdout).toBe(expected);
+	},
+);
+
+// Windows shows no process tree, so no agent there is confirmed.
+test.skipIf(process.platform === "win32")(
+	"quest context leaves out the checked rules only where the calling agent's hooks check them",
+	async () => {
+		const config = tempDir();
+		stubEnv("CLAUDE_CONFIG_DIR", config);
+		stubEnv("CLAUDE_PID", String(process.ppid));
+		const deep = checkout(`${REFERENCE_LINE}\n`);
+		const context = async (dir: string) => (await run("--root", dir, "context")).stdout;
+		expect(await context(deep)).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+		setup(claude(join(config, "settings.json")));
+		expect(await context(deep)).toBe(CONTEXT);
+		// The hook checks no call in a checkout that does not use Quest.
+		expect(await context(checkout(null))).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+	},
+);
 
 test("a session's start tells the person once that quest is stale, from the last lookup alone", async () => {
 	const dir = tempDir();

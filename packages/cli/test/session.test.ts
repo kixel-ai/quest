@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { callingSession, envSession, envSessions } from "../src/sys/session";
+import { agentProcesses, callingSession, envSession, envSessions } from "../src/sys/session";
 
 test("the environment names each harness's session, an empty variable none", () => {
 	const env = { CLAUDE_CODE_SESSION_ID: "c", CODEX_THREAD_ID: "x", ANTIGRAVITY_CONVERSATION_ID: "a" };
@@ -48,4 +48,15 @@ test("the nearest agent process names the calling session, unless it serves seve
 	expect(callingSession(inAll, [shell, codex, agy])).toEqual({ harness: "codex", session: "x", pid: 60 });
 	expect(callingSession(inAll, [shell, claude, agy])).toEqual({ harness: "claude", session: "c", pid: 50 });
 	expect(callingSession({}, [shell])).toEqual({ harness: "none", session: "none", pid: null });
+});
+
+test("an agent that names no session is still the nearest, though the calling session is the one above it", () => {
+	const codex = { pid: 60, command: ["codex", "exec", "go"] };
+	const agy = { pid: 70, command: ["/opt/bin/agy", "acp"] };
+	const shell = { pid: 90, command: ["/bin/bash"] };
+	expect(agentProcesses({ ANTIGRAVITY_CONVERSATION_ID: "a" }, [shell, codex, agy])).toEqual([
+		{ harness: "codex", ...codex },
+		{ harness: "agy", ...agy },
+	]);
+	expect(agentProcesses({}, [shell])).toEqual([]);
 });

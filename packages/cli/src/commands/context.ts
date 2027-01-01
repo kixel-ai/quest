@@ -1,6 +1,6 @@
 // `quest context`: the engineering rules, and the topic packs loaded on demand.
 
-import { CONTEXT_PACKS, repositoryContext } from "../quest/context";
+import { CONTEXT_PACKS, languageContext, repositoryContext } from "../quest/context";
 import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest context`. */
@@ -11,8 +11,9 @@ export function registerContext(cli: Cli): void {
 		.summary("Print the engineering rules agents follow in every task, or on-demand topic packs")
 		.description(
 			"Print the engineering rules agents follow in every task, or the named topic packs: " +
-				`${CONTEXT_PACKS.map((p) => p.name).join(", ")}. The hooks quest setup installs already add the ` +
-				"rules and the checkout's primary language packs to each session.\n\n" +
+				`${CONTEXT_PACKS.map((p) => p.name).join(", ")}. The rules come with the checkout's primary language ` +
+				"packs, and leave out those the calling agent's hooks are confirmed to check. The hooks quest setup " +
+				"installs already add them to each Claude Code and Codex session.\n\n" +
 				`${DOCS}/agents.md#configure-your-agent`,
 		)
 		.argument("[name...]", "Topic packs to print, ignoring case")
@@ -24,10 +25,22 @@ export function registerContext(cli: Cli): void {
 				return;
 			}
 			if (names.length === 0) {
+				const { resolve } = await import("node:path");
+				const { hooksActive } = await import("../quest/hooks/active");
+				const { CHECKED_CONTEXT, questRoot } = await import("../quest/rules");
 				const { CONTEXT } = await import("../quest/skills");
-				const { CHECKED_CONTEXT } = await import("../quest/rules");
-				const repository = repositoryContext(program.opts<{ root: string }>().root);
-				return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}${repository === "" ? "" : `\n${repository}\n`}`);
+				const { checkoutRoot } = await import("../sys/path");
+				const root = checkoutRoot(resolve(program.opts<{ root: string }>().root));
+				// The hooks check calls only in a checkout that uses Quest.
+				const checked = questRoot(root) !== null && (await hooksActive(process.env, root));
+				const repository = repositoryContext(root);
+				const parts = [
+					CONTEXT,
+					checked ? "" : CHECKED_CONTEXT,
+					languageContext(root),
+					repository === "" ? "" : `${repository}\n`,
+				];
+				return out.stdout(parts.filter((part) => part !== "").join("\n"));
 			}
 			const { contextPacks } = await import("../quest/context");
 			try {

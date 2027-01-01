@@ -68,6 +68,21 @@ function ancestors(): Ancestor[] {
 	return found;
 }
 
+/** An agent's process above this one. */
+export interface AgentProcess extends Ancestor {
+	harness: (typeof VARIABLES)[number][0];
+}
+
+/** The agents this process runs under, nearest first. Claude Code names its process itself; the others go by name. */
+export function agentProcesses(env: NodeJS.ProcessEnv, above: Ancestor[] = ancestors()): AgentProcess[] {
+	return above.flatMap(({ pid, command }) => {
+		const program = basename(command[0] ?? "");
+		const harness =
+			pid === Number(env.CLAUDE_PID) ? "claude" : (["codex", "agy"] as const).find((name) => name === program);
+		return harness === undefined ? [] : [{ harness, pid, command }];
+	});
+}
+
 /** A session, and the process that ends with it, or null where none is known to. */
 export type Calling = EnvSession & { pid: number | null };
 
@@ -76,16 +91,14 @@ const CODEX_SERVER = /-server$|^sandbox$|^--codex-run-as/;
 
 /**
  * The session running this command, and the process that ends with it, or null where none is known to: a shared Codex app
- * server, Antigravity, Windows, or a command no longer under its session. Claude Code names its process itself. An agent
+ * server, Antigravity, Windows, or a command no longer under its session. An agent
  * one harness starts inherits the other's variables, so the nearest process says which session is calling.
  */
 export function callingSession(env: NodeJS.ProcessEnv, above?: Ancestor[]): Calling {
 	const named = envSessions(env);
 	// A person's shell still becomes a hold's owner, so one it continues never reads as its previous session's.
 	if (named.length === 0) return { harness: "none", session: "none", pid: null };
-	for (const { pid, command } of above ?? ancestors()) {
-		const program = basename(command[0] ?? "");
-		const harness = pid === Number(env.CLAUDE_PID) ? "claude" : ["codex", "agy"].find((name) => name === program);
+	for (const { harness, pid, command } of agentProcesses(env, above)) {
 		const session = named.find((each) => each.harness === harness);
 		if (session === undefined) continue;
 		const shared = harness === "agy" || (harness === "codex" && command.some((arg) => CODEX_SERVER.test(arg)));

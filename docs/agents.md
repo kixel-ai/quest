@@ -33,7 +33,8 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 
 The [getting started guide](getting-started.md) covers what happens next.
 
-`quest context` prints the rules agents follow in every task, `quest context <pack...>`
+`quest context` prints the rules agents follow in every task with the checkout's
+primary language packs, `quest context <pack...>`
 prints on-demand topic packs (`--list` lists them), and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
 `quest guide prompting` prints one section.
@@ -225,8 +226,11 @@ Codex's trusted `PreToolUse` hook checks the literal routing and role arguments,
 them under the session ID from the hook event, and replaces the command with
 a confirmation.
 
-`quest context` still prints these rules, under a last `Checked` section that
-the hook leaves out, for agents without it.
+`quest context` prints these rules under a `Checked` section, which the hook
+leaves out. The command leaves it out too, in a checkout that uses Quest, once it
+confirms that the agent calling it runs Quest's current hooks: from the settings
+file that agent reads (a T3 Code Antigravity session's own profile, never
+`~/.gemini`), plus Codex's own trust list. Anything it cannot confirm keeps the section.
 
 `quest` must be on the `PATH` the agent starts with. Codex asks you to trust the hooks once, and after each upgrade that
 changes them, through `/hooks`; until then it silently skips them. `quest

@@ -479,7 +479,7 @@ test("stress-ng and stress are blocked, while help and lookups pass", () => {
 	expect(bash("stress-ng --help")).toEqual([]);
 });
 
-test("docs/context.md is the rules `quest context` prints, for agents without the CLI", () => {
+test("docs/context.md is the rules `quest context` prints in any checkout to an unhooked agent, for agents without the CLI", () => {
 	expect(readFileSync(join(import.meta.dirname, "../../../docs/context.md"), "utf8")).toBe(
 		`${CONTEXT}\n${CHECKED_CONTEXT}`,
 	);
