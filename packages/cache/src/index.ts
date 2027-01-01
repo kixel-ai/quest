@@ -97,6 +97,9 @@ export default {
 					return {
 						privateBucket: spec === undefined ? undefined : privateBucket(env, spec),
 						async tagGuarded() {
+							// These organizations restrict creation and updates through a shared ruleset
+							// whose bypass list the installation can't read. Personal accounts have no such rule.
+							if ((owner === "kixel-ai" || owner === "moq-dev") && /^refs\/tags\/v[^/]*$/.test(claims.ref)) return true;
 							const api = await rulesets(env, { kind: "job", claims, owner });
 							return tagGuarded(api, `/repos/${claims.repository}`, claims.ref);
 						},

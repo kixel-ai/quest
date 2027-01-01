@@ -21,10 +21,20 @@
 // uploads. Public tags write the release bucket, public branches write the CI bucket,
 // and private or internal repositories write their owner's bucket.
 
+import { boundedBytes } from "@kixel-ai/quest-protocol/http";
 import type { AwsClient } from "aws4fetch";
-import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
+import {
+	fingerprint,
+	NAR,
+	NARINFO,
+	type NarInfo,
+	narChecksum,
+	parseNarInfo,
+	signNarInfo,
+	storedSignatures,
+} from "./narinfo";
 import * as oidc from "./oidc";
-import { client, endpoint, resend, retrying } from "./r2";
+import { backoff, client, endpoint, resend, retrying } from "./r2";
 import { json, logError } from "./response";
 import { amzDate, answer, discard, each, errorCode } from "./s3";
 
@@ -219,13 +229,13 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 			await discard(response);
 			return new Response(null, { headers });
 		}
-		// The edge keeps the whole object even when a range was asked, never a 206.
-		if (edge !== null && size <= EDGE_LIMIT) ctx.waitUntil(keep(r2, url, edge, etag, headers));
 		const span = range(request, etag, size);
 		if (span === "unsatisfiable") {
 			await discard(response);
 			return unsatisfiable(headers, size);
 		}
+		// The edge keeps the whole object even when a range was asked, never a 206.
+		if (edge !== null && size <= EDGE_LIMIT) ctx.waitUntil(keep(r2, url, edge, etag, headers));
 		// A range is read anew from its first byte rather than read through up to it.
 		if (span !== null) await discard(response);
 		const { start, end } = span ?? { start: 0, end: size - 1 };
@@ -394,11 +404,17 @@ function resume(
 
 	return new ReadableStream({
 		async pull(controller) {
-			for (;;) {
+			while (!cancelled) {
 				if (reader !== undefined) {
-					let chunk: ReadableStreamReadResult<Uint8Array> | undefined;
 					try {
-						chunk = await reader.read();
+						const chunk = await reader.read();
+						if (cancelled) return;
+						if (!chunk.done) {
+							sent += chunk.value.byteLength;
+							return controller.enqueue(chunk.value);
+						}
+						if (sent === length) return controller.close();
+						throw new Error(`premature EOF after ${sent} of ${length} bytes`);
 					} catch (error) {
 						if (cancelled) return;
 						// Every byte already arrived; only the end of the stream was lost.
@@ -407,19 +423,16 @@ function resume(
 						failure = error;
 						reader = undefined;
 					}
-					// A read the client's cancel ended is no failure to resume, and its stream is already closed.
-					if (cancelled) return;
-					if (chunk?.done) return controller.close();
-					if (chunk) {
-						sent += chunk.value.byteLength;
-						return controller.enqueue(chunk.value);
-					}
 				}
 				const at = from.start + sent;
 				if (resumes++ >= RESUMES) {
 					logError(`Nix cache body failed at byte ${at}, out of resumes: ${key}`, failure);
 					from.lost(failure);
 					return controller.error(failure);
+				}
+				if (resumes > 0) {
+					await backoff("GET", resumes);
+					if (cancelled) return;
 				}
 				// Only the same object continues the stream: another etag ends the stream instead of splicing another
 				// object's bytes. It is compared rather than sent as If-Match, which aws4fetch would sign and Cloudflare may
@@ -489,10 +502,6 @@ async function push(
 			403,
 		);
 	}
-	// A protection rule on the ref means only reviewed code, or an admin, put the run there: an unprotected tag is any
-	// writer's to push. A `v*` tag is a release tag the organizations' shared ruleset lets only admins create or move
-	// (the repository's managed ruleset). The ruleset's `v*` matches no `/`, so neither does this.
-	const release = /^refs\/tags\/v[^/]*$/.test(claims.ref);
 	const tag = claims.ref.startsWith("refs/tags/");
 	// Until private repositories rename the `release` branch they deploy from to `stable`: their hosts accept only paths
 	// this cache signed. A public one publishes releases from its tags.
@@ -518,14 +527,13 @@ async function push(
 	const target =
 		claims.visibility === "public" ? pushBuckets[tag ? 0 : 1] : allowed.privateBucket && retried(allowed.privateBucket);
 	if (target === undefined) return json({ error: "This GitHub owner has no private Nix bucket." }, 403);
-	// Required, since the runtime holds a body to its Content-Length, while a streamed one could run to 100 MB.
+	// Reject an invalid declaration before asking GitHub, and bound the actual stream below.
 	const declared = request.headers.get("Content-Length");
-	const length = Number(declared);
-	if (declared === null || !Number.isSafeInteger(length) || length > PUSH_LIMIT) {
+	if (declared === null || !/^\d+$/.test(declared) || Number(declared) > PUSH_LIMIT) {
 		const status = declared === null ? 411 : 413;
 		return json({ error: `A push takes a Content-Length of at most ${PUSH_LIMIT} bytes.` }, status);
 	}
-	if (tag && !release) {
+	if (tag) {
 		// `ref_protected` is also true for a tag a rule guards only against deletion, which any writer could create.
 		let guarded: boolean;
 		try {
@@ -549,7 +557,10 @@ async function push(
 
 	let body: unknown;
 	try {
-		body = JSON.parse(await request.text());
+		const bytes = await boundedBytes(request, PUSH_LIMIT);
+		if (bytes === null) return json({ error: `Over ${PUSH_LIMIT} bytes.` }, 413);
+		if (bytes.length !== Number(declared)) return json({ error: "Incorrect Content-Length." }, 400);
+		body = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
 	} catch {
 		return json({ error: "Not JSON." }, 400);
 	}
@@ -609,9 +620,6 @@ async function upload(pusher: Pusher, body: Record<string, unknown>, now: number
 	return json({ uploads, expiresAt: new Date(now + UPLOAD_AGE * 1000).toISOString() });
 }
 
-/** A stored narinfo's `NarHash` and `NarSize`, which say which contents it signs for its store path. */
-const contents = (text: string) => `${/^NarHash: (.*)$/m.exec(text)?.[1]} ${/^NarSize: (.*)$/m.exec(text)?.[1]}`;
-
 /**
  * `{cache, narinfos: ["StorePath: ...", ...]}`: signs and stores each, once its NAR is in the same bucket, at the size
  * and checksum it names, and no bucket its readers ask names other contents for its path, since the first build of a
@@ -627,24 +635,20 @@ async function narinfo(pusher: Pusher, body: Record<string, unknown>, now: numbe
 	if (!Array.isArray(texts) || !texts.every((text) => typeof text === "string")) {
 		return json({ error: 'Expected "narinfos": a list of narinfo texts.' }, 400);
 	}
-	const infos: NarInfo[] = [];
+	const named = new Map<string, NarInfo>();
 	for (const [i, text] of (texts as string[]).entries()) {
 		try {
-			infos.push(parseNarInfo(text));
+			const info = parseNarInfo(text);
+			const seen = named.get(info.hash);
+			if (!seen) named.set(info.hash, info);
+			else if (fingerprint(seen) !== fingerprint(info)) {
+				return json({ error: `The batch names two fingerprints for ${info.hash}.` }, 400);
+			}
 		} catch (err) {
 			return json({ error: `narinfos[${i}]: ${err instanceof Error ? err.message : String(err)}` }, 400);
 		}
 	}
-	// Each path's contents and references, which its signatures cover, so a kept signature stays with the right entry.
-	const named = new Map<string, string>();
-	for (const info of infos) {
-		const seen = named.get(info.hash);
-		const signed = `${info.narHash} ${info.narSize} ${info.references.join(" ")}`;
-		if (seen !== undefined && seen !== signed) {
-			return json({ error: `The batch names two contents or reference sets for ${info.storePath}.` }, 400);
-		}
-		named.set(info.hash, signed);
-	}
+	const infos = [...named.values()];
 
 	const r2 = cache.writer;
 	// NARs the lifecycle counts from long ago, which are copied onto themselves before any narinfo names them.
@@ -700,9 +704,9 @@ async function narinfo(pusher: Pusher, body: Record<string, unknown>, now: numbe
 				if (res.status !== 200) {
 					throw new Error(`${other.name} answered ${await answer(res)} to GET ${info.hash}.narinfo`);
 				}
-				const stored = await res.text();
-				if (contents(stored) !== `${info.narHash} ${info.narSize}`) return info.storePath;
-				if (other === cache) kept.set(info.hash, storedSignatures(stored, info));
+				const signatures = storedSignatures(await res.text(), info);
+				if (signatures === null) return info.storePath;
+				if (other === cache) kept.set(info.hash, signatures);
 			}
 			return null;
 		})

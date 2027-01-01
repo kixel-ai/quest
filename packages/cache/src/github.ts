@@ -9,14 +9,20 @@ interface Env {
 }
 
 // One isolate's App, made anew when the key rotates so no token minted with the old key outlives it.
-let app: { pem: string; client: Promise<GitHubApp> } | undefined;
+let app: { id: number; pem: string; client: Promise<GitHubApp> } | undefined;
 
 /** Reads tag rulesets with an installation token scoped to the signed repository. */
 export async function rulesets(env: Env, { owner, claims }: Job): Promise<RulesetApi> {
 	const installation = env.GITHUB_INSTALLATION_IDS[owner];
 	if (installation === undefined) throw new Error(`No GitHub App installation configured for ${owner}`);
-	const pem = env.GITHUB_APP_PRIVATE_KEY;
-	if (app?.pem !== pem) app = { pem, client: githubApp({ id: env.GITHUB_APP_ID, pem, userAgent: "kixel.quest" }) };
+	const { GITHUB_APP_ID: id, GITHUB_APP_PRIVATE_KEY: pem } = env;
+	if (app?.id !== id || app.pem !== pem) {
+		const client = githubApp({ id, pem, userAgent: "kixel.quest" });
+		app = { id, pem, client };
+		client.catch(() => {
+			if (app?.client === client) app = undefined;
+		});
+	}
 	const client = await app.client;
 	const token = await client.token(installation, {
 		repositories: [claims.repositoryId],

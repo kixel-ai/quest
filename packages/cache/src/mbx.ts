@@ -2,6 +2,7 @@
 import { job, type Owners } from "./auth";
 import { endpoint } from "./r2";
 import { json, parseJson } from "./response";
+import { discard } from "./s3";
 
 /** The bucket every public repository's mbx shares, with its namespace split per runner platform, not per repository. */
 const BUCKET = "mbx-public";
@@ -60,6 +61,8 @@ export async function mint(
 	const account = new URL(origin).hostname.split(".")[0];
 	const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/r2/temp-access-credentials`, {
 		method: "POST",
+		// Give credential minting the same deadline as GitHub installation tokens.
+		signal: AbortSignal.timeout(30_000),
 		headers: {
 			Authorization: `Bearer ${env.MBX_R2_API_TOKEN}`,
 			"Content-Type": "application/json",
@@ -71,7 +74,10 @@ export async function mint(
 			ttlSeconds: LIFETIME,
 		}),
 	});
-	if (!res.ok) throw new Error(`R2 temporary credentials request failed with HTTP ${res.status}`);
+	if (!res.ok) {
+		await discard(res);
+		throw new Error(`R2 temporary credentials request failed with HTTP ${res.status}`);
+	}
 	const { success, result } = await res.json<{
 		success: boolean;
 		result?: Pick<Credentials, "accessKeyId" | "secretAccessKey" | "sessionToken">;

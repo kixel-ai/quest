@@ -199,6 +199,7 @@ test("another issuer's tokens verify against its own key set, and its outage nam
 	const issuer = "https://team.example.com";
 	const jwks = `${issuer}/certs`;
 	let status = 503;
+	let cancelled = false;
 	const reads: string[] = [];
 	const state = { now: NOW };
 	const verify = verifier({
@@ -209,6 +210,15 @@ test("another issuer's tokens verify against its own key set, and its outage nam
 		now: () => state.now,
 		fetch: (async (url: string | URL | Request) => {
 			reads.push(String(url));
+			if (status === 503)
+				return new Response(
+					new ReadableStream({
+						cancel() {
+							cancelled = true;
+						},
+					}),
+					{ status },
+				);
 			return Response.json({ keys: [{ ...jwk, kid: "k1" }] }, { status });
 		}) as unknown as typeof fetch,
 	});
@@ -216,6 +226,7 @@ test("another issuer's tokens verify against its own key set, and its outage nam
 
 	const down = await failure(await jwt({ iss: issuer }));
 	expect(down).toBeInstanceOf(Unavailable);
+	expect(cancelled).toBe(true);
 	expect(down.message).toBe(`reading ${issuer}'s OIDC keys failed`);
 	expect((down.cause as Error).message).toBe(`${issuer}'s OIDC keys answered HTTP 503`);
 

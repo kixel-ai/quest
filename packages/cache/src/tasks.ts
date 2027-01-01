@@ -220,7 +220,20 @@ function admit(
 /** An address's network: an IPv6 caller holds at least a whole /64. */
 export function network(ip: string): string {
 	if (!ip.includes(":")) return ip;
-	const [head = [], tail = []] = ip.split("::").map((part) => (part === "" ? [] : part.split(":")));
+	// The URL parser normalizes case, leading zeros and embedded dotted quads.
+	const address = new URL(`http://[${ip}]`).hostname.slice(1, -1);
+	if (/^::ffff:[\da-f]+:[\da-f]+$/.test(address)) {
+		// IPv4-mapped addresses share the original IPv4 quota.
+		return address
+			.slice(7)
+			.split(":")
+			.flatMap((part) => {
+				const word = Number.parseInt(part, 16);
+				return [word >> 8, word & 255];
+			})
+			.join(".");
+	}
+	const [head = [], tail = []] = address.split("::").map((part) => (part === "" ? [] : part.split(":")));
 	// `::` stands for however many zero groups complete the eight.
 	const zeros = Array<string>(Math.max(0, 8 - head.length - tail.length)).fill("0");
 	return [...head, ...zeros, ...tail].slice(0, 4).join(":");

@@ -550,9 +550,11 @@ Kixel Quest picks the cache from the token, and refuses every other run:
   keeping each one at least another 23 days, and fails if the cache no longer
   holds one;
 - its protected tag run writes the release cache, which keeps every path,
-  uploading each one the release lacks even when the CI cache holds it, for a
-  `v*` tag or another tag whose rulesets let only admins, maintainers, or Apps
-  create or move it;
+  uploading each one the release lacks even when the CI cache holds it.
+  For slash-free `v*` tags under `kixel-ai` and `moq-dev`, the Worker relies
+  on the shared organization ruleset. For all other tags, including personal
+  accounts' `v*` tags, it checks that active rulesets restrict both creation
+  and updates to trusted actors.
 - a private repository's run writes only the private cache.
 
 Quest retries requests to Kixel Quest on `500` or `503` and uploads to R2 on

@@ -33,7 +33,7 @@ export default defineConfig({
 				bindings: {
 					GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: "pkcs1", format: "pem" }).toString(),
 					ORG_READ_TOKEN_SHA256: JSON.stringify({
-						"moq-dev": [hash("moq-reader"), hash("both-reader")],
+						"moq-dev": [hash("moq-reader"), hash("both-reader"), hash("moq.reader")],
 						"kixel-ai": [hash("kixel-reader"), hash("both-reader")],
 					}),
 					TASKS_RUNNER_TOKEN_SHA256: `${hash("runner")}\n`,

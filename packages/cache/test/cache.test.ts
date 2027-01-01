@@ -21,7 +21,6 @@ const MINT =
 const NOW = Date.parse("2030-03-04T12:00:00Z");
 const KID = "oidc-test";
 const OWNER_ID = env.GITHUB_OWNER_IDS["moq-dev"];
-const INSTALLATION = env.GITHUB_INSTALLATION_IDS.kixelated;
 
 const scope = { repository: "moq-dev/open", os: "linux", arch: "x86_64" };
 const unit = { task: "check", crate: null, digest: "a".repeat(64) };
@@ -225,15 +224,21 @@ beforeEach(() => {
 			return storage(request, url);
 		}
 		if (url.origin === "https://api.github.com") {
-			if (url.pathname === `/app/installations/${INSTALLATION}/access_tokens`) {
+			if (
+				Object.values(env.GITHUB_INSTALLATION_IDS).some(
+					(id) => url.pathname === `/app/installations/${id}/access_tokens`,
+				)
+			) {
 				expect(request.headers.get("Authorization")?.split(".")).toHaveLength(3);
 				expect(await request.json()).toEqual({
 					repository_ids: [321],
 					permissions: { administration: "write" },
 				});
-				return Response.json({ token: "ruleset-token", expires_at: new Date(NOW + 3600_000).toISOString() });
+				return Response.json({ token: url.pathname.split("/")[3], expires_at: new Date(NOW + 3600_000).toISOString() });
 			}
-			expect(request.headers.get("Authorization")).toBe("Bearer ruleset-token");
+			const owner = url.pathname.split("/")[2] as keyof typeof env.GITHUB_INSTALLATION_IDS;
+			expect(request.headers.get("Authorization")).toBe(`Bearer ${env.GITHUB_INSTALLATION_IDS[owner]}`);
+			if (owner !== "kixelated" && url.pathname.endsWith("/rulesets")) return Response.json([]);
 			const rule = { id: 1, target: "tag", enforcement: "active" };
 			if (url.pathname === "/repos/kixelated/open/rulesets") {
 				expect(url.searchParams.get("includes_parents")).toBe("true");
@@ -242,13 +247,14 @@ beforeEach(() => {
 			if (url.pathname === "/repos/kixelated/open/rulesets/1") {
 				return Response.json({
 					...rule,
-					conditions: { ref_name: { include: ["refs/tags/release-*"] } },
+					conditions: { ref_name: { include: ["refs/tags/release-*", "refs/tags/v*"] } },
 					bypass_actors: [],
 					rules: tagRules.map((type) => ({ type })),
 				});
 			}
 		}
 		if (request.url === MINT) {
+			expect(init?.signal).toBeInstanceOf(AbortSignal);
 			expect(request.method).toBe("POST");
 			expect(request.headers.get("Authorization")).toBe("Bearer test-mbx-token");
 			minting.push(await request.json());
@@ -414,6 +420,7 @@ test("Nix answers single byte ranges of a cold R2 read with 206 or 416, and the 
 		expect(res.status, header).toBe(416);
 		expect(res.headers.get("Content-Range")).toBe(`bytes */${NAR_BODY.length}`);
 	}
+	expect(kept).toHaveLength(6);
 	// Malformed, multi-range, and other-version If-Range requests get the whole object.
 	for (const headers of <Record<string, string>[]>[
 		{ Range: "bytes=0-1,3-4" },
@@ -1000,20 +1007,22 @@ test("Nix refuses unprotected deploy branches, untrusted events on them, a publi
 	}
 });
 
-test("non-v Nix tags use the personal account's configured installation and require tag protection", async () => {
-	const oidc = await nixToken({
-		repository: "kixelated/open",
-		repository_owner_id: String(env.GITHUB_OWNER_IDS.kixelated),
-		ref: "refs/tags/release-v1",
-	});
-	const url = `${NIX}/push/upload`;
-	const upload = { cache: "public-release", nars: [NAR] };
-	expect((await post(url, upload, oidc)).status).toBe(200);
-	expect(outbound).toContain(`POST https://api.github.com/app/installations/${INSTALLATION}/access_tokens`);
-	tagRules = ["deletion"];
-	expect((await post(url, upload, oidc)).status).toBe(403);
-	expect(outbound.filter((url) => url.endsWith("/rulesets/1"))).toHaveLength(2);
-});
+test.each(["refs/tags/release-v1", "refs/tags/v1"])(
+	"personal Nix tag %s requires creation and update restrictions",
+	async (ref) => {
+		const oidc = await nixToken({
+			repository: "kixelated/open",
+			repository_owner_id: String(env.GITHUB_OWNER_IDS.kixelated),
+			ref,
+		});
+		const url = `${NIX}/push/upload`;
+		const upload = { cache: "public-release", nars: [NAR] };
+		expect((await post(url, upload, oidc)).status).toBe(200);
+		tagRules = ["deletion"];
+		expect((await post(url, upload, oidc)).status).toBe(403);
+		expect(outbound.filter((url) => url.endsWith("/rulesets/1"))).toHaveLength(2);
+	},
+);
 
 test("mbx accepts a bodyless writer request and can narrow the actual R2 permissions", async () => {
 	const url = `${SITE}/mbx/credentials`;
@@ -1040,8 +1049,9 @@ test("mbx accepts a bodyless writer request and can narrow the actual R2 permiss
 
 test("mbx fails closed on R2 errors and incomplete credentials", async () => {
 	vi.spyOn(console, "error").mockImplementation(() => {});
+	const upstream = new Response("upstream detail", { status: 403 });
 	faults.set(MINT, [
-		new Response("upstream detail", { status: 403 }),
+		upstream,
 		Response.json({ success: true, result: { accessKeyId: "id", secretAccessKey: "secret" } }),
 	]);
 	for (let i = 0; i < 2; i++) {
@@ -1050,6 +1060,7 @@ test("mbx fails closed on R2 errors and incomplete credentials", async () => {
 		expect(await response.json()).toEqual({ error: "Cache request failed." });
 	}
 	expect(minting).toHaveLength(2);
+	expect(upstream.bodyUsed).toBe(true);
 });
 
 test("mbx refuses write requests and malformed restrictions before minting", async () => {
@@ -1237,6 +1248,10 @@ test("task lookup logs a bounded caller class alongside verified authentication"
 
 test.each([
 	["192.0.2.1", "192.0.2.1"],
+	["::FFFF:192.0.2.1", "192.0.2.1"],
+	["0:0:0:0:0:ffff:c000:0201", "192.0.2.1"],
+	["::ffff:0:c000:201", "0:0:0:0"],
+	["2001:0DB8:0001:0002::1", "2001:db8:1:2"],
 	["2001:db8:1:2:3:4:5:6", "2001:db8:1:2"],
 	["2001:db8:1:2::1", "2001:db8:1:2"],
 	["2001::1:a:b:c:d", "2001:0:0:1"],
@@ -1421,3 +1436,212 @@ test("the three cache surfaces are isolated by hostname", async () => {
 	expect((await post("https://unrelated.test/tasks/lookup", query)).status).toBe(404);
 	expect(outbound).toEqual([]);
 });
+
+test("Nix bounds the actual stream even when its declared size fits", async () => {
+	const authorization = `Bearer ${await nixToken()}`;
+	const send = (length: string | null, body: string) => {
+		const headers = new Headers({ authorization });
+		if (length !== null) headers.set("Content-Length", length);
+		return route(`${NIX}/push/upload`, {
+			method: "POST",
+			headers,
+			body: new ReadableStream({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode(body));
+					controller.close();
+				},
+			}),
+		});
+	};
+	const body = JSON.stringify({ cache: "public-ci", nars: [] });
+	for (const length of ["", "-1", "1e2", "0x30"]) expect((await send(length, body)).status).toBe(413);
+	expect((await send(null, body)).status).toBe(411);
+	expect((await send("1", body)).status).toBe(400);
+	expect((await send("1", body.padEnd(1024 * 1024 + 1))).status).toBe(413);
+	expect((await send(String(1024 * 1024), body.padEnd(1024 * 1024))).status).toBe(200);
+});
+
+test("Nix rejects conflicting fingerprints before writes and stores duplicate paths once", async () => {
+	const key = `/nix-public-ci/${NARINFO}`;
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+	const credential = await nixToken();
+	const push = (...narinfos: string[]) => post(`${NIX}/push/narinfo`, { cache: "public-ci", narinfos }, credential);
+	objects.set(key, { body: `${narinfo}CA: invalid\n` });
+	const malformed = await push(narinfo);
+	expect(malformed.status).toBe(409);
+	expect(await malformed.json()).toMatchObject({ conflicts: [STORE_PATH] });
+	objects.set(key, { body: `${narinfo}Sig: other:original\n` });
+	for (const changed of [
+		narinfo.replace(STORE_PATH, `${STORE_PATH}-other`),
+		narinfo.replace("References: ", `References: ${HASH}-other`),
+	]) {
+		expect((await push(narinfo, changed)).status).toBe(400);
+		const res = await push(changed);
+		expect(res.status).toBe(409);
+		expect(await res.json()).toMatchObject({ conflicts: [changed.split("\n")[0]!.slice("StorePath: ".length)] });
+	}
+	const puts = () => outbound.filter((req) => req === `PUT ${R2}${key}`);
+	expect(puts()).toEqual([]);
+	expect(await (await push(narinfo, narinfo)).json()).toEqual({ written: [STORE_PATH] });
+	expect(puts()).toHaveLength(1);
+	expect(objects.get(key)?.body).toContain("Sig: other:original\n");
+});
+
+test("a clean short whole object resumes at its first unsent byte through transient failures", async () => {
+	vi.spyOn(console, "error").mockImplementation(() => {});
+	const key = `/nix-private-moq-dev/${NAR}`;
+	objects.set(key, { body: NAR_BODY });
+	const stream = new ReadableStream({
+		start(controller) {
+			controller.enqueue(new TextEncoder().encode(NAR_BODY.slice(0, 2)));
+			controller.close();
+		},
+	});
+	faults.set(`GET ${key}`, [
+		new Response(stream, { headers: { "Content-Length": String(NAR_BODY.length), ETag: '"etag"' } }),
+	]);
+	faults.set(`GET ${key} bytes=2-8`, [new Response(null, { status: 503 }), new Error("connection lost")]);
+	const result = await route(`${NIX}/private/${NAR}`, { headers: { Authorization: "Bearer moq-reader" } });
+	expect(new TextDecoder().decode(await result.arrayBuffer())).toBe(NAR_BODY);
+	expect(faults.size).toBe(0);
+	expect(waits).toHaveLength(3);
+});
+
+// Advance one byte per short read. Even with progress, the five resumes belong to the response as a whole.
+test.each([0, 1, 2, 3, 4, 5, 6])(
+	"an initial range followed by %i clean truncations respects the resume budget",
+	async (cuts) => {
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		const key = `/nix-private-moq-dev/${NAR}`;
+		objects.set(key, { body: NAR_BODY });
+		for (let i = 0; i < cuts; i++) {
+			const at = 1 + i;
+			faults.set(`GET ${key} bytes=${at}-8`, [
+				new Response(NAR_BODY.slice(at, at + 1), {
+					status: 206,
+					headers: { ETag: '"etag"', "Content-Range": `bytes ${at}-8/9` },
+				}),
+			]);
+		}
+		const result = await route(`${NIX}/private/${NAR}`, {
+			headers: { Authorization: "Bearer moq-reader", Range: "bytes=1-8" },
+		});
+		expect(result.status).toBe(206);
+		if (cuts > 5) await expect(result.arrayBuffer()).rejects.toThrow();
+		else expect(new TextDecoder().decode(await result.arrayBuffer())).toBe(NAR_BODY.slice(1));
+		expect(faults.size).toBe(0);
+		expect(
+			errors.mock.calls.filter(([message]) => String(message).startsWith("Nix cache request failed:")),
+		).toHaveLength(cuts > 5 ? 1 : 0);
+		expect(waits).toHaveLength(Math.min(cuts, 5));
+		for (const [i, ms] of waits.entries()) {
+			expect(ms).toBeGreaterThanOrEqual(125 * 2 ** i);
+			expect(ms).toBeLessThan(375 * 2 ** i);
+		}
+	},
+);
+
+// Exhaust the policy classes with real signed jobs. The only repository ruleset here guards
+// kixelated/open's release-* and v* tags. Both organizations rely on their shared v* rule.
+const refs = [
+	// ref, public Nix target, private Nix allowed, trusted task events
+	["heads/main", "public-ci", true, ["push", "schedule"]],
+	["heads/stable", "public-ci", true, ["push", "schedule"]],
+	["heads/nightly", null, false, ["push", "schedule"]],
+	["heads/quest-queue/main/candidate", null, false, ["push"]],
+	["heads/release", null, true, []],
+	["heads/feature", null, false, []],
+	["tags/v1", "public-release", true, []],
+	["tags/release-1", "public-release", true, []],
+	["tags/v1/sub", null, false, []],
+] as const;
+const accounts = [...Object.entries(env.GITHUB_OWNER_IDS), ["outsider", 123] as const];
+const jobs = accounts.flatMap(([owner, id]) =>
+	["public", "private", "internal"].map((visibility) => ({ owner, id, visibility })),
+);
+
+test.each(jobs)("OIDC isolation across cache surfaces for $owner ($visibility)", async ({ owner, id, visibility }) => {
+	vi.spyOn(console, "log").mockImplementation(() => {});
+	const repository = `${owner}/open`;
+	const admitted = owner !== "outsider";
+	const shared = visibility === "public";
+	for (const [name, publicTarget, privateAllowed, taskEvents] of refs) {
+		for (const event of ["push", "schedule", "workflow_dispatch", "release", "pull_request_target", "workflow_run"]) {
+			for (const protectedRef of [false, true]) {
+				const context = `${name} ${event} protected=${protectedRef}`;
+				const token = await nixToken({
+					repository,
+					repository_owner_id: String(id),
+					repository_visibility: visibility,
+					ref: `refs/${name}`,
+					ref_protected: String(protectedRef),
+					event_name: event,
+				});
+				const active = admitted && protectedRef;
+				const publish =
+					active &&
+					!["pull_request_target", "workflow_run"].includes(event) &&
+					(name !== "tags/release-1" || owner === "kixelated");
+				const expected = publish && (shared ? publicTarget : privateAllowed ? "private" : null);
+				for (const cache of ["public-ci", "public-release", "private"]) {
+					const upload = await post(`${NIX}/push/upload`, { cache, nars: [NAR] }, token);
+					expect(upload.status, context).toBe(cache === expected ? 200 : 403);
+					if (upload.ok) {
+						const { uploads } = await upload.json<{ uploads: Record<string, { url: string }> }>();
+						const bucket = shared ? `nix-${cache}` : `nix-private-${owner}`;
+						expect(new URL(uploads[NAR]!.url).pathname, context).toBe(`/${bucket}/${NAR}`);
+					}
+				}
+				const mint = await post(`${SITE}/mbx/credentials`, {}, token);
+				expect(mint.status, context).toBe(admitted && shared ? 200 : 403);
+				if (mint.ok) {
+					const write = active && name === "heads/main" && ["push", "schedule"].includes(event);
+					expect(minting.at(-1), context).toMatchObject({
+						bucket: "mbx-public",
+						permission: write ? "object-read-write" : "object-read-only",
+					});
+				}
+				const trusted = active && taskEvents.some((allowed) => allowed === event);
+				for (const bucket of ["public", "private"]) {
+					const mismatch = admitted && (bucket === "public") !== shared;
+					const before = outbound.length;
+					const read = await post(`${SITE}/tasks/lookup`, { ...query, repository, visibility: bucket }, token);
+					const write = await post(`${SITE}/tasks/upload`, { ...pass, repository, visibility: bucket }, token);
+					expect(read.status, context).toBe(mismatch ? 409 : admitted && (shared || trusted) ? 200 : 403);
+					expect(write.status, context).toBe(mismatch ? 409 : trusted ? 200 : 403);
+					const url = `${B2}/tasks-${bucket}/${repository}/linux/x86_64/check/-/${unit.digest}.json`;
+					expect(outbound.slice(before), context).toEqual([
+						...(read.ok ? [`HEAD ${url}`] : []),
+						...(write.ok ? [`PUT ${url}`] : []),
+					]);
+				}
+			}
+		}
+	}
+});
+
+test.each([undefined, "runner", "moq.reader", "kixel-reader", "both-reader"])(
+	"static and anonymous cache isolation for %s",
+	async (token) => {
+		vi.spyOn(console, "log").mockImplementation(() => {});
+		expect((await post(`${SITE}/mbx/credentials`, {}, token)).status).toBe(401);
+		for (const cache of ["public-ci", "public-release", "private"]) {
+			expect((await post(`${NIX}/push/upload`, { cache, nars: [NAR] }, token)).status).toBe(401);
+		}
+		for (const [owner] of accounts) {
+			const repository = `${owner}/open`;
+			const reader =
+				owner === "moq-dev"
+					? token === "moq.reader" || token === "both-reader"
+					: owner === "kixel-ai" && (token === "kixel-reader" || token === "both-reader");
+			for (const visibility of ["private", "public"]) {
+				const read = await post(`${SITE}/tasks/lookup`, { ...query, repository, visibility }, token);
+				expect(read.status).toBe(
+					owner !== "outsider" && (visibility === "public" || token === "runner" || reader) ? 200 : 404,
+				);
+				const write = await post(`${SITE}/tasks/upload`, { ...pass, repository, visibility }, token);
+				expect(write.status).toBe(token === "runner" ? (owner === "outsider" ? 404 : 200) : token ? 403 : 401);
+			}
+		}
+	},
+);

@@ -14,6 +14,10 @@ export const NAR = new RegExp(`^nar/(${SHA256})\\.nar(\\.(?:xz|zst|bz2|br|lz4|lz
 const STORE_PATH = new RegExp(`^/nix/store/(${NIX32}{32})-${NAME}$`);
 const BASENAME = new RegExp(`^${NIX32}{32}-${NAME}$`);
 const HASH = new RegExp(`^sha256:(${SHA256})$`);
+// Nix's ContentAddress::render uses Nix32. StoreDirConfig restricts text to SHA-256 and Git to SHA-1 or SHA-256.
+const GIT_HASH = `(?:sha1:${NIX32}{32}|sha256:${SHA256})`;
+const FIXED_HASH = `(?:${GIT_HASH}|md5:[0-7]${NIX32}{25}|blake3:${SHA256}|sha512:[0-3]${NIX32}{102})`;
+const CA = new RegExp(`^(?:text:sha256:${SHA256}|fixed:git:${GIT_HASH}|fixed:(?:r:)?${FIXED_HASH})$`);
 
 /** Nix's base-32 digits, in order. */
 const DIGITS = "0123456789abcdfghijklmnpqrsvwxyz";
@@ -83,6 +87,7 @@ const referenceSet = (value: string) => [...new Set(value.split(" ").filter((ref
 
 /** Parses a narinfo `nix copy` wrote, its signatures dropped, or throws why it is not one this cache serves. */
 export function parseNarInfo(text: string): NarInfo {
+	if (text.includes("\r")) throw new Error("unexpected carriage return in narinfo");
 	const fields = new Map<string, string>();
 	for (const line of text.split("\n")) {
 		if (line === "") continue;
@@ -119,6 +124,8 @@ export function parseNarInfo(text: string): NarInfo {
 	if (url !== `nar/${file}.nar${extension}`) throw new Error(`URL ${JSON.stringify(url)} does not name FileHash`);
 	const references = referenceSet(fields.get("References") ?? "");
 	const deriver = fields.get("Deriver") ?? null;
+	const ca = fields.get("CA") ?? null;
+	if (ca !== null && !CA.test(ca)) throw new Error("bad CA");
 	if (!references.every((ref) => BASENAME.test(ref)) || (deriver !== null && !BASENAME.test(deriver))) {
 		throw new Error("bad References or Deriver");
 	}
@@ -133,7 +140,7 @@ export function parseNarInfo(text: string): NarInfo {
 		narSize: size("NarSize"),
 		references,
 		deriver,
-		ca: fields.get("CA") ?? null,
+		ca,
 	};
 }
 
@@ -156,26 +163,29 @@ function signer(secret: string): Promise<{ name: string; key: CryptoKey }> {
 			.importKey("jwk", jwk, { name: "Ed25519" }, false, ["sign"])
 			.then((key) => ({ name: secret.slice(0, colon), key }));
 		signers.set(secret, found);
+		found.catch(() => signers.delete(secret));
 	}
 	return found;
 }
 
 /** Nix's fingerprint of `info`'s path, which every signature of it covers. */
-const fingerprint = (info: NarInfo) =>
+export const fingerprint = (info: NarInfo) =>
 	`1;${info.storePath};${info.narHash};${info.narSize};${info.references.map((ref) => `/nix/store/${ref}`).join(",")}`;
 
 /**
  * The `Sig` values of `stored`, a narinfo this cache already serves, when it signs the same fingerprint as `info`:
- * the signatures still valid for it, such as `nix.moq.dev-1`'s on a path copied from moq's cache.
+ * the signatures still valid for it, such as `nix.moq.dev-1`'s on a path copied from moq's cache. Null on conflict.
  */
-export function storedSignatures(stored: string, info: NarInfo): string[] {
-	const field = (name: string) => new RegExp(`^${name}: (.*)$`, "m").exec(stored)?.[1] ?? "";
-	const same =
-		field("StorePath") === info.storePath &&
-		field("NarHash") === info.narHash &&
-		field("NarSize") === String(info.narSize) &&
-		referenceSet(field("References")).join(" ") === info.references.join(" ");
-	return same ? [...stored.matchAll(/^Sig: (.+)$/gm)].map((match) => match[1] ?? "") : [];
+export function storedSignatures(stored: string, info: NarInfo): string[] | null {
+	let previous: NarInfo;
+	try {
+		previous = parseNarInfo(stored);
+	} catch {
+		// Unreadable metadata cannot establish a match. Report the path as a conflict so the caller can drop it.
+		return null;
+	}
+	if (fingerprint(previous) !== fingerprint(info)) return null;
+	return [...stored.matchAll(/^Sig: (.+)$/gm)].map((match) => match[1] ?? "");
 }
 
 /**

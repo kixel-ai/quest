@@ -82,7 +82,10 @@ export function verifier<C>(options: VerifierOptions<C>): (token: string) => Pro
 
 	async function read(): Promise<Map<string, CryptoKey>> {
 		const response = await get(jwks, { signal: AbortSignal.timeout(10_000) });
-		if (!response.ok) throw new Error(`${name}'s OIDC keys answered HTTP ${response.status}`);
+		if (!response.ok) {
+			await response.body?.cancel().catch(() => {});
+			throw new Error(`${name}'s OIDC keys answered HTTP ${response.status}`);
+		}
 		const body = (await response.json()) as { keys: unknown[] };
 		if (!Array.isArray(body.keys)) throw new Error(`${name}'s OIDC keys answered no key list`);
 		const byId = new Map<string, CryptoKey>();

@@ -21,6 +21,13 @@ const TRIES = 3;
 /** Mean initial read delay in milliseconds. */
 const BACKOFF = 250;
 
+/** Share the R2 backoff schedule between initial requests and resumed reads. */
+export function backoff(method: string, attempt: number): Promise<void> {
+	// R2 allows one write per second to the same key. Reads can retry sooner.
+	const delay = method === "PUT" ? 1000 + Math.random() * BACKOFF : BACKOFF * (0.5 + Math.random());
+	return scheduler.wait(delay * 2 ** (attempt - 1));
+}
+
 /**
  * `send`'s answer, sending it again after a {@link TRANSIENT} answer, up to {@link TRIES} in all with jittered
  * exponential backoff, and the last answer if every try was refused. Another answer, or a thrown fetch, is returned or
@@ -32,9 +39,7 @@ export async function resend(method: string, url: string, send: () => Promise<Re
 		if (tried === TRIES || !TRANSIENT.has(response.status)) return response;
 		console.warn(`R2 answered ${response.status}, resending: ${method} ${url}`);
 		await discard(response);
-		// R2 allows one write per second to the same key. Reads can retry sooner.
-		const delay = method === "PUT" ? 1000 + Math.random() * BACKOFF : BACKOFF * (0.5 + Math.random());
-		await scheduler.wait(delay * 2 ** (tried - 1));
+		await backoff(method, tried);
 	}
 }
 

@@ -1,3 +1,4 @@
+import { isJwt } from "@kixel-ai/quest-protocol/oidc";
 import type { TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 import * as oidc from "./oidc";
 import { json } from "./response";
@@ -87,7 +88,7 @@ export async function identify(env: Tokens, authorization: string | undefined): 
 	if (authorization === undefined) return { kind: "anonymous" };
 	const token = /^Bearer ([A-Za-z0-9_.-]+)$/.exec(authorization)?.[1];
 	if (token === undefined) return json({ error: "Expected Authorization: Bearer <token>." }, 401);
-	if (token.includes(".")) return job(env, authorization);
+	if (isJwt(token)) return job(env, authorization);
 	const orgs = await orgsFor(env, token);
 	if (orgs.size !== 0) return { kind: "reader", orgs };
 	if (matches(await digest(token), env.TASKS_RUNNER_TOKEN_SHA256.trim(), "TASKS_RUNNER_TOKEN_SHA256")) {
