@@ -1,40 +1,19 @@
 import { isJwt } from "@kixel-ai/quest-protocol/oidc";
-import type { TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 import * as oidc from "./oidc";
+import { admitOwner, type Caller, type Job, type Owners } from "./policy";
 import { json } from "./response";
-
-export interface Owners {
-	GITHUB_OWNER_IDS: Record<string, number>;
-}
 
 export interface Tokens extends Owners {
 	ORG_READ_TOKEN_SHA256: string;
 	TASKS_RUNNER_TOKEN_SHA256: string;
 }
 
-/** The owning organization of an admitted name or signed GitHub job. */
-export function allowedOwner(env: Owners, repository: string, ownerId?: number): string | undefined {
-	const owner = repository.slice(0, repository.indexOf("/")).toLowerCase();
-	if (!Object.hasOwn(env.GITHUB_OWNER_IDS, owner)) return undefined;
-	return ownerId === undefined || env.GITHUB_OWNER_IDS[owner] === ownerId ? owner : undefined;
-}
-
-/** Internal repositories use the private bucket too. */
-export const visibilityOf = (claims: oidc.Claims): TaskVisibility =>
-	claims.visibility === "public" ? "public" : "private";
-
-export interface Job {
-	kind: "job";
-	claims: oidc.Claims;
-	owner: string;
-}
-
 /** Verifies a job's signature and binds both its owner name and signed account ID to the allowlist. */
 export async function job(env: Owners, authorization: string | undefined): Promise<Job | Response> {
 	const claims = await oidc.verify(authorization);
 	if (claims instanceof Response) return claims;
-	const owner = allowedOwner(env, claims.repository, claims.ownerId);
-	if (owner === undefined) return json({ error: "This GitHub owner is not allowed to use the cache." }, 403);
+	const owner = admitOwner(env, claims);
+	if (owner instanceof Response) return owner;
 	return { kind: "job", claims, owner };
 }
 
@@ -80,8 +59,6 @@ export async function orgsFor(env: Omit<Tokens, "TASKS_RUNNER_TOKEN_SHA256">, to
 	}
 	return orgs;
 }
-
-export type Caller = Job | { kind: "anonymous" } | { kind: "reader"; orgs: Set<string> } | { kind: "runner" };
 
 /** Authenticates a task-cache caller before picking its bucket. */
 export async function identify(env: Tokens, authorization: string | undefined): Promise<Caller | Response> {

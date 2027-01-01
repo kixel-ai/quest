@@ -1,9 +1,12 @@
 import { boundedBytes } from "@kixel-ai/quest-protocol/http";
 import { TASK_LOOKUP_BODY_LIMIT, TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
-import { allowedOwner, nixCredential, orgsFor } from "./auth";
+import { nixCredential, orgsFor } from "./auth";
 import { rulesets } from "./github";
 import { mint } from "./mbx";
-import * as nix from "./nix";
+import { serve as serveNix } from "./nix";
+import { type Bucket, bucket } from "./nix/bucket";
+import { HOST } from "./nix/read";
+import { admitOwner, nixTagExempt } from "./policy";
 import { json, logError } from "./response";
 import { tagGuarded } from "./tags";
 import * as tasks from "./tasks";
@@ -58,11 +61,11 @@ const PRIVATE_BUCKETS = [
 	["moq-dev", "NIX_R2_PRIVATE_MOQ_DEV", "NIX_SIGNING_KEY_PRIVATE_MOQ_DEV"],
 ] as const;
 
-function privateBucket(env: Env, [owner, prefix, key]: (typeof PRIVATE_BUCKETS)[number]): nix.Bucket {
-	return nix.bucket(env, prefix, "private", `nix-private-${owner}`, env[key]);
+function privateBucket(env: Env, [owner, prefix, key]: (typeof PRIVATE_BUCKETS)[number]): Bucket {
+	return bucket(env, prefix, "private", `nix-private-${owner}`, env[key]);
 }
 
-async function readNix(env: Env, authorization: string | undefined): Promise<nix.Bucket[] | Response> {
+async function readNix(env: Env, authorization: string | undefined): Promise<Bucket[] | Response> {
 	const token = nixCredential(authorization);
 	if (token !== null) {
 		const owners = await orgsFor(env, token);
@@ -72,7 +75,7 @@ async function readNix(env: Env, authorization: string | undefined): Promise<nix
 	}
 	return new Response("Use an organization cache read token in Nix's netrc-file or as a bearer token.\n", {
 		status: 401,
-		headers: { "Cache-Control": "no-store", "WWW-Authenticate": `Basic realm="${nix.HOST}"` },
+		headers: { "Cache-Control": "no-store", "WWW-Authenticate": `Basic realm="${HOST}"` },
 	});
 }
 
@@ -80,7 +83,7 @@ export default {
 	async fetch(request, env, ctx) {
 		const { hostname, pathname } = new URL(request.url);
 		if (hostname === SITE) return serveSite(request, env, ctx, pathname);
-		if (hostname !== nix.HOST) return json({ error: "Not Found" }, 404);
+		if (hostname !== HOST) return json({ error: "Not Found" }, 404);
 		const report = (error: unknown) =>
 			logError(
 				`Nix cache request failed: ${request.method} ${pathname} (ray ${request.headers.get("cf-ray") ?? "none"})`,
@@ -88,18 +91,16 @@ export default {
 			);
 		let response: Response;
 		try {
-			response = await nix.serve(request, env, ctx, {
+			response = await serveNix(request, env, ctx, {
 				read: (authorization) => readNix(env, authorization),
 				async push(claims) {
-					const owner = allowedOwner(env, claims.repository, claims.ownerId);
-					if (owner === undefined) return json({ error: "This GitHub owner is not allowed to use the cache." }, 403);
+					const owner = admitOwner(env, claims);
+					if (owner instanceof Response) return owner;
 					const spec = claims.visibility === "public" ? undefined : PRIVATE_BUCKETS.find(([name]) => name === owner);
 					return {
 						privateBucket: spec === undefined ? undefined : privateBucket(env, spec),
 						async tagGuarded() {
-							// These organizations restrict creation and updates through a shared ruleset
-							// whose bypass list the installation can't read. Personal accounts have no such rule.
-							if ((owner === "kixel-ai" || owner === "moq-dev") && /^refs\/tags\/v[^/]*$/.test(claims.ref)) return true;
+							if (nixTagExempt(owner, claims.ref)) return true;
 							const api = await rulesets(env, { kind: "job", claims, owner });
 							return tagGuarded(api, `/repos/${claims.repository}`, claims.ref);
 						},

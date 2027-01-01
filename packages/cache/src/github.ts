@@ -1,5 +1,5 @@
 import { type GitHubApp, githubApp } from "@kixel-ai/quest-protocol/github-app";
-import type { Job } from "./auth";
+import type { Job } from "./policy";
 import type { RulesetApi } from "./tags";
 
 interface Env {

@@ -11,12 +11,12 @@ import {
 	type TaskUnit,
 	type TaskUpload,
 	type TaskVisibility,
-	taskCacheTrusted,
 	taskObjectPath,
 } from "@kixel-ai/quest-protocol/task-cache";
 import type { AwsClient } from "aws4fetch";
-import { allowedOwner, type Caller, identify, type Owners, type Tokens, visibilityOf } from "./auth";
+import { identify, type Tokens } from "./auth";
 import { client } from "./b2";
+import { admitTask, admitTaskWriter, allowedOwner, type Caller } from "./policy";
 import { json, logError, parseJson } from "./response";
 import { amzDate, discard, each } from "./s3";
 
@@ -176,47 +176,6 @@ async function storePass(env: Env, found: Bucket, sent: TaskUpload): Promise<Res
 	});
 }
 
-/** Authorizes the single bucket a caller may use for this request. */
-function admit(
-	env: Owners,
-	who: Caller,
-	scope: TaskScope & { visibility?: TaskVisibility },
-	write: boolean,
-): Bucket | Response {
-	const { repository, visibility } = scope;
-	const owner = allowedOwner(env, repository);
-	const unknown = () => json({ error: `No task results for ${repository} that this caller may read.` }, 404);
-	if (owner === undefined) return unknown();
-	if (who.kind === "runner") {
-		if (visibility === undefined) return json({ error: "Runner requests require visibility." }, 400);
-		return { visibility };
-	}
-	if (who.kind === "job") {
-		const { claims } = who;
-		if (claims.repository.toLowerCase() !== repository) {
-			return json({ error: `An Actions token of ${claims.repository} reaches only its own passes.` }, 403);
-		}
-		const signed = visibilityOf(claims);
-		if (visibility !== undefined && visibility !== signed) {
-			return json({ error: `Request visibility does not match the Actions token for ${repository}.` }, 409);
-		}
-		if ((write || signed === "private") && !taskCacheTrusted(claims)) {
-			return json(
-				{
-					error:
-						"Only a protected push or schedule on main, nightly, or stable, or a protected push to quest-queue/<main|nightly|stable>/candidate, may write or read private passes with OIDC.",
-				},
-				403,
-			);
-		}
-		return { visibility: signed };
-	}
-	if (visibility === "private") {
-		return who.kind === "reader" && who.orgs.has(owner) ? { visibility } : unknown();
-	}
-	return { visibility: "public" };
-}
-
 /** An address's network: an IPv6 caller holds at least a whole /64. */
 export function network(ip: string): string {
 	if (!ip.includes(":")) return ip;
@@ -253,7 +212,7 @@ export async function lookup(
 	if (who instanceof Response) return who;
 	const asked = parseJson(text, parseTaskLookup);
 	if (asked instanceof Response) return asked;
-	const bucket = admit(env, who, asked, false);
+	const bucket = admitTask(env, who, asked, false);
 	if (bucket instanceof Response) return bucket;
 	const anonymous = who.kind === "anonymous";
 	if (anonymous) {
@@ -293,10 +252,10 @@ export async function lookup(
 export async function upload(env: Env & Tokens, authorization: string | undefined, text: string): Promise<Response> {
 	const who = await identify(env, authorization);
 	if (who instanceof Response) return who;
-	if (who.kind === "reader") return json({ error: "Organization tokens may read passes only." }, 403);
-	if (who.kind === "anonymous") return json({ error: "Recording a pass requires an Actions or runner token." }, 401);
+	const refused = admitTaskWriter(who);
+	if (refused !== null) return refused;
 	const asked = parseJson(text, parseTaskUpload);
 	if (asked instanceof Response) return asked;
-	const bucket = admit(env, who, asked, true);
+	const bucket = admitTask(env, who, asked, true);
 	return bucket instanceof Response ? bucket : storePass(env, bucket, asked);
 }

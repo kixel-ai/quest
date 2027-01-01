@@ -1,5 +1,6 @@
 // Hosted jobs use R2 directly because some compilation artifacts exceed the Worker's body limit.
-import { job, type Owners } from "./auth";
+import { job } from "./auth";
+import { admitMbx, type Owners } from "./policy";
 import { endpoint } from "./r2";
 import { json, parseJson } from "./response";
 import { discard } from "./s3";
@@ -9,12 +10,6 @@ const BUCKET = "mbx-public";
 
 /** A minted key's life: the longest a GitHub-hosted job runs, so a leaked one expires on its own. */
 const LIFETIME = 6 * 60 * 60;
-
-/**
- * Events whose run on `main` executes only `main`'s code. `pull_request_target` runs there too, but on a PR's behalf, and
- * `workflow_dispatch` takes inputs, such as a revision to build, that no review covered.
- */
-const WRITERS = new Set(["push", "schedule"]);
 
 /** What a job gets: everything mbx's S3 remote needs. */
 interface Credentials {
@@ -40,9 +35,8 @@ export async function mint(
 ): Promise<Response> {
 	const who = await job(env, authorization);
 	if (who instanceof Response) return who;
-	const { claims } = who;
-	if (claims.visibility !== "public")
-		return json({ error: "Only public repositories read the shared mbx cache." }, 403);
+	const admitted = admitMbx(who.claims);
+	if (admitted instanceof Response) return admitted;
 
 	// A bodyless POST leaves the decision to policy. Never treat a malformed restriction as permission to write.
 	const mode = parseJson(text || "{}", (value) => {
@@ -54,9 +48,7 @@ export async function mint(
 		throw new Error('Expected {} or {"mode":"read-only"}.');
 	});
 	if (mode instanceof Response) return mode;
-	// A protection rule on main means only reviewed code, or an admin, put the run there. Tags are left out, since mbx
-	// turns its remote off for tag builds.
-	const write = mode === "policy" && claims.ref === "refs/heads/main" && claims.protected && WRITERS.has(claims.event);
+	const write = mode === "policy" && admitted === "read-write";
 	const origin = endpoint(env.NIX_R2_ENDPOINT);
 	const account = new URL(origin).hostname.split(".")[0];
 	const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/r2/temp-access-credentials`, {

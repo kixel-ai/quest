@@ -1,8 +1,8 @@
 import { env } from "cloudflare:test";
 import * as fc from "fast-check";
 import { afterEach, expect, test, vi } from "vitest";
-import type { Job } from "../src/auth";
 import { rulesets } from "../src/github";
+import type { Job } from "../src/policy";
 import { type RulesetApi, tagGuarded } from "../src/tags";
 
 const path = "/repos/kixelated/open";
