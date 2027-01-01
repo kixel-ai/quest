@@ -3,8 +3,9 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { decisions } from "@kixel-ai/quest-core/pr-body";
 import { GitHubOutage } from "@kixel-ai/quest-github/client";
-import { EJECTED } from "@kixel-ai/quest-github/land";
+import { EJECTED, pin } from "@kixel-ai/quest-github/land";
 import { IDLE_DELAY } from "../src/land-daemon";
 import { type Recovery, readRemoval } from "../src/land-recovery";
 import { watchPass } from "../src/land-watch";
@@ -170,6 +171,49 @@ describe("the watcher's recovery of a failed build", () => {
 		else if (reason === "closed") expect(removal.taken).toBe("handback");
 		else expect(EJECTED.exec(github.comments[5].at(-1)!.body)?.[1]).toBe(reason);
 	});
+
+	test.each([
+		{ by: "a writer", settled: true, file: "feature", manual: false, late: false, end: "requeued" },
+		{ by: "a writer", settled: true, file: "AGENTS.md", manual: true, late: false, end: "requeued" },
+		// A settlement answers its decision, not the file gate, and a file pick answers no decision.
+		{ by: "a writer", settled: true, file: "AGENTS.md", manual: false, late: false, end: "agent_rules" },
+		{ by: "a writer", settled: false, file: "AGENTS.md", manual: true, late: false, end: "held" },
+		{ by: "an outsider", settled: true, file: "AGENTS.md", manual: true, late: false, end: "held" },
+		// The body changed once the repair was chosen, so the last read before the enqueue must judge it.
+		{ by: "a writer", settled: false, file: "AGENTS.md", manual: true, late: true, end: "held" },
+		{ by: "an outsider", settled: true, file: "AGENTS.md", manual: true, late: true, end: "held" },
+	])(
+		"recovery judges an AFK (unsure) decision and the file pick apart: $by, settled $settled, $file, manual pick $manual, late $late: $end",
+		async ({ by, settled, file, manual, late, end }) => {
+			const { repo, state, context } = recoverySetup();
+			const head = repo.pull(5, { [file]: "new" });
+			const unsure = "## Decisions\n\n- AFK (unsure): kept the old flag\n";
+			const body = settled ? `${unsure}- Maintainer: [settles ${decisions(unsure)[0]!.id}] confirmed\n` : unsure;
+			const pull = {
+				...dropped(5, head),
+				...(by === "an outsider" && { author: { login: "outsider", association: "CONTRIBUTOR" } }),
+				...(!late && { body }),
+				...(manual && {
+					armed: at(1),
+					arm: { commitBody: pin(head, true), enabledBy: { __typename: "User", login: "maintainer" } },
+				}),
+			};
+			const github = world([pull], [waitingRun(5, repo.main())]);
+			github.origin = repo.origin;
+			github.now = Date.parse(at(6));
+			let reads = 0;
+			github.onPull = (read) => {
+				if (late && ++reads === 3) read.body = body;
+			};
+			const lines = await watchPass(REPOSITORY, { state }, deps(github), context);
+			if (late) expect(reads).toBeGreaterThanOrEqual(3);
+			const enqueued = github.mutations.filter((mutation) => mutation.startsWith("enqueue"));
+			expect(enqueued).toEqual(end === "requeued" ? [`enqueuePullRequest 5 ${head}`] : []);
+			if (end === "requeued") expect(lines).toContain(`requeued 5 ${head}`);
+			else if (end === "agent_rules") expect(EJECTED.exec(github.comments[5].at(-1)!.body)?.[1]).toBe(end);
+			else expect(lines.join("\n")).toMatch(/held/);
+		},
+	);
 
 	test("recovery that keeps failing hands the PR back with its reason", async () => {
 		const { repo, state, context } = recoverySetup();

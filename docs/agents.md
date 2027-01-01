@@ -155,7 +155,8 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
 - [manual picks](pull-requests/own.md#what-only-a-person-may-land) with
   `quest pr land --pick` or `--allow-unreviewed`, direct merges with `--direct`, and `gh pr merge`;
 - `quest review accept --user-asked`, `quest pr hold --interrupt-queue`,
-  `quest pr decide --by maintainer`, and `quest pr decide --settle-afk --index <n>`;
+  `quest pr decide --by maintainer`, `quest pr decide --settle <id>` without
+  `--by orchestrator`, and `quest pr decide --settle-afk --index <n>`;
 - a comment opening with `Maintainer decision:` (including takeover and landing)
   posted by `quest pr comment`, `gh pr comment`, `gh issue comment`, or `gh api`
   from an argument, a file, or stdin. These overrides require the same

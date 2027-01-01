@@ -7,6 +7,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { enqueue } from "@kixel-ai/quest-cli/pr/land";
 import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
+import { decisions } from "@kixel-ai/quest-core/pr-body";
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
@@ -493,5 +494,18 @@ describe("the watcher's own queue", () => {
 		pull.body = body.replace("AFK (unsure):", "Maintainer:");
 		expect(await pass()).toEqual(["building 1"]);
 		expect(pull.autoMerge).toEqual(pick);
+	});
+
+	test("a settling entry releases that hold, except in the body of an author who cannot push", async () => {
+		const { forge, pass } = queueSetup();
+		const body = "## Decisions\n\n- AFK (unsure): kept the old flag";
+		const settled = `${body}\n- Maintainer: [settles ${decisions(body)[0]!.id}] confirmed\n`;
+		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body: settled, association: "NONE" } });
+		expect(await pass()).toEqual([]);
+		pull.association = "OWNER";
+		pull.body = body;
+		expect(await pass()).toEqual([]);
+		pull.body = settled;
+		expect(await pass()).toEqual(["building 1"]);
 	});
 });

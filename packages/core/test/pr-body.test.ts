@@ -276,7 +276,7 @@ test("settlesReview accepts Orchestrator: entries only when orchestrator is enab
 	const body = "## Review\n\n- `pick` `a.ts:1`: choose\n\n## Decisions\n\n- Orchestrator: `a.ts:1` stays\n";
 	expect(settlesReview(body)).toBe(false);
 	expect(settlesReview(body, { orchestrator: true })).toBe(true);
-	expect(decisions(body)).toEqual([{ index: 1, by: "orchestrator", text: "`a.ts:1` stays" }]);
+	expect(decisions(body)).toMatchObject([{ index: 1, by: "orchestrator", text: "`a.ts:1` stays" }]);
 });
 
 test("hasActionWait flags checked-off and open Maintainer (action)/(PC) items but not decisions or outside waits", () => {

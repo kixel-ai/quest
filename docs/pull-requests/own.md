@@ -174,7 +174,8 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
     wait on `quest-import/*` (where `quest check` refuses them), and whose
     `## Decisions` has no `Agent:` or `AFK:` entry (or
     `Orchestrator:` entry on a maintainer-decides base unless it cites a flagged
-    `## Review` location when the review attests no Ask first gate tripped);
+    `## Review` location when the review attests no Ask first gate tripped)
+    without an allowed entry that [settles it](pr.md#settle-a-decision);
   - a `quest-park/*` branch that changes one quest, only to add `## Waiting` or
     `## Scheduled` and name its `parked/<path>` ref (a `Parked:` line must pin the
     draft's head), keeping every `Maintainer:`

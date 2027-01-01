@@ -21,7 +21,6 @@ Decided 2027-01-01 (orchestrator, `/quest-import` triage of [kixel-ai/quest#3086
 
 ## Required
 
-- [Add append-only decision settlement for unpicked choices on plan and import PRs](/quest/m0/settle-unpicked-plan-decisions.md) - ships `quest pr decide --settle` in PR #3081
 - [Simplify run and yolo skills onto quest next --apply](/quest/m1/cli-redesign/simplify-coordinator-skills.md) - PR #3000 also edits `packages/cli/assets/skills/run.md`
 
 ## Waiting

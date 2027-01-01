@@ -688,12 +688,31 @@ function questLandPick(args: string[], input: CommandInput): boolean {
 	if (command === "land") return rest.some((arg) => ["--pick", "--direct", "--allow-unreviewed"].includes(arg));
 	if (command === "hold") return rest.includes("--interrupt-queue");
 	if (command === "decide") {
+		if (rest.some((arg) => /^--settle(?:=|$)/.test(arg))) return settlesAsMaintainer(rest);
 		if (rest.includes("--settle-afk")) return rest.some((arg) => /^--index(?:=|$)/.test(arg));
 		return optionValues(rest, /^--by$/, /^--by=(.*)$/).includes("maintainer");
 	}
 	if (command !== "comment") return false;
 	const operands = rest.filter((_, i) => !/^(?:-b|--body)$/.test(rest[i - 1] ?? ""));
 	return postsDecision(rest, optionValues(operands, /^(?:-F|--body-file)$/, /^(?:-F=?|--body-file=)(.+)$/s), input);
+}
+
+/** Whether `quest pr decide --settle` with these arguments settles a decision as the maintainer, rather than listing them. */
+function settlesAsMaintainer(args: string[]): boolean {
+	let by = "maintainer";
+	let names = false;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--by") by = args[++i] ?? by;
+		else if (arg.startsWith("--by=")) by = arg.slice("--by=".length);
+		else if (arg === "--text" || arg === "--index") i++;
+		else if (arg.startsWith("--settle=")) names = true;
+		// Whatever follows is its ID to the command, even one the shell has yet to expand.
+		else if (arg === "--settle" && args[i + 1] !== undefined && !args[i + 1]!.startsWith("-")) names = true;
+	}
+	// A list needs the flag itself, not the value of another option.
+	const lists = args.some((arg, i) => arg === "--settle" && args[i - 1] !== "--text" && args[i - 1] !== "--by");
+	return by === "maintainer" && (names || !lists);
 }
 
 function graphqlEndpoint(arg: string): boolean {

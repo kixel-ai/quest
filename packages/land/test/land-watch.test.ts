@@ -4,8 +4,10 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readRemote, tempDir } from "@kixel-ai/quest-cli/test/fixture";
+import { decisions } from "@kixel-ai/quest-core/pr-body";
 import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { parseQueue, type QueueEvent } from "@kixel-ai/quest-protocol/queue";
+import { pickBlockers } from "../src/land";
 import { IDLE_DELAY } from "../src/land-daemon";
 import { queueReporter } from "../src/land-events";
 import { type Recovery, readRemoval } from "../src/land-recovery";
@@ -17,6 +19,7 @@ import {
 	BASE,
 	BUILT,
 	deps,
+	dropped,
 	failedRun,
 	GROUP,
 	HEAD,
@@ -606,6 +609,25 @@ test("a queued or armed pick whose description holds an unsettled AFK (unsure) d
 	expect(github.mutations).toHaveLength(2);
 	expect(github.comments[41]).toHaveLength(1);
 	expect(github.comments[42]).toBeUndefined();
+});
+
+test("GitHub's queue keeps a pick whose AFK (unsure) decision was settled, unless its author cannot push", async () => {
+	const unsure = "Fix.\n\n## Decisions\n\n- AFK (unsure): kept the old flag\n";
+	const body = `${unsure}- Maintainer: [settles ${decisions(unsure)[0]!.id}] confirmed\n`;
+	const queued = { enqueues: [{ createdAt: at(2), actor: "maintainer" }], removals: [], armed: at(2), queued: at(2) };
+	const contributor = { login: "outsider", association: "CONTRIBUTOR" };
+	const github = world([
+		{ number: 40, head: HEAD, ...queued, body },
+		{ number: 41, head: HEAD, ...queued, body, author: contributor },
+		// GitHub dropped this one, so the watcher repairs it rather than reading it as held.
+		{ ...dropped(42, HEAD, "merge_conflict"), body },
+	]);
+	github.now = Date.parse(at(6));
+	expect(await watchPass(REPOSITORY, { state: tempDir() }, deps(github))).toEqual([
+		"removed 42 merge_conflict fix",
+		`dequeued 41 ${HEAD} afk-unsure`,
+	]);
+	expect(() => pickBlockers({ body, title: "fix: x", labels: { nodes: [] } })).toThrow("without judging its author");
 });
 
 test("a queued or armed pick that draws a required reviewer's finding leaves the queue, once, and is not enqueued again, unless retargeted", async () => {

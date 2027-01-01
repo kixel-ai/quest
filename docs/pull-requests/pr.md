@@ -49,7 +49,7 @@ same moment can still lose one. `--by` takes `maintainer`, `orchestrator`,
 `afk`, `afk-unsure`, `agent`, or `triage`.
 
 Inside an agent session, prefix `quest pr decide --by maintainer`,
-indexed AFK settlements, and `quest pr comment` bodies opening with
+`--settle <id>` without `--by orchestrator`, indexed AFK settlements, and `quest pr comment` bodies opening with
 `Maintainer decision:` with `QUEST_USER_ASKED=1` only for the user's explicit
 decision. Listing unsettled items and recording orchestrator decisions need no prefix.
 
@@ -81,20 +81,50 @@ check also applies with `QUEST_USER_ASKED=1`. For a literal example, write
 existing `## Decisions` line. A maintainer can repair that body with
 `QUEST_USER_ASKED=1 quest pr edit` (or `quest pr edit` outside an agent session).
 
+### Settle a decision
+
+`quest pr decide 12 --settle` exits 3 and lists the unsettled `Agent:`, `AFK:`,
+and `AFK (unsure):` entries, and `Orchestrator:` ones where the maintainer
+decides, each with its ID. `--settle <id>` keeps that entry and adds one that
+cites it, with `--text` as the reason or `confirmed`:
+
+```markdown
+- Agent: keep the flag
+- Orchestrator: [settles 4c1f0a…] dotfiles passes it
+```
+
+`--by maintainer`, the default, settles any of them. `--by orchestrator` settles
+only `Agent:` and `AFK:` entries, and only where the base sets
+`[repo] decisions = "orchestrator"`. Settling one twice writes
+and posts nothing.
+
+An ID is 32 hex digits that hash who decided and all the entry says, nested items
+and code included, so editing a settled entry opens it again. Identical entries
+get `-2`, `-3`, and so on, and each needs its own settlement. A hand-written
+citation counts only as plain text in the first paragraph of an entry opening
+with exactly `Maintainer:` or `Orchestrator:`. Nothing settles in the body of a
+PR whose author cannot push, so `--settle <id>` refuses there; relabel its
+`AFK (unsure):` entries as below.
+
 `quest pr decide 12 --settle-afk --index 2` relabels the second
 `## Decisions` item from `AFK (unsure):` to `Maintainer:`, and `--text` replaces
-what it says. `--by` then defaults to `maintainer`, the only value it takes. Items count from 1, nested ones included, and settling one shifts
-no other; without `--index` it exits 3 and lists the unsettled ones. `--comment`
+what it says, which an entry citing other IDs requires. `--by` then defaults to
+`maintainer`, the only value it takes. Items count from 1, nested ones included,
+and settling one shifts no other; without `--index` it exits 3 and lists the unsettled ones. `--comment`
 also posts a maintainer or orchestrator decision as a `Maintainer decision:` or
 `Orchestrator decision:` comment, which
 [holds the head](../merge-queue.md#signals-that-hold-a-head) until answered. Only a
 maintainer's `land <sha>` or `land unreviewed <sha>` holds nothing: it
 [picks that head](own.md#what-only-a-person-may-land).
 
+### Name a culprit
+
 `--found` takes `check`, `reviewer` (with `--reviewer <name>`), `queue`,
 `canary`, `person`, or `customer`. `--replaces <pr-url>` names a closed,
 unmerged fix this PR redoes, and `--incident <id>` an incident it closes. Naming
 a culprit again for the same incident replaces its line.
+
+### List open pull requests
 
 `quest pr list` prints a `file <url> <path>` line for each path each open PR
 changes, so a search for a path names the PRs changing it. `--json` prints each

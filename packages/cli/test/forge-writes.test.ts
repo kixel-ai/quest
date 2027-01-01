@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/forge";
+import { decisions } from "@kixel-ai/quest-core/pr-body";
 import { type GitHubDependencies, GitHubReader } from "@kixel-ai/quest-github/client";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { main } from "../src/main";
@@ -345,7 +346,7 @@ describe("quest pr decide and caused-by", () => {
 	async function run(
 		body: string,
 		args: string[],
-		{ commentFails = false, races = [] as string[], agent = false } = {},
+		{ commentFails = false, races = [] as string[], agent = false, decides = "maintainer", association = "OWNER" } = {},
 	) {
 		const comments: string[] = [];
 		let writes = 0;
@@ -359,11 +360,15 @@ describe("quest pr decide and caused-by", () => {
 			if (url.pathname === "/repos/example/project/pulls/3" && method === "GET")
 				return Response.json({
 					number: 3,
-					base: { repo: { full_name: "example/project" } },
 					body,
 					title: "title",
 					state: "open",
+					base: { ref: "main", repo: { full_name: "example/project" } },
+					user: { login: "maintainer", type: "User" },
+					author_association: association,
 				});
+			if (url.pathname === "/repos/example/project/collaborators/maintainer/permission")
+				return Response.json({ permission: "read", role_name: "read", user: { id: 1 } });
 			if (url.pathname === "/repos/example/project/pulls/3" && method === "PATCH") {
 				writes++;
 				const race = races.shift();
@@ -392,6 +397,11 @@ describe("quest pr decide and caused-by", () => {
 			if (url.pathname !== "/graphql")
 				return Response.json({ message: `unexpected ${method} ${url.pathname}` }, { status: 404 });
 			const { query, variables } = request as { query: string; variables: Record<string, unknown> };
+			if (query.includes("FileTexts")) {
+				expect(variables).toMatchObject({ f0: "main:quest.toml" });
+				const text = `[repo]\ndecisions = "${decides}"\n`;
+				return Response.json({ data: { repository: { f0: { text, isTruncated: false } } } });
+			}
 			if (query.includes("viewer { login")) return Response.json({ data: { viewer: { login: "maintainer" } } });
 			if (query.includes("userContentEdits"))
 				return Response.json({
@@ -586,6 +596,82 @@ describe("quest pr decide and caused-by", () => {
 		expect(changed.comments).toEqual(["Maintainer decision: d"]);
 	});
 
+	describe("--settle", () => {
+		const body = "## Decisions\n\n- Agent: a\n- AFK (unsure): b\n";
+		const [agent, unsure] = decisions(body).map(({ id }) => id) as [string, string];
+		const orchestrator = { decides: "orchestrator", agent: true };
+
+		test("lists the unsettled ones without an ID, which needs no attestation", async () => {
+			for (const args of [["--settle"], ["--by", "maintainer", "--settle"], ["--settle", "--by", "orchestrator"]]) {
+				const listed = await run(body, ["decide", ...args], orchestrator);
+				expect(listed).toMatchObject({ code: 3, writes: 0, body });
+				expect(listed.stderr).toContain(`${agent}: Agent: a\n${unsure}: AFK (unsure): b`);
+			}
+		});
+
+		test("appends the orchestrator's entry where the base delegates, then repeats as nothing", async () => {
+			const args = ["decide", "--settle", agent, "--by", "orchestrator", "--text", "fits", "--comment"];
+			const line = `- Orchestrator: [settles ${agent}] fits\n`;
+			const settled = await run(body, args, orchestrator);
+			expect(settled).toMatchObject({ code: 0, stdout: `${line}${URL_}#c\n`, body: `${body}${line}` });
+			expect(settled.comments).toEqual([`Orchestrator decision: [settles ${agent}] fits`]);
+			const again = await run(settled.body, ["decide", "--settle", agent, "--by", "orchestrator"], orchestrator);
+			expect(again).toMatchObject({ code: 0, stdout: line, writes: 0, comments: [] });
+			const refused = await run(body, args, { agent: true });
+			expect(refused).toMatchObject({ code: 3, writes: 0, comments: [] });
+			expect(refused.stderr).toContain("the base does not set");
+		});
+
+		test("leaves AFK (unsure) to the maintainer, whom an agent must attest to", async () => {
+			const settle = ["decide", "--settle", unsure];
+			expect(await run(body, [...settle, "--by", "orchestrator"], orchestrator)).toMatchObject({ code: 3, writes: 0 });
+			expect(await run(body, settle, orchestrator)).toMatchObject({ code: 2, writes: 0 });
+			stubEnv("QUEST_USER_ASKED", "1");
+			expect(await run(body, settle, orchestrator)).toMatchObject({
+				code: 0,
+				body: `${body}- Maintainer: [settles ${unsure}] confirmed\n`,
+			});
+		});
+
+		test("posts no comment for an entry it did not write, above all a maintainer's", async () => {
+			const settled = `${body}- Maintainer: [settles ${agent}] mine\n`;
+			for (const by of ["orchestrator", "maintainer"]) {
+				stubEnv("QUEST_USER_ASKED", by === "maintainer" ? "1" : undefined);
+				const again = await run(settled, ["decide", "--settle", agent, "--by", by, "--comment"], orchestrator);
+				expect(again).toMatchObject({
+					code: 0,
+					stdout: `- Maintainer: [settles ${agent}] mine\n`,
+					writes: 0,
+					comments: [],
+				});
+			}
+		});
+
+		test("refuses where the author cannot push, whose body settles nothing", async () => {
+			stubEnv("QUEST_USER_ASKED", "1");
+			const contributor = { agent: true, association: "CONTRIBUTOR" };
+			const refused = await run(body, ["decide", "--settle", unsure], contributor);
+			expect(refused).toMatchObject({ code: 3, writes: 0, body });
+			expect(refused.stderr).toContain("--settle-afk");
+			stubEnv("QUEST_USER_ASKED", "1");
+			expect(await run(body, ["decide", "--settle-afk", "--index", "2"], contributor)).toMatchObject({ code: 0 });
+		});
+
+		test("keeps a concurrent edit, and gives up when that edit changed the decision", async () => {
+			const settle = ["decide", "--settle", agent, "--by", "orchestrator"];
+			const raced = await run(body, settle, { ...orchestrator, races: ["- Agent: c\n"] });
+			expect(raced).toMatchObject({
+				code: 0,
+				body: `${body}- Agent: c\n- Orchestrator: [settles ${agent}] confirmed\n`,
+			});
+			const moved = "- AFK (unsure): b\n  - nested\n";
+			const changed = await run(body, ["decide", "--settle", unsure], { races: ["  - nested\n"] });
+			expect(changed.code).toBe(3);
+			expect(changed.body).toContain(moved);
+			expect(changed.body).not.toContain("settles");
+		});
+	});
+
 	test("says the body holds the decision when only its comment failed", async () => {
 		const failed = await run("", ["decide", "--by", "maintainer", "--text", "z", "--comment"], { commentFails: true });
 		expect(failed).toMatchObject({ code: 1, body: "## Decisions\n\n- Maintainer: z\n" });
@@ -611,6 +697,11 @@ describe("quest pr decide and caused-by", () => {
 		[["decide", "--by", "orchestrator", "--settle-afk", "--index", "1"]],
 		[["decide", "--by", "agent", "--settle-afk", "--index", "1"]],
 		[["decide", "--by", "agent", "--text", "x", "--index", "1"]],
+		[["decide", "--settle", "a".repeat(32), "--by", "agent"]],
+		[["decide", "--settle", "a".repeat(32), "--settle-afk"]],
+		[["decide", "--settle", "a".repeat(32), "--index", "1"]],
+		[["decide", "--settle", "a".repeat(8)]],
+		[["decide", "--settle="]],
 		[["caused-by", "#1", "--found", "check", "--severity", "low", ...why]],
 		[["caused-by", "a/b#1", "--found", "luck", "--severity", "low", ...why]],
 		[["caused-by", "a/b#1", "--found", "check", "--severity", "mild", ...why]],

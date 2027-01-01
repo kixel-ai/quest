@@ -42,8 +42,8 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { headFiles } from "@kixel-ai/quest-github/files";
 import { LAND_CHECK, manualPicked, pinned, type Reason } from "@kixel-ai/quest-github/land";
-import { contributorClearance, REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
-import { type Carried, describe, manualPicker, readSignals } from "@kixel-ai/quest-github/signals";
+import { contributorClearance, passExempt, REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
+import { type Carried, describe, manualPicker, pullAuthor, readSignals } from "@kixel-ai/quest-github/signals";
 import { classifyCheck } from "@kixel-ai/quest-github/status";
 import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
 
@@ -56,7 +56,27 @@ const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 
 /** Read the live pull request fields used by the landing watcher. */
 export async function readPull(github: GitHub, id: string): Promise<ObjectValue> {
-	return object((await github.graphql(PULL, { id })).node);
+	const pull = object((await github.graphql(PULL, { id })).node);
+	const [owner, repo] = typeof pull.body === "string" ? string(object(pull.repository).nameWithOwner).split("/") : [];
+	if (owner && repo) await judgeSettlements(github, { owner, repo }, pull);
+	return pull;
+}
+
+/** What {@link judgeSettlements} found of a pull's author, which only a body holding a settlement needs. */
+const TRUSTED = "questTrusted";
+/** Whether settling entries change how many `AFK (unsure):` decisions hold `body`'s PR. Parses only a body that may. */
+const settlesUnsure = (body: string) =>
+	/settles/i.test(body) && afkUnsure(body) !== afkUnsure(body, { trusted: false });
+
+/**
+ * Record on a `pull` whose body settles an `AFK (unsure):` decision whether its author may push, as `quest pr land`
+ * judges it, before {@link liveFacts} reads it. Few bodies hold one, so the rest cost no request. Call it only on a
+ * PR whose pick is being judged, since parsing a hostile body is slow.
+ */
+export async function judgeSettlements(github: GitHub, repository: Repository, pull: ObjectValue): Promise<void> {
+	if (typeof pull.body !== "string" || !settlesUnsure(pull.body)) return;
+	const author = await pullAuthor(github, repository, Number(pull.number));
+	pull[TRUSTED] = author.writer || passExempt(author);
 }
 
 /** GitHub's review decision on `pull`, as `quest pr status` reports it. */
@@ -73,6 +93,8 @@ export function described({ title, body }: ObjectValue): { title: string; body: 
 /** The same live vetoes apply on a queue pass and when recovering a dropped PR. */
 export function liveFacts(pull: ObjectValue) {
 	const { title, body } = described(pull);
+	if (settlesUnsure(body) && pull[TRUSTED] === undefined)
+		throw new Error("a pull request that settles an AFK (unsure) decision was read without judging its author");
 	return {
 		holds: array(object(pull.labels).nodes)
 			.map(({ name }) => ({ label: string(name) }))
@@ -80,7 +102,7 @@ export function liveFacts(pull: ObjectValue) {
 		starterHold: pull.isDraft === true && !handedBack(body) ? {} : null,
 		title,
 		body,
-		afkUnsure: afkUnsure(body),
+		afkUnsure: afkUnsure(body, { trusted: pull[TRUSTED] === true }),
 		reviewDecision: decisionOf(pull),
 	};
 }
