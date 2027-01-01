@@ -341,6 +341,32 @@ test.each([true, false])("pre-launch waits respect hostMetrics=%s", async (enabl
 	});
 });
 
+test("busy age survives reopening and queue/load transitions until recovery, admission or memory pressure", async () => {
+	const { state, deps, atOnce } = host();
+	state.cpu = { avg10: 16, avg60: 15 };
+	expect(probe(deps)).toMatchObject({ reason: "load", busyForMs: 0 });
+	const id = queue(deps.ledger);
+	state.now += SETTLE_MS;
+	state.cpu = null;
+	const reopened = testLedger(() => state.now, stateOf(deps.ledger));
+	expect(probe({ ...deps, ledger: reopened })).toMatchObject({ reason: "queue", busyForMs: SETTLE_MS });
+	deps.ledger.release(id);
+	expect(probe(deps)).not.toHaveProperty("busyForMs");
+	state.now++;
+	state.cpu = { avg10: 16, avg60: 15 };
+	expect(probe(deps).busyForMs).toBe(0);
+	state.memory = 0;
+	expect(probe(deps)).not.toHaveProperty("busyForMs");
+	state.memory = 16 * GiB;
+	state.now++;
+	expect(probe(deps).busyForMs).toBe(0);
+	state.cpu = null;
+	expect(await atOnce()).toBe(true);
+	state.cpu = { avg10: 16, avg60: 15 };
+	state.now++;
+	expect(probe(deps).busyForMs).toBe(0);
+});
+
 test("a probe reports the host's capacity without claiming any", async () => {
 	const { state, deps, gated, commands, atOnce } = host();
 	await atOnce();

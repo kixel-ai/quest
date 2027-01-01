@@ -233,6 +233,37 @@ export class LeaseLedger extends GateDatabase {
 		return read();
 	}
 
+	/** Sample under the ledger lock so concurrent probes cannot report a recovery out of order.
+	 * The singleton is additive: older ledgers still share the exact same leases. */
+	probeAgent<T extends { reason: string | null }>(
+		sample: (leases: Lease[], now: number) => T,
+	): T & { busyForMs?: number } {
+		this.leases(); // Finish reaping dead scopes before measuring capacity.
+		return this.#exclusive((database, now) => {
+			const result = sample(this.#read(database), now);
+			if (result.reason !== "load" && result.reason !== "queue") {
+				this.#clearBusy(database);
+				return result;
+			}
+			database.run(
+				"CREATE TABLE IF NOT EXISTS agent_busy (id INTEGER PRIMARY KEY, boot TEXT, since_ms INTEGER NOT NULL)",
+			);
+			const row = database
+				.query<{ boot: string | null; since: number }, []>(
+					"SELECT boot, since_ms AS since FROM agent_busy WHERE id = 1",
+				)
+				.get();
+			if (row && row.boot === this.#bootId) return { ...result, busyForMs: Math.abs(now - row.since) };
+			database.query("INSERT OR REPLACE INTO agent_busy VALUES (1, ?, ?)").run(this.#bootId, now);
+			return { ...result, busyForMs: 0 };
+		});
+	}
+
+	#clearBusy(database: Database): void {
+		if (database.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_busy'").get())
+			database.run("DELETE FROM agent_busy");
+	}
+
 	/** Read live leases without reaping dead owners. Admission has already performed the destructive cleanup. */
 	snapshot(): Lease[] {
 		const now = this.now();
@@ -299,6 +330,7 @@ export class LeaseLedger extends GateDatabase {
 		return this.#exclusive((database, now) => {
 			const reason = refuse(this.#read(database), now);
 			if (reason !== null) return { reason };
+			this.#clearBusy(database);
 			const lease = { ...this.#lease(database, "agent", now), ...request };
 			this.#write(database, lease);
 			return { id: lease.id };

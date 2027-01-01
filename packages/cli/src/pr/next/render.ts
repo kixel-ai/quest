@@ -11,6 +11,7 @@ export function nextLine(item: NextAction): string {
 		item.action === "dispatch_start" && item.localHostMismatch !== null ? `; not here: ${item.localHostMismatch}` : "";
 	const names = item.fleet?.ranked.map(({ host, readOnly }) => (readOnly ? `${host} (read-only)` : host));
 	const fleet = names ? [`hosts ${names.join(", ") || "none"}`] : [];
+	if (item.fleet?.retryAfterMs !== undefined) fleet.push(`re-rank in ${item.fleet.retryAfterMs}ms`);
 	return [item.action, item.pr ?? item.quest ?? "-", `${reasons}${afk}${elsewhere}`, judge, ...fleet]
 		.join("\t")
 		.replace(/\r\n|\r|\n/g, "\\n");

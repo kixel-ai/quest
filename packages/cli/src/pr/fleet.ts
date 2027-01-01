@@ -6,8 +6,8 @@ import { InputError } from "@kixel-ai/quest-core/forge";
 import { ARMS, type Arm, type PassedReason, type Routing } from "@kixel-ai/quest-core/record";
 import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 import { admission, processAdmission } from "../ci/admission";
-import { COMMAND_CPUS } from "../ci/gate";
-import { type HostProbe, hostProbe } from "../ci/probe";
+import { COMMAND_CPUS, pressured } from "../ci/gate";
+import { type HostProbe, hostProbe, hostProbeOutput } from "../ci/probe";
 import { DEFAULT_SIZE, type Model, model, REVIEWS } from "../review/models";
 import { programEnvironment, requireProgram } from "../sys/program";
 import { canonicalModel } from "../telemetry/models-record";
@@ -59,6 +59,8 @@ type RankedHost = Infer<typeof rankedHost>;
 
 export const fleet = s.object({
 	ranked: s.array(rankedHost),
+	/** On a watermark hold, re-rank with fresh probes within this many milliseconds of the snapshot. */
+	retryAfterMs: s.optional(s.whole),
 	excluded: s.array(s.object({ host: s.string(), why: s.string() })),
 });
 
@@ -171,8 +173,21 @@ export async function admitHost(
 	return id;
 }
 
+/** Give a coordinator one wakeup for the earliest outstanding hold, even with an older skill. */
+export function warnSpill(items: readonly { fleet?: Fleet }[], warn: (line: string) => void): void {
+	let delay = Infinity;
+	for (const { fleet } of items) delay = Math.min(delay, fleet?.retryAfterMs ?? Infinity);
+	if (delay === Infinity) return;
+	warn(
+		`spillover hold: if still pending, schedule one wakeup within ${delay}ms even with a background admit. ` +
+			"Stop and check any outstanding admission for that target before retrying elsewhere. " +
+			"Re-run next --hosts or refresh probes and pass waitedMs since first deferral to admit --rank.",
+	);
+}
+
 /** What `quest admit --rank` reads: probes the caller took, and one dispatch as `quest next --json` prints it. */
 const rankInput = s.object({
+	waitedMs: s.optional(s.whole),
 	hosts: s.array(
 		s.object({ host: s.string(), probe: s.nullable(s.unknown), error: s.optional(s.nullable(s.string())) }),
 	),
@@ -212,11 +227,10 @@ export function rankWork(input: string): Fleet {
 		needsEdits,
 		models: withRoutes(action, size, { arm, cohort, models }),
 	};
-	if (!given.readOnlyReview) return rankFleet([work], probes)[0]!.fleet!;
-	if (!readOnlyReview(work))
+	if (given.readOnlyReview && !readOnlyReview(work))
 		throw new InputError("readOnlyReview needs a dispatch_review that quest review alone can settle");
-	const pools = { hosts: [], reviewHosts: probes.map(({ host }) => host) };
-	return rankFleet([work], probes, new Set(), pools)[0]!.fleet!;
+	const pools = given.readOnlyReview ? { hosts: [], reviewHosts: probes.map(({ host }) => host) } : null;
+	return placements(probes, new Set(), pools).rank(work, given.waitedMs).fleet!;
 }
 
 /** `value` as a quest's snapshot. Another release may have printed it, so what ranking reads is checked. */
@@ -229,6 +243,9 @@ function readable(value: unknown): HostProbe {
 		[probe.ready, probe.nix].every((each) => typeof each === "boolean") &&
 		[probe.os, probe.arch].every((each) => typeof each === "string");
 	if (!sound) throw new Error("its quest printed an unreadable snapshot; upgrade quest there");
+	if (probe.busyForMs !== undefined) parse(s.whole, probe.busyForMs, "busyForMs");
+	if (probe.cpu.pressure !== undefined)
+		parse(hostProbeOutput.shape.cpu.shape.pressure, probe.cpu.pressure, "cpu.pressure", { strict: false });
 	return probe;
 }
 
@@ -425,9 +442,73 @@ export function rankFleet<T extends Placed>(
 	return actions.map((item) => {
 		const ranked = rank(item);
 		const first = ranked.fleet?.ranked[0];
-		if (first) count(first.host);
+		if (first && (ranked.fleet?.retryAfterMs === undefined || first.ready)) count(first.host);
 		return ranked;
 	});
+}
+
+/** Give the primary at most one long Linux PSI window (also the short macOS load window). */
+export const SPILL_WAIT_MS = 60_000;
+
+function transient(probe: HostProbe | null): boolean {
+	return probe !== null && !probe.ready && (probe.reason === "load" || probe.reason === "queue");
+}
+
+/** A spill would take the last ordinary command slot, or pressure already reaches the gate's sustained level. */
+function aboveWatermark(probe: HostProbe): boolean {
+	const used = committed(probe);
+	return (used > 0 && used + COMMAND_CPUS >= probe.cpu.budget) || pressured(probe.cpu.pressure);
+}
+
+type Placement = { at: Candidate; ranked: RankedHost; quota: QuotaReading | null };
+
+/** Compare as if transient hosts recovered, using one quota unit across that hypothetical tier.
+ * Only the preferred host sets the clock: a second, younger blip must never extend the wait. */
+function spillHold(placed: Placement[], waitedMs: number) {
+	if (waitedMs >= SPILL_WAIT_MS || !placed.some(({ at }) => transient(at.probe))) return;
+	const candidates = placed.filter(({ at, ranked }) => ranked.ready || transient(at.probe));
+	const { host, probe } = order(candidates, true)[0]!.at;
+	if (!probe || !transient(probe) || probe.busyForMs === undefined || probe.busyForMs >= SPILL_WAIT_MS) return;
+	const retryAfterMs = SPILL_WAIT_MS - Math.max(waitedMs, probe.busyForMs);
+	return {
+		retryAfterMs,
+		why: `spillover watermark: waiting for ${host} (${probe.reason}), re-rank in ${retryAfterMs}ms`,
+	};
+}
+
+function order(candidates: Placement[], recovering: boolean) {
+	// Within each (ready, entry) tier, rank by headroomPerDay only when every quota-reporting host in that tier
+	// supplies it; mixing %/day against raw % during a rolling upgrade would invert the order.
+	const rateReady = new Map<string, boolean>();
+	for (const { at, ranked, quota } of candidates) {
+		if (at.probe === null || quota === null || quota.remainingPercent <= 0) continue;
+		const key = `${recovering || ranked.ready}:${ranked.entry}`;
+		rateReady.set(key, (rateReady.get(key) ?? true) && quota.headroomPerDay !== null);
+	}
+	const fits = candidates.map((entry) => {
+		const { at, ranked, quota } = entry;
+		// Tier 0: known positive quota (highest first); Tier 1: unknown quota; Tier 2: exhausted via fresher sibling.
+		if (at.probe === null || quota === null) return { ...entry, tier: 1, primary: 0, secondary: 0 };
+		if (quota.remainingPercent <= 0) return { ...entry, tier: 2, primary: 0, secondary: 0 };
+		const useRate = rateReady.get(`${recovering || ranked.ready}:${ranked.entry}`) ?? false;
+		return {
+			...entry,
+			tier: 0,
+			primary: useRate ? quota.headroomPerDay! : quota.remainingPercent,
+			secondary: quota.remainingPercent,
+		};
+	});
+	// A stable sort, so ties keep the caller's order.
+	fits.sort(
+		(a, b) =>
+			Number(a.at.probe === null) - Number(b.at.probe === null) ||
+			(recovering ? 0 : Number(b.ranked.ready) - Number(a.ranked.ready)) ||
+			a.ranked.entry - b.ranked.entry ||
+			a.tier - b.tier ||
+			b.primary - a.primary ||
+			b.secondary - a.secondary,
+	);
+	return fits;
 }
 
 /**
@@ -446,7 +527,7 @@ export function placements(
 			if (at === undefined) throw new Error(`${host} was not probed`);
 			return at;
 		});
-	function rank<T extends Placed>(item: T): T & { fleet?: Fleet } {
+	function rank<T extends Placed>(item: T, waitedMs = 0): T & { fleet?: Fleet } {
 		if (!("models" in item)) return item;
 		const reviewing = pools !== null && readOnlyReview(item);
 		// Only `--review-hosts` was given, which says nothing about where anything else may run.
@@ -464,38 +545,19 @@ export function placements(
 			excluded.push({ host: at.host, why: found });
 			return [];
 		});
-		// Within each (ready, entry) tier, rank by headroomPerDay only when every quota-reporting host in that tier
-		// supplies it; mixing %/day against raw % during a rolling upgrade would invert the order.
-		const rateReady = new Map<string, boolean>();
-		for (const { at, ranked, quota } of placed) {
-			if (at.probe === null || quota === null || quota.remainingPercent <= 0) continue;
-			const key = `${ranked.ready}:${ranked.entry}`;
-			rateReady.set(key, (rateReady.get(key) ?? true) && quota.headroomPerDay !== null);
-		}
-		const fits = placed.map((entry) => {
-			const { at, ranked, quota } = entry;
-			// Tier 0: known positive quota (highest first); Tier 1: unknown quota; Tier 2: exhausted via fresher sibling.
-			if (at.probe === null || quota === null) return { ...entry, tier: 1, primary: 0, secondary: 0 };
-			if (quota.remainingPercent <= 0) return { ...entry, tier: 2, primary: 0, secondary: 0 };
-			const useRate = rateReady.get(`${ranked.ready}:${ranked.entry}`) ?? false;
-			return {
-				...entry,
-				tier: 0,
-				primary: useRate ? quota.headroomPerDay! : quota.remainingPercent,
-				secondary: quota.remainingPercent,
-			};
-		});
-		// A stable sort, so ties keep the caller's order.
-		fits.sort(
-			(a, b) =>
-				Number(a.at.probe === null) - Number(b.at.probe === null) ||
-				Number(b.ranked.ready) - Number(a.ranked.ready) ||
-				a.ranked.entry - b.ranked.entry ||
-				a.tier - b.tier ||
-				b.primary - a.primary ||
-				b.secondary - a.secondary,
-		);
-		return { ...item, fleet: { ranked: fits.map(({ ranked }) => ranked), excluded } };
+		const hold = spillHold(placed, waitedMs);
+		const eligible = hold
+			? placed.filter(({ at }) => {
+					// Live admission discounts aging agents. A ready probe can admit even when
+					// conservative batch accounting marked this placement full.
+					if (!at.probe?.ready || !aboveWatermark(at.probe)) return true;
+					excluded.push({ host: at.host, why: hold.why });
+					return false;
+				})
+			: placed;
+		const ranked = order(eligible, false).map(({ ranked }) => ranked);
+		const retry = hold && eligible.length < placed.length ? { retryAfterMs: hold.retryAfterMs } : {};
+		return { ...item, fleet: { ranked, excluded, ...retry } };
 	}
 	function count(host: string) {
 		const at = state.find((candidate) => candidate.host === host);
@@ -507,6 +569,7 @@ export function placements(
 			pending: pending + 1,
 			memory: { ...memory, headroom },
 			ready: ready && headroom >= memory.need,
+			reason: headroom < memory.need ? "memory" : at.probe.reason,
 		};
 	}
 	return { rank, count };

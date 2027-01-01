@@ -4,9 +4,9 @@ import type { LandingReceipt } from "@kixel-ai/quest-core/forge";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../../sys/git";
 import type { Target } from "../claims";
-import { type Pools, type ProbedHost, placements } from "../fleet";
+import { fleet, type Pools, type ProbedHost, placements } from "../fleet";
 import { NotOpen } from "../hold";
-import { loopGuard } from "../loop";
+import { loopGuard, spillWaits } from "../loop";
 import { dispatchAction, type NextAction, nextAction, reason } from "./action";
 
 export const applyOutput = s.object({
@@ -37,7 +37,8 @@ export const applyOutput = s.object({
 	deferred: s.array(
 		s.object({
 			target: s.string(),
-			reason: s.enum(["already_in_flight_in_loop", "busy", "no_eligible_host"]),
+			reason: s.enum(["already_in_flight_in_loop", "busy", "no_eligible_host", "spillover_wait"]),
+			fleet: s.optional(fleet),
 		}),
 	),
 	remaining: s.array(nextAction),
@@ -83,6 +84,7 @@ export async function applyNext(
 	root: string,
 	{ ff, afk }: { ff: boolean; afk?: boolean },
 	ops: Operations & {
+		now?(): number;
 		target(): Promise<Target>;
 		read(at: Target): Promise<{
 			actions: NextAction[];
@@ -110,7 +112,20 @@ export async function applyNext(
 		}
 		stage = "plan";
 		const { actions, probes, contributors, pools } = await ops.read(at);
-		await applyActions(report, actions, probes, guard, ops, { contributors, pools, afk });
+		const targets = new Set(actions.flatMap((item) => ("models" in item ? [item.pr ?? item.quest!] : [])));
+		let waits: Awaited<ReturnType<typeof spillWaits>>;
+		try {
+			waits = await spillWaits(root, targets, ops.now);
+		} catch (error) {
+			report.errors.push({
+				stage: "loop",
+				code: error instanceof Refusal ? "refused" : "failed",
+				message: message(error),
+			});
+			report.remaining.push(...actions);
+			return report;
+		}
+		await applyActions(report, actions, probes, guard, ops, { contributors, pools, afk, waits });
 	} catch (error) {
 		if (error instanceof Refusal) throw error;
 		report.errors.push({ stage, code: "failed", message: message(error) });
@@ -145,7 +160,13 @@ export async function applyActions(
 		contributors,
 		pools = null,
 		afk = false,
-	}: { contributors?: ReadonlySet<string>; pools?: Pools | null; afk?: boolean } = {},
+		waits,
+	}: {
+		contributors?: ReadonlySet<string>;
+		afk?: boolean;
+		pools?: Pools | null;
+		waits?: Awaited<ReturnType<typeof spillWaits>>;
+	} = {},
 ): Promise<void> {
 	const { rank, count } = placements(probes, contributors, pools);
 	const hosts = new Map(probes.map((at) => [at.host, at]));
@@ -156,7 +177,7 @@ export async function applyActions(
 		const target = action.pr ?? action.quest!;
 		let item: NextAction;
 		try {
-			item = rank(action);
+			item = rank(action, waits?.waitedMs(target));
 		} catch (error) {
 			report.errors.push({ stage: "plan", target, code: "failed", message: message(error) });
 			report.remaining.push(action);
@@ -172,9 +193,11 @@ export async function applyActions(
 		}
 		let stage: "loop" | "land" | "park" | "admit" = "loop";
 		let host: string | undefined;
+		let admitted = false;
 		try {
 			const inFlight = guard();
 			if ((item.pr && inFlight.has(item.pr)) || (item.quest && inFlight.has(item.quest))) {
+				await waits?.finish(target);
 				report.deferred.push({ target, reason: "already_in_flight_in_loop" });
 				continue;
 			}
@@ -192,12 +215,20 @@ export async function applyActions(
 					report.remaining.push(askAboutPark(item, lines.join("\n"), afk));
 				else report.applied.push({ stage, pr: target, lines });
 			} else if ("models" in item) {
+				// Journal before trying the primary. A ready snapshot followed by a busy admission
+				// is not recovery, and must not restart the clock.
+				const held = item.fleet!.retryAfterMs !== undefined;
+				if (held && waits) {
+					await waits.begin(target);
+					guard();
+				}
 				const { ranked } = item.fleet!;
 				for (const placement of ranked) {
 					if (host !== undefined) guard();
 					host = placement.host;
 					stage = "admit";
 					const at = hosts.get(host)!;
+					if (held && at.probe === null) continue; // Already reported at the probe stage.
 					if (at.probe === null) throw new Error(at.error);
 					const lease = await ops.admit(at);
 					if (lease === false) {
@@ -215,9 +246,13 @@ export async function applyActions(
 						...(readOnly && { readOnly }),
 						...(lease !== null && { env: { QUEST_GATE_ADMIT_LEASE: lease } }),
 					});
+					admitted = true;
+					stage = "loop";
+					await waits?.finish(target);
 					continue next;
 				}
-				report.deferred.push({ target, reason: ranked.length ? "busy" : "no_eligible_host" });
+				if (held) report.deferred.push({ target, reason: "spillover_wait", fleet: item.fleet! });
+				else report.deferred.push({ target, reason: ranked.length ? "busy" : "no_eligible_host" });
 			} else report.remaining.push(item);
 		} catch (error) {
 			if (
@@ -239,7 +274,7 @@ export async function applyActions(
 					message: message(error),
 				});
 				if (stage === "loop") {
-					report.remaining.push(...actions.slice(index));
+					report.remaining.push(...actions.slice(admitted ? index + 1 : index));
 					return;
 				}
 				report.remaining.push(item);

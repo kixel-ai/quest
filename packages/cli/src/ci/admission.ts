@@ -45,7 +45,7 @@ export interface AdmissionDependencies {
 
 /** Read current capacity without claiming any. */
 export function probe(deps: AdmissionDependencies) {
-	const result = capacity(deps.host, deps.ledger.leases(), deps.ledger.now());
+	const result = deps.ledger.probeAgent((leases, now) => capacity(deps.host, leases, now));
 	const quota = deps.quota?.();
 	return quota !== undefined && Object.keys(quota).length > 0 ? { ...result, quota } : result;
 }

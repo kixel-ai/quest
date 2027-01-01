@@ -116,6 +116,13 @@ export function sustainedSaturated(pressure: Pressure | null, settlingActive = f
 		: short >= spike || (long >= sustained && (settlingActive || short >= sustained));
 }
 
+/** Either window reaching the gate's sustained level leaves little room for discretionary spillover. */
+export function pressured(pressure: Pressure | null): boolean {
+	if (pressure == null) return false;
+	const { short, long, sustained } = levels(pressure);
+	return Math.max(short, long) >= sustained;
+}
+
 const levels = (pressure: Pressure) =>
 	"avg10" in pressure
 		? { short: pressure.avg10, long: pressure.avg60, sustained: 15, spike: 40 }

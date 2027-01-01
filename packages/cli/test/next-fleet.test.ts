@@ -3,7 +3,7 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import { hostList } from "../src/commands/arguments";
-import { type ProbedHost, probeFleet, rankFleet, rankWork } from "../src/pr/fleet";
+import { type ProbedHost, probeFleet, rankFleet, rankWork, SPILL_WAIT_MS } from "../src/pr/fleet";
 import { type NextAction, nextAction } from "../src/pr/next/action";
 import { nextLine } from "../src/pr/next/render";
 import * as models from "../src/review/models";
@@ -582,6 +582,66 @@ test("a review dispatch uses the recorded size for both host seats and the deleg
 	expect(rankFleet([review!], probes, new Set([review!.pr!]))[0]!.fleet!.ranked).toEqual([]);
 });
 
+// #3011: the ARM primary crosses the 15% line briefly. The x86 fallback spends
+// nearly half its time above it, but can still be ready when just one window is high.
+test.each(["load", "queue"] as const)(
+	"only a fresh %s episode holds a pressured fallback across both rankers",
+	(reason) => {
+		const work = starts(tree({ "build.md": "" }))[0]!;
+		const primary = (busyForMs?: number) => probed("arm", { arch: "aarch64", ready: false, reason, busyForMs });
+		const fallback = probed("x86", { load: 32 });
+		fallback.probe!.cpu.pressure = { avg10: 14, avg60: 16 };
+		for (const age of [0, 10_000, SPILL_WAIT_MS - 1, SPILL_WAIT_MS, SPILL_WAIT_MS * 2, undefined]) {
+			const hosts = [primary(age), fallback];
+			const expected = rankFleet([work], hosts)[0]!.fleet!;
+			expect(rankWork(JSON.stringify({ hosts, work }))).toEqual(expected);
+			const held = age !== undefined && age < SPILL_WAIT_MS;
+			expect(expected.ranked.map(({ host }) => host)).toEqual(held ? ["arm"] : ["x86", "arm"]);
+			const delay = held ? SPILL_WAIT_MS - age : undefined;
+			expect(expected.retryAfterMs).toBe(delay);
+			expect(expected.excluded).toEqual(
+				held ? [{ host: "x86", why: `spillover watermark: waiting for arm (${reason}), re-rank in ${delay}ms` }] : [],
+			);
+			if (held) expect(nextLine({ ...work, fleet: expected })).toEndWith(`re-rank in ${delay}ms`);
+			expect(expected.ranked.at(-1)).toMatchObject({ ready: false, routeCommand: work.models[0]!.routeCommand });
+		}
+		const rank = (waitedMs: number) => rankWork(JSON.stringify({ hosts: [primary(0), fallback], work, waitedMs }));
+		expect(rank(SPILL_WAIT_MS - 1).retryAfterMs).toBe(1);
+		expect(rank(SPILL_WAIT_MS - 1).ranked[0]!.host).toBe("arm");
+		expect(rank(SPILL_WAIT_MS).ranked[0]!.host).toBe("x86");
+		expect(() => rank(-1)).toThrow("waitedMs");
+		expect(() => rankWork(JSON.stringify({ hosts: [primary(-1)], work }))).toThrow("busyForMs");
+	},
+);
+
+test("watermark uses unrounded commitments and both pressure windows, only below an eligible preferred host", () => {
+	const busy = probed("arm", { ready: false, reason: "load", busyForMs: 0 });
+	const last = probed("last", { load: 32, pending: 1 });
+	const spare = probed("spare", { load: 35 });
+	const linux = probed("linux");
+	const mac = probed("mac", { os: "macos" });
+	linux.probe!.cpu.pressure = { avg10: 15, avg60: 14 };
+	mac.probe!.cpu.pressure = { load1: 1.4, load5: 1.5 };
+	expect(fleetOf([busy, last, linux, mac, spare]).names).toEqual(["spare", "arm"]);
+	linux.probe!.cpu.pressure.avg10 = 14.99;
+	mac.probe!.cpu.pressure.load5 = 1.49;
+	expect(fleetOf([busy, last, linux, mac, spare]).names).toEqual(["linux", "mac", "spare", "arm"]);
+	expect(fleetOf([last, busy]).names).toEqual(["last", "arm"]);
+	expect(fleetOf([probed("memory", { ready: false, reason: "memory", busyForMs: 0 }), last]).names[0]).toBe("last");
+	expect(fleetOf([{ host: "down", probe: null, error: "lost" }, last]).names[0]).toBe("last");
+	const other = probed("other", { load: 36, os: "macos" });
+	expect(fleetOf([busy, other], "## Hosts\n\n- macos").names).toEqual(["other"]);
+	const quota = { claude: percent(50), codex: percent(50), agy: percent(50) };
+	expect(fleetOf([busy, probed("quota", { load: 36, quota })]).names).toEqual(["quota", "arm"]);
+	const older = probed("older", { ready: false, reason: "queue", busyForMs: SPILL_WAIT_MS });
+	expect(fleetOf([older, busy, last]).names[0]).toBe("last");
+	// Simulating the first placement uses up the spare capacity. A held action consumes nothing.
+	const actions = starts(tree({ "a.md": "", "b.md": "", "c.md": "" }));
+	const plans = rankFleet(actions, [busy, probed("second", { load: 32 })]);
+	expect(plans.map(({ fleet }) => fleet!.ranked[0]!.host)).toEqual(["second", "arm", "arm"]);
+	expect(plans[2]!.fleet).toEqual(plans[1]!.fleet);
+});
+
 const X86 = "\n## Hosts\n\n- x86_64\n";
 const arm = (host: string, given: Parameters<typeof probed>[1] = {}) => probed(host, { arch: "aarch64", ...given });
 
@@ -713,4 +773,15 @@ test("a host in both pools has one capacity, so a review there displaces the nex
 		dispatch_start: ["spare", "both"],
 	});
 	expect(spread([start!], probes, undefined, pools)).toEqual({ dispatch_start: ["both", "spare"] });
+});
+
+test("read-only reviews keep their pool and restrictions when the spill clock expires", () => {
+	const work = pinned().find(({ action }) => action === "dispatch_review")!;
+	const hosts = [arm("preferred", { ready: false, reason: "queue", busyForMs: 0 }), arm("fallback", { load: 36 })];
+	const rank = (waitedMs: number) => rankWork(JSON.stringify({ hosts, work, readOnlyReview: true, waitedMs }));
+	expect(rank(0).ranked).toMatchObject([{ host: "preferred", readOnly: true }]);
+	expect(rank(SPILL_WAIT_MS).ranked).toMatchObject([
+		{ host: "fallback", readOnly: true },
+		{ host: "preferred", readOnly: true },
+	]);
 });
