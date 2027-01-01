@@ -527,7 +527,7 @@ test.each([
 	const scope = spyOn(supervision, "scopeUnit").mockReturnValue(join(dir, "test.scope"));
 	const monitor = spyOn(supervision, "supervise").mockImplementation(async (_cmd, inner, _cancel, options) => {
 		grants.push(Number(inner.QUEST_WORKERS));
-		options?.onMetrics?.({ cpuMs: null, peakCpus: budget, peakMemBytes: null, peakRssBytes: null });
+		options?.onMetrics?.({ ...supervision.NO_METRICS, peakCpus: budget });
 		return 0;
 	});
 	try {
@@ -543,5 +543,36 @@ test.each([
 		monitor.mockRestore();
 		scope.mockRestore();
 		cpu.close();
+	}
+});
+
+test.if(posix)("a task hears that it declares too much, except in CI, even where it cannot see CI", async () => {
+	const dir = repository({ "quest.toml": task("a", "true", "cpus = 16\nci = false") });
+	const now = performance.now.bind(performance);
+	let passed = 0;
+	const clock = spyOn(performance, "now").mockImplementation(() => now() + passed);
+	const scope = spyOn(supervision, "scopeUnit").mockReturnValue(join(dir, "test.scope"));
+	const seen: (string | undefined)[] = [];
+	const monitor = spyOn(supervision, "supervise").mockImplementation(async (_cmd, inner, _cancel, options) => {
+		seen.push(inner.CI);
+		passed += 5_000;
+		options?.onMetrics?.({ ...supervision.NO_METRICS, observedPeakCpus: 1 });
+		return 0;
+	});
+	try {
+		for (const [env, advised] of [
+			[{}, true],
+			[{ CI: "true" }, false],
+			[{ QUEST_LAND_BASE: "main" }, false],
+		] as const) {
+			const out = await run(dir, env);
+			expect(out.code, out.stderr).toBe(0);
+			expect(out.stderr.includes("Lower cpus in quest.toml")).toBe(advised);
+		}
+		expect(seen).toEqual([undefined, undefined, undefined]);
+	} finally {
+		monitor.mockRestore();
+		scope.mockRestore();
+		clock.mockRestore();
 	}
 });

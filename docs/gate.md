@@ -116,6 +116,45 @@ would miss parallel workers.
 Successful runs, exit 137 and other failures above the default memory
 reservation contribute samples.
 
+### Oversized declarations
+
+A reservation far above what a command uses keeps others waiting for room that
+sits idle. After a successful run, the outermost gate prints one notice when an
+explicit `--cpus` or `--memory`, or the `quest.toml` equivalent, was at least
+three times the measured peak:
+
+```text
+quest gate: this command reserved 32 GiB of memory and 16 CPUs but its processes peaked at 100 MiB (at most 200 MiB in its last 3 runs) and 1 CPU. Omit --memory and --cpus to let Quest learn what it needs, unless a cold run needs more.
+```
+
+It only advises: an explicit reservation still always wins, however small the
+learned peaks are. The notice needs all of these:
+
+- The command itself ran for at least five seconds, the window a CPU peak is
+  averaged over, and exited 0. Cancelled runs, CI, and `quest-land`
+  print nothing.
+- It held more than the default: 4 CPUs, or the smaller of 4 GiB or a quarter of
+  the host's memory. Quest judges what the command held, after cutting a
+  declaration to what the host has.
+- For memory, at least three runs are in its [profile](#local-profiles), and the
+  reservation is three times the highest of them. A cold build therefore
+  keeps warm ones quiet until 20 more runs have passed.
+- For CPUs, `quest test` gave the task at least as many `QUEST_WORKERS` as it
+  reserved.
+- It is not a workspace task, which declares once for units of every size.
+
+Only the command's own processes count. Work it hands to a daemon, such as the
+Nix daemon or a container engine, does not show, so keep a declaration made for
+that work.
+
+A command that runs other gates has no profile, so one run decides, measured
+across its whole process tree on Linux. Gates that run for under a second may
+be missed, so that peak is a lower bound. The notice then suggests trimming the
+declaration, since omitting it would teach Quest nothing. For a `quest.toml` task
+it suggests lowering `memory` or `cpus` toward what the task's heaviest run
+needs. Nothing is printed where the peak is not measured: CPUs off Linux, and on
+Windows the memory of a command that runs other gates.
+
 ### Local profiles
 
 For both resources, external cancellations and nested standalone

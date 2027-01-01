@@ -1198,7 +1198,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// Each unit's environment: the caller's, or for a keyed unit only the variables its digest names or that carry
 	// no result, so a flag such as RUSTFLAGS never reaches a task whose pass is replayed without it.
 	const quest: NodeJS.ProcessEnv = { QUEST_TIER: options.tier, QUEST_PLATFORM: target };
-	if (attributed) quest.QUEST_GATE_CONTEXT = gateContext(io.env);
+	// The gate reads only a task's own environment, where `ci = false` or a key may leave out what names the context.
+	quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
 	// A batch runs keyed when any of its units is, so every pass it records ran in the environment its digest names.
 	const runtimeOf = (batch: Unit[]): Runtime => {

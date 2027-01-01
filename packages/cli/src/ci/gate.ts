@@ -14,6 +14,8 @@ import { type Canceller, cancelled, interrupts } from "../sys/interrupt";
 import { envSessions } from "../sys/session";
 import {
 	CANCEL_GRACE,
+	CPU_WINDOW_MS,
+	NO_METRICS,
 	type Placement,
 	type SuperviseMetrics,
 	type SuperviseOptions,
@@ -54,6 +56,12 @@ const LIGHT_BACKFILL_CPUS = 2;
 
 /** The most light commands that run at once ahead of one that waited before them. */
 const BACKFILL = 2;
+
+/** How many times its measured peak an explicit reservation must be before the gate says so. */
+const OVERSIZED = 3;
+
+/** The runs whose memory must be known before one is called oversized, since a warm build needs far less than a cold one. */
+const OVERSIZED_RUNS = 3;
 
 /** The outermost gate's execution budget, excluding its wait for admission. */
 const DEFAULT_TIMEOUT = 55 * 60_000;
@@ -467,6 +475,10 @@ export async function admit(
 	}
 }
 
+/** `bytes` for a person to read, such as 1.5 GiB or 200 MiB. */
+const size = (bytes: number) =>
+	bytes >= 2 ** 30 ? `${Number((bytes / 2 ** 30).toFixed(1))} GiB` : `${Math.ceil(bytes / 2 ** 20)} MiB`;
+
 /**
  * What a command reserves on `host`: what it declares, else at least its default share. More than the
  * host has is cut to all of it, which nothing then runs beside.
@@ -485,12 +497,12 @@ function sized(
 	cpus ??= Math.max(baselineCpus, Math.min(host.cpuBudget, learnedCpus));
 	if (memory === undefined)
 		memory = Math.max(baseline, profiling(say, "memory", () => profile?.prediction(total)) ?? 0);
-	const GiB = (bytes: number) => `${Number((bytes / 2 ** 30).toFixed(1))} GiB`;
 	if (memory > total)
-		say(`quest gate: this command reserves ${GiB(memory)}, but the host has ${GiB(total)}, so it reserves all of it`);
+		say(`quest gate: this command reserves ${size(memory)}, but the host has ${size(total)}, so it reserves all of it`);
 	if (cpus > host.cpuBudget)
 		say(`quest gate: this command reserves ${cpus} CPUs, but the host has ${host.cpuBudget}, so it reserves them all`);
 	return {
+		total,
 		baseline,
 		baselineCpus,
 		reservation: {
@@ -499,6 +511,59 @@ function sized(
 			light: declaredLight && memory <= LIGHT_MEMORY && lightCpu,
 		},
 	};
+}
+
+/**
+ * What to tell the caller of a command whose explicit reservation was far above its measured peak, or undefined. It
+ * compares what the command held, which the host may have cut, and only above the default any command may hold.
+ */
+function oversized(
+	{ cpus, memory, run }: GateOptions,
+	{ total, reservation }: Pick<ReturnType<typeof sized>, "total" | "reservation">,
+	{ observedPeakCpus, observedPeakRssBytes, nestedChildren, grantedWorkers }: Observed,
+	recorded: () => ReturnType<MemoryProfile["recorded"]> | undefined,
+): string | undefined {
+	const held: string[] = [];
+	const peaks: string[] = [];
+	const names: string[] = [];
+	const { predictedBytes } = reservation;
+	if (memory !== undefined && observedPeakRssBytes !== null && predictedBytes > commandMemory(total)) {
+		// No profile learns from a command that runs other gates. Without one, this run is all there is to go by.
+		const history = nestedChildren ? undefined : recorded();
+		const peak = Math.max(observedPeakRssBytes, history?.maxPeakBytes ?? 0);
+		if ((history === undefined || history.sampleCount >= OVERSIZED_RUNS) && predictedBytes >= OVERSIZED * peak) {
+			held.push(`${size(predictedBytes)} of memory`);
+			peaks.push(
+				history
+					? `${size(observedPeakRssBytes)} (at most ${size(peak)} in its last ${history.sampleCount} runs)`
+					: size(observedPeakRssBytes),
+			);
+			names.push("memory");
+		}
+	}
+	// One that Quest gave fewer workers than it reserved could not use its CPUs.
+	const limited = grantedWorkers !== undefined && grantedWorkers < reservation.cpus;
+	if (
+		cpus !== undefined &&
+		observedPeakCpus !== null &&
+		!limited &&
+		reservation.cpus > COMMAND_CPUS &&
+		reservation.cpus >= OVERSIZED * observedPeakCpus
+	) {
+		held.push(`${reservation.cpus} CPUs`);
+		peaks.push(`${observedPeakCpus} ${observedPeakCpus === 1 ? "CPU" : "CPUs"}`);
+		names.push("cpus");
+	}
+	if (names.length === 0) return undefined;
+	const fields = names.join(" and ");
+	const flags = names.map((name) => `--${name}`).join(" and ");
+	const nested = "its nested gates can reserve their own, and a cold run may need more";
+	const advice = run
+		? `Lower ${fields} in quest.toml toward what the task's heaviest run needs${nestedChildren ? `; ${nested}` : ""}.${names.includes("cpus") ? " cpus also sets its QUEST_WORKERS." : ""}`
+		: nestedChildren
+			? `Trim ${flags} toward what the whole command needs; ${nested}.`
+			: `Omit ${flags} to let Quest learn what it needs, unless a cold run needs more.`;
+	return `quest gate: this command reserved ${held.join(" and ")} but its processes peaked at ${peaks.join(" and ")}. ${advice}`;
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -584,6 +649,8 @@ interface Observed extends SuperviseMetrics {
 	grantedWorkers?: number;
 	/** Wall-clock milliseconds when the command was admitted. */
 	admitted?: number;
+	/** How long the command itself ran, in milliseconds, once measured. */
+	ran?: number;
 	waitReason?: WaitReason;
 	waited: GateWaited;
 	/** The checkout the command started on, unless repeated failures go untracked. */
@@ -604,7 +671,13 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	const started = Date.now();
 	const consent = nested ? undefined : hostMetricsConsent(env);
 	const waits = !nested && envSessions(env).length > 0;
-	const measure = !nested && (consent !== undefined || waits);
+	// A workspace task declares once for units of every size, so no batch of them can tell that it declares too much.
+	const advise =
+		!nested &&
+		gateContext(env) === undefined &&
+		!env.QUEST_UNITS &&
+		(options.cpus !== undefined || options.memory !== undefined);
+	const measure = !nested && (consent !== undefined || waits || advise);
 	// Read now: the command may remove its own directory.
 	const directory = options.run?.cwd ?? process.cwd();
 	let source: ReturnType<typeof gateSource> | undefined;
@@ -617,10 +690,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	const cancel = options.run?.cancel ?? own!;
 	const observed: Observed = {
 		waited: { load: 0, memory: 0, queue: 0 },
-		cpuMs: null,
-		peakCpus: null,
-		peakMemBytes: null,
-		peakRssBytes: null,
+		...NO_METRICS,
 	};
 	let profile: MemoryProfile | undefined;
 	let cpu: CpuProfiles | undefined;
@@ -638,7 +708,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 		if (unit && key) cpu = profiling(say, "CPU", () => new CpuProfiles(env, key[0]));
 		const predictCpus = (command: string) => profiling(say, "CPU", () => cpu?.prediction(command)) ?? 0;
 		const learned = cpu && key && options.cpus === undefined ? (options.learnedCpus ?? predictCpus(key[1])) : 0;
-		const { baseline, baselineCpus, reservation } = sized(options, profile, learned, say);
+		const { total, baseline, baselineCpus, reservation } = sized(options, profile, learned, say);
 		// The enclosing monitor already counts a nested standalone gate. A test batch has its own task identity.
 		const learn = profile !== undefined && (!nested || options.run !== undefined);
 		status = await gated(command, options, {
@@ -664,6 +734,12 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 				profiling(say, "CPU", () =>
 					cpu?.record(key[1], observed.peakCpus, status === 0 || expired, baselineCpus, observed.grantedWorkers),
 				);
+		}
+		// A shorter run never fills the window its CPU peak is averaged over.
+		if (advise && status === 0 && !cancel.signal.aborted && (observed.ran ?? 0) >= CPU_WINDOW_MS) {
+			const recorded = () => profiling(say, "memory", () => profile?.recorded());
+			const notice = oversized(options, { total, reservation }, observed, recorded);
+			if (notice !== undefined) say(notice);
 		}
 	} catch (error) {
 		failure = error;
@@ -782,6 +858,7 @@ async function gated(
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let lease: string | undefined;
 	let started = false;
+	let spawned = 0;
 	try {
 		let grant: GateGrant | undefined;
 		let usage: Pick<SuperviseOptions, "onUsage" | "onMetrics"> = {};
@@ -815,7 +892,9 @@ async function gated(
 			};
 			usage = {
 				onUsage: inheritsParent ? undefined : (bytes) => ledger.measure(id, bytes),
-				onMetrics: measure ? (metrics) => void Object.assign(observed, metrics) : undefined,
+				onMetrics: measure
+					? (metrics) => void Object.assign(observed, metrics, { ran: performance.now() - spawned })
+					: undefined,
 			};
 		} else {
 			cancel.signal.throwIfAborted();
@@ -830,6 +909,7 @@ async function gated(
 		if (lease !== undefined) inner[LEASE] = lease;
 		// mbx otherwise takes its configured priority, which agents' hosts may lower.
 		if (priority) inner.MBX_SCHEDULER_PRIORITY ??= "normal";
+		spawned = performance.now();
 		const status = await tailed(tail, (output) =>
 			supervise(command, inner, cancel, {
 				cwd: run?.cwd,

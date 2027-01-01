@@ -208,7 +208,23 @@ export interface SuperviseMetrics {
 	 * its command may hold a reservation of its own, which one learned from the whole tree would count again.
 	 */
 	peakRssBytes: number | null;
+	/** What `peakCpus` and `peakRssBytes` measure, but of the whole tree, nested gates included. Never learned from. */
+	observedPeakCpus: number | null;
+	observedPeakRssBytes: number | null;
+	/** Whether a nested gate ran, or may have. */
+	nestedChildren: boolean;
 }
+
+/** What a run reports where nothing measures it. */
+export const NO_METRICS: SuperviseMetrics = {
+	cpuMs: null,
+	peakCpus: null,
+	peakMemBytes: null,
+	peakRssBytes: null,
+	observedPeakCpus: null,
+	observedPeakRssBytes: null,
+	nestedChildren: false,
+};
 
 interface CgroupSample {
 	cpuUsec?: number;
@@ -245,6 +261,9 @@ export function scopeMemory(unit: string, names?: Iterable<string>): number | un
 	return nested.reduce((sum, name) => sum + (held(join(slice, name)) ?? 0), own);
 }
 
+/** The span a CPU peak is averaged over. */
+export const CPU_WINDOW_MS = 5_000;
+
 /** Use half of Linux's shortest PSI period to see bursts before its ten-second average catches up.
  * Compare with the latest poll at least five seconds ago, using elapsed time even when a poll ran late. */
 export class CpuWindow {
@@ -257,7 +276,7 @@ export class CpuWindow {
 	}
 
 	sample(ms: number, usage: number): void {
-		const window = 5_000;
+		const window = CPU_WINDOW_MS;
 		this.samples.push({ ms, usage });
 		while (this.samples.length > 1 && this.samples[1]!.ms <= ms - window) this.samples.shift();
 		const first = this.samples[0]!;
@@ -323,10 +342,7 @@ export class CgroupMonitor {
 				if (sample === undefined) continue;
 				simultaneous += sample.currentBytes ?? 0;
 				if (name === parent) {
-					if (sample.cpuUsec !== undefined) {
-						this.parentCpuSeen = true;
-						if (!this.nested) this.window.sample(performance.now(), sample.cpuUsec);
-					}
+					if (sample.cpuUsec !== undefined) this.parentCpuSeen = true;
 					if (sample.peakMemBytes !== undefined) this.parentMemorySeen = true;
 					parentCounters = sample.cpuUsec !== undefined || sample.peakMemBytes !== undefined;
 				}
@@ -335,6 +351,7 @@ export class CgroupMonitor {
 				this.memoryMax = Math.max(this.memoryMax, sample.peakMemBytes ?? 0);
 			}
 			this.memoryMax = Math.max(this.memoryMax, simultaneous);
+			if (this.parentCpuSeen) this.window.sample(performance.now(), this.cpuUsec());
 			if (parentCounters) this.interval = CGROUP_POLL_MS;
 			else if (performance.now() - this.started >= CGROUP_DISCOVERY_MS) {
 				this.polling = false;
@@ -353,6 +370,11 @@ export class CgroupMonitor {
 			// Telemetry is best effort. A transient read failure must never change a gate's outcome.
 			return;
 		}
+	}
+
+	/** The CPU time of every scope seen so far, which never falls as they exit. */
+	private cpuUsec(): number {
+		return [...this.cpu.values()].reduce((sum, value) => sum + value, 0);
 	}
 
 	private schedule(): void {
@@ -388,13 +410,13 @@ export class CgroupMonitor {
 			this.directory = undefined;
 		}
 		return {
-			cpuMs:
-				this.parentCpuSeen && this.cpu.size > 0
-					? Math.round([...this.cpu.values()].reduce((sum, value) => sum + value, 0) / 1000)
-					: null,
+			cpuMs: this.parentCpuSeen ? Math.round(this.cpuUsec() / 1000) : null,
 			peakCpus: this.nested ? null : this.window.peak,
 			peakMemBytes: this.parentMemorySeen ? this.memoryMax : null,
 			peakRssBytes: this.nested ? null : this.peakRssBytes,
+			observedPeakCpus: this.window.peak,
+			observedPeakRssBytes: this.peakRssBytes,
+			nestedChildren: this.nested,
 		};
 	}
 }
@@ -602,7 +624,7 @@ export async function supervise(
 	} finally {
 		unfollow();
 		const metrics = monitor?.finish();
-		onMetrics?.(metrics ?? { cpuMs: null, peakCpus: null, peakMemBytes: null, peakRssBytes: null });
+		onMetrics?.(metrics ?? NO_METRICS);
 		try {
 			if (unit) await stopScope(unit);
 			else {
@@ -654,12 +676,17 @@ export async function job(
 		const inner = metrics ? { ...env, [PEAK]: metrics } : env;
 		const status = await runJob(stubbed(command, inner, childEnv, metrics), cancel, placement, outputFile);
 		let peakRssBytes: number | null = null;
+		let nestedChildren = false;
 		try {
-			if (metrics) peakRssBytes = parseMemoryPeak(readFileSync(metrics, "utf8")) ?? null;
+			if (metrics) {
+				const reported = readFileSync(metrics, "utf8");
+				nestedChildren = reported === "nested";
+				peakRssBytes = parseMemoryPeak(reported) ?? null;
+			}
 		} catch {
 			// The stub may have been killed or unable to query the job.
 		}
-		onMetrics?.({ cpuMs: null, peakCpus: null, peakMemBytes: null, peakRssBytes });
+		onMetrics?.({ ...NO_METRICS, peakRssBytes, observedPeakRssBytes: peakRssBytes, nestedChildren });
 		return status;
 	} finally {
 		try {

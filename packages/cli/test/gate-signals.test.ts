@@ -14,6 +14,7 @@ import { reap } from "../src/sys/groups";
 import * as interrupt from "../src/sys/interrupt";
 import {
 	CgroupMonitor,
+	NO_METRICS,
 	parseCpuUsage,
 	parseMemoryPeak,
 	type SuperviseMetrics,
@@ -64,21 +65,57 @@ test("keeps a scope's own peak without file cache, including swap, after its col
 	const monitor = new CgroupMonitor(unit);
 	monitor.start();
 	rmSync(unit, { recursive: true });
-	expect(monitor.finish()).toEqual({ cpuMs: 3, peakCpus: 1, peakMemBytes: 13.5 * GiB, peakRssBytes: 1.5 * GiB });
+	expect(monitor.finish()).toEqual({
+		cpuMs: 3,
+		peakCpus: 1,
+		peakMemBytes: 13.5 * GiB,
+		peakRssBytes: 1.5 * GiB,
+		observedPeakCpus: 1,
+		observedPeakRssBytes: 1.5 * GiB,
+		nestedChildren: false,
+	});
 });
 
-test.each([false, true])("a full CPU window counts only without nested scopes (nested %s)", (nested) => {
+test.each([false, true])(
+	"a full CPU window counts nested scopes, but is learned only without them (nested %s)",
+	(nested) => {
+		const unit = join(tempDir(), "test.scope");
+		fakeScope(unit, 500, 1);
+		let now = 0;
+		const clock = spyOn(performance, "now").mockImplementation(() => now);
+		try {
+			const monitor = new CgroupMonitor(unit);
+			monitor.start();
+			now = 5000;
+			writeFileSync(join(unit, "cpu.stat"), "usage_usec 60000501\n");
+			if (nested) fakeScope(join(dirname(unit), "test-child.scope"), 20_000_000, 1);
+			expect(monitor.finish()).toMatchObject({
+				peakCpus: nested ? null : 13,
+				observedPeakCpus: nested ? 17 : 13,
+				nestedChildren: nested,
+			});
+		} finally {
+			clock.mockRestore();
+		}
+	},
+);
+
+test("nested scopes that take turns add up to one CPU window after each has gone", () => {
 	const unit = join(tempDir(), "test.scope");
-	fakeScope(unit, 500, 1);
+	fakeScope(unit, 0, 1);
 	let now = 0;
 	const clock = spyOn(performance, "now").mockImplementation(() => now);
 	try {
 		const monitor = new CgroupMonitor(unit);
 		monitor.start();
-		now = 5000;
-		writeFileSync(join(unit, "cpu.stat"), "usage_usec 60000501\n");
-		if (nested) fakeScope(join(dirname(unit), "test-child.scope"), 1, 1);
-		expect(monitor.finish().peakCpus).toBe(nested ? null : 13);
+		for (const name of ["a", "b"]) {
+			const child = join(dirname(unit), `test-${name}.scope`);
+			fakeScope(child, 10_000_000, 1);
+			now += 2500;
+			monitor.start();
+			rmSync(child, { recursive: true });
+		}
+		expect(monitor.finish()).toMatchObject({ peakCpus: null, observedPeakCpus: 4, cpuMs: 20_000 });
 	} finally {
 		clock.mockRestore();
 	}
@@ -96,7 +133,15 @@ test("a nested scope counts toward usage and logs, but voids the peak a profile 
 	writeFileSync(join(unit, "memory.peak"), String(14 * GiB));
 	// Even though the nested gate is gone by the last poll.
 	rmSync(nested, { recursive: true });
-	expect(monitor.finish()).toEqual({ cpuMs: 4, peakCpus: null, peakMemBytes: 28 * GiB, peakRssBytes: null });
+	expect(monitor.finish()).toEqual({
+		cpuMs: 4,
+		peakCpus: null,
+		peakMemBytes: 28 * GiB,
+		peakRssBytes: null,
+		observedPeakCpus: 1,
+		observedPeakRssBytes: 4 * GiB,
+		nestedChildren: true,
+	});
 	expect(usage).toEqual([4 * GiB]);
 });
 
@@ -107,7 +152,7 @@ test("never adds non-simultaneous lifetime peaks and remembers nesting between p
 	const marker = monitor.marker()!;
 	monitor.start();
 	mkdirSync(join(marker, "nested"));
-	expect(monitor.finish()).toMatchObject({ peakRssBytes: null, peakCpus: null });
+	expect(monitor.finish()).toMatchObject({ peakRssBytes: null, peakCpus: null, nestedChildren: true });
 	expect(existsSync(marker)).toBe(false);
 
 	const other = new CgroupMonitor(unit);
@@ -124,7 +169,7 @@ test("does not retain a poller for a scope without delegated controllers", () =>
 	const monitor = new CgroupMonitor(unit);
 	monitor.start();
 	monitor.finish();
-	expect(monitor.finish()).toEqual({ cpuMs: null, peakCpus: null, peakMemBytes: null, peakRssBytes: null });
+	expect(monitor.finish()).toEqual(NO_METRICS);
 });
 
 /** What `supervise` reports of `command`, which must exit 7. */
@@ -139,13 +184,12 @@ async function measuredRun(command: string[], options: SuperviseOptions = {}) {
 
 test("only a Windows job measures a process tree without a Linux scope", async () => {
 	const metrics = await measuredRun([process.execPath, "-e", "process.exit(7)"]);
-	expect(metrics).toEqual({
-		cpuMs: null,
-		peakCpus: null,
-		peakMemBytes: null,
-		peakRssBytes: process.platform === "win32" ? expect.any(Number) : null,
-	});
-	if (process.platform === "win32") expect(metrics?.peakRssBytes).toBeGreaterThan(0);
+	if (process.platform !== "win32") expect(metrics).toEqual(NO_METRICS);
+	else {
+		const peak = metrics!.peakRssBytes;
+		expect(peak).toBeGreaterThan(0);
+		expect(metrics).toEqual({ ...NO_METRICS, peakRssBytes: peak, observedPeakRssBytes: peak });
+	}
 });
 
 const unit = scopeUnit();
@@ -159,10 +203,14 @@ test.if(process.platform === "win32" || unit !== undefined)(
 			process.exit(await supervise([process.execPath, "-e", "await Bun.sleep(1500); process.exit(7)"],
 				process.env, { signal: never, kill: never }, { nested: true, unit: scopeUnit() }));`;
 		const metrics = await measuredRun([process.execPath, "-e", script], { unit });
-		expect(metrics?.peakRssBytes).toBeNull();
+		expect(metrics).toMatchObject({ peakRssBytes: null, peakCpus: null, nestedChildren: true });
+		if (process.platform === "win32") expect(metrics?.observedPeakRssBytes).toBeNull();
+		else expect(metrics?.observedPeakRssBytes).toBeGreaterThan(0);
 		// The same command without a nested gate does have one.
 		const plain = [process.execPath, "-e", "await Bun.sleep(1500); process.exit(7)"];
-		expect((await measuredRun(plain, { unit: scopeUnit() }))?.peakRssBytes).toBeGreaterThan(0);
+		const alone = await measuredRun(plain, { unit: scopeUnit() });
+		expect(alone?.peakRssBytes).toBeGreaterThan(0);
+		expect(alone).toMatchObject({ observedPeakRssBytes: alone!.peakRssBytes, nestedChildren: false });
 	},
 );
 
