@@ -134,14 +134,19 @@ test("agent instructions, skills, and context match across harnesses and shipped
 		"packages/core/src/manifest-decisions.ts",
 		"packages/core/src/land-pick.ts",
 		"packages/core/src/command.ts",
+		"packages/core/src/wrappers.ts",
+		"packages/core/src/cmd.ts",
+		"packages/core/src/pr-body-policy.ts",
 		"packages/cli/src/pr/landing-gates.ts",
 		"packages/cli/src/quest/github-writes.ts",
 		"packages/land/src/land-gates.ts",
 		"packages/github/src/review-trust.ts",
 		"packages/github/src/signal-gates.ts",
-		"packages/core/src/pr-policy.ts",
 		"packages/cli/src/quest/context.ts",
 		"packages/cli/src/quest/rules.ts",
+		"packages/cli/src/quest/command-input.ts",
+		"packages/cli/src/quest/skills.ts",
+		"packages/cli/src/review/prompt.ts",
 		"packages/cli/src/quest/hooks/shared.ts",
 		"docs/context.md",
 		"docs/vision.md",
@@ -174,6 +179,11 @@ test("protects extracted gate modules while leaving their large callers routine"
 		"packages/github/src/signal-gates.ts",
 	])
 		expect(instructionHits([path]), path).toEqual([path]);
-	for (const path of ["packages/core/src/manifest.ts", "packages/land/src/land.ts", "packages/github/src/signals.ts"])
+	for (const path of [
+		"packages/core/src/manifest.ts",
+		"packages/core/src/pr-body.ts",
+		"packages/land/src/land.ts",
+		"packages/github/src/signals.ts",
+	])
 		expect(instructionHits([path]), path).toEqual([]);
 });

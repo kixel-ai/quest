@@ -7,8 +7,8 @@ import type { ListItem, Nodes, Paragraph, Root, RootContent } from "mdast";
 import { FINDERS, type Finder } from "./breakage";
 import { collectDefinitions, itemParts, markdown, rendered, SIZES, type Size, TooComplex } from "./doc";
 import { InputError, Refusal } from "./forge";
+import { maySettle } from "./pr-body-policy";
 import { SEVERITIES, type Severity } from "./reviews";
-import { supersededReferences } from "./supersedes";
 import {
 	type ItemLink,
 	isPhysicalWait,
@@ -22,8 +22,18 @@ import {
 	type WaitItem,
 } from "./waiting";
 
+export { validatePrBodyWrite } from "./pr-body-policy";
+
 /** A level-2 section of a PR body that `quest` reads or writes. */
-type PrSection = "Summary" | "Waiting" | "Scheduled" | "Decisions" | "Caused by" | "Models" | "Review" | "Validation";
+export type PrSection =
+	| "Summary"
+	| "Waiting"
+	| "Scheduled"
+	| "Decisions"
+	| "Caused by"
+	| "Models"
+	| "Review"
+	| "Validation";
 export type EditableSection = "Summary" | "Validation" | "Review" | "Models";
 
 /** One section of a PR body, as source offsets. */
@@ -86,7 +96,7 @@ const readable = (body: string): string => (unreadable(body) === null ? body : S
  * Each section titled `title`, whatever its case or markup. Only top-level headings count, as Markdown parses them, so
  * one inside a code fence, a list, or a quote is text.
  */
-function sections(body: string, title: PrSection, tree: Root = parsed(body)): Section[] {
+export function sections(body: string, title: PrSection, tree: Root = parsed(body)): Section[] {
 	const found: Section[] = [];
 	let open: Omit<Section, "end"> | undefined;
 	for (const node of tree.children) {
@@ -144,7 +154,7 @@ function listItems(body: string, nodes: readonly Nodes[]): Item[] {
 }
 
 /** `text` with each line break and the indentation around it as one space. */
-const oneLine = (text: string) =>
+export const oneLine = (text: string) =>
 	text
 		.split("\n")
 		.map((line) => line.trim())
@@ -152,10 +162,10 @@ const oneLine = (text: string) =>
 		.join(" ");
 
 // The checkbox GitHub renders at the start of a task-list item.
-const TASK = /^\[[ xX]\] /;
+export const TASK = /^\[[ xX]\] /;
 
 /** Whether an item is checked off as `- [x]`, which settles it. */
-const settled = (body: string, item: ListItem) => /^\S+[ \t]+\[[xX]\] /.test(body.slice(...span(item)));
+export const settled = (body: string, item: ListItem) => /^\S+[ \t]+\[[xX]\] /.test(body.slice(...span(item)));
 
 /** Whether a PR body hands its draft back to the maintainer; only the `## Waiting` heading's presence matters. */
 export function handedBack(body: string): boolean {
@@ -432,12 +442,6 @@ interface Settling {
 	trusted?: boolean;
 }
 
-/** Whether a `settler` entry may settle one `by` wrote. Only the maintainer settles `AFK (unsure):` or `Orchestrator:`. */
-function maySettle(settler: Decider | null, by: Decider | null, orchestrator: boolean): boolean {
-	if (by === "agent" || by === "afk") return settler === "maintainer" || (orchestrator && settler === "orchestrator");
-	return settler === "maintainer" && (by === "afk-unsure" || by === "orchestrator");
-}
-
 /**
  * The entry among `all` that settles `entry`: one allowed to that cites its exact ID. Nothing settles by proximity, by
  * index, or through another entry.
@@ -514,7 +518,7 @@ function reviewPlace({ text, node }: Item): string | undefined {
 const mechanicalFix = (line: string) => /^mechanical fix by .+: `.*` \(head [a-f0-9]{40}\)$/.test(line);
 
 /** Preserve even uncited leaves for write protection. Only standalone quest-land records are exempt. */
-function readReview(written: string) {
+export function readReview(written: string) {
 	const body = readable(written);
 	const places: string[] = [];
 	const questions: string[] = [];
@@ -661,168 +665,13 @@ export function causedByRefused(body: string): string | null {
 		: `${problems.join(". ")} and pick it again, since editing the description is enough`;
 }
 
-const sizeRank = (size: Size): number => SIZES.indexOf(size);
-const decisionKey = ({ by, text }: DecisionItem): string => `${by ?? ""}\u0000${text}`;
-const causedKey = ({ repository, culprit, incident }: Caused): string =>
-	`${repository}#${culprit}\u0000${incident ?? ""}`;
-const counts = (values: readonly string[]) => {
-	const found = new Map<string, number>();
-	for (const value of values) found.set(value, (found.get(value) ?? 0) + 1);
-	return found;
-};
-const missingFrom = (before: readonly string[], after: readonly string[]): string[] => {
-	const remaining = counts(after);
-	return before.flatMap((value) => {
-		const count = remaining.get(value) ?? 0;
-		if (count > 0) {
-			remaining.set(value, count - 1);
-			return [];
-		}
-		return [value];
-	});
-};
-
-/** Every parsed `Supersedes:` reference, so a full-body edit cannot hide one from landing. */
-const supersedesKeys = (body: string): string[] =>
-	supersededReferences(body).map(({ repository, number, head }) => `${repository ?? ""}#${number}\u0000${head ?? ""}`);
-
-/** The question's own text stays the same when a malformed nested choice list is repaired. */
-const waitingItems = (body: string) => {
-	const open: string[] = [];
-	const checked: string[] = [];
-	for (const { nodes } of sections(body, WAITING)) {
-		const listed = nodes.filter((node) => node.type === "list").flatMap((list) => list.children);
-		if (listed.length === 0) {
-			const prose = oneLine(nodes.map(rendered).join(" ")).replace(TASK, "").trim();
-			if (prose) open.push(prose);
-			continue;
-		}
-		for (const item of listed) {
-			const own = item.children.filter((child) => child.type !== "list" && child.type !== "code");
-			const text = oneLine(own.map(rendered).join(" ")).replace(TASK, "").trim();
-			if (text) (settled(body, item) ? checked : open).push(text);
-		}
-	}
-	return { open, checked };
-};
-
-const modelWriteProblems = (body: string): string[] => {
-	const sizes = models(body).sizes;
-	if (sizes.length > 1) return [`the PR's ## Models record names ${sizes.length} sizes`];
-	const size = sizes[0];
-	if (size === undefined || (SIZES as readonly string[]).includes(size)) return [];
-	if (size === "") return ["the PR's ## Models record has a Size: line that names no size"];
-	return [`the PR's ## Models record names size ${size}, not one of ${SIZES.join(", ")}`];
-};
-
-const bodyWriteProblems = (body: string, before?: string, section?: EditableSection): string[] => {
-	const problems: string[] = [];
-	// A neighboring edit (including a link definition) may change how a section parses.
-	const content = (source: string, title: PrSection) =>
-		JSON.stringify(
-			sections(source, title).map(({ nodes }) => nodes),
-			(key, value) => (key === "position" ? undefined : value),
-		);
-	const changed = (title: PrSection) =>
-		section === undefined ||
-		section === title ||
-		before === undefined ||
-		content(before, title) !== content(body, title);
-	const review = changed("Review") && reviewRefused(body);
-	if (review) problems.push(review);
-	const caused = causedByRefused(body);
-	if (caused !== null) problems.push(caused);
-	if (changed("Waiting"))
-		for (const item of handBackItems(body))
-			if (item.problems.length > 0) problems.push(...item.problems.map(({ message }) => message));
-	if (changed("Models")) {
-		if (models(body).implementers.length > 0)
-			problems.push("## Models cannot contain Implementer: lines; record the model size without naming an implementer");
-		problems.push(...modelWriteProblems(body));
-	}
-	return problems;
-};
-/**
- * Reasons a PR-body write must be refused. The governance checks are intentionally pure so create, full replacement,
- * and section-scoped edits all make the same decision before a forge write.
- */
-export function validatePrBodyWrite(
-	after: string,
-	options: { before?: string; section?: EditableSection; allowGovernanceBypass: boolean },
-): string[] {
-	const before = options.before;
-	const complex = unreadable(after);
-	if (complex !== null) return [complex];
-	const reasons = bodyWriteProblems(after, before, options.section);
-	if (options.allowGovernanceBypass) return reasons;
-	if (before !== undefined && unreadable(before) !== null)
-		return [
-			...reasons,
-			"the current PR description is too complex to check this edit against, so only a maintainer can replace it, with QUEST_USER_ASKED=1 or on GitHub",
-		];
-
-	const afterDecisions = decisions(after);
-	if (before === undefined) {
-		if (afterDecisions.some(({ by }) => by === "maintainer"))
-			reasons.push("adding a Maintainer: decision requires quest pr decide --by maintainer with QUEST_USER_ASKED=1");
-		return reasons;
-	}
-
-	if (handedBack(before) && !handedBack(after))
-		reasons.push("removing ## Waiting belongs to quest pr ready, which records the hand-back before dropping it");
-	else if (hasActionWait(before) && !hasActionWait(after))
-		reasons.push("keep the physical action in ## Waiting so quest pr ready can require a human pick");
-	const previous = waitingItems(before);
-	const current = waitingItems(after);
-	// A retained checkmark cannot settle a second copy of the same question.
-	const newlyChecked = missingFrom(current.checked, previous.checked);
-	const removedWait = missingFrom(previous.open, [...current.open, ...newlyChecked]);
-	if (removedWait.length > 0) reasons.push(`deleting an unchecked ## Waiting item is forbidden: ${removedWait[0]}`);
-
-	const beforeDecisions = decisions(before);
-	const beforeMaintainer = beforeDecisions.filter(({ by }) => by === "maintainer").map(decisionKey);
-	const afterMaintainer = afterDecisions.filter(({ by }) => by === "maintainer").map(decisionKey);
-	if (
-		missingFrom(beforeMaintainer, afterMaintainer).length > 0 ||
-		missingFrom(afterMaintainer, beforeMaintainer).length > 0
-	)
-		reasons.push("adding, removing, or changing a Maintainer: decision belongs to quest pr decide --by maintainer");
-	const protectedDecisions = beforeDecisions.map(decisionKey);
-	const remainingDecisions = afterDecisions.map(decisionKey);
-	if (missingFrom(protectedDecisions, remainingDecisions).length > 0)
-		reasons.push("removing or relabeling an existing ## Decisions entry is forbidden");
-	if (missingFrom(causedBy(before).map(causedKey), causedBy(after).map(causedKey)).length > 0)
-		reasons.push("removing an existing ## Caused by culprit entry is forbidden; use quest pr caused-by to update it");
-
-	const previousReview = readReview(before);
-	const currentReview = readReview(after);
-	if (missingFrom(previousReview.places, currentReview.places).length > 0)
-		reasons.push("removing an already-cited ## Review location is forbidden");
-	else if (missingFrom(previousReview.questions, currentReview.questions).length > 0)
-		reasons.push("changing an already-cited ## Review question is forbidden; answer it in ## Decisions");
-	if (missingFrom(supersedesKeys(before), supersedesKeys(after)).length > 0)
-		reasons.push("removing a Supersedes: line is forbidden because it protects takeover and parked drafts");
-	if (currentReview.count < previousReview.count)
-		reasons.push(
-			"removing an existing ## Review decision is forbidden. Cite its path:line and settle it in ## Decisions, or ask a maintainer to remove obsolete bullets",
-		);
-
-	const sizeBefore = recordedSize(before);
-	if (sizeBefore !== null) {
-		const sizeAfter = recordedSize(after);
-		if (sizeAfter === null || sizeRank(sizeAfter) < sizeRank(sizeBefore))
-			reasons.push(`## Models must keep Size: ${sizeBefore} or a larger recorded size`);
-	}
-	return reasons;
-}
-
 // `## Caused by` lines, as the guide writes them:
 // `- [owner/repo#N](url) - what it got wrong (found by check|reviewer <name>|queue|canary|person|customer; severity
 // low|medium|high; replaces <PR URL>; incident <id>)`.
 // A line that does not start with its culprit explains why no single PR caused the fix, and needs no finder.
 
 /** One `## Caused by` line that names a culprit. */
-interface Caused {
+export interface Caused {
 	/** The culprit's repository as lowercase `owner/repo`. */
 	repository: string;
 	culprit: number;

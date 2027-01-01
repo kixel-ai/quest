@@ -138,7 +138,7 @@ and [`quest-land`](../merge-queue.md), its recovery included, refuse it, and
 | --- | --- |
 | `protected_path` | changes a file under `.github/workflows/` or `.github/actions/`, or a `CODEOWNERS` GitHub reads (root, `.github/`, or `docs/`) |
 | `repo_decisions` | changes `[repo] decisions` or `[repo] review` in the root `quest.toml`, or leaves either unreadable. Other `quest.toml` edits need no pick |
-| `agent_rules` | changes agent instructions, skills, or context |
+| `agent_rules` | changes agent instructions, skills, or context, or Quest's own hook, prompt, and landing-gate sources (`INSTRUCTIONS` in `packages/core/src/paths.ts`) |
 | `quest_drop` | [drops a quest unfinished](#dropped-quests) |
 | `destructive_migration` | drops or truncates stored data in a migration, or has one whose diff GitHub omits |
 
@@ -222,7 +222,8 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   `quest.toml`, or agent instructions, skills, or context (`AGENTS.md`,
   `CLAUDE.md`, `GEMINI.md`, `REVIEW.md`, `VISION.md`, `SKILL.md`, `AGENTS.override.md`,
   `.claude/settings.json`, `.claude/settings.local.json`, `.claude/`, `.agents/`, `.codex/`, and `.gemini/`
-  rule/skill directories, or `packages/cli/assets/{CONTEXT.md,context/,skills/}`),
+  rule/skill directories, `packages/cli/assets/{CONTEXT.md,context/,skills/}`, or a
+  Quest source `INSTRUCTIONS` in `packages/core/src/paths.ts` lists),
   does not [drop a quest unfinished](#dropped-quests),
   and no migration drops a table or column, truncates one, or has an unread diff
   (when GitHub omits `patch`), and (unless `[repo] decisions = "orchestrator"`)
