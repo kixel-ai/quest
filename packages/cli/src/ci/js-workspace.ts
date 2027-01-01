@@ -407,7 +407,7 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 			const at = posix.dirname(file);
 			const importer = owner(file);
 			const source = sourceOf(file);
-			const prefixes = source.prefixes.map(({ text, line }) => ({ ...resolver.open(file, text), text, line }));
+			const prefixes = source.prefixes.map((prefix) => ({ ...resolver.open(file, prefix.text), ...prefix }));
 			const resolutions = [
 				resolver.config(at),
 				...source.specifiers.map((specifier) => resolver.resolve(file, specifier)),
@@ -431,14 +431,17 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 					directories.map((each) => ({ path: posix.normalize(each).replace(/(?<=.)\/$/, ""), open: true, line })),
 				),
 			];
+			const compute = (line: number, under: string) =>
+				found.computed.push({
+					file,
+					line,
+					under,
+					owner: importer === undefined ? null : { name: importer, dir: members.get(importer)!.dir },
+				});
+			// How far a `..` after the unknown part climbs depends on that part, so it may lead anywhere.
+			for (const { climbs, line } of prefixes) if (climbs) compute(line, "");
 			for (const { path, line, open } of led)
-				if (outside(path) || holds(path))
-					found.computed.push({
-						file,
-						line,
-						under: outside(path) || path === "." ? "" : path,
-						owner: importer === undefined ? null : { name: importer, dir: members.get(importer)!.dir },
-					});
+				if (outside(path) || holds(path)) compute(line, outside(path) || path === "." ? "" : path);
 				else {
 					name(path);
 					// Any source there may load, and loads what it names in turn.

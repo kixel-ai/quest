@@ -19,7 +19,12 @@ export interface JsSource {
 	relative: string[];
 	built: BuiltPath[];
 	/** The literal start of each specifier that ends in a part known only at run time, such as `@shared/`. */
-	prefixes: { text: string; line: number }[];
+	prefixes: {
+		text: string;
+		/** Whether a `..` follows that part, so the specifier may lead above what `text` names. */
+		climbs: boolean;
+		line: number;
+	}[];
 }
 
 /** A quoted relative path. What follows a `?`, a `${`, or a space is no part of it. */
@@ -58,7 +63,7 @@ export function jsSource(file: string, text: string): JsSource {
 		specifiers: [...specifiers],
 		relative: [...new Set([...text.matchAll(RELATIVE)].map(([, path]) => path!))],
 		built: [...built.values()],
-		prefixes: reader.prefixes.map(({ text, at }) => ({ text, line: lineOf(at) })),
+		prefixes: reader.prefixes.map(({ text, climbs = false, at }) => ({ text, climbs, line: lineOf(at) })),
 	};
 }
 
@@ -183,6 +188,8 @@ interface Value {
 	open: boolean;
 	/** All literals say before that part, which a specifier need not end at a slash, as `@shared-` in `@shared-${name}`. */
 	start?: string;
+	/** Whether a `..` stands in or after that part, which `start` leaves out. */
+	climbs?: boolean;
 	at: number;
 }
 
@@ -199,13 +206,11 @@ function opened(value: Value): Value {
 /** `value` followed by `next`, as a path segment of its own or by concatenation. */
 function followed(value: Value, next: Value, segment: boolean): Value {
 	if (next.located) return next;
-	if (value.open) {
-		// What follows an unknown part can only climb above what came before it.
-		const climbs = next.text.split("/").filter((each) => each === "..").length;
-		return { ...value, text: `${value.text}${"/..".repeat(climbs)}` };
-	}
+	const climbs = next.text.split("/").filter((each) => each === "..").length;
+	// What follows an unknown part can only climb above what came before it.
+	if (value.open) return { ...value, text: `${value.text}${"/..".repeat(climbs)}`, climbs: value.climbs || climbs > 0 };
 	const joined = { ...value, text: `${value.text}${segment ? "/" : ""}${next.text}` };
-	return next.open ? opened(joined) : joined;
+	return next.open ? { ...opened(joined), climbs: climbs > 0 } : joined;
 }
 
 /** A glob names what lies under its literal directory. */
@@ -432,7 +437,7 @@ class Reader {
 			this.use(operands.slice(1));
 			if (first.located) this.built.push(first);
 			else if (!first.open) this.specifiers.add(first.text);
-			else if (/^\.\.?\//.test(first.text))
+			else if (/^\.\.?(?:\/|$)/.test(first.text))
 				this.built.push(followed({ text: posix.dirname(this.file), located: true, open: false, at }, first, true));
 			else if (first.start) this.prefixes.push({ ...first, text: first.start, at });
 			return unknown(at);

@@ -83,6 +83,7 @@ const READERS: Record<string, string> = {
 	aliased: 'import { value } from "@shared/aliased";\nshow(value);',
 	extended: 'import { value } from "@chosen/value";\nshow(value);',
 	"computed-alias": "const { value } = await import(`@late/${NAME}`);\nshow(value);",
+	climbing: "const { value } = await import(`@late/${NAME}/../../climbed/value`);\nshow(value);",
 	plugin: 'const { value } = await import(join(import.meta.dir, "../../../plugins", NAME));\nshow(value);',
 	mapped: 'import { value } from "../../../mapped/entry";\nshow(value);',
 	reached: 'import { value } from "../../library/src/helper";\nshow(value);',
@@ -107,6 +108,7 @@ const MUTATIONS: Record<string, (text: string, now: string | null) => string | n
 	"templated/it.txt": (text) => text,
 	"shared/aliased.ts": exported,
 	"late/it.ts": exported,
+	"climbed/value.ts": exported,
 	"deep/value.ts": exported,
 	"one/value.ts": exported,
 	"two/value.ts": exported,
@@ -216,12 +218,15 @@ test("a package printing something new has a new digest, or none, however its so
 	const bin = miseDirectory();
 	const { top, printed } = workspaceOfReaders();
 	let before = { output: printed(), digest: await digests(top, bin, "app") };
-	// Only the path no declaration covers loses its pass.
+	// Only the paths no declaration covers lose their passes.
+	const uncovered = ["computed", "climbing"];
 	for (const name of Object.keys(READERS)) {
 		expect([name, before.output.get(name)]).not.toEqual([name, "failed"]);
 		expect([name, before.digest.get(name)]).toEqual([
 			name,
-			expect.stringMatching(name === "computed" ? /^uncached packages\/computed\/test\/print\.ts:\d+ / : /^digest /),
+			expect.stringMatching(
+				uncovered.includes(name) ? new RegExp(`^uncached packages/${name}/test/print\\.ts:\\d+ `) : /^digest /,
+			),
 		]);
 	}
 	const changed = new Set<string>();

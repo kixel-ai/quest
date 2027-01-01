@@ -407,7 +407,9 @@ Each package's digest reads:
 
 A path that may lead anywhere under a directory holding the package, such as
 `join(import.meta.dir, "../../..", name)`, names nothing Quest can key: only the
-author knows what it reads. So the package runs uncached, with a diagnostic
+author knows what it reads. Nor does an aliased or package import with a `..`
+after its computed part, such as `@shared/${name}/../value`, which counts as one
+under the repository root. So the package runs uncached, with a diagnostic
 naming the file and line, until the task declares what it reads: at least one
 file under that directory and outside the package, in `inputs`, or in the
 `unit_inputs` of the package or of the one holding the source. Under the

@@ -60,6 +60,11 @@ function aliased(aliases: Record<string, unknown>, specifier: string): { targets
 	return best === null ? null : { targets: aliases[best.pattern], rest: best.rest };
 }
 
+/** The directory holding every path that starts with `known`, whose last `..` may be a whole segment of one. */
+function holding(known: string): string {
+	return /(?:^|\/)\.\.$/.test(known) ? known : posix.dirname(`${known}x`);
+}
+
 /** The directory holding every path the targets in `aliases` give a specifier starting with `prefix`. */
 function aliasedDirectories(aliases: Record<string, unknown>, prefix: string): string[] {
 	return Object.entries(aliases).flatMap(([pattern, targets]) => {
@@ -68,8 +73,7 @@ function aliasedDirectories(aliases: Record<string, unknown>, prefix: string): s
 		const rest = prefix.slice(head.length);
 		return strings(targets).map((target) => {
 			const star = target.indexOf("*");
-			const known = star < 0 ? target : target.slice(0, star) + rest;
-			return posix.dirname(`${known}x`);
+			return holding(star < 0 ? target : target.slice(0, star) + rest);
 		});
 	});
 }
@@ -228,7 +232,7 @@ export function jsResolver(
 			);
 			return { paths: map.paths, packages: named, directories };
 		}
-		if (baseUrl !== null) directories.push(posix.dirname(posix.join(baseUrl, `${prefix}x`)));
+		if (baseUrl !== null) directories.push(posix.join(baseUrl, holding(prefix)));
 		const name = prefix.includes("/") ? packageName(prefix) : null;
 		return { paths: [], packages: name === null ? [] : [name], directories };
 	};

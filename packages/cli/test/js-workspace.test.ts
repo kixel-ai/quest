@@ -472,6 +472,44 @@ test("an import computed through an alias or a directory reads every source ther
 	expect(from("import(`@all/${name}`);").computed).toMatchObject([{ line: 1, under: "packages" }]);
 });
 
+test("an import computed through an alias that climbs with .. may lead anywhere, or to the directory a literal .. names", () => {
+	const files = {
+		"tsconfig.json": '{"compilerOptions":{"baseUrl":"./lib","paths":{"@shared/*":["../shared/*"]}}}',
+		"packages/a/package.json": '{"name":"a","imports":{"#plugin/*":"./plugins/*.ts"}}',
+		"packages/a/plugins/x.ts": "",
+		"shared/deep/x.ts": "",
+		"shared/value.ts": "",
+		"lib/deep/x.ts": "",
+		"lib/value.ts": "",
+		"other/value.ts": "",
+	};
+	const from = (specifier: string) =>
+		discovered(pair, { ...files, "packages/a/a.test.ts": `\nawait import(${specifier});` });
+	const anywhere = { file: "packages/a/a.test.ts", line: 2, under: "", owner: { name: "a", dir: "packages/a" } };
+	for (const specifier of [
+		"`@shared/${name}/../other/value`",
+		"`@shared/${name}/x/../../../other/value`",
+		"`@shared/${first}/${second}/../../other/value`",
+		"`#plugin/${name}/../../../other/value`",
+		"`deep/${name}/../../value`",
+		"`b/${name}/../../other/value`",
+		// A literal climb out of the alias's own directory.
+		"`@shared/..${name}`",
+		"`@shared/deep/../..${name}`",
+		"`#plugin/../../..${name}`",
+		"`deep/../..${name}`",
+	])
+		expect([specifier, from(specifier).computed]).toEqual([specifier, expect.arrayContaining([anywhere])]);
+	// One that stays below the root names the directory it climbs to.
+	for (const [specifier, reached] of [
+		["`@shared/deep/..${name}`", "shared/value.ts"],
+		["`deep/..${name}`", "lib/value.ts"],
+	] as const) {
+		const { computed, reads } = from(specifier);
+		expect([specifier, computed, reads.includes(reached)]).toEqual([specifier, [], true]);
+	}
+});
+
 test("a tsconfig extending a package follows a workspace member's, and leaves an installed one to bun.lock", () => {
 	const members = {
 		"packages/a": { name: "a", devDependencies: { "@s/config": "workspace:*", "@tsconfig/bun": "1.0.0" } },

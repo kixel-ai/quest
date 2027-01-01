@@ -106,6 +106,7 @@ test("a path built from the module's location leads where its literals say, howe
 		).toEqual(["packages/shared/x.json", "packages/a"]);
 	expect(built('await import("../../../plugins/" + name);')).toEqual(["plugins"]);
 	expect(built("await import(`../../${name}/src/index`);")).toEqual(["packages"]);
+	expect(built("await import(`..${name}`);")).toEqual(["packages/a"]);
 	// A template may hold more than the path.
 	expect(built("run(`cd ${import.meta.dir}/../../.. && cat ${name}`)")).toEqual(["."]);
 	expect(built("run(`--config=${join(import.meta.dir, '../../../bunfig.toml')}`)")).toEqual(["bunfig.toml"]);
@@ -117,9 +118,32 @@ test("a specifier with a part known only at run time names its literal start", (
 		'await import(`@shared/${name}`);\nrequire("#lib/" + name + "/x");\nawait import(name);\nawait import(`../${name}`);\nawait import("@shared-" + name);',
 	);
 	expect(prefixes).toEqual([
-		{ text: "@shared/", line: 1 },
-		{ text: "#lib/", line: 2 },
-		{ text: "@shared-", line: 5 },
+		{ text: "@shared/", climbs: false, line: 1 },
+		{ text: "#lib/", climbs: false, line: 2 },
+		{ text: "@shared-", climbs: false, line: 5 },
+	]);
+	const climbing = (text: string) => jsSource(FILE, text).prefixes.map(({ text, climbs }) => [text, climbs]);
+	for (const specifier of [
+		"`@shared/${name}/../other/value`",
+		"`@shared/${name}/x/../../value`",
+		"`@shared/${first}/${second}/../value`",
+		'"@shared/" + name + "/../value"',
+		'join("@shared", name, "..", "value")',
+	])
+		expect([specifier, climbing(`await import(${specifier});`)]).toEqual([specifier, [["@shared/", true]]]);
+	// A climb inside the unknown part is one too.
+	for (const part of ["`${name}/../x`", 'flag ? "../x" : "y"'])
+		expect([part, climbing(`await import("@shared/" + (${part}));`)]).toEqual([
+			part,
+			[[expect.stringMatching(/^@shared\//), true]],
+		]);
+	// A literal climb before it is part of the start, as is a dotted name.
+	expect(
+		climbing("import(`@shared/..${name}`);\nimport(`@shared/x/../${name}`);\nimport(`@shared/${name}..x`);"),
+	).toEqual([
+		["@shared/..", false],
+		["@shared/x/../", false],
+		["@shared/", false],
 	]);
 });
 
