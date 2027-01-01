@@ -18,8 +18,15 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { alive, currentOwner, type Owner } from "./supervise";
 
-/** Another live process holds the directory lock. */
-class Busy extends Error {}
+/** Another live process holds the directory lock: `owner`, when its file names one. */
+export class Busy extends Error {
+	constructor(
+		message: string,
+		readonly owner?: Owner,
+	) {
+		super(message);
+	}
+}
 
 /** A live holder outlasted the caller's patience. */
 export class LockTimeout extends Error {}
@@ -227,7 +234,7 @@ export function acquire(lock: string, resource: string): string {
 					throw new Error(
 						`${resource} is locked by process ${owner.pid} on another host (${owner.host ?? "unknown"}); remove ${lock} once that process is gone`,
 					);
-				else if (alive(owner)) throw new Busy(`${resource} is locked by process ${owner.pid}: ${lock}`);
+				else if (alive(owner)) throw new Busy(`${resource} is locked by process ${owner.pid}: ${lock}`, owner);
 				try {
 					unlinkSync(join(lock, holder));
 				} catch (error) {

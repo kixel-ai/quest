@@ -4,7 +4,7 @@
 
 Close the verified task-cache soundness holes across `packages/cli/src/ci/{task-tree,test,js-workspace,cargo-cache,task-cache,mise-problem,mise}.ts` and `packages/core/src/manifest.ts` where changing symlinks, JS/Cargo workspace configs, or patch files produces a false cache hit, while preserving the documented `QUEST_TIER`/`QUEST_BASE` cross-tier caching contract (`docs/caching.md:240-241`), backed by a differential mutation property suite.
 
-Non-goals: dynamic command-derived task inputs (`#3007`), unit-scoped `after` (`#2832`), dev-shell caching (`/quest/m0/ci/fix-shell-cache-soundness-and-herd.md`), or splitting `ci/test.ts` and `core/manifest.ts` into sub-modules (`/quest/m1/cli-redesign/split-ci-test-and-manifest-monoliths.md`).
+Non-goals: dynamic command-derived task inputs (`#3007`), unit-scoped `after` (`#2832`), dev-shell caching, or splitting `ci/test.ts` and `core/manifest.ts` into sub-modules (`/quest/m1/cli-redesign/split-ci-test-and-manifest-monoliths.md`).
 
 ## Plan
 

@@ -83,7 +83,13 @@ List files the dev shells read in `[repo] shell`. Quest already includes
 `flake.nix`, `flake.lock`, and for derivation lookup, the root files
 `mkFlake` probes. It checks that those tracked inputs alone reproduce each
 shell before reusing its derivation in every worktree of the same clone;
-other clones verify their own. If the check fails,
+other clones verify their own. An input locked from outside the checkout can
+probe any file the flake hands it, so with one the names of all tracked files key
+the derivation too, and adding or removing one evaluates the shell again. If
+such a flake also mentions `submodules`, any submodule that is no path input
+keeps evaluation live. The
+variables that locate Nix's configuration and store, such as `NIX_CONF_DIR`,
+`XDG_CONFIG_HOME`, and `HOME`, are also in the key. If the check fails,
 declare missing inputs or avoid embedding the whole flake in the shell.
 For relative path inputs rooted in the checkout, such as `path:./sub` naming a
 submodule, Quest keys and copies the input's whole tracked working tree, so
@@ -92,8 +98,8 @@ submodule's working tree only while the checkout's own tracked files differ
 from its commit, so a clean checkout leaves the lookup to Nix's evaluation
 cache. If the filtered copy can't reproduce a shell with a path input, Quest
 keeps evaluating it live. External paths, nested or uninitialized submodules,
-links out of an input, missing lockfiles and other custom existence probes also
-keep evaluation live.
+links out of an input, missing lockfiles and other existence probes in the
+declared files also keep evaluation live.
 
 Quest evaluates each distinct shell of the selected tasks, cached or not, once
 per run (the run's shell evaluation and capture times sum across those shells).
@@ -103,26 +109,28 @@ captures it with `nix develop --command env -0` after the shell hook runs,
 starting from the stable non-secret inputs below and stripping temporary
 directories `nix develop` deletes on exit. It persists only the non-secret delta
 under `$XDG_CACHE_HOME/quest/dev-shell-env.sqlite` (never secrets or session IDs),
-keyed by derivation path and stable non-secret inputs (except `PATH`), and
-merges live credentials and session variables at runtime. `QUEST_DEV_SHELL` and
+keyed by derivation path and stable non-secret inputs, and merges live credentials and session variables at runtime. `QUEST_DEV_SHELL` and
 output variables such as `out` are rewritten for the active checkout, so
-worktrees of the same shell share one capture. A delta that references the
-checkout path elsewhere, or replaces `PATH` instead of prepending the shell's
-tools, is keyed by the canonical repository root and caller `PATH` as well.
+worktrees of the same shell share one capture. Quest's stock hooks depend on the
+caller's `PATH` only for the `mbx` they find there, so a shell with no other
+`shellHook` is keyed by that `mbx` alone. One with a hook of its own is keyed by
+the whole `PATH`. A delta that references the checkout path elsewhere, or replaces
+`PATH` instead of prepending the shell's tools, is keyed by the canonical
+repository root as well.
 
 Repositories whose custom `shellHook` reads mutable untracked files, mutates the
 checkout (such as installing dependencies), derives values from the checkout
 name (such as `basename "$PWD"`), or reads other caller variables should opt out
 with `[repo] shell_env_cache = false` or `QUEST_NO_SHELL_ENV_CACHE=1`.
-Processes that miss the same shell at once share one evaluation and one
+Processes that miss the same key at once share one evaluation and one
 capture. The rest wait up to five minutes on a lock in `dev-shell-lock`, then
-do the work themselves.
+do the work themselves. If the process doing it dies, one of them takes over.
 `--no-local-cache` neither reads nor writes `dev-shell-env.sqlite`, capturing fresh
 with the original carried inputs. Quest also recaptures if the cached Nix shell
 was garbage-collected or the stock mbx Cargo shim changes. A capture that
-exports live-only variables stays in memory and marks the shell so later runs
-capture that way directly; a run with an inline `NIX_CONFIG` also stays in
-memory without marking the shell.
+exports live-only variables stays in memory and marks the shell in that
+checkout, so its later runs capture that way directly; a run with an inline
+`NIX_CONFIG` also stays in memory without marking the shell.
 
 `--no-cache` bypasses all caches. Each keyed task (and `cargo metadata` when
 caching is enabled) runs directly in that merged environment without re-entering
@@ -148,6 +156,7 @@ entered shell. A keyed task gets:
   `GH_TOKEN`, `GITHUB_TOKEN`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
   `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`,
   `DBUS_SESSION_BUS_ADDRESS`, `XDG_CONFIG_DIRS`, `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`, `NIX_REMOTE`,
+  `NIX_CONF_DIR`, `NIX_STORE`, `NIX_STORE_DIR`,
   and certificate settings, an agent session's ID, the `QUEST_GATE_*`,
   `MBX_*`, and `AWS_*` variables, and what Windows needs to start a program
 - unrecorded, each variable its `pass` list names, such as

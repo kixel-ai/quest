@@ -23,4 +23,3 @@ Decided 2026-12-31 (maintainer, `/quest-plan` after codebase bug hunt): ✅ spli
 ## Required
 
 - [Eliminate false cache hits in quest test, JS/Cargo workspace hashing, and mise checks](/quest/m0/ci/fix-task-and-workspace-cache-soundness.md) - patches `test.ts` and `manifest.ts` before they are split
-- [Fix dev-shell cache soundness holes and shellTurn thundering herd](/quest/m0/ci/fix-shell-cache-soundness-and-herd.md) - patches `shell-cache.ts` before it is split

@@ -16,13 +16,14 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { matches } from "@kixel-ai/quest-core/paths";
 import { type DiskCache, sqliteCache } from "../sys/disk-cache";
 import { GitError, git } from "../sys/git";
 import { nativeRealpath } from "../sys/path";
 import { pathExecutable } from "../sys/program";
-import { acquire, privateDirectory, unlock, waiting } from "../sys/state-io";
+import { acquire, Busy, privateDirectory, unlock, waiting } from "../sys/state-io";
+import { alive, type Owner } from "../sys/supervise";
 import { fileKey, type TreeFile, treeFiles } from "./task-tree";
 
 export const DEV_SHELL_ENV_LIMIT = 16 * 1024 * 1024;
@@ -94,18 +95,21 @@ const SHELL_LOCK_TIMEOUT_MS = 5 * 60_000;
 
 /**
  * Run `lookup`, which checks the cache before filling it, while no other process fills `key`, so agents missing at once
- * share one evaluation. The lock only saves work: a process that had to wait reads the cache once it is free, and
- * should the holder have left nothing there, as for a shell no cache can keep, does its own work beside the other
- * waiters rather than in a queue. One that cannot take the lock does the same.
+ * share one evaluation. The lock only saves work: should a live holder have finished and left nothing in the cache, as
+ * for a shell no cache can keep, the waiters run `after` beside each other rather than in a queue. A holder that
+ * died left its work undone, so the waiter that follows it keeps the lock and fills the cache for the rest. One that
+ * cannot take the lock does its own work.
  */
 async function shellTurn<T>(
 	{ name, env, lockTimeoutMs = SHELL_LOCK_TIMEOUT_MS }: ShellLookup & ShellPatience,
 	key: string,
 	lookup: () => Promise<T>,
+	after = lookup,
 ): Promise<T> {
 	const root = privateCacheRoot(env, "quest test waits on the locks it holds");
 	const lock = join(privateDirectory(join(root, "dev-shell-lock")), key);
-	let waited = false;
+	// The last holder seen. Any waiter may reclaim a dead one's lock, so each judges for itself whether it died.
+	let holder: Owner | undefined;
 	let token: string;
 	try {
 		token = await waiting(
@@ -113,7 +117,7 @@ async function shellTurn<T>(
 				try {
 					return acquire(lock, `the ${name} dev shell`);
 				} catch (error) {
-					waited = true;
+					holder = error instanceof Busy ? error.owner : undefined;
 					throw error;
 				}
 			},
@@ -131,9 +135,9 @@ async function shellTurn<T>(
 			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 		}
 	};
-	if (waited) {
+	if (holder !== undefined && alive(holder)) {
 		release();
-		return lookup();
+		return after();
 	}
 	try {
 		return await lookup();
@@ -176,6 +180,9 @@ const SHELL_PROBES = new Set([
 	".taplo.toml",
 	"taplo.toml",
 ]);
+
+/** What an existence check sees of a tracked path whose bytes no key covers. */
+type Presence = { kind: "file" | "directory" } | { kind: "link"; target: string };
 
 /** A tracked file of the directory `input` a relative path input names, keyed by the id Git gives its working bytes. */
 type PathFile = TreeFile & { input: string };
@@ -282,10 +289,29 @@ function readPathFile(top: string, { path, mode, oid }: PathFile): Buffer | unde
 	return blobId(bytes, oid.length === 64 ? "sha256" : "sha1") === oid ? bytes : undefined;
 }
 
-/** Snapshot exactly the working bytes the filtered flake will see, with Git deciding membership. */
+/**
+ * Whether the flake locks an input from outside the checkout, whose code can probe any file the flake passes it. A lock
+ * nobody can parse counts as one.
+ */
+function locksExternal(lock: string): boolean {
+	try {
+		const { nodes } = JSON.parse(lock) as { nodes?: Record<string, { locked?: { type?: string } }> };
+		return Object.values(nodes ?? {}).some(({ locked }) => locked !== undefined && locked.type !== "path");
+	} catch {
+		return true;
+	}
+}
+
+/**
+ * Snapshot exactly the working bytes the filtered flake will see, with Git deciding membership. `present` holds what
+ * an existence check may see beyond those bytes: the roots `mkFlake` probes, or, since nothing tells what the code of an
+ * external input probes, every tracked path once the flake locks one.
+ */
 function shellInputs(top: string, patterns: string[]) {
 	const files = new Map<string, { bytes: Buffer; executable: boolean }>();
-	const present = new Map<string, "file" | "directory">();
+	const present = new Map<string, Presence>();
+	const lockFile = join(top, "flake.lock");
+	const external = existsSync(lockFile) && locksExternal(readFileSync(lockFile, "utf8"));
 	// A declared gitlink must be covered by a relative input before we can reproduce it.
 	const gitlinks = new Map<string, boolean>();
 	for (const entry of git(top, ["ls-files", "--stage", "-z"]).split("\0")) {
@@ -295,19 +321,28 @@ function shellInputs(top: string, patterns: string[]) {
 		const include = path === "rust-toolchain.toml" || patterns.some((pattern) => matches(pattern, path));
 		if (entry.startsWith("160000 ")) {
 			gitlinks.set(path, include || SHELL_PROBES.has(root));
+			if (external) present.set(path, { kind: "directory" });
 			continue;
 		}
-		if (!include && (!SHELL_PROBES.has(root) || present.has(root))) continue;
+		const probed = SHELL_PROBES.has(root);
+		if (!include && !external && (!probed || present.has(root))) continue;
 		const full = join(top, path);
 		const info = lstatSync(full, { throwIfNoEntry: false });
 		if (!info) continue;
-		// Don't follow links in the filtered tree.
-		if (!info.isFile() || realpathSync(full) !== full) return null;
-		if (SHELL_PROBES.has(root)) present.set(root, root === path ? "file" : "directory");
+		// Don't follow links in the filtered tree, which copies one that only an external input could see as a link.
+		const link = info.isSymbolicLink() && !include && (external || !probed);
+		if (!(info.isFile() || link) || join(realpathSync(dirname(full)), basename(full)) !== full) return null;
+		if (external) present.set(path, link ? { kind: "link", target: readlinkSync(full) } : { kind: "file" });
+		else if (probed) present.set(root, { kind: root === path ? "file" : "directory" });
 		if (include) files.set(path, { bytes: readFileSync(full), executable: !!(info.mode & 0o100) });
 	}
 	// Without a tracked lock Nix can resolve new versions without a working-tree edit.
 	if (!files.has("flake.nix") || !files.has("flake.lock")) return null;
+	// An edit since may have added the first external input.
+	if (locksExternal(files.get("flake.lock")!.bytes.toString()) !== external) return null;
+	// `self.submodules` shows an external input the submodules' files, which only a path input's key covers.
+	if (external && /\bsubmodules\b/.test(files.get("flake.nix")!.bytes.toString()))
+		for (const path of gitlinks.keys()) gitlinks.set(path, true);
 	const paths = shellPaths(top, files.get("flake.lock")!.bytes.toString(), gitlinks);
 	if ([...gitlinks.values()].includes(true)) return null;
 	return paths && { files, present, paths };
@@ -319,7 +354,8 @@ const PROBE =
 /**
  * A successful comparison cannot distinguish a negative existence check from no check at all.
  * Keep custom probes live, including those in imported expressions. Quest itself imports mkFlake
- * locally, whose sole probe helper reads the root names above. In a file of the path input `input`, whose
+ * locally, whose sole probe helper reads the root names above. An external input's probes need no such search: the
+ * names of every tracked file key them. In a file of the path input `input`, whose
  * whole tracked tree is keyed, a probe of a literal relative path that stays inside the input is covered.
  */
 function customProbe(path: string, bytes: Buffer, input?: string): boolean {
@@ -371,6 +407,9 @@ async function devShellAsync({ nix, top, name, env, flake = top }: ShellLookup &
 	return noShell(name);
 }
 
+/** Variables telling Nix where its configuration and store are. Dev shells set some themselves, so they key entries. */
+const NIX_LOCATIONS = ["HOME", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "NIX_CONF_DIR", "NIX_STORE", "NIX_STORE_DIR"];
+
 /** Reuse a checkout's shell derivation only after its declared sources alone reproduced it. */
 export async function cachedDevShell(
 	options: ShellLookup &
@@ -390,11 +429,13 @@ export async function cachedDevShell(
 	// give the derivation. Distinct clones still keep their own.
 	const repository = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const key = digest({
-		version: 3,
+		version: 4,
 		repository: nativeRealpath(repository),
 		nix: nativeRealpath(nix),
 		// NixOS sets it on every host. Pure flake evaluation ignores it, but keying on it costs nothing.
 		nixPath: env.NIX_PATH ?? null,
+		// Each names a place Nix reads its configuration from, or the store it answers for.
+		config: NIX_LOCATIONS.map((name) => env[name] ?? null),
 		system: nixSystem(),
 		output: options.name,
 		patterns,
@@ -430,12 +471,14 @@ export async function cachedDevShell(
 		// Nix can reject a path: flake with a symlinked ancestor, such as /tmp on macOS.
 		const dir = nativeRealpath(mkdtempSync(join(tmpdir(), "quest-flake-")));
 		try {
-			for (const [path, kind] of present) {
+			for (const [path, entry] of present) {
 				if (files.has(path) || paths.has(path)) continue;
-				if (kind === "directory") mkdirSync(join(dir, path));
+				const dest = join(dir, path);
+				mkdirSync(entry.kind === "directory" ? dest : dirname(dest), { recursive: true });
+				if (entry.kind === "link") symlinkSync(entry.target, dest);
 				// pathExists sees the placeholder, but readFile rejects NUL. An empty file can parse as
 				// valid TOML and mask a content dependency until a later edit changes a default.
-				else writeFileSync(join(dir, path), "\0");
+				else if (entry.kind === "file") writeFileSync(dest, "\0");
 			}
 			for (const [path, { bytes, executable }] of files) {
 				const dest = join(dir, path);
@@ -508,7 +551,7 @@ const TRANSIENT = ["NIX_BUILD_TOP", "PWD", "OLDPWD", "SHLVL", "_"];
 const MARK = "\0quest-env\0";
 
 /** Schema version of cached dev-shell environment deltas; raise whenever the delta shape or semantics change. */
-export const DEV_SHELL_ENV_SCHEMA_VERSION = 3;
+export const DEV_SHELL_ENV_SCHEMA_VERSION = 4;
 
 /**
  * The variable a repository's dev shell sets to its root. `IN_NIX_SHELL` alone cannot tell this repository's dev
@@ -532,6 +575,9 @@ export const SHELL_STABLE_VARIABLES = [
 	"CARGO_BUILD_JOBS",
 	"NIX_USER_CONF_FILES",
 	"NIX_REMOTE",
+	"NIX_CONF_DIR",
+	"NIX_STORE",
+	"NIX_STORE_DIR",
 	"NIX_SSL_CERT_FILE",
 	"SSL_CERT_FILE",
 	"XDG_CACHE_HOME",
@@ -708,8 +754,7 @@ export function diffShellEnvironment(
 
 /**
  * Whether `delta`, captured in the checkout at `top`, holds for every checkout of the same shell: it names the
- * checkout nowhere outside its rooted variables, and only prepends to the caller's `PATH`, which therefore needs no
- * place in its key.
+ * checkout nowhere outside its rooted variables, and only prepends to the caller's `PATH`.
  */
 function sharedShellEnvironment(delta: DevShellEnvDelta, top: string): boolean {
 	if ("PATH" in delta.set || delta.unset.includes("PATH")) return false;
@@ -859,6 +904,21 @@ function installedMbxShim(top: string, env: Record<string, string>): string | nu
 	}
 }
 
+// The blocks Quest's own hooks add: `mkFlake`'s, which finds the checkout's root, and nix/mbx-shell-hook.sh.
+const STOCK_HOOKS = [
+	/^QUEST_DEV_SHELL=\$PWD\n[\s\S]*?^ +unset QUEST_DEV_SHELL\nfi$/m,
+	/^if command -v mbx >\/dev\/null; then\n(?: +#.*\n)* +quest_mbx_shim=[\s\S]*?^ +unset quest_mbx_shim\nfi$/m,
+];
+
+/**
+ * Whether the hook of the shell `env` may act on the caller's `PATH`, which it still has behind the shell's tools. Any
+ * command can, so only Quest's stock hooks are known not to, past the `mbx` one of them looks up.
+ */
+export function hookReadsPath(env: Record<string, string>): boolean {
+	const own = STOCK_HOOKS.reduce((hook, stock) => hook.replace(stock, ""), env.shellHook ?? "");
+	return own.split("\n").some((line) => !/^\s*(#.*)?$/.test(line));
+}
+
 /** The shell to capture, as {@link cachedShellDelta} finds it. */
 type ShellCapture = ShellTarget & { drvPath: string; env: NodeJS.ProcessEnv };
 
@@ -884,21 +944,32 @@ export async function cachedShellEnvironment(
 
 /**
  * What the shell sets over any caller's environment, from disk when valid, or null when only a live `nix develop`
- * reproduces it. A delta that names no checkout is kept for every checkout of the shell, such as each agent's worktree,
- * under a key without the checkout or the caller's `PATH`; one that does is kept for its checkout alone.
+ * reproduces it. A delta that names no checkout is kept for every checkout of the shell, such as each agent's worktree;
+ * one that does is kept for its checkout alone, as is the verdict that a shell is live, which can come from a file only
+ * that checkout holds. The caller's whole `PATH` is in the key unless no hook can act on more of it than its `mbx`.
+ * `ownPath` takes turns only with callers of the same `PATH`.
  */
-export async function cachedShellDelta(options: ShellCapture & ShellPatience): Promise<DevShellEnvDelta | null> {
+export async function cachedShellDelta(
+	options: ShellCapture & ShellPatience & { ownPath?: boolean },
+): Promise<DevShellEnvDelta | null> {
 	// Inline Nix config can contain credentials.
 	if (options.env.NIX_CONFIG !== undefined) return null;
 	const sanitizedBase = sanitizeShellBase(options.env);
-	const { PATH: _path, ...pathless } = sanitizedBase;
+	const mbx = pathExecutable("mbx", sanitizedBase, process.platform) ?? "";
+	// The stock hook depends on `PATH` through the mbx it finds there alone.
+	const mbxBase = { ...sanitizedBase, PATH: mbx };
 	const keys = {
-		shared: devShellEnvKey(options.drvPath, null, pathless),
+		// A wrong verdict only costs speed, so each session's own `PATH` needs no new one.
+		live: devShellEnvKey(options.drvPath, options.top, mbxBase),
+		shared: devShellEnvKey(options.drvPath, null, mbxBase),
+		path: devShellEnvKey(options.drvPath, null, sanitizedBase),
 		checkout: devShellEnvKey(options.drvPath, options.top, sanitizedBase),
 	};
 	const cache = devShellEnvCache(options.env);
 	try {
-		const hit = (await cache.get(keys.shared)) ?? (await cache.get(keys.checkout));
+		if ((await cache.get(keys.live)) !== undefined) return null;
+		const hit = (await cache.get(keys.checkout)) ?? (await cache.get(keys.path)) ?? (await cache.get(keys.shared));
+		// No other key holds a live verdict.
 		if (hit?.kind === "live") return null;
 		// Nix keeps the shell closure reachable from this store path. Capture again if GC removed it.
 		if (hit?.set.NIX_GCROOT && existsSync(hit.set.NIX_GCROOT)) {
@@ -907,7 +978,12 @@ export async function cachedShellDelta(options: ShellCapture & ShellPatience): P
 		}
 		if (options.lockTimeoutMs !== 0) {
 			cache.close?.();
-			return shellTurn(options, keys.shared, () => cachedShellDelta({ ...options, lockTimeoutMs: 0 }));
+			const capture = () => cachedShellDelta({ ...options, lockTimeoutMs: 0 });
+			// Only a capture tells whether the hook keys its caller's `PATH`. Should another caller's leave nothing for this
+			// one, those with the same `PATH` take a turn of their own.
+			return options.ownPath
+				? shellTurn(options, keys.path, capture)
+				: shellTurn(options, keys.shared, capture, () => cachedShellDelta({ ...options, ownPath: true }));
 		}
 
 		// Capturing a shell can run for minutes. Reopen only when the resulting delta is ready to store.
@@ -915,9 +991,9 @@ export async function cachedShellDelta(options: ShellCapture & ShellPatience): P
 		const before = installedMbxShim(options.top, sanitizedBase);
 		const captured = await shellEnvironment(options, sanitizedBase);
 		// A hook exporting live-only values needs the original inputs and cannot share a disk entry. Marking the shell so
-		// spares every later run, in any checkout, this capture.
+		// spares this checkout's later runs the capture. Others may lack what it exported, such as an untracked `.env`.
 		if (Object.keys(captured).some(isSensitiveOrEphemeralEnv)) {
-			await cache.set(keys.shared, { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "live" });
+			await cache.set(keys.live, { version: DEV_SHELL_ENV_SCHEMA_VERSION, kind: "live" });
 			return null;
 		}
 
@@ -926,7 +1002,10 @@ export async function cachedShellDelta(options: ShellCapture & ShellPatience): P
 		if (hasMbxHook) delta.mbxShim = installedMbxShim(options.top, captured);
 		// Setup may have changed during capture. Only record a stable answer from the stock hook.
 		if (delta.set.NIX_GCROOT && (!hasMbxHook || before === delta.mbxShim))
-			await cache.set(sharedShellEnvironment(delta, options.top) ? keys.shared : keys.checkout, delta);
+			await cache.set(
+				!sharedShellEnvironment(delta, options.top) ? keys.checkout : hookReadsPath(captured) ? keys.path : keys.shared,
+				delta,
+			);
 		return delta;
 	} finally {
 		cache.close?.();

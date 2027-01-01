@@ -2,7 +2,7 @@
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -15,6 +15,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
+import { hostname } from "node:os";
 import { delimiter, join } from "node:path";
 import { promisify } from "node:util";
 import { readJunit, splitJunit } from "@kixel-ai/quest-core/ci-reports";
@@ -50,6 +51,7 @@ import {
 	diffShellEnvironment,
 	digest,
 	fileKey,
+	hookReadsPath,
 	inputFiles,
 	isSensitiveOrEphemeralEnv,
 	nixSystem,
@@ -1202,6 +1204,55 @@ test.if(posix)("dev-shell lookup reuses a path input whose probes stay inside it
 		expect(await probe(source), source).toEqual(["live", "live"]);
 });
 
+test.if(posix)("an external input keys the names of every tracked file, which its code may probe", async () => {
+	const top = initRepository(tempDir());
+	const git = (...args: string[]) => execFileSync("git", ["-C", top, ...args], { stdio: "ignore" });
+	const locked = { type: "github", owner: "a", repo: "b" };
+	writeFileSync(join(top, "flake.nix"), "{}");
+	writeFileSync(join(top, "flake.lock"), JSON.stringify({ nodes: { root: {}, dep: { locked } } }));
+	mkdirSync(join(top, "src"));
+	writeFileSync(join(top, "src/a"), "1");
+	symlinkSync("src/a", join(top, "link"));
+	mkdirSync(join(top, ".github"));
+	symlinkSync("../src/a", join(top, ".github/link"));
+	git("add", "-A");
+	const lookup = fakeNix();
+	const expectOutcome = async (outcome: string, why: string) => expect((await lookup(top)).outcome, why).toBe(outcome);
+	const first = await lookup(top);
+	expect(first.outcome).toBe("checked");
+	// The copy shows an existence check what the checkout does.
+	expect(first.copy).toEqual([
+		"./.github",
+		"./.github/link",
+		"./flake.lock",
+		"./flake.nix",
+		"./link",
+		"./src",
+		"./src/a",
+	]);
+	await expectOutcome("hit", "unchanged");
+	writeFileSync(join(top, "src/a"), "2");
+	await expectOutcome("hit", "an undeclared edit");
+	writeFileSync(join(top, "src/go.mod"), "");
+	await expectOutcome("hit", "an untracked file, which Nix leaves out");
+	git("add", "src/go.mod");
+	await expectOutcome("checked", "a tracked file");
+	await expectOutcome("hit", "the same file again");
+	rmSync(join(top, "src/go.mod"));
+	await expectOutcome("hit", "a deleted file, as before it was added");
+	rmSync(join(top, "link"));
+	symlinkSync("missing", join(top, "link"));
+	await expectOutcome("checked", "a retargeted link");
+	const { top: parent, git: run } = submoduleCheckout();
+	writeFileSync(join(parent, "flake.lock"), JSON.stringify({ nodes: { root: {}, dep: { locked } } }));
+	expect([(await lookup(parent)).outcome, (await lookup(parent)).outcome]).toEqual(["checked", "hit"]);
+	// A probe sees into submodules once the flake asks for them, and no key covers their files.
+	writeFileSync(join(parent, "flake.nix"), "{ inputs.self.submodules = true; }");
+	expect([(await lookup(parent)).outcome, (await lookup(parent)).outcome]).toEqual(["live", "live"]);
+	run(parent, "rm", "-q", "--cached", "sub");
+	expect((await lookup(parent)).outcome).toBe("checked");
+});
+
 test.if(posix)("dev-shell lookup stays live for path inputs no copy of the checkout reproduces", async () => {
 	const lookup = fakeNix();
 	const twice = async (top: string, why: string) => {
@@ -1236,7 +1287,7 @@ test.if(posix)("dev-shell lookup stays live for path inputs no copy of the check
  * A checkout, and a stand-in for Nix that logs each call. After `hold()`, the next call blocks from when `held()`
  * resolves until `release()`.
  */
-function shellRace(flake = "{}") {
+function shellRace(flake = "{}", hook = "") {
 	const top = initRepository(tempDir());
 	for (const [path, text] of [
 		["flake.nix", flake],
@@ -1255,7 +1306,7 @@ function shellRace(flake = "{}") {
 		`#!/bin/sh
 echo "$1" >> '${log}'
 if rm '${hold}' 2>/dev/null; then echo > '${held}'; read -r _ < '${release}'; fi
-if [ "$1" = develop ]; then printf '\\0quest-env\\0NIX_GCROOT=${drvPath}\\0TOOL=1\\0'; else echo '${drvPath}'; fi
+if [ "$1" = develop ]; then printf '\\0quest-env\\0NIX_GCROOT=${drvPath}\\0TOOL=1\\0shellHook=${hook}\\0PATH=%s\\0' "$PATH"; else echo '${drvPath}'; fi
 `,
 		{ mode: 0o755 },
 	);
@@ -1266,12 +1317,14 @@ if [ "$1" = develop ]; then printf '\\0quest-env\\0NIX_GCROOT=${drvPath}\\0TOOL=
 		drvPath,
 		resolve: (lockTimeoutMs?: number) =>
 			cachedDevShell({ ...shell, patterns: ["flake.nix", "flake.lock"], useCache: true, lockTimeoutMs }),
-		capture: (lockTimeoutMs?: number) => cachedShellDelta({ ...shell, drvPath, lockTimeoutMs }),
+		capture: (lockTimeoutMs?: number, PATH = env.PATH) =>
+			cachedShellDelta({ ...shell, env: { ...env, PATH }, drvPath, lockTimeoutMs }),
 		hold: () => writeFileSync(hold, ""),
 		held: () => run("cat", [held]),
 		release: () => run("sh", ["-c", 'echo > "$1"', "sh", release]),
 		calls: () => readFileSync(log, "utf8").trim().split("\n"),
 		clear: () => rmSync(join(bin, "cache"), { recursive: true }),
+		lockRoot: join(bin, "cache/quest/dev-shell-lock"),
 		locks: () => readdirSync(join(bin, "cache/quest/dev-shell-lock")),
 	};
 }
@@ -1284,6 +1337,66 @@ test.if(posix)("concurrent misses of one dev shell share an evaluation and a cap
 	const deltas = await Promise.all([1, 2, 3].map(() => race.capture()));
 	expect(deltas.map((delta) => delta?.set.TOOL)).toEqual(["1", "1", "1"]);
 	expect(race.calls().slice(2)).toEqual(["develop"]);
+	expect(race.locks()).toEqual([]);
+});
+
+/** Start `lookups`, and return them once each has said it waits on a live holder. */
+async function waitingOnLock<T>(lookups: (() => Promise<T>)[]): Promise<Promise<T>[]> {
+	let waiting = 0;
+	const write = process.stderr.write;
+	const everyone = new Promise<void>((resolve) => {
+		process.stderr.write = ((text: string) => {
+			if (text.startsWith("quest: waiting: ") && ++waiting === lookups.length) resolve();
+			return true;
+		}) as typeof write;
+	});
+	try {
+		const started = lookups.map((lookup) => lookup());
+		await everyone;
+		return started;
+	} finally {
+		process.stderr.write = write;
+	}
+}
+
+test.if(posix)("waiters whose PATH the holder's capture does not fit share one of their own", async () => {
+	const race = shellRace("{}", "tool");
+	race.hold();
+	const holder = race.capture();
+	await race.held();
+	const path = `${tempDir()}:${process.env.PATH}`;
+	const waiters = await waitingOnLock([1, 2, 3].map(() => () => race.capture(undefined, path)));
+	await race.release();
+	expect((await Promise.all([holder, ...waiters])).map((delta) => delta?.set.TOOL)).toEqual(Array(4).fill("1"));
+	expect(race.calls()).toEqual(["develop", "develop"]);
+});
+
+test.if(posix)("waiters whose holder died share one evaluation", async () => {
+	const race = shellRace();
+	race.hold();
+	const crashed = race.resolve();
+	await race.held();
+	// Hand the lock to a process that can die while this one waits on it.
+	const child = spawn("sleep", ["600"], { stdio: "ignore" });
+	const exited = new Promise((resolve) => child.once("exit", resolve));
+	try {
+		const lock = join(race.lockRoot, race.locks()[0]!);
+		const start =
+			process.platform === "linux"
+				? readFileSync(`/proc/${child.pid}/stat`, "utf8").split(") ").pop()!.split(" ")[19]
+				: undefined;
+		writeFileSync(join(lock, readdirSync(lock)[0]!), JSON.stringify({ host: hostname(), pid: child.pid, start }));
+		const waiters = await waitingOnLock([1, 2, 3].map(() => race.resolve));
+		child.kill("SIGKILL");
+		await exited;
+		expect(await Promise.all(waiters)).toEqual(Array(3).fill(race.drvPath));
+		// The dead holder's call, then one live and one filtered evaluation for all three.
+		expect(race.calls()).toEqual(Array(3).fill("path-info"));
+	} finally {
+		child.kill("SIGKILL");
+	}
+	await race.release();
+	expect(await crashed).toBe(race.drvPath);
 	expect(race.locks()).toEqual([]);
 });
 
@@ -1323,6 +1436,98 @@ test.if(posix)("a dev shell the cache can never keep takes no turns", async () =
 	expect(await holder).toBe(race.drvPath);
 });
 
+/**
+ * Captures of one shell whose hook reads `hook`, runs the caller's `tool`, and exports its checkout's `.env`. `tools`
+ * makes a directory of programs to put on the caller's `PATH`, and `count` tells how many captures ran.
+ */
+function hookShell(hook: string) {
+	const bin = tempDir();
+	const [nix, log, root] = [join(bin, "nix"), join(bin, "log"), join(bin, "root")];
+	writeFileSync(root, "");
+	writeFileSync(join(bin, "hook"), hook);
+	writeFileSync(log, "");
+	writeFileSync(
+		nix,
+		`#!/bin/sh
+echo >> '${log}'
+printf '\\0quest-env\\0NIX_GCROOT=${root}\\0PATH=/tools:%s\\0TOOL=%s\\0shellHook=' "$PATH" "$(tool 2>/dev/null)"
+/bin/sh -c 'PATH=$1; cat "$2"' sh '${process.env.PATH}' '${join(bin, "hook")}'
+printf '\\0'
+if [ -f .env ]; then read -r line < .env; printf '%s\\0' "$line"; fi
+`,
+		{ mode: 0o755 },
+	);
+	const tools = (programs: Record<string, string>) => {
+		const dir = tempDir();
+		for (const [name, text] of Object.entries(programs))
+			writeFileSync(join(dir, name), `#!/bin/sh\necho '${text}'\n`, { mode: 0o755 });
+		return dir;
+	};
+	return {
+		tools,
+		count: () => readFileSync(log, "utf8").length,
+		capture: (top: string, PATH: string) =>
+			cachedShellDelta({
+				nix,
+				top,
+				name: "default",
+				drvPath: "/nix/store/shell.drv",
+				env: { PATH, XDG_CACHE_HOME: join(bin, "cache") },
+			}),
+	};
+}
+
+test.if(posix)("a dev shell whose own hook can read PATH keeps a capture for each PATH", async () => {
+	const shell = hookShell("export TOOL=$(tool)");
+	const [one, two] = [shell.tools({ tool: "1" }), shell.tools({ tool: "2" })];
+	const [a, b] = [tempDir(), tempDir()];
+	for (const top of [a, b, a])
+		for (const [path, value] of [
+			[one, "1"],
+			[two, "2"],
+		] as const)
+			expect((await shell.capture(top, path))?.set.TOOL).toBe(value);
+	expect(shell.count()).toBe(2);
+});
+
+test.if(posix)("a dev shell with only stock hooks keeps a capture for each mbx, whatever else PATH holds", async () => {
+	const source = (path: string) => readFileSync(new URL(`../../../nix/${path}`, import.meta.url), "utf8");
+	const indented = /rootHook = ''\n([\s\S]*?)\n {6}'';/.exec(source("mk-flake.nix"))![1]!;
+	const stock = `${indented.replace(/^ {8}/gm, "")}\n${source("mbx-shell-hook.sh")}`;
+	expect(hookReadsPath({ shellHook: stock })).toBe(false);
+	expect(hookReadsPath({ shellHook: `${stock}\ntool` })).toBe(true);
+	expect(hookReadsPath({ shellHook: `if command -v mbx >/dev/null; then\n  :\nfi\ntool\n${stock}` })).toBe(true);
+	expect(hookReadsPath({})).toBe(false);
+	const locations = { NIX_CONF_DIR: "/a", NIX_STORE: "/b", NIX_STORE_DIR: "/c" };
+	expect(sanitizeShellBase(locations)).toEqual(locations);
+
+	const shell = hookShell(stock);
+	const top = tempDir();
+	const shim = join(shell.tools({ cargo: "" }), "cargo");
+	const mbx = shell.tools({ mbx: `mbx shim: ${shim}` });
+	const plain = () => shell.tools({});
+	// Toggling mbx evicts neither capture.
+	for (const _ of [0, 1, 2]) {
+		expect((await shell.capture(top, plain()))?.mbxShim).toBeNull();
+		expect((await shell.capture(top, `${plain()}:${mbx}`))?.mbxShim).toBe(shim);
+	}
+	expect(shell.count()).toBe(2);
+});
+
+test.if(posix)("a secret one checkout's hook exports keeps only that checkout's shell live", async () => {
+	const shell = hookShell("");
+	const [secret, clean, other] = [tempDir(), tempDir(), tempDir()];
+	writeFileSync(join(secret, ".env"), "GH_TOKEN=x\n");
+	const path = shell.tools({});
+	expect(await shell.capture(secret, path)).toBeNull();
+	expect(await shell.capture(clean, path)).not.toBeNull();
+	expect(await shell.capture(other, path)).not.toBeNull();
+	expect(shell.count()).toBe(2);
+	// The other checkouts' capture doesn't replace the verdict either.
+	expect(await shell.capture(secret, path)).toBeNull();
+	expect(shell.count()).toBe(2);
+});
+
 test.if(posix)("worktrees of one clone share a verified dev shell, and other clones do not", async () => {
 	const top = initRepository(tempDir());
 	const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, ...args], { stdio: "ignore" });
@@ -1356,6 +1561,13 @@ test.if(posix)("worktrees of one clone share a verified dev shell, and other clo
 	// NixOS sets NIX_PATH everywhere, so it keys the entry rather than turning the cache off.
 	expect(await evaluations(top, { NIX_PATH: "nixpkgs=/a" })).toBe(2);
 	expect(await evaluations(worktree, { NIX_PATH: "nixpkgs=/a" })).toBe(0);
+	// So do the places Nix reads its configuration from.
+	for (const name of ["HOME", "XDG_CONFIG_HOME", "XDG_CONFIG_DIRS", "NIX_CONF_DIR", "NIX_STORE", "NIX_STORE_DIR"]) {
+		expect(await evaluations(top, { [name]: "/a" }), name).toBe(2);
+		expect(await evaluations(worktree, { [name]: "/a" }), name).toBe(0);
+		expect(await evaluations(top, { [name]: "/b" }), name).toBe(2);
+	}
+	expect(await evaluations(top)).toBe(0);
 	// Another clone with the same bytes still verifies its own.
 	expect(await evaluations(clone)).toBe(2);
 	// A declared input edited in one worktree misses there alone.
