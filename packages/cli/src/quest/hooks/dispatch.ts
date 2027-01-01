@@ -18,6 +18,7 @@ import {
 	questionDenied,
 	reachHead,
 } from "./codex";
+import { nestedAgentsContext, resetNestedAgents } from "./nested-agents";
 import { delegationDenied, keepStart } from "./shared";
 import type { HookDependencies, HookInput } from "./types";
 
@@ -54,6 +55,19 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 	switch (event) {
 		case "SessionStart":
 		case "SubagentStart": {
+			const harness = deps.codex === true ? "codex" : "claude";
+			let lifecycleNotice: string | undefined;
+			if (
+				!deps.codex &&
+				event === "SessionStart" &&
+				(value.source === "clear" || value.source === "compact") &&
+				typeof value.session_id === "string"
+			)
+				try {
+					resetNestedAgents(deps.env, harness, value.session_id);
+				} catch (error) {
+					lifecycleNotice = `quest: cannot reset nested AGENTS.md state: ${error instanceof Error ? error.message : String(error)}`;
+				}
 			const root = questRoot(value.cwd);
 			if (root === null) return "";
 			// The rules load even when the stub comparison cannot read the checkout, such as a symlink loop.
@@ -66,14 +80,13 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				// The error can quote checkout-controlled file names, which stay out of the rules.
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
 			}
-			const harness = deps.codex === true ? "codex" : "claude";
 			const languages = languageContext(root);
 			const repository = repositoryContext(root);
 			const runaway =
 				event === "SessionStart" &&
 				typeof value.session_id === "string" &&
 				isCachedRunawaySession(deps.env, harness, value.session_id);
-			const told: string[] = [];
+			const told: string[] = lifecycleNotice === undefined ? [] : [lifecycleNotice];
 			const parts = [
 				`${LOADED_NOTE}${CONTEXT}${note}`,
 				...(deps.codex ? [CODEX_POLL_RULE] : []),
@@ -121,7 +134,13 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			const respond = (result: object | undefined) => {
 				const harness = deps.codex ? "codex" : "claude";
 				if (typeof value.session_id === "string" && isCachedRunawaySession(deps.env, harness, value.session_id))
-					result = { ...result, additionalContext: RUNAWAY_ROTATION_NOTICE };
+					result = {
+						...result,
+						additionalContext:
+							result && typeof (result as { additionalContext?: unknown }).additionalContext === "string"
+								? `${(result as { additionalContext: string }).additionalContext}\n\n${RUNAWAY_ROTATION_NOTICE}`
+								: RUNAWAY_ROTATION_NOTICE,
+					};
 				return result === undefined ? "" : JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
 			};
 			const syntax = callSyntax(value.tool_name, deps.codex, deps.platform);
@@ -139,6 +158,27 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				}
 			}
 			if (inside) {
+				if (
+					!deps.codex &&
+					(value.tool_name === "Edit" ||
+						value.tool_name === "Write" ||
+						value.tool_name === "MultiEdit" ||
+						value.tool_name === "NotebookEdit")
+				) {
+					try {
+						const context = nestedAgentsContext(
+							value as Required<Pick<HookInput, "cwd" | "tool_name" | "tool_input">> &
+								Pick<HookInput, "session_id" | "agent_id">,
+							deps.env,
+							questRoot(value.cwd)!,
+						);
+						if (context !== undefined) return respond({ additionalContext: context });
+					} catch (error) {
+						return respond({
+							additionalContext: `quest: nested AGENTS.md injection unavailable: ${error instanceof Error ? error.message : String(error)}`,
+						});
+					}
+				}
 				// Both harnesses send the directory the call runs in as `cwd`, a Codex call's own `workdir` included.
 				const { command } = value.tool_input;
 				const shell = value.tool_name === "Bash" || value.tool_name === "PowerShell";

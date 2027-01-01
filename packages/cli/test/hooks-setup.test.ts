@@ -116,7 +116,11 @@ test("setup replaces an earlier version's entries, including one sharing a group
 	const settings = read(path);
 	expect(settings.hooks.PreToolUse).toEqual([
 		{ matcher: "Bash", hooks: [theirs] },
-		{ matcher: "Bash|PowerShell|AskUserQuestion|mcp__t3-code__delegate_task|mcp__t3-code__tool_call", hooks: [ours] },
+		{
+			matcher:
+				"Bash|PowerShell|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit|mcp__t3-code__delegate_task|mcp__t3-code__tool_call",
+			hooks: [ours],
+		},
 	]);
 	expect(settings.hooks.SessionStart).toEqual([{ matcher: CLAUDE_HOOKS[0]!.matcher, hooks: [ours] }]);
 	expect(setup({ ...claude(path), hooks: [{ event: "Stop" }] })).toEqual([`${path}: installed Quest's hooks`]);

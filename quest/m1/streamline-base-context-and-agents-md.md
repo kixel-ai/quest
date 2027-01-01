@@ -50,4 +50,3 @@ Amended 2026-12-31 (maintainer, `/quest-import` `#3028`): ✅ absorb only the 1-
 ## Related
 
 - [Direct agent-to-agent follow-up intake](/quest/m1/auto-import-t3-intake.md) - later updates the `CONTEXT.md` follow-ups line once host intake deploys
-- [Auto-inject unread nested AGENTS.md before Claude Code edits](/quest/m1/hook-inject-nested-agents-md.md) - covers Claude Code write tools only (`agy` cannot emit `PreToolUse` `additionalContext`, Codex has no file-tool `PreToolUse` hook), so `CONTEXT.md`'s nested-`AGENTS.md` line stays

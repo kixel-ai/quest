@@ -28,7 +28,10 @@ export const CLAUDE_TOOL_CALL = "mcp__t3-code__tool_call";
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
 	{ event: "SubagentStart" },
-	{ event: "PreToolUse", matcher: `Bash|PowerShell|AskUserQuestion|${CLAUDE_DELEGATE}|${CLAUDE_TOOL_CALL}` },
+	{
+		event: "PreToolUse",
+		matcher: `Bash|PowerShell|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit|${CLAUDE_DELEGATE}|${CLAUDE_TOOL_CALL}`,
+	},
 	{ event: "Stop" },
 	{ event: "SubagentStop" },
 	{ event: "SessionEnd", settings: { timeout: SESSION_END_TIMEOUT } },
