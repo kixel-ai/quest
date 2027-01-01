@@ -2,7 +2,7 @@ import { type At, type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 import { DIGEST, TASK_PROVENANCES } from "@kixel-ai/quest-protocol/task-cache";
 import { isPackageUnitName } from "@kixel-ai/quest-protocol/unit-name";
 import { isCommandName } from "./command";
-import { TASK_TIERS } from "./manifest";
+import { TASK_TIERS } from "./manifest-types";
 
 // An opted-in host's upload to `POST /ingest/host-metrics`: the gate runs and agent admission waits it logged, with optional
 // hardware specs, resource rollups, cache savings and scrapes for compatibility with older senders.

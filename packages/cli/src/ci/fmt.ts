@@ -6,14 +6,14 @@ import { lstatSync } from "node:fs";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/forge";
-import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest-types";
 import { git } from "../sys/git";
 import { requireProgram, resolveBash, which } from "../sys/program";
 import { nativeOs, rootManifest, workingTree } from "./manifest";
 import { miseEnvironment } from "./mise";
 import { miseProblem } from "./mise-problem";
-import { applyShellEnvironmentDelta, unshimmed } from "./task-cache";
-import { inDevShell } from "./test";
+import { applyShellEnvironmentDelta, unshimmed } from "./shell-delta-cache";
+import { inDevShell } from "./test-runtime";
 
 /** Format the repository holding `root`, passing `args` on, and return the formatter's exit status. */
 export async function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {

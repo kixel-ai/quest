@@ -5,7 +5,8 @@ import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { DEV_SHELL_ENV_SCHEMA_VERSION, nixSystem } from "../src/ci/task-cache";
+import { nixSystem } from "../src/ci/nix-drv-cache";
+import { DEV_SHELL_ENV_SCHEMA_VERSION } from "../src/ci/shell-delta-cache";
 import { tempDir } from "./fixture";
 import {
 	entered,

@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { ActivityUnlistedRefusal, land } from "@kixel-ai/quest-cli/pr/hold";
 import type { LandingCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { Refusal, type Repository } from "@kixel-ai/quest-core/forge";
-import { autoMergeOptOut, MANIFEST_FILE, manifestIncludes } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, manifestIncludes } from "@kixel-ai/quest-core/manifest-parse";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest-types";
 import { enabledHead, headBefore } from "@kixel-ai/quest-github/activity";
 import {
 	array,

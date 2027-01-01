@@ -45,11 +45,11 @@ test("landing protects extracted policy paths and ignores routine callers", asyn
 	expect((await policy([row("packages/core/src/manifest-decisions.ts", "+export const x = 1")])).agentRules).toContain(
 		"steers agents",
 	);
-	expect((await policy([row("packages/core/src/manifest.ts", "+export const x = 1")])).agentRules).toBeNull();
+	expect((await policy([row("packages/core/src/manifest-parse.ts", "+export const x = 1")])).agentRules).toBeNull();
 });
 
 test("landing uses recovered changes when GitHub caps the file list", async () => {
-	const changes = [{ path: "packages/core/src/manifest.ts", previous: null, change: "added" as const }];
+	const changes = [{ path: "packages/core/src/manifest-parse.ts", previous: null, change: "added" as const }];
 	spyOn(files, "headChanges").mockResolvedValue({ changes, paths: changes.map((c) => c.path) });
 	const policy = await landing.readLandingFacts(
 		{} as never,

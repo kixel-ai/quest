@@ -3,15 +3,8 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { isMilestone } from "@kixel-ai/quest-core/doc";
-import {
-	commitReader,
-	loadQuestManifest,
-	MANIFEST_FILE,
-	type Manifest,
-	platformParts,
-	type RepoBranches,
-	repoBranches,
-} from "@kixel-ai/quest-core/manifest";
+import { commitReader, loadQuestManifest, type RepoBranches, repoBranches } from "@kixel-ai/quest-core/manifest-parse";
+import { MANIFEST_FILE, type Manifest, platformParts } from "@kixel-ai/quest-core/manifest-types";
 import { comparePaths } from "@kixel-ai/quest-core/path";
 import {
 	array,

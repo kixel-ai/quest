@@ -1,7 +1,8 @@
 // Quest edits that both the queue and the local base-merge verifier can reproduce from Git objects.
 import { type Doc, isQuest, permanent } from "@kixel-ai/quest-core/doc";
 import { emptiedEpics, type Move, move, remove, type Source } from "@kixel-ai/quest-core/edit";
-import { commitReader, loadQuestManifest, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
+import { commitReader, loadQuestManifest } from "@kixel-ai/quest-core/manifest-parse";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest-types";
 import type { committedSources } from "./tree";
 
 type Read = (args: string[]) => string;

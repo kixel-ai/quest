@@ -8,7 +8,7 @@ import { branchQuest, isQuest } from "./doc";
 import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
 import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
-import { BACK_SYNC, PROMOTION } from "./manifest";
+import { BACK_SYNC, PROMOTION } from "./manifest-parse";
 import { instructionHits, instructionReason, protectedPathReason } from "./paths";
 import {
 	decisionCitations,

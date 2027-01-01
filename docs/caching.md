@@ -266,7 +266,8 @@ The cache reuses passes only for the same complete selection and build inputs.
 For a workspace task, a direct Cargo `--workspace` or `--all` flag, or Bun
 `--workspaces` or a whole-workspace `--filter`, is refused unless the command
 references the matching `$QUEST_CARGO_PACKAGES`, `$QUEST_BUN_FILTERS`, or
-`$QUEST_UNITS` variable. Wrapper scripts remain allowed because they can read
+`$QUEST_UNITS` variable. References can occur anywhere in the script, including
+command substitutions. Single-quoted or escaped dollar signs are literal. Wrapper scripts remain allowed because they can read
 the exported selection themselves.
 Cargo unifies dependency features across the crates it builds together, so a
 miss for any selected crate runs the entire selection in one invocation, with

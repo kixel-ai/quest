@@ -1,24 +1,24 @@
 // quest.toml: its schema, the problems a malformed one reports, and the tests and setup steps a run picks from it.
 import { expect, test } from "bun:test";
-
+import { orchestratorDecisions } from "../src/manifest-decisions";
 import {
 	autoMergeOptOut,
-	chosenTasks,
 	conventionalTitles,
-	handedOver,
 	loadQuestManifest,
-	type Manifest,
-	orchestratorDecisions,
-	type Platform,
 	parseQuestManifest,
+	repoBranches,
+} from "../src/manifest-parse";
+import {
+	chosenTasks,
+	handedOver,
 	pickTasks,
 	planTasks,
 	reachedPaths,
 	redeclaredTasks,
-	repoBranches,
 	type TaskPick,
 	unitMatches,
-} from "../src/manifest";
+} from "../src/manifest-plan";
+import type { Manifest, Platform } from "../src/manifest-types";
 
 const manifest = (text: string): Manifest => {
 	const parsed = parseQuestManifest(text);
@@ -378,10 +378,14 @@ test("workspace commands reject explicit whole-workspace flags unless they refer
 	for (const run of [
 		"bun run --filter '*' test",
 		"bun run -F '*' test",
+		"bun run --workspaces quest",
+		"bun run --filter='*' quest check",
 		"env -u CI timeout 5 nice flock -w 2 a.lock bun -F='*' test # $QUEST_UNITS",
 	])
 		expect(check("js", run), run).toEqual([expect.stringContaining("[tests.t] run: selects the whole workspace")]);
 	expect(check("js", "bun run --filter web test -- '*'")).toEqual([]);
+	// What follows the script's name is the script's own.
+	expect(check("js", "bun run quest --workspaces")).toEqual([]);
 	for (const run of [
 		"bash scripts/nextest.sh",
 		"cargo test --all-features --all-targets",
@@ -1961,4 +1965,40 @@ test("[gate] require_memory asks every main-phase test for its memory", () => {
 	]);
 	expect(problems("[gate]\nmemory = true\n")).toEqual(["quest.toml: [gate]: unknown key `memory`"]);
 	expect(problems("gate = true\n")).toEqual(["quest.toml: [gate]: expected a table"]);
+});
+
+test("reports can share a path on disjoint platforms, including different architectures", () => {
+	const first = pr("linux", 'os = ["linux"]\narch = ["x86_64"]\njunit = "out.xml"');
+	const arm = pr("arm", 'os = ["linux"]\narch = ["aarch64"]\nmetrics = "OUT.xml"');
+	const mac = pr("mac", 'os = ["macos"]\njunit = "out.xml"');
+	expect(problems(first + arm + mac)).toEqual([]);
+	expect(
+		problems(first + arm + mac + pr("both", 'os = ["linux", "macos"]\narch = ["aarch64"]\njunit = "out.xml"')),
+	).toEqual(["quest.toml: [tests.both] junit: `arm` may run at the same time and also writes `OUT.xml`"]);
+});
+
+test("workspace validation distinguishes literal dollars from selections anywhere in the script", () => {
+	const check = (run: string) =>
+		problems(`[tests.t]\ntier = "pr"\nworkspace = "cargo"\nrun = ${JSON.stringify(run)}\n`);
+	for (const run of [
+		"mbx +stable test --workspace '$QUEST_CARGO_PACKAGES'",
+		"quest gate --tail 10 time cargo test --all \\$QUEST_UNITS",
+		"mise exec -- cargo test --workspace",
+		"dbus-run-session -- xvfb-run -a bunx -- cargo test --all",
+		"echo '$QUEST_UNITS'; xvfb-run -a cargo test --all",
+		'echo "$(cargo check --workspace)"',
+		"cargo test --all $QUEST_UNITS_EXTRA",
+		"cargo test --workspace $'\\x24QUEST_UNITS'",
+	])
+		expect(check(run), run).toEqual([expect.stringContaining("selects the whole workspace")]);
+	for (const run of [
+		`quest gate -- cargo test --workspace "\${QUEST_CARGO_PACKAGES}"`,
+		'echo "$(cargo check --workspace $QUEST_UNITS)"',
+		`cargo nextest run --workspace -E "$(printf 'package(%s) + ' $QUEST_UNITS)none()"`,
+		"cargo test --workspace `echo $QUEST_UNITS`",
+		'if [ -n "$QUEST_UNITS" ]; then cargo test $QUEST_CARGO_PACKAGES; else cargo test --workspace; fi',
+		"mbx test -- --all",
+		"echo cargo test --all",
+	])
+		expect(check(run), run).toEqual([]);
 });

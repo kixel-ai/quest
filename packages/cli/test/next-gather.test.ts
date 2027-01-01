@@ -1,7 +1,7 @@
 // The order of `quest next`'s actions, and what it reads.
 
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { BACK_SYNC } from "@kixel-ai/quest-core/manifest";
+import { BACK_SYNC } from "@kixel-ai/quest-core/manifest-parse";
 import { retirementBody } from "@kixel-ai/quest-core/pr-body";
 import { commit } from "@kixel-ai/quest-core/test/git-history";
 import * as github from "@kixel-ai/quest-github/claims";

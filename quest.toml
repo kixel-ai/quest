@@ -70,7 +70,7 @@ phase = "fast"
 run = """
 bun -e '
 import { tests } from "./quest.toml";
-import { unitMatches } from "@kixel-ai/quest-core/manifest";
+import { unitMatches } from "@kixel-ai/quest-core/manifest-plan";
 for (const [name, { tags = [] }] of Object.entries(tests)) {
     if (tags.includes("check") === tags.includes("test")) {
         console.error("quest.toml: [tests." + name + "] must have exactly one of check or test");

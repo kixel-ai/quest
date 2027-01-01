@@ -1,6 +1,6 @@
 // Validate the small set of root files that mise tasks read. This deliberately keeps
 // the cache boundary conservative instead of trying to emulate mise's configuration.
-import { MANIFEST_FILE, MISE_FILES, type ReadFile } from "@kixel-ai/quest-core/manifest";
+import { MANIFEST_FILE, MISE_FILES, type ReadFile } from "@kixel-ai/quest-core/manifest-types";
 import { parseToml, TomlError } from "@kixel-ai/quest-core/toml";
 
 type Table = Record<string, unknown>;

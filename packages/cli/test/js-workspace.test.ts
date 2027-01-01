@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
+import type { ManifestTask } from "@kixel-ai/quest-core/manifest-types";
 import { jsWorkspace, parseBunLock } from "../src/ci/js-workspace";
 import { inputFiles, unitSelected } from "../src/ci/task-cache";
 import type { TreeFile } from "../src/ci/task-tree";

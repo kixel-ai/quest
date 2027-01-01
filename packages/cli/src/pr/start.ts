@@ -8,7 +8,7 @@ import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { questBranch, type Size, size as sizeOf } from "@kixel-ai/quest-core/doc";
 import { type Claim, type OpenPull, Refusal } from "@kixel-ai/quest-core/forge";
-import { commitReader, conventionalTitles } from "@kixel-ai/quest-core/manifest";
+import { commitReader, conventionalTitles } from "@kixel-ai/quest-core/manifest-parse";
 import { type Parked, parkedAt } from "@kixel-ai/quest-core/parked";
 import { titleRefused } from "@kixel-ai/quest-core/pr-policy";
 import { mergedPull, mergedPulls, openPullRequests, pullsFrom, reaches } from "@kixel-ai/quest-github/claims";

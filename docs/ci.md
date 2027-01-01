@@ -331,7 +331,7 @@ fast pass starts the rest at once. `--no-phases` starts every task together, as
 costs a nightly or release its other signal. A task that passes must write each `junit` and
 `metrics` file it declares; a file left from an earlier run is deleted before
 the task starts, and two tasks may declare the same file, compared without
-case, only when one runs after the other. `quest.toml` and each manifest it
+case, only when they share no platform or one runs after the other. `quest.toml` and each manifest it
 includes must be a regular file, not a symlink. `--report <dir>` copies them to `<dir>/<task>/junit.xml` and
 `<dir>/<task>/metrics.json` for [`quest ci post`](github-actions.md#post-ci-results); `<dir>`
 must not exist yet.
@@ -448,7 +448,7 @@ value, that each `after` names a test a run of the task's tier includes (the
 same or an earlier tier, or for a weekly test another weekly one) or a setup
 step that runs on every platform the task does or declares `outputs`, without a cycle, that no
 release-gating test runs after a `release_gate = false` one, and any root `flake.nix` it needs, as below.
-`@kixel-ai/quest-core/manifest` exports the parsers, `loadQuestManifest`, which
+`@kixel-ai/quest-core/manifest-parse` exports the parsers, `loadQuestManifest`, which
 reads included manifests through a callback, and `parseQuestManifest`, for one
 file's text, with no Node or Nix dependency, so a service such as Kixel Quest can validate a
 manifest straight from a git tree. `quest check --no-stubs` skips this check.

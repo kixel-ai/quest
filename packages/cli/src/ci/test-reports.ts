@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { splitJunit } from "@kixel-ai/quest-core/ci-reports";
-import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
+import type { ManifestTask } from "@kixel-ai/quest-core/manifest-types";
 import type { TaskResult } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { decode, junitReport, reportProblem } from "../telemetry/reports";

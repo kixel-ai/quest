@@ -4,13 +4,8 @@ import { join } from "node:path";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { collectPiped } from "@kixel-ai/quest-cli/sys/piped";
 import { commandEnvironment, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
-import {
-	commitReader,
-	isGenerated,
-	type LandGenerated,
-	loadQuestManifest,
-	MANIFEST_FILE,
-} from "@kixel-ai/quest-core/manifest";
+import { commitReader, loadQuestManifest } from "@kixel-ai/quest-core/manifest-parse";
+import { isGenerated, type LandGenerated, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest-types";
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
 import { BOT, mergeBase } from "./land";
 import { save } from "./land-daemon";

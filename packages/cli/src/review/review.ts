@@ -17,7 +17,8 @@
 import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import { drawExperiment, EXCLUDED, REVIEW_OPUS_XHIGH } from "@kixel-ai/quest-core/experiments";
-import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
+import { orchestratorDecisions } from "@kixel-ai/quest-core/manifest-decisions";
+import { commitReader } from "@kixel-ai/quest-core/manifest-parse";
 import { instructionReason } from "@kixel-ai/quest-core/paths";
 import { questDropReason } from "@kixel-ai/quest-core/pr-policy";
 import type { Routing } from "@kixel-ai/quest-core/record";

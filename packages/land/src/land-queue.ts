@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { holds, isQuest } from "@kixel-ai/quest-core/doc";
 import type { Repository } from "@kixel-ai/quest-core/forge";
-import { BACK_SYNC, PROMOTION } from "@kixel-ai/quest-core/manifest";
+import { BACK_SYNC, PROMOTION } from "@kixel-ai/quest-core/manifest-parse";
 import { fileBlockers } from "@kixel-ai/quest-core/pr-policy";
 import { ACTIONS_APP, appOf, formatCheckSpec } from "@kixel-ai/quest-github/checks";
 import { landedComment } from "@kixel-ai/quest-github/claims";

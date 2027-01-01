@@ -10,16 +10,15 @@ import {
 	type Status,
 } from "@kixel-ai/quest-core/forge";
 import { issueReferences } from "@kixel-ai/quest-core/issues";
+import { orchestratorDecisions, reviewGuard } from "@kixel-ai/quest-core/manifest-decisions";
 import {
 	autoMergeOptOut,
 	BACK_SYNC,
 	commitReader,
 	conventionalTitles,
-	MANIFEST_FILE,
-	orchestratorDecisions,
 	PROMOTION,
-	reviewGuard,
-} from "@kixel-ai/quest-core/manifest";
+} from "@kixel-ai/quest-core/manifest-parse";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest-types";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { PICK_CLEARS } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";

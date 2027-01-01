@@ -4,7 +4,7 @@
 
 Cut fleet-wide Rust test/clippy CPU burn (the dominant share of >5,600h/wk gated wall time across the top 12 repos) by eliminating two structural Cargo task-cache miss multipliers in `quest test`:
 
-1. **Unrelated-crate manifest invalidation:** `packages/cli/src/ci/test.ts` currently hashes *every* `Cargo.toml` in the workspace (`cargoWorkspaceFor(task).manifests`) into every Cargo batch's `cargoGraph`, invalidating cached passes for untouched crates whenever any unrelated sibling crate edits its `Cargo.toml`.
+1. **Unrelated-crate manifest invalidation:** `packages/cli/src/ci/test-keys.ts` currently hashes *every* `Cargo.toml` in the workspace (`cargoWorkspaceFor(task).manifests`) into every Cargo batch's `cargoGraph`, invalidating cached passes for untouched crates whenever any unrelated sibling crate edits its `Cargo.toml`.
 2. **Multi-PR merge-queue batch & partial-failure cache cliffs:** Cargo tasks currently hash and execute all selected crates as one monolithic batch key, so (a) a merge-queue batch of 3–8 disjoint PRs misses every warm pass those PRs already cached locally or on the tailnet, (b) bisecting a failed batch misses both halves, and (c) failing 1 of 15 crates in a local run records 0 cached passes for the 14 passing crates.
 
 Non-goals: introducing false cache hits under Cargo resolver v1 or workspace feature unification, adding custom Cargo config/flag emulators (being deleted in cut-test-build-system-emulators.md), or running multiple `cargo` processes concurrently against the same shared target directory lock.
@@ -30,7 +30,3 @@ Non-goals: introducing false cache hits under Cargo resolver v1 or workspace fea
   - Add opt-in `per_unit = true` on `[tests.*]` (`workspace = "cargo"`) running cache-missed crates serially under one gate lease (Recommended) - unlocks cross-host, merge-queue batch, bisect, and partial-failure pass reuse for heavy Rust test suites without adding serial `cargo` startup overhead to small-crate repos that don't want it
   - Narrow only the resolver v2/v3 manifest hashing and keep monolithic Cargo batch execution (no new `quest.toml` key) - zero schema surface, leaving multi-PR merge-queue batch misses and partial-failure re-runs as-is
   - Make serial per-crate Cargo caching the default for `workspace = "cargo"` tasks without a shared report file (no new `quest.toml` key) - zero config for every repo, trading off extra per-crate `cargo` invocation overhead on cold runs
-
-## Related
-
-- [Decompose ci/test.ts, shell-cache.ts, and core/manifest.ts into pure testable cores](/quest/m1/cli-redesign/split-ci-test-and-manifest-monoliths.md) - splits `test.ts` and `manifest.ts`

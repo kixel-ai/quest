@@ -1,22 +1,17 @@
 // `quest test`'s task result cache: a digest of everything a task reads, and the passes recorded under it on this host,
 // so a task whose inputs a pass already covered is not run again.
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import {
-	type ManifestTask,
-	WORKSPACE_LOCKS,
-	WORKSPACE_SHARED,
-	type WorkspaceKind,
-	workspaceRoot,
-} from "@kixel-ai/quest-core/manifest";
+import { WORKSPACE_LOCKS, WORKSPACE_SHARED, workspaceRoot } from "@kixel-ai/quest-core/manifest-plan";
+import type { ManifestTask, WorkspaceKind } from "@kixel-ai/quest-core/manifest-types";
 import { matches } from "@kixel-ai/quest-core/paths";
 import { parseToml } from "@kixel-ai/quest-core/toml";
 import { parseTaskResult, type TaskResult } from "@kixel-ai/quest-protocol/task-cache";
 import { type DiskCache, sqliteCache } from "../sys/disk-cache";
-import { privateCacheRoot } from "./shell-cache";
+import { privateCacheRoot } from "./nix-drv-cache";
 import type { TreeFile } from "./task-tree";
 
 export * from "./cargo-cache";
-export * from "./shell-cache";
+
 export * from "./task-tree";
 
 export interface WorkspaceMember {

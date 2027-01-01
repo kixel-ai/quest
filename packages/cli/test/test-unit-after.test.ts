@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type TestOptions, testOutput } from "../src/ci/test";
+import { type TestOptions, testOutput } from "../src/ci/test-exec";
 import { described, tempDir } from "./fixture";
 import { cachedPasses, metadata, posix, ran, repository, runIn, write } from "./test-shared";
 

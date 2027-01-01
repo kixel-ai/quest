@@ -2,14 +2,9 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Host } from "@kixel-ai/quest-core/doc";
-import {
-	loadQuestManifest,
-	MANIFEST_FILE,
-	type Manifest,
-	type ManifestTask,
-	type ReadFile,
-	unkeyedRun,
-} from "@kixel-ai/quest-core/manifest";
+import { loadQuestManifest } from "@kixel-ai/quest-core/manifest-parse";
+import { MANIFEST_FILE, type Manifest, type ManifestTask, type ReadFile } from "@kixel-ai/quest-core/manifest-types";
+import { unkeyedRun } from "@kixel-ai/quest-core/manifest-validate";
 import { miseProblem } from "./mise-problem";
 /** The operating system `platform` names, as a manifest's `os` writes it. */
 export function nativeOs(platform: NodeJS.Platform = process.platform): Host {

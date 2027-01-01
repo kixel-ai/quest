@@ -45,7 +45,7 @@ export interface Oracle {
 }
 
 const STUBS =
-	`git gh quest bun pkill killall stress stress-ng npm apt apt-get dnf brew nix pip sudo direnv sleep Start-Sleep`.split(
+	`git gh quest bun cargo mbx mise xvfb-run time pkill killall stress stress-ng npm apt apt-get dnf brew nix pip sudo direnv sleep Start-Sleep`.split(
 		" ",
 	);
 /**
@@ -60,6 +60,13 @@ const SYSTEM = ["cat", "env", "nice", "nohup", "timeout", "true", "xargs"];
 const POSIX_STUB = (bash: string, trace: string) => `#!${bash}
 printf '%s\\0' "\${0##*/}" "$PWD" "\${QUEST_USER_ASKED-}" "$#" "$@" >>'${trace}'
 case \${0##*/} in
+time) [ "$1" = -p ] && shift ;;
+mise) [ "$1" = exec ] || exit 0; shift ;;
+mbx)
+ if [ "$1" = exec ]; then shift; else exec cargo "$@"; fi ;;
+xvfb-run)
+ [ "$1" = -a ] && shift
+ [ "$1" = -s ] && shift 2 ;;
 sudo) [ "$1" = -u ] && shift 2 ;;
 direnv) [ "$1" = exec ] || exit 0; shift 2 ;;
 quest)

@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { configure, GIT_SETTINGS, readRemote, tempDir } from "@kixel-ai/quest-cli/test/fixture";
-import { parseQuestManifest } from "@kixel-ai/quest-core/manifest";
+import { parseQuestManifest } from "@kixel-ai/quest-core/manifest-parse";
 import { GitHub } from "@kixel-ai/quest-github/client";
 import { zip } from "@kixel-ai/quest-test-support/zip";
 import { privateRepository } from "../src/land-daemon";

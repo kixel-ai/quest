@@ -2,7 +2,7 @@
 // whole-tree key by default, while `unit_scope = "package"` explicitly opts into package-scoped keys.
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
-import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
+import type { ManifestTask } from "@kixel-ai/quest-core/manifest-types";
 import { matches } from "@kixel-ai/quest-core/paths";
 import { isNpmPackageName } from "@kixel-ai/quest-protocol/unit-name";
 import type { WorkspaceMember } from "./task-cache";

@@ -10,7 +10,7 @@ import { git } from "../sys/git";
 import { lockFile } from "../sys/lock";
 import { nativeRealpath } from "../sys/path";
 import { requireProgram } from "../sys/program";
-import { diffShellEnvironment, foldPath, sanitizeShellBase, unshimmed } from "./task-cache";
+import { diffShellEnvironment, foldPath, sanitizeShellBase, unshimmed } from "./shell-delta-cache";
 
 /** The caller's `MISE_*` variables Quest keeps: where mise stores its tools, and how it downloads them. */
 const KEPT = ["MISE_DATA_DIR", "MISE_CACHE_DIR", "MISE_STATE_DIR", "MISE_GITHUB_TOKEN"];

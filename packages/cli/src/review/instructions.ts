@@ -3,7 +3,8 @@
 import { posix } from "node:path";
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import type { FileChange } from "@kixel-ai/quest-core/forge";
-import { commitReader, reviewGuard } from "@kixel-ai/quest-core/manifest";
+import { reviewGuard } from "@kixel-ai/quest-core/manifest-decisions";
+import { commitReader } from "@kixel-ai/quest-core/manifest-parse";
 import { changesCodeowners, INSTRUCTIONS, matches, protectedReason } from "@kixel-ai/quest-core/paths";
 import { git } from "../sys/git";
 import { exists, show } from "./history";

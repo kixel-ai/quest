@@ -5,7 +5,7 @@ import { UNREFUSED } from "@kixel-ai/quest-cli/pr/hold";
 import { contains, type RemoteRead } from "@kixel-ai/quest-cli/pr/land";
 import { PREEXISTING, treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { type LandingReceipt, Refusal } from "@kixel-ai/quest-core/forge";
-import { PROMOTION } from "@kixel-ai/quest-core/manifest";
+import { PROMOTION } from "@kixel-ai/quest-core/manifest-parse";
 import { evaluatePr } from "@kixel-ai/quest-core/pr-policy";
 import { DANGLING, UNSIZED } from "@kixel-ai/quest-core/rules";
 import {

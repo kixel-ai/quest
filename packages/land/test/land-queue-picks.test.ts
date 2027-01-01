@@ -4,7 +4,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BACK_SYNC } from "@kixel-ai/quest-core/manifest";
+import { BACK_SYNC } from "@kixel-ai/quest-core/manifest-parse";
 import { retirementBody } from "@kixel-ai/quest-core/pr-body";
 import { pin } from "@kixel-ai/quest-github/land";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { parseTaskLookup, parseTaskUpload, type TaskResult, type TaskUnit } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import { taskSystem } from "../src/ci/task-cache-remote";
-import type { TestOptions } from "../src/ci/test";
+import type { TestOptions } from "../src/ci/test-exec";
 import { writeObject } from "../src/sys/user-config";
 import { tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";

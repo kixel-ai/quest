@@ -121,10 +121,15 @@ export function shellScriptSyntax(argv: string[]): ScriptSyntax {
 /** The installable `nix run` runs `quest` from: this repository's flake at any revision, or a flake's `quest` output. */
 const QUEST_FLAKE = /^github:kixel-ai\/quest(?:[/?#]|$)|#quest$/i;
 
-/** The command after wrappers, with any wrapper options the caller collects; `quest` gets its arguments past the global options, then all of them. */
+/** The command after wrappers, with any wrapper options the caller collects; `quest` gets its arguments past the global options, then all of them, and `bun` its own before the `quest` script it runs. */
 export function unwrap(
 	argv: string[],
-	options: { env?: Set<string>; wrappers?: Set<string>; quest?(args: string[], all: string[]): void } = {},
+	options: {
+		env?: Set<string>;
+		wrappers?: Set<string>;
+		quest?(args: string[], all: string[]): void;
+		bun?(args: string[]): void;
+	} = {},
 ): { argv: string[] } {
 	let rest = argv;
 	for (;;) {
@@ -183,9 +188,10 @@ export function unwrap(
 			name === "bun" &&
 			dropOptions(args, OPTION_VALUES.bun)[0] === "run" &&
 			programName(dropOptions(dropOptions(args, OPTION_VALUES.bun).slice(1), OPTION_VALUES.bun)[0] ?? "") === "quest"
-		)
+		) {
 			rest = dropOptions(dropOptions(args, OPTION_VALUES.bun).slice(1), OPTION_VALUES.bun);
-		else if (name === "nix" && (args[0] === "develop" || args[0] === "shell")) {
+			options.bun?.(args.slice(0, args.length - rest.length));
+		} else if (name === "nix" && (args[0] === "develop" || args[0] === "shell")) {
 			const at = nixCommand(args, false);
 			if (at < 0 || args[at + 1] === undefined) break;
 			rest = args.slice(at + 1);

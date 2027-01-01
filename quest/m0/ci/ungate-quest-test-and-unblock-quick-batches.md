@@ -17,15 +17,14 @@ Decided 2027-01-01 (orchestrator, `/quest-plan` after 7-day gate telemetry audit
 - **Ungate `quest test` with no outer default deadline (`packages/cli/src/ci/gate.ts`):**
   - Add `"test"` to `UNGATED` (`gate.ts:588`) alongside `"review"`, `"check"`, and `"wait"`.
   - In `ungated()` / `gated()`, do not apply `DEFAULT_TIMEOUT` to an ungated `"test"` invocation unless the caller explicitly passed `--timeout`: each inner task `quest test` spawns already enforces its own 55-minute post-admission deadline, so inner queue time on a busy host must not kill the whole run with exit 124.
-- **Targeted outer-gate notice (`packages/cli/src/ci/gate.ts`, `packages/cli/src/ci/test.ts`, `docs/gate.md`, `justfile`):**
+- **Targeted outer-gate notice (`packages/cli/src/ci/gate.ts`, `packages/cli/src/ci/test-exec.ts`, `docs/gate.md`, `justfile`):**
   - Export the enclosing gate's program name (`QUEST_GATE_COMMAND` from `commandName(command)`) alongside `QUEST_GATE_LEASE`.
   - When `quest test` sees `QUEST_GATE_LEASE` set and `QUEST_GATE_COMMAND` is `just` (e.g. `quest gate just check/test/gate`), print a single stderr notice explaining that `quest test` already gates each task internally so wrapping it in `quest gate` queues before cache lookups—leaving `quest gate git push` pre-push hooks silent.
   - Note in `docs/gate.md` and `justfile` comments that `just check`, `just test`, and `just gate` delegate to `quest test` and gate each task themselves.
-- **Unblock `quick` batches beside a waiting heavy batch (`packages/cli/src/ci/test.ts`):**
-  - In `ask()` (`test.ts:1465-1475`), allow `quick` batches in `ready` to enter `gate()` even while one heavy batch is waiting in `admit()`, keeping single-heavy-waiter serialization intact so heavy batches still never reserve memory ahead of each other.
+- **Unblock `quick` batches beside a waiting heavy batch (`packages/cli/src/ci/test-scheduler.ts`):**
+  - In `ask()`, allow `quick` batches in `ready` to enter `gate()` even while one heavy batch is waiting in `admit()`, keeping single-heavy-waiter serialization intact so heavy batches still never reserve memory ahead of each other.
 - **Verification:** Add unit tests in `packages/cli/test/gate.test.ts` and `packages/cli/test/test-admission.test.ts` covering: (1) `quest gate quest test` runs ungated with no outer default deadline (while honoring explicit `--timeout`), (2) nested `quest test` warns under `quest gate just ...` and stays silent under `quest gate git push`, and (3) a `quick` batch enters `gate()` while a heavy sibling is waiting in `admit()`. Run `just gate`.
 
 ## Related
 
-- [Decompose ci/test.ts, shell-cache.ts, and core/manifest.ts into pure testable cores](/quest/m1/cli-redesign/split-ci-test-and-manifest-monoliths.md) - refactors `test.ts` scheduling into `test-scheduler.ts`
 - [Streamline CONTEXT.md, language packs, and root AGENTS.md and tighten budgets](/quest/m1/streamline-base-context-and-agents-md.md) - can clarify ungated `quest test` / `just gate` usage in `CONTEXT.md`

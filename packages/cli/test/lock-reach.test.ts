@@ -2,7 +2,7 @@
 // `bun.lock` packages resolved through the base's lockfile against each package's today.
 
 import { expect, test } from "bun:test";
-import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
+import type { ManifestTask } from "@kixel-ai/quest-core/manifest-types";
 import {
 	type CargoWorkspace,
 	cargoLockReach,

@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
+import type { ManifestTask } from "@kixel-ai/quest-core/manifest-types";
 import { matches } from "@kixel-ai/quest-core/paths";
 import { parseToml } from "@kixel-ai/quest-core/toml";
 import type { TreeFile } from "./task-tree";

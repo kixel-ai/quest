@@ -35,7 +35,7 @@ test("starting the CLI loads no command's implementation", () => {
 	// The review engine, CI and gate code, GitHub's client, and the quest parser load inside the actions that use them.
 	// Of telemetry, only the variables' names, the route options, and what starts a flush in the background.
 	const heavy =
-		/^(github|land)\/|^cli\/src\/(ci|pr)\/|^cli\/src\/telemetry\/(?!(variables|route-command|start-flush)\.ts$)|^cli\/src\/review\/review\.ts$|^core\/src\/(doc|manifest|rules)\.ts$/;
+		/^(github|land)\/|^cli\/src\/(ci|pr)\/|^cli\/src\/telemetry\/(?!(variables|route-command|start-flush)\.ts$)|^cli\/src\/review\/review\.ts$|^core\/src\/(doc|manifest-(parse|plan|validate)|rules)\.ts$/;
 	expect(modules.filter((path) => heavy.test(path))).toEqual([]);
 });
 

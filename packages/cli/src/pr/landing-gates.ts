@@ -2,17 +2,16 @@
 // settle it, and whether any review judges a PR of its kind. `quest pr land` and `quest-land` both read it here.
 
 import type { PullFiles, PullRequest, Repository } from "@kixel-ai/quest-core/forge";
+import { orchestratorDecisions, repoDecisionsUnavailable } from "@kixel-ai/quest-core/manifest-decisions";
 import {
 	BACK_SYNC,
 	conventionalTitles,
-	MANIFEST_FILE,
 	manifestIncludes,
-	orchestratorDecisions,
 	PROMOTION,
 	repoBranches,
 	TITLE_POLICY_FILES,
-} from "@kixel-ai/quest-core/manifest";
-import { repoDecisionsUnavailable } from "@kixel-ai/quest-core/manifest-decisions";
+} from "@kixel-ai/quest-core/manifest-parse";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest-types";
 import { instructionReason, protectedPathReason } from "@kixel-ai/quest-core/paths";
 import { destructiveMigrationReason, type LandFacts, MIGRATION, questDropReason } from "@kixel-ai/quest-core/pr-policy";
 import { pushedOnlyBy } from "@kixel-ai/quest-github/activity";

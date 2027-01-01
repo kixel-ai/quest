@@ -181,7 +181,7 @@ test("protects extracted gate modules while leaving their large callers routine"
 	])
 		expect(instructionHits([path]), path).toEqual([path]);
 	for (const path of [
-		"packages/core/src/manifest.ts",
+		"packages/core/src/manifest-parse.ts",
 		"packages/core/src/pr-body.ts",
 		"packages/land/src/land.ts",
 		"packages/github/src/signals.ts",

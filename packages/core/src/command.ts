@@ -326,9 +326,15 @@ export interface SimpleCommand {
  * every shell grammar. In PowerShell, script blocks hold commands like any others, and an assignment's variable and
  * operator are words of their own before its value, however they are spaced. `cmdCommands` reads `cmd`'s grammar.
  */
-export function simpleCommands(script: string, syntax: ScriptSyntax = "posix"): SimpleCommand[] {
+export function simpleCommands(
+	script: string,
+	syntax: ScriptSyntax = "posix",
+	/** Optionally record Bash parameter references before quote removal loses the distinction
+	 * between an expansion and a literal dollar sign. */
+	parameters?: Set<string>,
+): SimpleCommand[] {
 	if (syntax === "cmd") return cmdCommands(script);
-	return readCommands(script, syntax, (at) => at, 0);
+	return readCommands(script, syntax, (at) => at, 0, parameters);
 }
 
 /** `simpleCommands` for text whose offsets `place` maps to the script's, or for what the shell expands in it when it is `data`. */
@@ -337,6 +343,7 @@ function readCommands(
 	syntax: ShellSyntax,
 	place: (at: number) => number,
 	depth: number,
+	parameters?: Set<string>,
 	data = false,
 	outer: Block[] = [],
 	before?: SimpleCommand["joined"],
@@ -458,7 +465,16 @@ function readCommands(
 	const substitute = (from: number, close: number, data = false) => {
 		const stop = close === -1 ? n : close;
 		commands.push(
-			...readCommands(script.slice(from, stop), syntax, (at) => place(from + at), depth + 1, data, inside(), joined),
+			...readCommands(
+				script.slice(from, stop),
+				syntax,
+				(at) => place(from + at),
+				depth + 1,
+				parameters,
+				data,
+				inside(),
+				joined,
+			),
 		);
 		bare = false;
 		word = `${word ?? ""}\0`;
@@ -475,7 +491,7 @@ function readCommands(
 			origins.push(at);
 		}
 		const origin = (at: number) => place(at === 0 ? from : origins[at - 1]! + 1);
-		commands.push(...readCommands(text, syntax, origin, depth + 1, false, inside(), joined));
+		commands.push(...readCommands(text, syntax, origin, depth + 1, parameters, false, inside(), joined));
 		bare = false;
 		word = `${word ?? ""}\0`;
 		i = stop + 1;
@@ -487,7 +503,14 @@ function readCommands(
 			resubstitute(i + 1, backtick(script, i + 1), (at) => script[at] === "\\" && escapable.includes(script[at + 1]!));
 			return true;
 		}
-		if (script[i] !== "$" || script[i + 1] !== "(") return false;
+		if (script[i] !== "$") return false;
+		if (script[i + 1] !== "(") {
+			if (parameters && !powershell) {
+				const name = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)/.exec(script.slice(i))?.[1];
+				if (name) parameters.add(name);
+			}
+			return false;
+		}
 		if (powershell && quoted) {
 			// The string's own escape of a quote is gone before the text inside is read, so `\`"` there opens a string.
 			const double = QUOTES.powershell.double;
@@ -569,7 +592,15 @@ function readCommands(
 			endCommand();
 			i = skipBodies(script, pastBreak(script, i), heredocs, (from, to) =>
 				commands.push(
-					...readCommands(script.slice(from, to), syntax, (at) => place(from + at), depth + 1, true, blocks()),
+					...readCommands(
+						script.slice(from, to),
+						syntax,
+						(at) => place(from + at),
+						depth + 1,
+						parameters,
+						true,
+						blocks(),
+					),
 				),
 			);
 			// A line break after an operator goes on with the list, which a later `&` takes whole.

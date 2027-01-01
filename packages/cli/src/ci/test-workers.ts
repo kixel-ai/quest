@@ -1,4 +1,4 @@
-import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
+import type { ManifestTask } from "@kixel-ai/quest-core/manifest-types";
 import { COMMAND_CPUS, type GateGrant } from "./gate";
 import { commands, occupies, reservations } from "./lease-ledger";
 import { JS_WORKER_CAP } from "./workers";

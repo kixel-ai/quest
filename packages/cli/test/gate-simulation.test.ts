@@ -10,7 +10,7 @@ import { admit, probe } from "../src/ci/admission";
 import { COMMAND_CPUS, type Host, LIGHT_CPUS, LIGHT_MEMORY, SETTLE_MS, schedule, type Wait } from "../src/ci/gate";
 import { commands, type Decide, type Lease, occupies, PENDING_MS } from "../src/ci/lease-ledger";
 import { MemoryProfile } from "../src/ci/memory-profile";
-import { leasedWorkers } from "../src/ci/test";
+import { leasedWorkers } from "../src/ci/test-workers";
 import { tempDir } from "./fixture";
 import { GiB, lease, request, testHost, testLedger } from "./gate-shared";
 

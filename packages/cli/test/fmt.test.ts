@@ -8,7 +8,7 @@ import { join, win32 } from "node:path";
 
 import { fmt } from "../src/ci/fmt";
 import { nativeOs } from "../src/ci/manifest";
-import { nixSystem } from "../src/ci/task-cache";
+import { nixSystem } from "../src/ci/nix-drv-cache";
 import { argumentBoundary } from "../src/commands/arguments";
 import { initRepository, tempDir } from "./fixture";
 

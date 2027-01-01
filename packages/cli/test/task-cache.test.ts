@@ -19,13 +19,9 @@ import { hostname } from "node:os";
 import { delimiter, join } from "node:path";
 import { promisify } from "node:util";
 import { readJunit, splitJunit } from "@kixel-ai/quest-core/ci-reports";
-import {
-	type ManifestTask,
-	parseQuestManifest,
-	WORKSPACE_LOCKS,
-	WORKSPACE_SHARED,
-	workspaceRoot,
-} from "@kixel-ai/quest-core/manifest";
+import { parseQuestManifest } from "@kixel-ai/quest-core/manifest-parse";
+import { WORKSPACE_LOCKS, WORKSPACE_SHARED, workspaceRoot } from "@kixel-ai/quest-core/manifest-plan";
+import type { ManifestTask } from "@kixel-ai/quest-core/manifest-types";
 import { matches } from "@kixel-ai/quest-core/paths";
 import {
 	parseTaskLookup,
@@ -35,29 +31,29 @@ import {
 	TASK_LOOKUP_LIMIT,
 } from "@kixel-ai/quest-protocol/task-cache";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
+import { cargoConfigs, usesCargo } from "../src/ci/cargo-cache";
+import { cachedDevShell, nixSystem } from "../src/ci/nix-drv-cache";
 import {
 	applyShellEnvironmentDelta,
-	type CargoCrate,
-	type CargoWorkspace,
-	cachedDevShell,
 	cachedShellDelta,
-	cargoConfigs,
-	cargoWorkspace,
 	DEV_SHELL_ENV_SCHEMA_VERSION,
-	DIRTY,
 	devShellEnvCache,
 	devShellEnvKey,
 	diffShellEnvironment,
-	fileKey,
 	hookReadsPath,
-	inputFiles,
 	isSensitiveOrEphemeralEnv,
-	nixSystem,
 	parseDevShellEnvEntry,
 	sanitizeShellBase,
+} from "../src/ci/shell-delta-cache";
+import {
+	type CargoCrate,
+	type CargoWorkspace,
+	cargoWorkspace,
+	DIRTY,
+	fileKey,
+	inputFiles,
 	treeFiles,
 	unitSelected,
-	usesCargo,
 	type WorkspaceUnit,
 } from "../src/ci/task-cache";
 import { remoteTaskCache, taskCacheHttpAllowed } from "../src/ci/task-cache-remote";

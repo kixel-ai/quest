@@ -3,12 +3,12 @@
 
 import type { FileChange, OpenPull, PullFiles, PullTriage, Repository } from "@kixel-ai/quest-core/forge";
 import { type HoldEnds, isHoldLabel } from "@kixel-ai/quest-core/hold";
-import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest";
 import {
 	repoDecisionsChanged,
 	repoDecisionsUnavailable,
 	unreadableManifest,
 } from "@kixel-ai/quest-core/manifest-decisions";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest-types";
 import { afkUnsure, handBackWaits, handedBack } from "@kixel-ai/quest-core/pr-body";
 import type { ChangedFile } from "@kixel-ai/quest-core/pr-policy";
 import { type IdleFacts, idleReason } from "@kixel-ai/quest-core/pr-policy";

@@ -3,7 +3,7 @@
 
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import { type LandingReceipt, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
-import { autoMergeOptOut, conventionalTitles, TITLE_POLICY_FILES } from "@kixel-ai/quest-core/manifest";
+import { autoMergeOptOut, conventionalTitles, TITLE_POLICY_FILES } from "@kixel-ai/quest-core/manifest-parse";
 import { type EnqueueFacts, evaluatePr, titlePolicy } from "@kixel-ai/quest-core/pr-policy";
 import {
 	ALLOWS,

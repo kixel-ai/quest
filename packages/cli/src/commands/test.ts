@@ -122,7 +122,7 @@ export function registerTest(cli: Cli): void {
 		.option("--no-phases", "On a pr or gate run, start main-phase tasks without waiting for the fast phase")
 		.addOption(
 			new JsonOption(
-				async () => (await import("../ci/test")).testOutput,
+				async () => (await import("../ci/test-exec")).testOutput,
 				"Print the picked tasks as one JSON object instead of running them",
 			),
 		)
@@ -159,7 +159,7 @@ export function registerTest(cli: Cli): void {
 				localCache: boolean;
 				remoteCache: boolean;
 			}) => {
-				const { test: runTests } = await import("../ci/test");
+				const { test: runTests } = await import("../ci/test-exec");
 
 				const { unit, unitsEmpty } = options;
 				const units = unitsEmpty ? new Set<string>() : unit?.get(null);
