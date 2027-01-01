@@ -1592,6 +1592,48 @@ test("name resolution matches a model over random rename and reuse histories", a
 	}
 });
 
+test("aliases match a model when renames and sightings share instants", async () => {
+	await exec(db, "TRUNCATE TABLE repository_names");
+	// Few instants and many rows per repository, so a sort that leaves ties in any order shows.
+	const random = ((state) => (n: number) => {
+		state = (state * 48271) % 2147483647;
+		return state % n;
+	})(3037);
+	const observations: Observation[] = Array.from({ length: 1500 }, () => ({
+		id: 1 + random(4),
+		name: `t/${random(12)}`,
+		at: Date.UTC(2026, 0, 1) + random(40) * 60_000,
+		...(random(4) === 0 ? { rename: "to" as const } : { pull: random(4) > 0 }),
+	}));
+	await observe(observations);
+
+	const renames = observations.filter((o) => o.rename === "to");
+	const order = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+	// A sighting its repository's next rename names again is late; the least name stands for renames at one instant.
+	const late = (o: Observation) =>
+		o.pull &&
+		renames.filter((r) => r.id === o.id && r.at > o.at).sort((x, y) => x.at - y.at || order(x.name, y.name))[0]
+			?.name === o.name;
+	const kept = observations
+		.filter((o) => !late(o))
+		.sort(
+			(x, y) =>
+				order(x.name, y.name) || x.at - y.at || Number(y.rename === "to") - Number(x.rename === "to") || x.id - y.id,
+		);
+	const expected = kept.flatMap((o, i) => {
+		const previous = kept[i - 1]?.name === o.name ? kept[i - 1] : undefined;
+		if (previous?.id === o.id) return [];
+		const since = previous === undefined && o.rename !== "to" ? Date.UTC(1900, 0, 1) : o.at;
+		return [`${o.name} ${since} ${o.id}`];
+	});
+	const viewed = await rows<{ name: string; since: string; repository_id: number }>(
+		db,
+		"SELECT name, toString(toUnixTimestamp64Milli(since)) AS since, repository_id FROM v_repository_aliases",
+		{ output_format_json_quote_64bit_integers: "0" },
+	);
+	expect(viewed.map((r) => `${r.name} ${r.since} ${r.repository_id}`).sort()).toEqual(expected.sort());
+});
+
 test("shown names match a model over many short random histories", async () => {
 	await exec(db, "TRUNCATE TABLE repository_names");
 	// Short histories, apart by name and ID, so a name's taker often renames away again.

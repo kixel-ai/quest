@@ -21,9 +21,11 @@ FROM (
 		lagInFrame(toNullable(repository_id)) OVER (PARTITION BY name ORDER BY at, NOT acquired, repository_id
 			ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS previous
 	FROM (
+		-- The next signed name, read backwards: ClickHouse extends a prefix frame row by row but rescans a suffix frame,
+		-- O(N^2). Names break ties between renames at one instant, which would otherwise follow the sort's whim.
 		SELECT name, repository_id, at, source, source IN ('repository.renamed', 'repository.transferred') AS acquired,
-			argMinIf(name, at, acquired) OVER (PARTITION BY repository_id ORDER BY at, NOT acquired
-				ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS next_acquired
+			argMinIf(name, (at, name), acquired) OVER (PARTITION BY repository_id ORDER BY at DESC, NOT acquired DESC
+				ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS next_acquired
 		FROM repository_names FINAL
 	)
 	WHERE NOT (source IN ('pull_request', 'pull_request_review') AND name = next_acquired)
