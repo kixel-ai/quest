@@ -14,7 +14,7 @@ Decided 2026-12-29 (maintainer, transcript audit): ✅ bypass GitHub issues for 
 - **Target-repo `/quest-import` skill (`packages/cli/assets/skills/import.md`)**: add the structured internal-intake path alongside external `quest triage` so an intake session:
   - Inspects `quest/`, open PRs, and `VISION.md` first, re-verifying all cited `file:line` evidence directly in the checkout.
   - Ignores verified duplicates, already-fixed items, or clearly out-of-scope noise and settles its thread without interrupting the maintainer.
-  - Opens a direct `[XS]` fix or `quest-import/*` plan PR for clear, verified items (auto-deciding on `[repo] decisions = "orchestrator"` bases via `--role advice`, prompting on maintainer bases) and settles once landed if no human input remains.
+  - Opens a direct `[XS]`/`[S]` fix or `quest-import/*` plan PR for clear, verified items (auto-deciding on `[repo] decisions = "orchestrator"` bases via `--role advice`, prompting on maintainer bases) and settles once landed if no human input remains.
   - Always leaves rejected substantive plans, quest drops, PR abandons, external contributor content, and uncertainty on whether a new plan is the best long-term direction unsettled for the maintainer.
   - Keeps external and unconfirmed GitHub issues strictly behind confined `quest triage <issue-url...> --json`.
 - **Consistent follow-up rules and external compatibility floor**: update every follow-up instruction site in one PR (with maintainer sign-off on rule/skill edits) so they agree and keep GitHub issues as the default wherever no host intake is configured (`VISION.md` compatibility floor):
