@@ -281,6 +281,19 @@ group("signals", () => {
 		pull.comments.push(comment(person, `See #pullrequestreview-1, and #issuecomment-9.`, "2026-11-10T17:08:00Z", "3"));
 		expect(signals(pull, WRITERS)).toEqual([]);
 	});
+
+	test("a URL without an anchor is answered only by a link to all of it", () => {
+		const url = `${URL_}/reviews/71`;
+		const finding = { ...review("71", bot("rabbit"), "[P1] Guard null", "2026-11-10T17:05:00Z"), url };
+		// It ends in the URL's last character, which once passed for its anchor.
+		const pull = activity({
+			reviews: [finding],
+			comments: [comment(person, "Rebased onto step 1.", "2026-11-10T17:06:00Z", "2")],
+		});
+		expect(signals(pull, WRITERS)).toHaveLength(1);
+		pull.comments.push(comment(person, `Refuted: ${url}.`, "2026-11-10T17:07:00Z", "3"));
+		expect(signals(pull, WRITERS)).toEqual([]);
+	});
 });
 
 group("canPush and writersOf", () => {

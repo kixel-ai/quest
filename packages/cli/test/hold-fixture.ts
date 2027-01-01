@@ -446,7 +446,11 @@ export class FakePull {
 				const reason = this.beforeAutoMerge?.();
 				if (reason) return { errors: [{ message: reason }] };
 				// Like GitHub, enabling it again keeps the existing request and its commit body.
-				this.autoMerge ??= { enabledAt: "2026-10-21T12:00:00Z", commitBody: variables.body ?? null };
+				this.autoMerge ??= {
+					enabledAt: "2026-10-21T12:00:00Z",
+					mergeMethod: method,
+					commitBody: variables.body ?? null,
+				};
 				this.event("AutoMergeEnabledEvent");
 				this.afterAutoMerge?.();
 			}
@@ -621,6 +625,7 @@ export class FakePull {
 			merged: this.state === "MERGED",
 			autoMergeRequest: this.autoMerge,
 			mergeQueueEntry: this.queueEntry,
+			isMergeQueueEnabled: this.queue,
 		};
 	}
 

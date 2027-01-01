@@ -458,7 +458,8 @@ export function deps(world: World): GitHubDependencies {
 						headRefOid: headOf(world, pull),
 						merged: false,
 						mergeQueueEntry,
-						autoMergeRequest: pull.armed ? { commitBody: variables.body ?? null } : null,
+						autoMergeRequest: pull.armed ? { mergeMethod: "MERGE", commitBody: variables.body ?? null } : null,
+						isMergeQueueEnabled: true,
 					};
 					return Response.json({
 						data: { [mutation]: { clientMutationId: null, mergeQueueEntry, pullRequest } },
@@ -514,7 +515,8 @@ export function deps(world: World): GitHubDependencies {
 								headRepository: { nameWithOwner: pull.fork ?? "upstream/project" },
 								merged: pull.state === "MERGED",
 								mergeQueueEntry: pull.queued ? { id: `MQE_${pull.number}` } : null,
-								autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "" } : null,
+								autoMergeRequest: pull.armed ? { enabledAt: pull.armed, mergeMethod: "MERGE", commitBody: "" } : null,
+								isMergeQueueEnabled: true,
 							},
 						},
 					});

@@ -429,20 +429,35 @@ async function start(
 		return event.time > mark.time || (event.time === mark.time && !seen[source].has(event.id));
 	};
 	/**
-	 * Read every page once, then poll from the last page, following it when it fills. The client
-	 * revalidates each page by ETag, so an unchanged one costs no quota; rows reread are not fresh.
+	 * Read every page once, then poll from the last page, following it when it fills. A deleted row shifts every later
+	 * one toward the first page, so a page that no longer opens with the row it did may have passed unread rows back:
+	 * step back to one that still does. The client revalidates each page by ETag, so an unchanged one costs no quota;
+	 * rows reread are not fresh.
 	 */
 	const pager = (first: string) => {
-		let path = first;
+		/** The pages up to the polled one, each with the row it opened with. */
+		const pages: { path: string; opened?: string }[] = [{ path: first }];
+		const opening = (rows: ObjectValue[]) => (rows.length === 0 ? undefined : JSON.stringify(rows[0]));
 		return async (): Promise<ObjectValue[]> => {
 			const rows: ObjectValue[] = [];
+			let page = await github.list(pages.at(-1)!.path);
+			while (pages.length > 1 && opening(page.rows) !== pages.at(-1)!.opened) {
+				// Kept too, as a row deleted between these reads may shift one past both.
+				rows.push(...page.rows);
+				pages.pop();
+				page = await github.list(pages.at(-1)!.path);
+			}
 			for (;;) {
-				const page = await github.list(path);
+				pages.at(-1)!.opened = opening(page.rows);
 				rows.push(...page.rows);
 				const next = link(page.response, "next");
-				if (!next) return rows;
-				path = next;
+				if (!next) break;
+				page = await github.list(next);
+				pages.push({ path: next });
 			}
+			// The next rows join the last page that holds any, so never poll an empty one past it.
+			while (pages.length > 1 && pages.at(-1)!.opened === undefined) pages.pop();
+			return rows;
 		};
 	};
 	const graphql = (query: string, after: string | null) =>

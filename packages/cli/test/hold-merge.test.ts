@@ -368,6 +368,33 @@ describe("merge --land", () => {
 		expect(pull.writes).toEqual(ready ? [`enqueuePullRequest ${HEAD}`] : []);
 	});
 
+	test.each(["SQUASH", "MERGE"])("adopts an existing %s auto-merge request only for its own method", async (armed) => {
+		const pull = new FakePull();
+		pull.mergeState = "BLOCKED";
+		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", mergeMethod: armed, commitBody: null };
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
+		const landing = land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
+		if (armed === "SQUASH") expect(await landing).toEqual({ head: HEAD, outcome: "armed" });
+		else {
+			const refusal = await refused(landing);
+			expect(refusal).toContain("auto-merge was enabled with MERGE, but the pick is for SQUASH");
+			expect(refusal).toContain("disarm auto-merge");
+		}
+		expect(pull.writes).toEqual([]);
+	});
+
+	test("never reports auto-merge another session armed with a different method as its own", async () => {
+		const pull = new FakePull();
+		pull.mergeState = "BLOCKED";
+		pull.beforeAutoMerge = () => {
+			pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", mergeMethod: "MERGE", commitBody: null };
+			return undefined;
+		};
+		await expect(land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps())).rejects.toThrow(
+			"did not confirm landing head",
+		);
+	});
+
 	test.each([false, true])("reports the queue entry created by auto-merge (lost response: %s)", async (lost) => {
 		const pull = new FakePull();
 		pull.queue = true;

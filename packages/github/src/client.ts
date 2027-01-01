@@ -739,9 +739,9 @@ export class GitHubReader {
 					response.headers.forEach((value, name) => {
 						headers.set(name, value);
 					});
-					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked; a read that never serves
-					// unasked spares the disk write.
-					if (options.ttl !== undefined)
+					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked, and a repository's metadata lets
+					// a later process keep that repository's other answers. A read neither applies to spares the disk write.
+					if (options.ttl !== undefined || named?.metadata)
 						await this.cached(() => cache.set(key, { ...cached, cachedAt: this.deps.now() }));
 					return new Response(cached.body, { status: 200, statusText: "OK", headers });
 				}
@@ -1096,11 +1096,20 @@ export class GitHub extends GitHubReader {
 			const commitBody = object(pull.autoMergeRequest, "autoMergeRequest").commitBody;
 			if (body !== undefined && (typeof commitBody !== "string" || pinned(commitBody) !== head))
 				throw new Refusal(`the existing auto-merge request lacks the Quest queue pin for ${head}; ${hint}`);
-			if (action === "arm") {
+			if (pick.action === "arm") {
 				// A manual pick must be durable. Upgrade an older unmarked request at this exact head instead of
 				// reporting success while leaving quest-land unable to distinguish it from an unattended pick.
-				if (body === undefined || !manualPicked(body) || manualPicked(typeof commitBody === "string" ? commitBody : ""))
+				if (
+					body === undefined ||
+					!manualPicked(body) ||
+					manualPicked(typeof commitBody === "string" ? commitBody : "")
+				) {
+					if (!armedMethod(pull, pick))
+						throw new Refusal(
+							`auto-merge was enabled with ${String(object(pull.autoMergeRequest).mergeMethod)}, but the pick is for ${pick.method.toUpperCase()}; ${hint}`,
+						);
 					return { head, outcome: "armed" };
+				}
 				await this.graphql(
 					"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
 					{ id },
@@ -1109,7 +1118,7 @@ export class GitHub extends GitHubReader {
 		}
 		const variables =
 			action === "enqueue" ? { id, sha: head } : { id, sha: head, method: pick.method.toUpperCase(), body };
-		const observe = (pull: ObjectValue) => landingOutcome(pull, head, action, body);
+		const observe = (pull: ObjectValue) => landingOutcome(pull, head, pick);
 		let confirmed: LandingReceipt["outcome"] | undefined;
 		const repeat = this.confirmPull(
 			id,
@@ -1296,17 +1305,13 @@ export const WRITE = {
 };
 
 /** The head and method of a landing mutation, with a custom commit body for a Quest queue signal. */
-type LandingMutation = { id: string; head: string } & (
-	| { action: "enqueue" }
-	| { action: "arm"; method: Method; body?: string }
-	| { action: "merge"; method: Method }
-);
+type LandingMutation = { id: string; head: string } & LandingPick;
 
 const QUEUE_ENTRY = "mergeQueueEntry { id }";
-const ARMED_FIELDS = `merged ${QUEUE_ENTRY} autoMergeRequest { commitBody }`;
+const ARMED_FIELDS = `merged ${QUEUE_ENTRY} autoMergeRequest { mergeMethod commitBody } isMergeQueueEnabled`;
 const LANDING_STATE = `query LandingState($id: ID!) { node(id: $id) { ... on PullRequest {
 	headRefOid headRefName headRepository { nameWithOwner }
-	merged ${QUEUE_ENTRY} autoMergeRequest { enabledAt commitBody }
+	merged ${QUEUE_ENTRY} autoMergeRequest { enabledAt mergeMethod commitBody } isMergeQueueEnabled
 } } }`;
 const LAND_MUTATIONS = {
 	enqueue: {
@@ -1338,14 +1343,33 @@ const LAND_MUTATIONS = {
 	},
 } as const;
 
-function landingOutcome(pull: ObjectValue, head: string, action: LandingMutation["action"], body: string | undefined) {
+/** What a {@link LandingMutation} does, apart from the pull request it names. */
+type LandingPick =
+	| { action: "enqueue" }
+	| { action: "arm"; method: Method; body?: string }
+	| { action: "merge"; method: Method };
+
+/**
+ * Whether `pull`'s auto-merge request lands with the method picked. A `quest land` pin only signals its queue, and a
+ * merge queue sets the request's method itself when it merges, so there the method decides nothing.
+ */
+function armedMethod(pull: ObjectValue, pick: Extract<LandingPick, { action: "arm" }>): boolean {
+	return (
+		pick.body !== undefined ||
+		pull.isMergeQueueEnabled === true ||
+		object(pull.autoMergeRequest, "autoMergeRequest").mergeMethod === pick.method.toUpperCase()
+	);
+}
+
+function landingOutcome(pull: ObjectValue, head: string, pick: LandingPick) {
 	if (pull.headRefOid !== head) return;
 	if (pull.merged === true) return "merged";
-	if (action !== "merge" && pull.mergeQueueEntry != null) return "queued";
+	if (pick.action !== "merge" && pull.mergeQueueEntry != null) return "queued";
 	if (
-		action === "arm" &&
+		pick.action === "arm" &&
 		pull.autoMergeRequest != null &&
-		(body === undefined || object(pull.autoMergeRequest).commitBody === body)
+		(pick.body === undefined || object(pull.autoMergeRequest).commitBody === pick.body) &&
+		armedMethod(pull, pick)
 	)
 		return "armed";
 }

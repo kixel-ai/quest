@@ -316,8 +316,8 @@ test("all initial timeline pages are read, and the last known page is polled bef
 		pull(),
 		response([pushed()]),
 		response([committed(A)], { link: `<${page2}>; rel="next", <${page2}>; rel="last"` }),
-		response([], { etag: '"tail"' }),
-		response([], { link: `<${page3}>; rel="next"` }),
+		response([{ event: "subscribed", id: 1 }], { etag: '"tail"' }),
+		response([{ event: "subscribed", id: 1 }], { link: `<${page3}>; rel="next"` }),
 		response([reviewed()]),
 	]);
 	const lines = await waitOn(pr, {}, fixture.deps);
@@ -346,6 +346,67 @@ test("a full last page is reread whole, since a 304 cannot show that a next page
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:12:00Z reviewed /);
 	expect(fixture.calls[4].headers.has("if-none-match")).toBe(false);
+});
+
+/** `rows` as GitHub pages them, a page's ETag and `next` link covering what it lists. */
+function paged(path: string, rows: unknown[]) {
+	const pages = Math.max(1, Math.ceil(rows.length / 100));
+	return (page: number) => {
+		const listed = rows.slice((page - 1) * 100, page * 100);
+		const next = `<https://api.github.com${path}&page=${page + 1}>; rel="next"`;
+		return response(listed, page < pages ? { link: next } : {});
+	};
+}
+
+const noise = (count: number) => Array.from({ length: count }, (_, id) => ({ event: "subscribed", id: id + 100 }));
+const notes = (count: number) => Array.from({ length: count }, (_, id) => replied(id + 100, POINT, "reviewer", null));
+
+// Each poll lists `kept` of the rows the wait began with, then the new one.
+test.each([
+	{ shrink: "empties the last page", before: 105, kept: 90, pages: [1, 2, 2, 1] },
+	{ shrink: "empties the last two pages", before: 205, kept: 90, pages: [1, 2, 3, 3, 2, 1] },
+	{
+		shrink: "shifts the new row off a last page that later rows refill",
+		before: 105,
+		kept: 99,
+		pages: [1, 2, 2, 1, 2],
+	},
+	{ shrink: "deletes nothing", before: 105, kept: 105, pages: [1, 2, 2] },
+])("a deletion that $shrink hides no later activity", async ({ before, kept, pages }) => {
+	const late = "2026-10-07T12:12:00Z";
+	const numbers = (paths: string[]) => paths.map((path) => Number(/&page=(\d+)/.exec(path)?.[1] ?? 1));
+	const replies = `${base}/pulls/1/comments?per_page=100&since=2026-10-07T11:59:59.000Z`;
+	const split = Math.ceil(before / 100);
+
+	const refill = kept === 99 ? noise(5) : [];
+	const first = paged(timeline, [committed(A), ...noise(before - 1)]);
+	const second = paged(timeline, [committed(A), ...noise(kept - 1), reviewed(1, late), ...refill]);
+	const events = setup([
+		pull(),
+		response([pushed()]),
+		...pages.map((page, index) => (index < split ? first : second)(page)),
+	]);
+	expect((await waitOn(pr, {}, events.deps))[0]).toMatch(/^2026-10-07T12:12:00Z reviewed /);
+	expect(numbers(events.calls.slice(3).map((call) => call.path))).toEqual(pages);
+
+	const was = paged(replies, notes(before));
+	const now = paged(replies, [...notes(kept), replied(1, late), ...(kept === 99 ? notes(5) : [])]);
+	const threads = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		comments: pages.map((page, index) => (index < split ? was : now)(page)),
+	});
+	expect((await waitOn(pr, {}, threads.deps))[0]).toMatch(/^2026-10-07T12:12:00Z replied /);
+	const read = threads.sideCalls.filter((call) => call.path.includes("/comments"));
+	expect(numbers(read.map((call) => call.path))).toEqual(pages);
+});
+
+test("a last page emptied before any new activity is not polled again", async () => {
+	const full = [committed(A), ...noise(99)];
+	const was = paged(timeline, [...full, ...noise(5)]);
+	const now = paged(timeline, full);
+	const later = paged(timeline, [...full.slice(0, 99), reviewed(1, "2026-10-07T12:12:00Z")]);
+	const fixture = setup([pull(), response([pushed()]), was(1), was(2), now(2), now(1), later(1)]);
+	expect((await waitOn(pr, {}, fixture.deps))[0]).toMatch(/^2026-10-07T12:12:00Z reviewed /);
+	expect(fixture.responses).toEqual([]);
 });
 
 test("a review landing after the last scheduled poll is reported by a final poll before the timeout", async () => {

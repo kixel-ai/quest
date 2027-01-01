@@ -658,6 +658,33 @@ describe("sensitive reads", () => {
 		expect(third.sent).toEqual(['"p"']);
 	});
 
+	test("a 304 without a ttl renews the metadata that lets later processes cache repository reads", async () => {
+		const path = directory();
+		const name = "me/long-lived";
+		let clock = 1_000;
+		// Each client starts with no isolation of its own, as a new process does.
+		const process = (...replies: Response[]) => client(diskResponseCache(path), replies, "token", () => clock);
+		const first = process(
+			json(metadata(name, { private: false, parent: false }), { etag: '"m"' }),
+			json({ number: 1 }, { etag: '"p"' }),
+		);
+		await first.github.request(`/repos/${name}`);
+		await first.github.request(`/repos/${name}/pulls/1`);
+		clock += METADATA_TTL;
+		const second = process(notModified({ etag: '"m"' }));
+		await second.github.request(`/repos/${name}`);
+		expect(second.sent).toEqual(['"m"']);
+		clock += METADATA_TTL - 1;
+		const third = process(notModified({ etag: '"p"' }));
+		expect(await (await third.github.request(`/repos/${name}/pulls/1`)).json()).toEqual({ number: 1 });
+		expect(third.sent).toEqual(['"p"']);
+		// Unconfirmed for the whole window, it proves nothing about the repository.
+		clock += 1;
+		const fourth = process(json({ number: 1 }, { etag: '"p"' }));
+		await fourth.github.request(`/repos/${name}/pulls/1`);
+		expect(fourth.sent).toEqual([null]);
+	});
+
 	test.each([
 		{ name: "me/private-own", visibility: { private: true } },
 		{ name: "me/private-of-private", visibility: { private: true, parent: true } },

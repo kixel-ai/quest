@@ -36,8 +36,8 @@ const firstLine = (body: string) =>
 		.find((line) => /[A-Za-z]/.test(line))
 		?.slice(0, 120) ?? "";
 
-/** The `#...` anchor of a GitHub URL. */
-const anchorOf = (url: string) => url.slice(url.lastIndexOf("#"));
+/** The `#...` anchor of a GitHub URL, or the whole URL when it has none. */
+const anchorOf = (url: string) => (url.includes("#") ? url.slice(url.lastIndexOf("#")) : url);
 
 /** Whether `body` links `url`'s anchor whole, not as the start of a longer ID such as `#issuecomment-90` for `-9`. */
 const links = (body: string, url: string) =>

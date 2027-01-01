@@ -20,5 +20,4 @@ Decided 2026-12-31 (maintainer, `/quest-plan` after codebase bug hunt): ✅ sepa
 
 ## Required
 
-- [Fix GitHub ETag disk-cache bypass, watchPull event loss, and client/files bugs](/quest/m0/fix-github-client-cache-and-wait-bugs.md) - patches `client.ts` before it is split
 - [Fix PR workflow, fleet placement, body rollback, takeover, and next/checks bugs](/quest/m0/fix-pr-flow-fleet-and-takeover-bugs.md) - patches `hold.ts` before it is split

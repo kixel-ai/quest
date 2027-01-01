@@ -278,8 +278,10 @@ async function diff(
 			if (flat && depth + name.split("/").length - 1 > MAX_DEPTH)
 				throw new DiffLimitError("Git tree exceeds maximum depth");
 			const path = prefix + name;
-			if ((a && a.type !== "tree") || (b && b.type !== "tree"))
-				add(path, a === undefined ? "added" : b === undefined ? "removed" : "modified");
+			// A directory is no file itself, so one replacing a file removes it, and a file replacing one is added.
+			const was = a !== undefined && a.type !== "tree";
+			const is = b !== undefined && b.type !== "tree";
+			if (was || is) add(path, !was ? "added" : !is ? "removed" : "modified");
 			if (!flat && (a?.type === "tree" || b?.type === "tree"))
 				await walk(
 					`${path}/`,
@@ -293,6 +295,7 @@ async function diff(
 	return paths;
 }
 
+/** A PR's triage state and changed files, and the snapshot of it they were read from: `node`, or a reread of it. */
 async function pullFiles(
 	github: GitHubReader,
 	repository: Repository,
@@ -300,7 +303,7 @@ async function pullFiles(
 	number: number,
 	holding: HoldState,
 	ends: HoldEnds | undefined,
-): Promise<PullFiles> {
+): Promise<{ files: PullFiles; node: ObjectValue }> {
 	for (let attempt = 0; ; attempt++) {
 		const files = object(node.files);
 		const state = await triage(github, repository, node, holding);
@@ -308,8 +311,11 @@ async function pullFiles(
 		const capped = Number(node.changedFiles) >= REST_LIMIT;
 		if (!capped && object(files.pageInfo).hasNextPage !== true)
 			return {
-				...pull,
-				...changed(array(files.nodes).map((file) => [string(file.path), fileChange(file.changeType)])),
+				files: {
+					...pull,
+					...changed(array(files.nodes).map((file) => [string(file.path), fileChange(file.changeType)])),
+				},
+				node,
 			};
 		const baseSha = string(node.baseRefOid);
 		// Skip 30 discarded pages for known large PRs. REST can still hit the cap if the count lags.
@@ -319,10 +325,12 @@ async function pullFiles(
 				? await diff(github, repository, state.headSha, baseSha)
 				: rest.map((row) => [string(row.filename), fileChange(row.status)]);
 		const live = await github.graphql(SNAPSHOT, { owner: repository.owner, repo: repository.repo, number });
-		node = object(object(live.repository).pullRequest);
-		await readHoldEvents(github, { ...repository, number }, node);
-		if (node.headRefOid === state.headSha && node.baseRefOid === baseSha) return { ...pull, ...changed(found) };
+		const reread = object(object(live.repository).pullRequest);
+		if (reread.headRefOid === state.headSha && reread.baseRefOid === baseSha)
+			return { files: { ...pull, ...changed(found) }, node };
 		if (attempt > 0) throw new ChangedWhileReading("changed while listing files");
+		node = reread;
+		await readHoldEvents(github, { ...repository, number }, node);
 		holding = (await holdStates([heldPull(node)], ends))[0]!;
 	}
 }
@@ -493,17 +501,21 @@ export async function namedPullFiles(
 		repository,
 		nodes.filter((node) => node.state === "OPEN"),
 	);
-	return pulls.sort((a, b) => a.number - b.number);
+	return pulls.map(({ files }) => files).sort((a, b) => a.number - b.number);
 }
 
-/** Each of `nodes`, {@link FIELDS} of a PR, with its triage state and changed files. */
-async function filesOf(github: GitHubReader, repository: Repository, nodes: ObjectValue[]): Promise<PullFiles[]> {
+/** Each of `nodes`, {@link FIELDS} of a PR, as {@link pullFiles} reads it. */
+async function filesOf(
+	github: GitHubReader,
+	repository: Repository,
+	nodes: ObjectValue[],
+): Promise<{ files: PullFiles; node: ObjectValue }[]> {
 	const ends = github.deps.holdEnds;
 	for (const node of nodes) {
 		await readHoldEvents(github, { ...repository, number: Number(node.number) }, node);
 	}
 	const holding = await holdStates(nodes.map(heldPull), ends);
-	const pulls: PullFiles[] = [];
+	const pulls: { files: PullFiles; node: ObjectValue }[] = [];
 	for (const [index, node] of nodes.entries()) {
 		const number = Number(node.number);
 		try {
@@ -536,9 +548,11 @@ export async function openPullFilesAndPulls(
 		more = info.hasNextPage === true;
 		after = more ? string(info.endCursor) : null;
 	}
-	const files = (await filesOf(github, repository, nodes)).sort((a, b) => a.number - b.number);
-	const pulls = nodes
-		.map((node) => {
+	const read = (await filesOf(github, repository, nodes)).sort((a, b) => a.files.number - b.files.number);
+	return {
+		files: read.map(({ files }) => files),
+		// From the snapshot the files were read from, so both name one head.
+		pulls: read.map(({ node }) => {
 			const body = typeof node.body === "string" ? node.body : "";
 			const headRepository = node.headRepository == null ? null : object(node.headRepository).nameWithOwner;
 			const created = typeof node.createdAt === "string" ? Date.parse(node.createdAt) : 0;
@@ -560,7 +574,6 @@ export async function openPullFilesAndPulls(
 				},
 				author: login(node.author),
 			};
-		})
-		.sort((a, b) => a.pull.number - b.pull.number);
-	return { files, pulls };
+		}),
+	};
 }

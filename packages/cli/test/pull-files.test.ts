@@ -3,7 +3,7 @@ import type { PullFiles } from "@kixel-ai/quest-core/forge";
 import type { HeldPull, HoldEnds } from "@kixel-ai/quest-core/hold";
 import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
 import type { GitHub } from "@kixel-ai/quest-github/client";
-import { fileTexts, namedPullFiles, openPullFiles } from "@kixel-ai/quest-github/files";
+import { fileTexts, namedPullFiles, openPullFiles, openPullFilesAndPulls } from "@kixel-ai/quest-github/files";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
@@ -661,7 +661,12 @@ describe("GitHub's files", () => {
 		tree: entries,
 	});
 	const cut = { truncated: true, tree: [entry("discard")] };
-	function listing(trees: Record<string, unknown>, live: object = {}, count = 3000, merge: string | null = MERGE) {
+	async function listing(
+		trees: Record<string, unknown>,
+		live: object = {},
+		count = 3000,
+		merge: string | null = MERGE,
+	) {
 		const routes: Record<string, unknown> = {
 			[`compare/${BASE}...${HEAD}?per_page=1`]: {
 				merge_base_commit: merge && { sha: merge },
@@ -689,7 +694,9 @@ describe("GitHub's files", () => {
 				return Response.json(body);
 			},
 		} as unknown as GitHub;
-		return openPullFiles(github, repo);
+		const { files, pulls } = await openPullFilesAndPulls(github, repo);
+		expect(pulls.map(({ pull }) => [pull.number, pull.sha])).toEqual(files.map((each) => [each.number, each.headSha]));
+		return files;
 	}
 
 	test.each([3000, 3001])("lists all %i paths alongside a small PR", async (count) => {
@@ -750,6 +757,14 @@ describe("GitHub's files", () => {
 				"both/added",
 			].sort(),
 		);
+		expect(pulls[0]!.changes).toMatchObject({
+			edit: "modified",
+			sub: "modified",
+			wasDir: "added",
+			"wasDir/deep/ x\\y\n": "removed",
+			wasFile: "removed",
+			"wasFile/child/leaf": "added",
+		});
 	});
 
 	test("compares broad edits in two complete recursive listings", async () => {
