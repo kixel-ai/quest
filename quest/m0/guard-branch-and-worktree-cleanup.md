@@ -4,7 +4,7 @@
 
 `quest hook` refuses, in Claude Code, Codex, and Antigravity alike, a command that could lose unmerged or unsaved work by deleting or renaming a `quest/*` branch or removing a worktree, so the prose rules for both can leave `packages/cli/assets/AGENTS.md` (`Execution` and `Coordination`). `QUEST_USER_ASKED=1` passes each when the user asked. The guard is simpler and stricter than the one removed from PR #3044: it refuses whatever it cannot prove from a check that still describes the command when Git runs it.
 
-Non-goals: the push rewriting, `sleepPoll`, and directory tracking, which are PR #3044; and unifying the shell scanner (`/quest/m0/harden-hook-shell-and-gh-parsers.md`).
+PR #3044 covers push rewriting, `sleepPoll`, and directory tracking. PR #3134 unifies the shell scanner.
 
 ## Plan
 
@@ -43,5 +43,4 @@ What made #3044 stall is that the hook answers before the line runs, while the o
 
 ## Related
 
-- [Unify the PreToolUse shell scanner and gh option parser](/quest/m0/harden-hook-shell-and-gh-parsers.md) - the guard reads commands through the scanner it replaces
 - [Intercept Codex routing calls outside referenced checkouts and warn on missing Quests lines](/quest/m0/codex-route-hook-and-reference-check.md) - also edits `packages/cli/src/quest/hooks/dispatch.ts`

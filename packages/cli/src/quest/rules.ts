@@ -27,9 +27,7 @@ import {
 	externalGhWrite,
 	externalOwner,
 	externalQuestWrite,
-	ghFields,
-	ghHasOption,
-	ghOptionValues,
+	type GhArguments,
 	parseGhArguments,
 	UNREADABLE_FILE,
 } from "./github-writes";
@@ -537,22 +535,20 @@ function shell(
 		const [name, ...args] = argv;
 		if (name === undefined) continue;
 		const program = programName(name);
-		const help = (...flags: string[]) =>
-			program === "gh"
-				? ghHasOption(args, ["--help", "-h", ...flags])
-				: hasOptionValueAwareHelp(args, ["--help", "-h", ...flags]);
+		const help = (...flags: string[]) => hasOptionValueAwareHelp(args, ["--help", "-h", ...flags]);
 		if (["pkill", "killall"].includes(program)) {
 			if (!help()) found.add("pkill");
 		} else if (["stress", "stress-ng"].includes(program)) {
 			if (!help("--version", "-V")) found.add("load");
 		} else if (program === "gh") {
-			if (help()) continue;
-			if (!asked && externalGhWrite(args, cwd, target, external, input)) found.add("externalOrg");
-			if (!asked && ghJobLogs(args)) found.add("ghJobLogs");
-			if (!asked && ghLandPick(args, input)) found.add("landPick");
+			const gh = parseGhArguments(args);
+			if (gh.has("--help", "-h")) continue;
+			if (!asked && externalGhWrite(gh, cwd, target, external, input)) found.add("externalOrg");
+			if (!asked && ghJobLogs(gh)) found.add("ghJobLogs");
+			if (!asked && ghLandPick(gh, input)) found.add("landPick");
 			// `xargs` reads the redirected stdin itself, for arguments.
-			const directPrEdit = ghPrEdit(args, input);
-			if (!wrappers.has("xargs") && ghIgnoresStdin(args, simple.stdin) && (asked || !directPrEdit))
+			const directPrEdit = ghPrEdit(gh, input);
+			if (!wrappers.has("xargs") && ghIgnoresStdin(gh, simple.stdin) && (asked || !directPrEdit))
 				found.add("ghBodyFile");
 			if (!asked && directPrEdit) found.add("ghPrEdit");
 			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd, start))
@@ -693,14 +689,9 @@ function inWindowsTemp(cwd: Directory, path: string): boolean {
 	});
 }
 
-function ghJobLogs(args: string[]): boolean {
-	const [group, command] = parseGhArguments(args).words;
-	return (
-		group === "run" &&
-		command === "view" &&
-		ghHasOption(args, ["--job", "-j"]) &&
-		ghHasOption(args, ["--log", "--log-failed"])
-	);
+function ghJobLogs(gh: GhArguments): boolean {
+	const [group, command] = gh.words;
+	return group === "run" && command === "view" && gh.has("--job", "-j") && gh.has("--log", "--log-failed");
 }
 
 /** Whether a Quest command exercises a maintainer override or posts a maintainer decision. */
@@ -744,10 +735,10 @@ function graphqlEndpoint(arg: string): boolean {
 	return /^(?:https:\/\/api\.github\.com)?\/?graphql(?:[/?]|$)/i.test(arg);
 }
 
-function apiInputBody(args: string[], input: CommandInput): boolean {
+function apiInputBody(gh: GhArguments, input: CommandInput): boolean {
 	const { stdin, line } = input;
-	const file = ghOptionValues(args, ["--input"])[0];
-	if (file === undefined) return ghHasOption(args, ["--input"]);
+	const file = gh.values("--input").at(-1);
+	if (file === undefined) return gh.has("--input");
 	if (stdin === "text") {
 		// Here-documents and here-strings are represented by the complete shell line,
 		// not their expanded stdin text. A body key is enough to deny the edit. An
@@ -770,8 +761,7 @@ function apiInputBody(args: string[], input: CommandInput): boolean {
 }
 
 /** Whether a raw API call names the REST endpoint and method in `kind`. */
-function apiRestMutation(args: string[], kind: "merge" | "body", input: CommandInput): boolean {
-	const parsed = parseGhArguments(args);
+function apiRestMutation(parsed: GhArguments, kind: "merge" | "body", input: CommandInput): boolean {
 	const path = parsed.words[1];
 	const method = (parsed.method ?? (parsed.hasBody ? "POST" : "GET")).toUpperCase();
 	if (path === undefined) return false;
@@ -783,39 +773,31 @@ function apiRestMutation(args: string[], kind: "merge" | "body", input: CommandI
 	if (method !== "PATCH") return false;
 	if (/^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/pulls\/[^/]+\/?(?:\?.*)?$/i.test(path)) return true;
 	if (!/^(?:https:\/\/api\.github\.com)?\/?repos\/[^/]+\/[^/]+\/issues\/[^/]+\/?(?:\?.*)?$/i.test(path)) return false;
-	return parsed.fields.some(({ name }) => /^body(?:\[\])?$/i.test(name)) || apiInputBody(args, input);
+	return parsed.fields.some(({ name }) => /^body(?:\[\])?$/i.test(name)) || apiInputBody(parsed, input);
 }
 
 /** Whether a raw GraphQL call contains one of the protected mutation names. */
-function apiGraphqlMutation(args: string[], names: readonly string[], input: CommandInput): boolean {
+function apiGraphqlMutation(gh: GhArguments, names: readonly string[], input: CommandInput): boolean {
 	return (
-		args.some(graphqlEndpoint) &&
-		apiGraphqlText(args, input).some(
+		graphqlEndpoint(gh.words[1] ?? "") &&
+		apiGraphqlText(gh, input).some(
 			(text) => text === UNREADABLE_FILE || names.some((name) => new RegExp(`\\b${name}\\b`).test(text)),
 		)
 	);
 }
 
-/** Whether `--disable-auto` is a real merge flag, rather than another option's value. */
-function mergeDisableAuto(args: string[]): boolean {
-	return ghHasOption(args, ["--disable-auto"]);
-}
-
 /** Whether gh merges a PR or posts a maintainer decision. */
-function ghLandPick(args: string[], input: CommandInput): boolean {
-	const [group, command] = parseGhArguments(args).words;
-	if (group === "pr" && command === "merge") return !mergeDisableAuto(args);
+function ghLandPick(gh: GhArguments, input: CommandInput): boolean {
+	const [group, command = ""] = gh.words;
+	if (group === "pr" && command === "merge") return !gh.has("--disable-auto");
 	if (group === "api") {
-		if (apiRestMutation(args, "merge", input)) return true;
-		if (apiGraphqlMutation(args, ["mergePullRequest", "enablePullRequestAutoMerge"], input)) return true;
+		if (apiRestMutation(gh, "merge", input)) return true;
+		if (apiGraphqlMutation(gh, ["mergePullRequest", "enablePullRequestAutoMerge"], input)) return true;
+		if (!/(?:^|\/)comments(?:[/?]|$)/.test(command) && !graphqlEndpoint(command)) return false;
+		return postsDecision([], gh.values("--input"), input, gh);
 	}
-	const comments =
-		group === "api"
-			? args.some((arg) => /(?:^|\/)comments(?:[/?]|$)/.test(arg)) || args.some(graphqlEndpoint)
-			: (group === "pr" || group === "issue") && command === "comment";
-	if (!comments) return false;
-	const files = ghOptionValues(args, group === "api" ? ["--input"] : ["--body-file", "-F"]);
-	return args.some((arg) => arg.startsWith("query=") && writtenDecision(arg)) || postsDecision(args, files, input);
+	if ((group !== "pr" && group !== "issue") || command !== "comment") return false;
+	return postsDecision(gh.values("--body", "-b"), gh.values("--body-file", "-F"), input, gh);
 }
 
 /** A quoted string or the first line of a here-document may supply the body. */
@@ -853,14 +835,14 @@ const commentDecision = (text: string): boolean => {
 };
 
 /** Whether a command posts a maintainer decision: in `args`, in a body file of `bodyFiles`, or in what stdin gives it. */
-function postsDecision(args: string[], bodyFiles: string[], input: CommandInput): boolean {
+function postsDecision(args: string[], bodyFiles: string[], input: CommandInput, gh?: GhArguments): boolean {
 	const { stdin, line } = input;
 	const field = /^(?:-[a-zA-Z]|--[a-z-]+=)?(?:body=)?/;
-	if (args.some((arg) => maintainerDecision(arg.replace(field, "")))) return true;
+	if (args.some((arg) => maintainerDecision(gh ? arg : arg.replace(field, "")))) return true;
 	const files = [...bodyFiles];
 	const queryFiles = new Set<string>();
-	for (const { name, value, typed } of ghFields(args)) {
-		if (value.startsWith("@") && typed && (name === "body" || args.some(graphqlEndpoint))) {
+	for (const { name, value, typed } of gh?.fields ?? []) {
+		if (value.startsWith("@") && typed && (name === "body" || graphqlEndpoint(gh?.words[1] ?? ""))) {
 			files.push(value.slice(1));
 			if (name === "query") queryFiles.add(value.slice(1));
 		} else if (name === "query" ? writtenDecision(value) : maintainerDecision(value)) return true;
@@ -874,8 +856,7 @@ function postsDecision(args: string[], bodyFiles: string[], input: CommandInput)
 			const text = namedText(file, input, "");
 			// A file the hook cannot read could hold a decision, but not when `gh` ignores the stdin it comes from, which
 			// has a rule of its own.
-			if (text === null)
-				return !(["pr", "issue"].includes(args[0]!) && args[1] === "comment" && ghIgnoresStdin(args, stdin));
+			if (text === null) return !(gh && ghIgnoresStdin(gh, stdin));
 			const query =
 				queryFiles.has(file) || (file === redirected && [...queryFiles].some((name) => STDIN_FILES.has(name)));
 			// `gh api --input` reads JSON.
@@ -894,24 +875,24 @@ function optionValues(args: string[], flag: RegExp, joined: RegExp): string[] {
 }
 
 /** Whether a `gh pr` or `gh issue` command reads its body from a file while a redirection gives it text on stdin. */
-function ghIgnoresStdin(args: string[], stdin: SimpleCommand["stdin"]): boolean {
+function ghIgnoresStdin(gh: GhArguments, stdin: SimpleCommand["stdin"]): boolean {
 	// Redirecting from `/dev/null` closes stdin on purpose and loses nothing.
 	if (stdin === undefined || (stdin !== "text" && stdin.file === "/dev/null")) return false;
-	const [group] = parseGhArguments(args).words;
-	const file = ghOptionValues(args, ["--body-file", "-F"]).at(-1);
+	const [group] = gh.words;
+	const file = gh.values("--body-file", "-F").at(-1);
 	// Elsewhere `-F` is another option, such as `gh api`'s field.
 	if (group !== "pr" && group !== "issue") return false;
 	return file !== undefined && !["-", "/dev/stdin", "/dev/fd/0"].includes(file);
 }
 
 /** Whether a PR body edit bypasses Quest's governance checks. */
-function ghPrEdit(args: string[], input: CommandInput): boolean {
-	const positions = parseGhArguments(args).words;
+function ghPrEdit(gh: GhArguments, input: CommandInput): boolean {
+	const positions = gh.words;
 	if (positions[0] === "api") {
-		return apiRestMutation(args, "body", input) || apiGraphqlMutation(args, ["updatePullRequest"], input);
+		return apiRestMutation(gh, "body", input) || apiGraphqlMutation(gh, ["updatePullRequest"], input);
 	}
 	if (positions[0] !== "pr" || positions[1] !== "edit") return false;
-	return ghHasOption(args, ["--body", "--body-file", "-b", "-F"]);
+	return gh.has("--body", "--body-file", "-b", "-F");
 }
 
 /** Options of `git` itself that take the next word. */

@@ -89,6 +89,10 @@
 			"boolean": ["--admin", "--auto", "--delete-branch", "--disable-auto", "--merge", "--rebase", "--squash"]
 		},
 		"pr close": { "value": ["-R", "--repo", "-c", "--comment"], "boolean": ["-d", "--delete-branch"] },
+		"pr reopen": { "value": ["-R", "--repo", "-c", "--comment"], "boolean": [] },
+		"issue reopen": { "value": ["-R", "--repo", "-c", "--comment"], "boolean": [] },
+		"pr lock": { "value": ["-R", "--repo", "-r", "--reason"], "boolean": [] },
+		"issue lock": { "value": ["-R", "--repo", "-r", "--reason"], "boolean": [] },
 		"pr comment": {
 			"value": ["-R", "--repo", "-b", "--body", "-F", "--body-file"],
 			"boolean": ["--create-if-none", "--delete-last", "--edit-last", "-e", "--editor", "-w", "--web", "--yes"]

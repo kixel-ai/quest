@@ -1198,6 +1198,16 @@ test("issue PATCH checks only body-capable fields and input", () => {
 
 test("gh pr merge stays guarded with option-looking values before the command", () => {
 	for (const command of [
+		"gh pr -t 5 merge 12",
+		"gh pr --subject --disable-auto merge 12",
+		"gh pr -t --help merge 12",
+		"gh -t --help pr merge 12",
+		"gh pr -m 5 merge",
+		"gh pr --auto 5 merge",
+		"gh pr merge 5 --disable-auto --disable-auto=false",
+		"gh pr merge 5 --help=false",
+		"gh pr merge 5 -h=false",
+		"gh -X PUT api repos/o/r/pulls/5/merge",
 		"gh pr -m merge 5",
 		"gh pr -a merge 5",
 		"gh pr -r merge",
@@ -1307,6 +1317,11 @@ const writes = [
 	"gh pr -Relsewhere/project comment 7",
 	`gh pr review --approve ${foreign}`,
 	`gh pr review -a ${foreign}`,
+	"gh pr -b LGTM review 5 -R elsewhere/project",
+	"gh pr -b --help review 5 -R elsewhere/project",
+	`gh pr -a ${foreign} review`,
+	"gh issue reopen 7 -R elsewhere/project -cthanks",
+	"gh pr reopen 7 -R elsewhere/project --comment --help",
 	"gh issue comment https://github.com/elsewhere/project/issues/7",
 	"gh api -X POST repos/elsewhere/project/issues",
 	"gh api repos/elsewhere/project/issues/7/comments -f body=text",
@@ -1342,6 +1357,8 @@ test.each(["Bash", "PowerShell"])("%s checks GitHub writes and honors only a com
 		"gh pr create -R MINE/another",
 		"gh api repos/mine/project/issues/7/comments --field body=text",
 		`gh pr comment 7 --body ${foreign}`,
+		`gh pr reopen 7 --comment "${foreign} is fixed"`,
+		`gh issue reopen 7 -c ${foreign}`,
 		`quest pr comment 7 --body ${foreign}`,
 		`gh issue view -R elsewhere/project 7`,
 		"gh api repos/elsewhere/project/issues/7/comments",
@@ -1383,6 +1400,8 @@ test("a fork's gh base and GH_REPO select targets without authorizing them", () 
 	expect(run("gh pr create")).toEqual([]);
 	const target = { ...env, GH_REPO: "elsewhere/project" };
 	expect(run("gh pr create", target)).toEqual(denied);
+	for (const group of ["issue", "pr"])
+		expect(run(`gh ${group} reopen 7 --comment https://github.com/mine/fork/issues/8`, target)).toEqual(denied);
 	expect(run("gh pr create -Rmine/fork", target)).toEqual([]);
 	expect(run("GH_REPO=elsewhere/project sh -c 'gh issue create'")).toEqual(denied);
 	expect(run("GH_REPO=mine/fork sh -c 'export GH_REPO=elsewhere/project; gh issue create'")).toEqual(denied);

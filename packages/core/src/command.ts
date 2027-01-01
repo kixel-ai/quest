@@ -252,7 +252,7 @@ function skipBodies(
 	script: string,
 	at: number,
 	heredocs: Heredoc[],
-	expand?: (from: number, to: number) => void,
+	expand: (from: number, to: number) => void,
 ): number {
 	let from = at;
 	while (heredocs.length && at < script.length) {
@@ -263,7 +263,7 @@ function skipBodies(
 		const { delimiter, tabs, literal } = heredocs[0]!;
 		const ended = line.replace(tabs ? /^\t+|\r$/g : /\r$/, "") === delimiter;
 		if (!ended && at < script.length) continue;
-		if (!literal) expand?.(from, ended ? start : at);
+		if (!literal) expand(from, ended ? start : at);
 		from = at;
 		if (ended) heredocs.shift();
 	}
@@ -283,9 +283,16 @@ export interface Block {
 interface Open {
 	block: Block;
 	closes?: string;
-	/** Whether a `case` reads patterns next. */
-	patterns?: boolean;
+	/** A case header can span lines. Each arm starts a fresh pattern list. */
+	header?: "subject" | "in";
+	patterns?: { first: boolean; leading: boolean; nested: number };
 }
+
+const patterns = () => ({ first: true, leading: false, nested: 0 });
+
+/** Only a bare pattern tail can extend a leading zsh group. A comment, quote or escape
+ * starting the arm can contain its own ')' without continuing the pattern. */
+const PATTERN_SUFFIX = /^[^\s;&()<>`$#'"\\]*\)/;
 
 /** The reserved words a POSIX command can follow in the same simple command. */
 const LEADS = new Set(["!", "time", "coproc", "{", "if", "then", "elif", "else", "while", "until", "do"]);
@@ -334,20 +341,32 @@ export function simpleCommands(
 	parameters?: Set<string>,
 ): SimpleCommand[] {
 	if (syntax === "cmd") return cmdCommands(script);
-	return readCommands(script, syntax, (at) => at, 0, parameters);
+	return readCommands({ script, syntax, place: (at) => at, parameters, subshells: new Set() }).commands;
 }
 
-/** `simpleCommands` for text whose offsets `place` maps to the script's, or for what the shell expands in it when it is `data`. */
+interface Source {
+	script: string;
+	syntax: ShellSyntax;
+	/** Offsets in decoded text map back to the original command line. */
+	place(at: number): number;
+	parameters?: Set<string>;
+	/** Ambiguous `$((` openings already found to be subshells, so failed arithmetic never branches exponentially. */
+	subshells: Set<number>;
+}
+
+/** Each descent consumes its own closing delimiter. Only the command reader knows which ')' ends a case pattern,
+ * a group or a substitution. Arithmetic and unquoted here-documents run only their expansions. */
 function readCommands(
-	script: string,
-	syntax: ShellSyntax,
-	place: (at: number) => number,
-	depth: number,
-	parameters?: Set<string>,
-	data = false,
+	input: Source,
+	from = 0,
+	mode: "script" | "substitution" | "arithmetic" | "heredoc" = "script",
+	depth = 0,
 	outer: Block[] = [],
 	before?: SimpleCommand["joined"],
-): SimpleCommand[] {
+): { commands: SimpleCommand[]; next: number } {
+	// A tentative arithmetic read must not record references in what turns out to be a quoted command argument.
+	const source = mode === "arithmetic" && input.parameters ? { ...input, parameters: new Set<string>() } : input;
+	const { script, syntax, place, parameters } = source;
 	const powershell = syntax === "powershell";
 	const commands: SimpleCommand[] = [];
 	const open: Open[] = [];
@@ -378,8 +397,10 @@ function readCommands(
 		if (name === "if") begin("once", "fi");
 		else if (name === "while" || name === "until") begin("loop", "done");
 		else if (name === "for" || name === "select") begin("once", "done");
-		else if (name === "case") begin("once", "esac");
-		else if (name === "{") begin("once", "}");
+		else if (name === "case") {
+			begin("once", "esac");
+			open.at(-1)!.header = "subject";
+		} else if (name === "{") begin("once", "}");
 		else if (name === "then" || name === "elif" || name === "else") {
 			if (within("fi") !== -1) begin("maybe");
 		} else if (name === "do") {
@@ -412,13 +433,20 @@ function readCommands(
 				start = place(i - 1);
 			}
 			const reading = open.at(-1);
-			if (reserved && (reading?.patterns ? text === "esac" : current.every((each) => LEADS.has(each)))) reserve(text);
+			if (reading?.patterns) {
+				if (reserved && reading.patterns.first && text === "esac") {
+					reading.patterns = undefined;
+					reserve(text);
+				} else reading.patterns.first = false;
+			} else if (!reading?.header && reserved && current.every((each) => LEADS.has(each))) reserve(text);
 			current.push(text);
 			// A quote the script never closes leaves `i` past its end.
 			end = place(Math.min(i, n));
-			if (reserved && text === "in" && current.at(-3) === "case" && reading?.closes === "esac") {
+			if (reading?.header === "subject") reading.header = "in";
+			else if (reading?.header === "in" && reserved && text === "in") {
+				reading.header = undefined;
 				endCommand();
-				reading.patterns = true;
+				reading.patterns = patterns();
 			}
 		}
 		word = null;
@@ -456,51 +484,57 @@ function readCommands(
 	const markStart = () => {
 		if (current.length === 0 && word === null) start = place(i);
 	};
-	let i = 0;
+	let i = from;
 	const n = script.length;
-	/**
-	 * Read the command substitution whose text starts at `from` and ends at `close`'s index, as `script.indexOf`
-	 * finds it, as commands of its own; the word it sits in goes on, its output standing as a character that no real argument can contain.
-	 */
-	const substitute = (from: number, close: number, data = false) => {
-		const stop = close === -1 ? n : close;
-		commands.push(
-			...readCommands(
-				script.slice(from, stop),
-				syntax,
-				(at) => place(from + at),
-				depth + 1,
-				parameters,
-				data,
-				inside(),
-				joined,
-			),
-		);
-		bare = false;
-		word = `${word ?? ""}\0`;
-		i = stop + 1;
-	};
-	/** `substitute` for text the shell reads once before running it, when it drops each character `drops` matches and keeps the next. */
-	const resubstitute = (from: number, close: number, drops: (at: number) => boolean) => {
-		const stop = close === -1 ? n : close;
-		let text = "";
-		const origins: number[] = [];
-		for (let at = from; at < stop; at++) {
-			if (at + 1 < stop && drops(at)) at++;
-			text += script[at];
-			origins.push(at);
+	/** The output stands for a character no real argument can contain. */
+	const substitute = (quoted: Expandable | null = null) => {
+		markStart();
+		const ticks = script[i] === "`";
+		const start = i + (ticks ? 1 : 2);
+		let nested: SimpleCommand[];
+		if (ticks || (powershell && quoted)) {
+			// These two strings shed a layer of escaping before the shell reads commands. Decode up to
+			// the raw delimiter, even inside a comment or quote, keeping an offset for every boundary.
+			const origins = [start];
+			let text = "";
+			let parens = 1;
+			const escapable = quoted ? '\\`$"' : "\\`$";
+			const double = QUOTES.powershell.double;
+			for (i = start; i < n; i++) {
+				const c = script[i]!;
+				if (ticks) {
+					if (c === "`") break;
+					if (c === "\\" && escapable.includes(script[i + 1]!)) i++;
+				} else {
+					if (c === ")" && --parens === 0) break;
+					if (c === "(") parens++;
+					if (quoted?.doubled && (c === "`" || isQuote(script, i, double)) && isQuote(script, i + 1, double)) i++;
+				}
+				text += script[i];
+				origins.push(i + 1);
+			}
+			const decoded = {
+				...source,
+				script: text,
+				place: (at: number) => place(origins[at]!),
+				subshells: new Set<number>(),
+			};
+			nested = readCommands(decoded, 0, "script", depth + 1, inside(), joined).commands;
+			i++;
+		} else {
+			const sum = !powershell && script.startsWith("$((", i) && !source.subshells.has(start);
+			const child = readCommands(source, start, sum ? "arithmetic" : "substitution", depth + 1, inside(), joined);
+			nested = child.commands;
+			i = child.next;
 		}
-		const origin = (at: number) => place(at === 0 ? from : origins[at - 1]! + 1);
-		commands.push(...readCommands(text, syntax, origin, depth + 1, parameters, false, inside(), joined));
+		for (const command of nested) commands.push(command);
 		bare = false;
 		word = `${word ?? ""}\0`;
-		i = stop + 1;
 	};
 	/** Read the substitution or arithmetic at `i`, if one starts there, perhaps inside `quoted` text. */
 	const expansion = (quoted: Expandable | null): boolean => {
 		if (!powershell && script[i] === "`") {
-			const escapable = quoted ? '\\`$"' : "\\`$";
-			resubstitute(i + 1, backtick(script, i + 1), (at) => script[at] === "\\" && escapable.includes(script[at + 1]!));
+			substitute(quoted);
 			return true;
 		}
 		if (script[i] !== "$") return false;
@@ -511,28 +545,15 @@ function readCommands(
 			}
 			return false;
 		}
-		if (powershell && quoted) {
-			// The string's own escape of a quote is gone before the text inside is read, so `\`"` there opens a string.
-			const double = QUOTES.powershell.double;
-			resubstitute(
-				i + 2,
-				balanced(script, i + 2),
-				(at) =>
-					quoted.doubled && (script[at] === "`" || isQuote(script, at, double)) && isQuote(script, at + 1, double),
-			);
-			return true;
-		}
-		const sum = powershell ? -1 : arithmetic(script, i);
-		// Arithmetic runs only its substitutions.
-		if (sum !== -1) {
-			substitute(i + 3, sum, true);
-			i++;
-		} else substitute(i + 2, scan(script, i + 2, syntax));
+		substitute(quoted);
 		return true;
 	};
-	/** Whether the character at `at` inside double quotes escapes the next. */
+	/** Arithmetic also escapes delimiters such as `\)` when trying a possible subshell. */
 	const escapes = (at: number) =>
-		!powershell && script[at] === "\\" && at + 1 < n && DOUBLE_ESCAPED.includes(script[at + 1]!);
+		!powershell &&
+		script[at] === "\\" &&
+		at + 1 < n &&
+		(mode === "arithmetic" || DOUBLE_ESCAPED.includes(script[at + 1]!));
 	/** Read double-quoted text, whose literal text stays data while a substitution inside runs commands. */
 	const expand = (quoted: Expandable) => {
 		word ??= "";
@@ -556,7 +577,7 @@ function readCommands(
 	/** Read a redirection's target from `i`, running what it substitutes. */
 	const target = (): string => {
 		while (script[i] === " " || script[i] === "\t") i++;
-		if (/[<>]/.test(script[i] ?? "") && script[i + 1] === "(") substitute(i + 2, scan(script, i + 2, syntax));
+		if (/[<>]/.test(script[i] ?? "") && script[i + 1] === "(") substitute();
 		while (i < n && !(powershell ? /[\s;&|()<>{}]/ : /[\s;&|()<>]/).test(script[i]!)) {
 			const literal = verbatim(script, i, syntax);
 			const quoted = expandable(script, i, syntax);
@@ -580,29 +601,56 @@ function readCommands(
 			words.slice(0, -1).every((each) => LEADS.has(each) || each === "function")
 		);
 	};
-	if (data) {
-		expand({ from: 0, closes: () => false, length: 0, doubled: false });
-		return commands;
+	if (mode === "heredoc") {
+		expand({ from, closes: () => false, length: 0, doubled: false });
+		return { commands, next: i };
+	}
+	if (mode === "arithmetic") {
+		// A shift or a base prefix (16#ff) is data. Only a matching pair of closing parentheses
+		// distinguishes arithmetic from a subshell in a substitution, e.g. `$((a); b)`.
+		let parens = 0;
+		let quote: string | undefined;
+		expand({
+			from: from + 1,
+			closes: (at) => {
+				// Quotes hide delimiters but even single quotes allow substitutions in arithmetic.
+				if (quote !== undefined) {
+					if (script[at] === quote) quote = undefined;
+					return false;
+				}
+				if (script[at] === "'" || script[at] === '"') quote = script[at];
+				if (script[at] === "(") parens++;
+				return script[at] === ")" && parens-- === 0;
+			},
+			length: 0,
+			doubled: false,
+		});
+		if (script.startsWith("))", i)) {
+			if (parameters) for (const name of parameters) input.parameters!.add(name);
+			return { commands, next: i + 2 };
+		}
+		source.subshells.add(from);
+		return readCommands(input, from, "substitution", depth, outer, before);
 	}
 	while (i < n) {
 		const c = script[i]!;
 		const literal = verbatim(script, i, syntax);
 		const quoted = expandable(script, i, syntax);
+		// Finish a possible `esac` before deciding whether an adjacent | or ) belongs to a pattern.
+		if (!powershell && "(|)".includes(c)) endWord();
+		const pattern = open.at(-1)?.patterns;
 		if (pastBreak(script, i) > i) {
 			endCommand();
-			i = skipBodies(script, pastBreak(script, i), heredocs, (from, to) =>
-				commands.push(
-					...readCommands(
-						script.slice(from, to),
-						syntax,
-						(at) => place(from + at),
-						depth + 1,
-						parameters,
-						true,
-						blocks(),
-					),
-				),
-			);
+			i = skipBodies(script, pastBreak(script, i), heredocs, (from, to) => {
+				const body = {
+					...source,
+					script: script.slice(from, to),
+					place: (at: number) => place(from + at),
+					subshells: new Set<number>(),
+				};
+				const expanded = readCommands(body, 0, "heredoc", depth + 1, blocks());
+				for (const command of expanded.commands) commands.push(command);
+			});
 			// A line break after an operator goes on with the list, which a later `&` takes whole.
 			if (joined === undefined) list = commands.length;
 		} else if (c === " " || c === "\t") {
@@ -647,7 +695,7 @@ function readCommands(
 		} else if ((c === "<" || c === ">") && script[i + 1] === "(") {
 			markStart();
 			// A process substitution stands as a file name in its word.
-			substitute(i + 2, scan(script, i + 2, syntax));
+			substitute();
 		} else if (c === "<" || c === ">" || (c === "&" && script[i + 1] === ">")) {
 			markStart();
 			// A redirection: a file descriptor before it, its operator, and its target are no part of the command.
@@ -692,23 +740,29 @@ function readCommands(
 			}
 		} else if (expansion(null)) {
 			// Read as part of its word.
-		} else if (open.at(-1)?.patterns && "(|)".includes(c)) {
-			// A pattern is no command.
-			word = null;
-			bare = true;
+		} else if (pattern && "(|)".includes(c)) {
+			// After the optional opening (, count groups inside the pattern, e.g. @(a|b)).
+			// In zsh the leading group can itself have a pattern suffix, e.g. (a|b)*).
 			current = [];
-			if (c === ")") {
-				open.at(-1)!.patterns = false;
+			if (c === "(" && pattern.first) pattern.leading = true;
+			else if (c === "(") pattern.nested++;
+			else if (c === ")" && pattern.nested) pattern.nested--;
+			else if (c === ")" && pattern.leading && PATTERN_SUFFIX.test(script.slice(i + 1))) pattern.leading = false;
+			else if (c === ")") {
+				open.at(-1)!.patterns = undefined;
 				begin("maybe");
 			}
+			pattern.first = false;
 			i++;
 		} else if (
 			!powershell &&
 			/^;(?:;&?|&)/.test(script.slice(i, i + 3)) &&
+			// A pair of semicolons in `for ((;;))` belongs to the loop.
+			open.at(-1)?.closes !== ")" &&
 			open.some((each) => each.closes === "esac")
 		) {
 			endCommand();
-			open[within("esac")]!.patterns = true;
+			open[within("esac")]!.patterns = patterns();
 			list = commands.length;
 			i += script.startsWith(";;&", i) ? 3 : 2;
 		} else if (!powershell && c === "(" && definition()) {
@@ -717,6 +771,12 @@ function readCommands(
 			i = script.indexOf(")", i) + 1;
 		} else if ((powershell ? ";&|(){}" : ";&|()").includes(c)) {
 			endCommand();
+			if (
+				c === ")" &&
+				mode === "substitution" &&
+				(powershell ? !headers.length : !open.some((each) => each.closes === ")"))
+			)
+				return { commands, next: i + 1 };
 			const pair = script.slice(i, i + 2);
 			if (pair === "&&" || pair === "||") joined = pair;
 			else if (c === "|") joined = c;
@@ -741,134 +801,11 @@ function readCommands(
 		}
 	}
 	endCommand();
-	return commands;
-}
-
-/** Text after which a Bash word is a command's first. */
-const COMMAND = /(?:^|[;&|(){\n]|(?:^|\s)(?:if|then|elif|else|while|until|do|!|time|coproc))\s*$/;
-
-/**
- * The index of the delimiter closing the substitution whose text starts at `from`, past nested ones, quotes, comments, and
- * here-document bodies, where a parenthesis is data; or -1. In arithmetic mode, it reads
- * arithmetic, where `<<` shifts and `#` names a base. `sums` keeps what `arithmetic` found so far.
- */
-function scan(
-	script: string,
-	from: number,
-	syntax: ShellSyntax,
-	sums = new Map<number, number>(),
-	inArithmetic = false,
-): number {
-	let depth = 1;
-	const heredocs: Heredoc[] = [];
-	// The depth of each open `case`, whose patterns each end in a `)` that opens nothing.
-	const cases: number[] = [];
-	for (let i = from; i < script.length; i++) {
-		const c = script[i]!;
-		const wordStart = i === from || /[\s;&|()]/.test(script[i - 1]!);
-		const literal = verbatim(script, i, syntax);
-		const quoted = expandable(script, i, syntax);
-		const sum = syntax === "posix" && c === "$" ? arithmetic(script, i, sums) : -1;
-		if (literal !== null) i = literal[1] - 1;
-		else if (quoted !== null) {
-			for (i = quoted.from; i < script.length && !quoted.closes(i); i++) {
-				if (
-					script[i] === (syntax === "powershell" ? "`" : "\\") ||
-					(quoted.doubled && isQuote(script, i, QUOTES[syntax].double))
-				)
-					i++;
-				else if (syntax === "posix" && script[i] === "`") {
-					const close = backtick(script, i + 1);
-					if (close === -1) {
-						i = script.length;
-						break;
-					}
-					i = close;
-				} else if (script[i] === "$" && script[i + 1] === "(") {
-					const nestedSum = syntax === "posix" ? arithmetic(script, i, sums) : -1;
-					if (syntax === "powershell") i = balanced(script, i + 2);
-					else i = nestedSum !== -1 ? nestedSum + 1 : scan(script, i + 2, syntax, sums);
-					if (i === -1) return -1;
-				}
-			}
-			i += quoted.length - 1;
-		} else if (syntax === "powershell" && script.startsWith("<#", i)) {
-			i = pastBlockComment(script, i) - 1;
-		} else if (sum !== -1) i = sum + 1;
-		else if (inArithmetic && c === "$" && script[i + 1] === "(" && script[i + 2] !== "(") {
-			i = scan(script, i + 2, syntax, sums);
-			if (i === -1) return -1;
-		} else if (inArithmetic && c !== "(" && c !== ")") {
-			// A number, name, or operator.
-		} else if (c === "#" && wordStart) {
-			while (i + 1 < script.length && script[i + 1] !== "\n") i++;
-		} else if (script.startsWith("<<<", i)) {
-			// A here-string, whose word follows on its line, opens no here-document.
-			i += 2;
-		} else if (c === "<" && script.startsWith("<<", i)) {
-			const tabs = script[i + 2] === "-";
-			const match = /^[ \t]*(?:'([^']*)'|"([^"]*)"|([^\s;&|()<>]+))/.exec(script.slice(i + (tabs ? 3 : 2)));
-			if (match) {
-				heredocs.push({ delimiter: (match[1] ?? match[2] ?? match[3]!).replace(/\\/g, ""), tabs, literal: true });
-				i += (tabs ? 3 : 2) + match[0].length - 1;
-			}
-		} else if (c === "\n" && heredocs.length) {
-			const at = skipBodies(script, i + 1, heredocs);
-			if (heredocs.length) return -1;
-			i = at - 1;
-		} else if (
-			syntax === "posix" &&
-			wordStart &&
-			/^case\s/.test(script.slice(i, i + 5)) &&
-			COMMAND.test(script.slice(from, i))
-		)
-			cases.push(depth);
-		else if (cases.length && wordStart && /^esac(?![^\s;&|()])/.test(script.slice(i, i + 5))) cases.pop();
-		else if (syntax === "posix" && c === "`") {
-			i = backtick(script, i + 1);
-			if (i === -1) return -1;
-		} else if (c === ")" && cases.at(-1) === depth) continue;
-		else if (c === "(") depth++;
-		else if (c === ")" && --depth === 0) return i;
-	}
-	return -1;
-}
-
-/**
- * The index of the first `)` closing the Bash arithmetic `$((…))` that starts at `at`, or -1 when none does, as when
- * `$((` opens a subshell in a substitution. `sums` keeps each answer, so nesting costs no repeated reads.
- */
-function arithmetic(script: string, at: number, sums = new Map<number, number>()): number {
-	if (!script.startsWith("$((", at)) return -1;
-	const known = sums.get(at);
-	if (known !== undefined) return known;
-	const close = scan(script, at + 3, "posix", sums, true);
-	const sum = close !== -1 && script[close + 1] === ")" ? close : -1;
-	sums.set(at, sum);
-	return sum;
+	return { commands, next: n };
 }
 
 /** The index past the PowerShell block comment that starts at `at`. */
 function pastBlockComment(script: string, at: number): number {
 	const close = script.indexOf("#>", at + 2);
 	return close === -1 ? script.length : close + 2;
-}
-
-/** The index of the `)` closing a substitution inside a PowerShell string, which counts even those in quotes or comments, or -1. */
-function balanced(script: string, from: number): number {
-	let depth = 1;
-	for (let i = from; i < script.length; i++) {
-		if (script[i] === "(") depth++;
-		else if (script[i] === ")" && --depth === 0) return i;
-	}
-	return -1;
-}
-
-/** The first unescaped backtick closing a Bash command substitution. */
-function backtick(script: string, from: number): number {
-	for (let i = from; i < script.length; i++) {
-		if (script[i] === "\\") i++;
-		else if (script[i] === "`") return i;
-	}
-	return -1;
 }

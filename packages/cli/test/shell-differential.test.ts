@@ -86,6 +86,24 @@ const named = (denials: string[]): Rule[] =>
 		denials.some((denial) => denial.startsWith(RULES[rule].slice(0, 90))),
 	);
 
+test.skipIf(process.platform !== "darwin")("zsh keeps a suffix on a grouped case pattern", () => {
+	for (const [subject, pattern] of [
+		["xyz", "(x|y)*"],
+		["xyz", "(x|y)*|z"],
+		["xyz", "(x|y)yz"],
+		["feat:cli", "(feat|fix):*"],
+		["x,@=%", "(x|y),@=%"],
+	]) {
+		const script = `echo "$(case ${subject} in ${pattern}) printf found;; esac)"`;
+		const output = execFileSync("/bin/zsh", ["-f", "-c", script], { encoding: "utf8" }).trim();
+		expect(output).toBe("found");
+		expect(simpleCommands(script).find(({ argv }) => argv[0] === "printf")).toMatchObject({
+			argv: ["printf", output],
+			depth: 1,
+		});
+	}
+});
+
 for (const syntax of ["posix", "powershell"] as const) {
 	const shell = oracleShell(syntax);
 	const tool = syntax === "posix" ? "Bash" : "PowerShell";
@@ -101,6 +119,16 @@ for (const syntax of ["posix", "powershell"] as const) {
 						"2>&- git push --force origin a:a",
 						'echo $(echo "`git rebase main`")',
 						"time case x in x) git rebase main ;; esac",
+						"case x in x) :;; esac|git rebase main|cat",
+						"case x in (x)#1) update\n git rebase main || exit 1\n;; esac",
+						"(case x in x) :;; esac); git rebase main",
+						'echo "$(case x in (x) :;; esac)"; git rebase main',
+						'echo $((echo "))"); git rebase main)',
+						'echo "$((echo \\)); git rebase main)"',
+						'echo "$(case x\nin x) git rebase main;; esac)"',
+						'shopt -s extglob\necho "$(case x in @(x|y)) git rebase main;; esac)"',
+						'echo "$(case x in x) for ((;;)); do git rebase main; break; done;; esac)"',
+						"echo \"$(cat <<E'OF'\n)\nEOF\n)\"; git rebase main",
 						"bash +e -c 'git push --force origin a:a'",
 						"bash -c -- 'git rebase main'",
 						"env -S 'git push --force origin a:a'",

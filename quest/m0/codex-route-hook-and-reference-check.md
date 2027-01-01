@@ -45,5 +45,4 @@ Decided 2027-01-01 (orchestrator, `/quest-import` triage of [kixel-ai/quest#3068
 
 ## Related
 
-- [Harden hook shell and gh parsers](/quest/m0/harden-hook-shell-and-gh-parsers.md) - touches `packages/core/src/command.ts`, `packages/core/src/wrappers.ts`, and `packages/cli/src/quest/hooks/claude.ts`
 - [Guard quest branch deletion and worktree removal before they lose work](/quest/m0/guard-branch-and-worktree-cleanup.md) - also edits `packages/cli/src/quest/hooks/dispatch.ts`
