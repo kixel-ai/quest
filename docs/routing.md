@@ -25,11 +25,11 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-On hosts with writer experiments enabled, the `m-opus-xhigh` through `xl-opus-xhigh` writer split starts three quarters of
-`M`–`XL` code quests on Claude Opus 5.6 `high` (`A`) and one quarter on Claude
-Opus 5.6 `xhigh` (`B`), ahead of the size's list above; iterates run the
+On hosts with writer experiments enabled, the `s-astra-high-opus-high` through `xl-astra-high-opus-high` writer split starts three quarters of
+`S`–`XL` code quests on Codex `gpt-6.3-astra` `high` (`A`) and one quarter on Claude
+Opus 5.6 `high` (`B`), ahead of the size's list above; iterates run the
 size's own writer ladder (Opus 5.6 first) while keeping the drawn arm for attribution. PRs in ended cohorts,
-such as `s-astra-high-opus-base` through `xl-astra-high-opus-base`, `s-astra-opus-base` through `xl-astra-opus-base`, `s-astra-opus` through `xl-astra-opus`, `s-opus-effort-down` through `xl-opus-effort-down`, and `m-opus-astra`,
+such as `m-opus-xhigh` through `xl-opus-xhigh`, `s-astra-high-opus-base` through `xl-astra-high-opus-base`, `s-astra-opus-base` through `xl-astra-opus-base`, `s-astra-opus` through `xl-astra-opus`, `s-opus-effort-down` through `xl-opus-effort-down`, and `m-opus-astra`,
 retain their recorded arms for attribution; iterates on those PRs run the
 current size's ladder without an arm.
 

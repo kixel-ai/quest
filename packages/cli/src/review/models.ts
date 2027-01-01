@@ -145,15 +145,16 @@ export function reviewLadder(level: Size, guarded: boolean, docsOnly: boolean, o
 export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boolean): T[] =>
 	ladder.models.filter(runs).slice(0, ladder.seats);
 
-/** One side of the writer A/B: A starts on Opus high, B on Opus xhigh. */
+/** One side of the writer A/B: A starts on Astra high, B on Opus high. */
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
 /** The CLI entries for each enrolled writer A/B arm at start. */
 export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {
-	"m-opus-xhigh": { A: opus("high"), B: opus("xhigh") },
-	"l-opus-xhigh": { A: opus("high"), B: opus("xhigh") },
-	"xl-opus-xhigh": { A: opus("high"), B: opus("xhigh") },
+	"s-astra-high-opus-high": { A: astra("high"), B: opus("high") },
+	"m-astra-high-opus-high": { A: astra("high"), B: opus("high") },
+	"l-astra-high-opus-high": { A: astra("high"), B: opus("high") },
+	"xl-astra-high-opus-high": { A: astra("high"), B: opus("high") },
 };
 
 /**

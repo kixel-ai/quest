@@ -178,14 +178,18 @@ test("models ranks each role's list and rejects ended writer cohorts", async () 
 		code: 2,
 		stderr: expect.stringContaining("cohort m-astra-high-opus-base has ended"),
 	});
-	expect(await arm("M", "A", "m-opus-xhigh")).toEqual({
+	expect(await arm("M", "B", "m-opus-xhigh")).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("cohort m-opus-xhigh has ended"),
+	});
+	expect(await arm("M", "A", "m-astra-high-opus-high")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-opus-5-6\thigh\n",
+		stdout: "codex\tgpt-6.3-astra\thigh\n",
 		stderr: "",
 	});
-	expect(await arm("M", "B", "m-opus-xhigh")).toEqual({
+	expect(await arm("M", "B", "m-astra-high-opus-high")).toEqual({
 		code: 0,
-		stdout: "claude\tclaude-opus-5-6\txhigh\n",
+		stdout: "claude\tclaude-opus-5-6\thigh\n",
 		stderr: "",
 	});
 	expect(await arm("L", "B", "l-opus-effort-down")).toMatchObject({

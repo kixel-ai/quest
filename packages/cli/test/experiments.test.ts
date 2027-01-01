@@ -98,11 +98,15 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 	expect(Object.keys(WRITER_MODELS).sort()).toEqual(WRITER_EXPERIMENTS.map((e) => e.id).sort());
 });
 
-test("opus-xhigh enrolls M-XL in a 75/25 Opus high/xhigh split and leaves XS, S, and advice out", () => {
+test("astra-high-opus-high enrolls S-XL in a 75/25 Astra high / Opus high split and leaves XS and advice out", () => {
 	enableExperiments();
-	expect(WRITER_EXPERIMENTS.map(({ id }) => id)).toEqual(["m-opus-xhigh", "l-opus-xhigh", "xl-opus-xhigh"]);
+	expect(WRITER_EXPERIMENTS.map(({ id }) => id)).toEqual([
+		"s-astra-high-opus-high",
+		"m-astra-high-opus-high",
+		"l-astra-high-opus-high",
+		"xl-astra-high-opus-high",
+	]);
 	expect(questWriters(parse("quest/m1/xs.md", "# [XS] Test\n"))).toMatchObject({ arm: null, cohort: null });
-	expect(questWriters(parse("quest/m1/s.md", "# [S] Test\n"))).toMatchObject({ arm: null, cohort: null });
 	expect(questWriters(parse("quest/m1/adv.md", "# [M] Test\n\n## Role\n\n- advice\n"))).toMatchObject({
 		role: "advice",
 		arm: null,
@@ -113,13 +117,13 @@ test("opus-xhigh enrolls M-XL in a 75/25 Opus high/xhigh split and leaves XS, S,
 	let seenB = false;
 	for (let i = 0; !(seenA && seenB); i++) {
 		const drawn = questWriters(parse(`quest/m1/m-${i}.md`, "# [M] Test\n"));
-		expect(drawn.cohort).toBe("m-opus-xhigh");
+		expect(drawn.cohort).toBe("m-astra-high-opus-high");
 		if (drawn.arm === "A") {
 			seenA = true;
-			expect(drawn.models).toEqual(WRITERS.M);
+			expect(drawn.models).toEqual([WRITERS.M[1]!, WRITERS.M[0]!]);
 		} else {
 			seenB = true;
-			expect(drawn.models).toEqual([{ harness: "claude", model: "claude-opus-5-6", effort: "xhigh" }, ...WRITERS.M]);
+			expect(drawn.models).toEqual(WRITERS.M);
 		}
 	}
 });
@@ -142,6 +146,9 @@ test("each surface asks at most one question at a time", () => {
 		"m-astra-high-opus-base",
 		"l-astra-high-opus-base",
 		"xl-astra-high-opus-base",
+		"m-opus-xhigh",
+		"l-opus-xhigh",
+		"xl-opus-xhigh",
 	])
 		expect(ENDED_EXPERIMENTS.find((e) => e.id === id)).toMatchObject({ end: "2027-01-01" });
 	expect(EXPERIMENTS.find(({ id }) => id === "review-opus-xhigh")).toEqual(REVIEW_OPUS_XHIGH);
