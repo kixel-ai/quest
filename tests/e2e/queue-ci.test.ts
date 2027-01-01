@@ -103,7 +103,7 @@ test("both land hosts confirm landings, and only they can post or clear a snapsh
 	expect(await health(503)).toEqual({ ok: false, status: "never-seen", stallMinutes: 60 });
 });
 
-test("a refreshed snapshot reports each stall by time in state and clears on empty across renames", async () => {
+test("a refreshed snapshot reports a stuck build but no PR behind a live one, and clears on empty across renames", async () => {
 	const queued = { number: 1, state: "queued", enqueuedAt: ago(85) };
 	const testing = { number: 2, state: "testing", enqueuedAt: ago(120), testingSince: ago(70) };
 	const entries = [queued, testing, { ...testing, number: 3, testingSince: ago(8) }];
@@ -124,10 +124,8 @@ test("a refreshed snapshot reports each stall by time in state and clears on emp
 		queues: 1,
 		empty: 0,
 		stale: [],
-		stalled: [
-			{ repository, base, number: 1, state: "queued", ageMinutes: 85 },
-			{ repository, base, number: 2, state: "testing", ageMinutes: 70 },
-		],
+		// PR 1 waits behind PR 3's live build, and the queue landed PRs a minute ago.
+		stalled: [{ repository, base, number: 2, state: "testing", ageMinutes: 70 }],
 	});
 	await post("queue", { ...upload, snapshot: { repository, base, at: ago(0), entries: [] } });
 	expect(await read("SELECT depth, oldest_wait_ms, longest_build_ms FROM ui_queue_backlog")).toEqual([

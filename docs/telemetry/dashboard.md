@@ -7,7 +7,11 @@ The browser never needs a SQL token. Keep the Access policy separate from machin
 `GET /api/health` answers 503 while any alerting check degrades:
 
 - **Alerting checks**: `clickhouse`, `heartbeats`, `treeSync`, `cacheHitRate`,
-  `queue`, plus:
+  plus:
+  - `queue`: degrades while a land daemon's snapshot, a build, or a PR waiting
+    with no live build is older than `stallMinutes`. PRs waiting behind a live
+    build degrade it only once the queue has gone five times as long without
+    landing or dropping a PR, or has posted no events since the oldest joined.
   - `sessionAttribution`: degrades once sessions have gone unmatched to PRs for
     as long as a stalled stream (`refreshedAt`); an empty table never degrades.
   - `storedViews`: degrades while any scheduled ClickHouse view has gone an hour

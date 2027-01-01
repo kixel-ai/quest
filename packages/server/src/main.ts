@@ -23,7 +23,8 @@
 // - QUEST_INTERNAL_OWNERS: comma-separated GitHub owners whose repositories the App admits, dropping others' deliveries
 //   (all four or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
 // - QUEST_QUEUE_SENDER: comma-separated person@host entries allowed to confirm landings and post queue snapshots
-// - QUEST_QUEUE_STALL_MINUTES: age of a queue entry or snapshot that degrades /api/health (default 60)
+// - QUEST_QUEUE_STALL_MINUTES: age of a queue build, snapshot, or PR with no live build that degrades /api/health
+//   (default 60); a queue that keeps building without an outcome degrades it after five times as long
 // - QUEST_DISABLED_STREAMS: comma-separated ClickHouse-owned streams (queue_snapshots, ci_stages, ci_runs,
 //   host_gate_runs, cache_savings, workflow_jobs, workflow_runs) this deployment never receives; `/api/health` and
 //   the dashboard report them disabled, and a disabled queue_snapshots never degrades it. queue_snapshots is

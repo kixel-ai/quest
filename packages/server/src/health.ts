@@ -26,6 +26,15 @@ const SHARED_THRESHOLDS = 8;
 export const STALE_MINUTES = 120;
 /** How long a queue may wait for progress or a fresh snapshot, in minutes; {@link classify} calls snapshots stale past it. */
 export const QUEUE_STALL_MINUTES = 60;
+/**
+ * How many stall windows a queue that keeps testing may go without landing or dropping a PR. The land daemon's default
+ * batch of 8 takes up to `ceil(log2(8)) + 1 = 4` builds to bisect down to one PR (`candidateFailure` and `nextPicks` in
+ * `packages/land/src/land-queue-kernel.ts`), and a fifth covers one infrastructure retry. Each smaller batch may retry
+ * once too, but this many builds last this long only if all run a full window, past which one already counts as stalled.
+ */
+const QUEUE_LIVELOCK_MULTIPLIER = 5;
+/** How far back {@link queueProgress} reads, as long as `ui_queue_backlog` keeps a snapshot. */
+const QUEUE_PROGRESS_DAYS = 7;
 /** How long a stored view may go without a refresh, in minutes: many turns of the slowest, every five minutes. */
 const REFRESH_STALE_MINUTES = 60;
 /** How recently a high-spend open PR must have activity to be marked active in `/api/health`. */
@@ -543,6 +552,47 @@ export async function workflowRedStreaks(
 	};
 }
 
+/** When each queue of `repositories` last posted an event, and last landed or dropped a PR (0 if never), by {@link queueKey}. */
+async function queueProgress(
+	readonly: Connection,
+	repositories: string[],
+	now: number,
+	signal: AbortSignal,
+): Promise<Map<string, { event: number; outcome: number }>> {
+	const rows = await select<{ id: string; base: string; event: string; outcome: string }>(
+		readonly,
+		// An event without an ID belongs to whichever repository held its name then, as in `ui_queue`.
+		`WITH (SELECT aliases FROM v_alias_lookup) AS aliases
+		SELECT toString(if(repository_id != 0, repository_id,
+				tupleElement(arrayLast(x -> tupleElement(x, 1) <= at, aliases[repository]), 2))) AS id,
+			base, toUnixTimestamp64Milli(max(at)) AS event,
+			toUnixTimestamp64Milli(maxIf(at, state IN ('landed', 'dropped'))) AS outcome
+		FROM queue_events FINAL
+		WHERE at BETWEEN fromUnixTimestamp64Milli({now:Int64}) - toIntervalDay({days:UInt32})
+			AND fromUnixTimestamp64Milli({now:Int64})
+			AND has({repositories:Array(String)}, id)
+		GROUP BY id, base`,
+		{
+			param_now: String(now),
+			param_days: String(QUEUE_PROGRESS_DAYS),
+			param_repositories: `[${repositories.map((id) => `'${id}'`).join(",")}]`,
+		},
+		signal,
+	);
+	return new Map(
+		rows.map(({ id, base, event, outcome }) => [
+			queueKey(id, base),
+			{ event: Number(event), outcome: Number(outcome) },
+		]),
+	);
+}
+
+const queueKey = (repositoryId: string, base: string) => `${repositoryId} ${base}`;
+
+/**
+ * Whether each queue's daemon polls and makes progress. PRs waiting behind a live build are healthy however long they
+ * wait, until the queue goes {@link QUEUE_LIVELOCK_MULTIPLIER} windows without an outcome or its events stop arriving.
+ */
 async function queue(
 	readonly: Connection,
 	stallMinutes = QUEUE_STALL_MINUTES,
@@ -550,13 +600,14 @@ async function queue(
 	signal: AbortSignal,
 ): Promise<QueueCheck> {
 	const snapshots = await select<{
+		id: string;
 		repository: string;
 		base: string;
 		at: string;
 		candidates: [number, string, string | null][];
 	}>(
 		readonly,
-		`SELECT repository, base, toUnixTimestamp64Milli(at) AS at,
+		`SELECT toString(repository_id) AS id, repository, base, toUnixTimestamp64Milli(at) AS at,
 		arrayMap(e -> (e.number, toUnixTimestamp64Milli(e.enqueued_at), toUnixTimestamp64Milli(e.testing_since)), entries) AS candidates
 		FROM ui_queue_backlog ORDER BY repository, base`,
 		{},
@@ -566,24 +617,49 @@ async function queue(
 	const stale: { repository: string; base: string; at: string }[] = [];
 	const stalled: Extract<QueueCheck, { status: "reported" }>["stalled"] = [];
 	const cutoff = now - stallMinutes * 60_000;
+	const waiting: { key: string; id: string; oldest: number; aged: typeof stalled }[] = [];
 	let empty = 0;
-	for (const { repository, base, at, candidates } of snapshots) {
+	for (const { id, repository, base, at, candidates } of snapshots) {
 		// Once the daemon falls silent we no longer know which candidates are still in the queue.
 		if (Number(at) < cutoff) {
 			stale.push({ repository, base, at: new Date(Number(at)).toISOString() });
 			continue;
 		}
 		if (candidates.length === 0) empty++;
+		const aged: typeof stalled = [];
+		let active = false;
 		for (const [number, enqueued, testing] of candidates) {
-			const since = Number(testing ?? enqueued);
-			if (since < cutoff)
-				stalled.push({
+			const state = testing === null ? "queued" : "testing";
+			const entry = (since: number) =>
+				({
 					repository,
 					base,
 					number,
-					state: testing === null ? "queued" : "testing",
+					state,
 					ageMinutes: Math.floor((now - since) / 60_000),
-				});
+				}) as const;
+			if (testing !== null && Number(testing) < cutoff) {
+				stalled.push(entry(Number(testing)));
+				continue;
+			}
+			if (testing !== null) active = true;
+			if (Number(enqueued) < cutoff) aged.push(entry(Number(enqueued)));
+		}
+		if (!active) stalled.push(...aged);
+		else if (aged.length > 0) {
+			const oldest = Math.min(...candidates.map(([, enqueued]) => Number(enqueued)));
+			waiting.push({ key: queueKey(id, base), id, oldest, aged });
+		}
+	}
+	if (waiting.length > 0) {
+		const progress = await queueProgress(readonly, [...new Set(waiting.map(({ id }) => id))], now, signal);
+		for (const { key, oldest, aged } of waiting) {
+			const seen = progress.get(key);
+			// Only an outcome restarts the clock: a livelocked queue keeps testing, and new PRs keep joining its batch.
+			const since = Math.max(oldest, seen?.outcome ?? 0);
+			// Every build posts an event, so none since the oldest PR joined means we cannot see outcomes either.
+			const blind = seen === undefined || seen.event < oldest;
+			if (blind || now - since > stallMinutes * QUEUE_LIVELOCK_MULTIPLIER * 60_000) stalled.push(...aged);
 		}
 	}
 	return {

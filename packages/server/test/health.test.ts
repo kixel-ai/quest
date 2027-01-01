@@ -607,6 +607,182 @@ test("the queue threshold applies to time in state, independently of the heartbe
 	expect((await check(now + 1)).status).toBe(503);
 });
 
+test("PRs behind a live build degrade the queue only once it stops landing and dropping", async () => {
+	const now = Date.now();
+	// Minutes ago, under a 60-minute stall window and so a 300-minute livelock bound.
+	const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
+	type Entry = [number: number, enqueued: number, testing: number | null];
+	type Event = [number: number, state: string, at: number, post?: { repository?: string; repository_id?: number }];
+	const check = async (entries: Entry[], events: Event[], polled = 0) => {
+		await exec(db, "TRUNCATE TABLE queue_snapshots");
+		await exec(db, "TRUNCATE TABLE queue_events");
+		await insert(db, "queue_snapshots", [
+			{
+				repository_id: 31,
+				repository: "bisect/new",
+				base: "main",
+				at: ago(polled),
+				entries: entries.map(([number, enqueued, testing]) => ({
+					number,
+					enqueued_at: ago(enqueued),
+					testing_since: testing === null ? null : ago(testing),
+				})),
+			},
+		]);
+		await insert(
+			db,
+			"queue_events",
+			events.map(([number, state, at, post]) => ({
+				repository: "bisect/new",
+				repository_id: 31,
+				base: "main",
+				number,
+				candidate: String(number).padStart(40, "0"),
+				state,
+				at: ago(at),
+				duration_ms: null,
+				reason: null,
+				...post,
+			})),
+		);
+		const config = { expectedHosts: [], staleMinutes: 120, queueStallMinutes: 60, redelivery: unconfigured, signal };
+		const response = await handleHealth(
+			new Request("http://server/api/health", { headers: { Authorization: `Bearer ${TOKEN}` } }),
+			{ readonly, tokens },
+			sharedHealth(readonly, config, () => now),
+		);
+		const { queue } = ((await response.json()) as Health).checks;
+		if (!("stalled" in queue)) throw new Error(`unexpected queue check: ${JSON.stringify(queue)}`);
+		expect(response.status).toBe(queue.ok ? 200 : 503);
+		return {
+			ok: queue.ok,
+			stale: queue.stale.length,
+			stalled: queue.stalled.map((each) => [each.number, each.state, each.ageMinutes]),
+		};
+	};
+	const healthy = { ok: true, stale: 0, stalled: [] };
+	const stalled = (...entries: [number, "queued" | "testing", number][]) => ({ ok: false, stale: 0, stalled: entries });
+	const batch: Entry[] = [
+		[1, 300, 20],
+		[2, 300, null],
+	];
+
+	// A long bisection, up to the bound since its PRs joined, or since an outcome.
+	expect(await check(batch, [[1, "testing", 20]])).toEqual(healthy);
+	const older: Entry[] = [
+		[1, 301, 20],
+		[2, 301, null],
+	];
+	const late = stalled([1, "testing", 301], [2, "queued", 301]);
+	expect(await check(older, [[1, "testing", 20]])).toEqual(late);
+	for (const outcome of ["landed", "dropped"]) {
+		expect(
+			await check(older, [
+				[1, "testing", 20],
+				[9, outcome, 300],
+			]),
+		).toEqual(healthy);
+		expect(
+			await check(older, [
+				[1, "testing", 20],
+				[9, outcome, 301],
+			]),
+		).toEqual(late);
+	}
+	// PRs armed again after an old drop get a full bound.
+	expect(
+		await check(batch, [
+			[1, "dropped", 2_000],
+			[1, "testing", 20],
+		]),
+	).toEqual(healthy);
+
+	// Nothing builds, or the build itself is stuck.
+	expect(
+		await check(
+			[
+				[1, 61, null],
+				[2, 59, null],
+			],
+			[[9, "landed", 1]],
+		),
+	).toEqual(stalled([1, "queued", 61]));
+	expect(
+		await check(
+			[
+				[1, 90, 61],
+				[2, 90, null],
+			],
+			[[9, "landed", 1]],
+		),
+	).toEqual(stalled([1, "testing", 61], [2, "queued", 90]));
+
+	// A stuck build beside a live one is reported alone while the queue progresses.
+	expect(
+		await check(
+			[
+				[1, 90, 61],
+				[2, 90, null],
+				[3, 90, 5],
+			],
+			[[3, "testing", 5]],
+		),
+	).toEqual(stalled([1, "testing", 61]));
+
+	// A livelock keeps restarting the same build, even a lone PR's, or keeps admitting new PRs.
+	const restarts: Event[] = [400, 300, 200, 100, 5].map((at) => [1, "testing", at]);
+	expect(await check([[1, 400, 5]], restarts)).toEqual(stalled([1, "testing", 400]));
+	expect(
+		await check(
+			[
+				[1, 400, 5],
+				[2, 400, null],
+			],
+			restarts,
+		),
+	).toEqual(stalled([1, "testing", 400], [2, "queued", 400]));
+	expect(
+		await check(
+			[
+				[1, 400, null],
+				[3, 30, 5],
+			],
+			[
+				[1, "testing", 390],
+				[2, "testing", 100],
+				[3, "testing", 5],
+			],
+		),
+	).toEqual(stalled([1, "queued", 400]));
+
+	// A silent daemon is stale, whatever its last snapshot held.
+	expect(await check(batch, [[1, "testing", 20]], 61)).toEqual({ ok: false, stale: 1, stalled: [] });
+
+	// Without events since the PRs joined, an outcome could be missing too. Another base's or repository's do not count.
+	const blind = stalled([1, "testing", 300], [2, "queued", 300]);
+	expect(await check(batch, [])).toEqual(blind);
+	expect(await check(batch, [[1, "testing", 301]])).toEqual(blind);
+	expect(await check(batch, [[1, "testing", 20, { repository_id: 32 }]])).toEqual(blind);
+
+	// Events posted under an old name count for the repository that held it, by their own ID or the name's history.
+	await insert(db, "repository_names", [
+		{ repository_id: 31, name: "bisect/old", at: ago(20_000), source: "seed" },
+		{ repository_id: 31, name: "bisect/new", at: ago(10), source: "repository.renamed" },
+		{ repository_id: 32, name: "bisect/old", at: ago(10), source: "repository.renamed" },
+	]);
+	const old = { repository: "bisect/old" };
+	expect(await check(older, [[1, "landed", 20, old]])).toEqual(healthy);
+	expect(await check(older, [[1, "landed", 20, { ...old, repository_id: 0 }]])).toEqual(healthy);
+	// The name's next holder keeps its own.
+	expect(await check(older, [[1, "landed", 5, { ...old, repository_id: 0 }]])).toEqual(late);
+
+	await exec(db, "TRUNCATE TABLE queue_events");
+	await exec(db, "TRUNCATE TABLE queue_snapshots");
+	await insert(db, "queue_snapshots", [
+		{ repository_id: 2, repository: "org/idle", base: "main", at: ago(0), entries: [] },
+	]);
+});
+
 test("a sharp cache hit-rate drop degrades only when sampled enough and large", async () => {
 	const hour = (ago: number) => new Date(Math.floor(Date.now() / HOUR) * HOUR - ago).toISOString();
 	const fill = async (remote: [number, number], host: [number, number], base: [number, number] = [100, 90]) => {
