@@ -2,15 +2,23 @@
 
 import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseUpload } from "@kixel-ai/quest-core/record";
 import { INGEST_PRICES } from "@kixel-ai/quest-protocol/ingest";
+import { flushReviews, queueMerge } from "../src/review/queue";
 import { ROUTING_AGE } from "../src/review/routing";
 import { Interrupted } from "../src/sys/interrupt";
-import { type Pending, queue, refuse } from "../src/telemetry/queue";
-import { BACKOFF_START, HEARTBEAT_INTERVAL, heartbeat, type SendDependencies, sendPass } from "../src/telemetry/send";
-import type { Session } from "../src/telemetry/sessions";
+import { enqueue, flushRequest, type Pending, queue, refuse } from "../src/telemetry/queue";
+import {
+	BACKOFF_START,
+	HEARTBEAT_INTERVAL,
+	heartbeat,
+	nextRetry,
+	type SendDependencies,
+	sendPass,
+} from "../src/telemetry/send";
+import { type Session, TOKEN_MAX_TIMEOUT } from "../src/telemetry/sessions";
 import { tempDir } from "./fixture";
 import {
 	checkout,
@@ -380,3 +388,259 @@ test.each(["priced", "unpriced", "gone"])(
 			});
 	},
 );
+
+/** Start with an incomplete upload whose heartbeat has already gone out. */
+async function history() {
+	const env = home();
+	const root = checkout();
+	const old = unpriced(session("old", "main", { files: [transcript()] }));
+	const fresh = session("fresh", "main", { start: old.start + 60_000 });
+	queue({ ...stopped(root), session: "old" }, env);
+	const first = sender(env, 200, [old]);
+	await sendPass(first.deps);
+	await heartbeat(first.deps);
+	const pass = sender(env, 200, [old, fresh]);
+	pass.deps.pricingKey = async () => "upgraded";
+	const addFresh = () =>
+		queue({ harness: "claude", session: "fresh", cwd: root, start: fresh.start, branch: "main", pull: null }, env);
+	return { env, pass, old, fresh, addFresh };
+}
+
+test("a historical timeout leaves a fresh window untouched and the two backoffs recover independently", async () => {
+	const { env, pass, old, fresh, addFresh } = await history();
+	addFresh();
+	const read = pass.deps.sessions;
+	pass.deps.sessions = async (prices, since, only, options) => {
+		const rows = await read(prices, since, only);
+		if (only?.roots.includes("old")) {
+			expect(pass.uploads).toHaveLength(1);
+			expect(options?.timeout).toBe(TOKEN_MAX_TIMEOUT - 1000);
+			throw new Error("historical timeout");
+		}
+		pass.clock.now += 1000;
+		return rows;
+	};
+	await expect(sendPass(pass.deps)).rejects.toThrow("historical timeout");
+	expect(pass.windows).toEqual([new Date(fresh.start), new Date(old.start)]);
+	expect(pending(env)).toEqual([]);
+	expect(rememberedFiles(env).get("old")?.incomplete).toBe("0.1.0");
+	const retry = pass.clock.now + BACKOFF_START;
+	expect(nextRetry(env, pass.clock.now)).toBe(retry);
+	addFresh();
+	await sendPass({ ...pass.deps, sessions: read });
+	expect(pass.selections).toEqual([["fresh"], ["old"], ["fresh"]]);
+	pass.clock.now += 1000;
+	addFresh();
+	await expect(
+		sendPass({
+			...pass.deps,
+			sessions: async () => {
+				throw new Error("fresh timeout");
+			},
+		}),
+	).rejects.toThrow("fresh timeout");
+	const freshRetry = pass.clock.now + BACKOFF_START;
+	expect(nextRetry(env, pass.clock.now)).toBe(retry);
+	pass.clock.now = retry;
+	await sendPass({ ...pass.deps, sessions: read });
+	expect(rememberedFiles(env).get("old")?.incomplete).toBe("upgraded");
+	expect(nextRetry(env, pass.clock.now)).toBe(freshRetry);
+	expect(pending(env)).toHaveLength(1);
+	pass.clock.now = freshRetry;
+	await sendPass({ ...pass.deps, sessions: read });
+	expect(nextRetry(env, pass.clock.now)).toBeNull();
+	expect(pending(env)).toEqual([]);
+	pass.clock.now += HEARTBEAT_INTERVAL;
+	await heartbeat(pass.deps);
+	expect(pass.beats[0]!.body.ended.map((e) => e.session)).toEqual(["fresh"]);
+});
+
+test("legacy resends and retried historical stops cannot widen fresh unreadable retries", async () => {
+	const { env, pass, old, fresh, addFresh } = await history();
+	addFresh();
+	const initial = sender(env, 200, [{ ...fresh, skippedLines: 1 }]);
+	await sendPass(initial.deps);
+	initial.clock.now += HEARTBEAT_INTERVAL;
+	await heartbeat(initial.deps);
+	expect(initial.beats[0]!.body.ended.map((e) => e.session)).toEqual(["fresh"]);
+	const legacy = rememberedFiles(env).get("old")!.pending;
+	const retried = { ...legacy, queued: "legacy", resent: true as const, retriedRead: true };
+	enqueue(env, retried);
+	enqueue(env, { ...legacy, queued: "older", session: "older", start: old.start - 60_000, resent: true });
+	const read = pass.deps.sessions;
+	pass.deps.sessions = async (p, s, o) => [...(await read(p, s, o))!, session("older", "main")];
+	await sendPass(pass.deps);
+	expect(pass.windows).toEqual([new Date(fresh.start), new Date(old.start - 60_000)]);
+	expect(pass.selections.map((ids) => [...ids].sort())).toEqual([["fresh"], ["old", "older"]]);
+	expect(pending(env)).toEqual([]);
+	pass.clock.now += HEARTBEAT_INTERVAL;
+	await heartbeat(pass.deps);
+	expect(pass.beats[0]!.body.ended).toEqual([]);
+});
+
+test.each(["422", "unlisted", "unreadable"])(
+	"historical %s settles in place after at most one read retry",
+	async (kind) => {
+		const { env, pass, old } = await history();
+		const attempt = sender(env, kind === "422" ? 422 : 200, kind === "unlisted" ? [] : [{ ...old, skippedLines: 1 }]);
+		attempt.deps.pricingKey = pass.deps.pricingKey;
+		rmSync(flushRequest(env), { force: true });
+		await sendPass(attempt.deps);
+		expect(pending(env)).toEqual([]);
+		if (kind !== "422") {
+			expect(existsSync(flushRequest(env))).toBe(true);
+			expect(rememberedFiles(env).get("old")).toMatchObject({
+				retriedRead: true,
+				incomplete: kind === "unlisted" ? "0.1.0" : "upgraded",
+			});
+			await sendPass({ ...pass.deps, sessions: async () => (kind === "unlisted" ? [] : [repriced(old)]) });
+		}
+		expect(remembered(env)).toEqual([]);
+		await sendPass(pass.deps);
+		expect(pass.windows).toEqual([]);
+	},
+);
+
+test.each(["interrupted", "transient"])(
+	"an %s historical upload can restart without advancing its price",
+	async (kind) => {
+		const { env, pass, old } = await history();
+		const failed = sender(env, () => {
+			if (kind === "interrupted") throw new Interrupted("SIGTERM");
+			return 500;
+		}, [old]);
+		failed.deps.pricingKey = pass.deps.pricingKey;
+		if (kind === "interrupted") await expect(sendPass(failed.deps)).rejects.toBeInstanceOf(Interrupted);
+		else await expect(sendPass(failed.deps)).rejects.toThrow("answered 500");
+		expect(rememberedFiles(env).get("old")?.incomplete).toBe("0.1.0");
+		expect(pending(env)).toEqual([]);
+		if (kind === "transient") pass.clock.now += BACKOFF_START;
+		await sendPass(pass.deps);
+		expect(pass.uploads).toHaveLength(1);
+		expect(rememberedFiles(env).get("old")?.incomplete).toBe("upgraded");
+	},
+);
+
+test("a token refusal clears record backoffs in both lanes, including groups yet to be read", async () => {
+	const { env, pass, addFresh } = await history();
+	addFresh();
+	await expect(
+		sendPass({
+			...pass.deps,
+			sessions: async () => {
+				throw new Error("timeout");
+			},
+		}),
+	).rejects.toThrow("timeout");
+	expect(nextRetry(env, pass.clock.now)).toBe(pass.clock.now + BACKOFF_START);
+	const old = rememberedFiles(env).get("old")!.pending;
+	enqueue(env, { ...old, prefix: "other/", queued: "other", session: "other" });
+	const refusing = sender(env, 401, [session("other", "main")]);
+	await sendPass(refusing.deps);
+	expect(refusing.uploads).toHaveLength(1);
+	expect(nextRetry(env, pass.clock.now)).toBeNull();
+	expect(pending(env)).toHaveLength(2);
+	expect(rememberedFiles(env).get("old")?.incomplete).toBe("0.1.0");
+});
+
+test("a stale legacy resend cannot overwrite a resumed review's new PR attribution", async () => {
+	const { env, pass, old } = await history();
+	const stop = rememberedFiles(env).get("old")!.pending;
+	enqueue(env, { ...stop, queued: "legacy", resent: true, start: old.start - 60_000 });
+	enqueue(env, {
+		...stop,
+		queued: "resumed",
+		reviewed: { pull: "https://github.com/acme/proj/pull/7", branch: "main", role: "reviewing" },
+	});
+	await expect(
+		sendPass({
+			...pass.deps,
+			sessions: async () => {
+				throw new Interrupted("SIGTERM");
+			},
+		}),
+	).rejects.toBeInstanceOf(Interrupted);
+	expect(pending(env)).toHaveLength(2);
+	expect(rememberedFiles(env).get("old")?.incomplete).toBe("0.1.0");
+	await sendPass(pass.deps);
+	expect(pass.windows).toEqual([new Date(old.start)]);
+	expect(parseUpload(pass.uploads[0]!.body).records[0]).toMatchObject({ role: "reviewing", pulls: [7] });
+	expect(rememberedFiles(env).get("old")?.pending.reviewed?.pull).toEndWith("/7");
+	expect(pending(env)).toEqual([]);
+});
+
+test.each(["legacy", "remembered", "merged"])(
+	"a resumed review with a new push remote retires its %s copy",
+	async (kind) => {
+		const { env, pass, old } = await history();
+		const before = rememberedFiles(env).get("old")!.pending;
+		const resumed = {
+			...before,
+			queued: "resumed",
+			pushed: "acme/other",
+			reviewed: { pull: "https://github.com/acme/proj/pull/7", branch: "main", role: "reviewing" as const },
+		};
+		if (kind === "legacy") enqueue(env, { ...before, queued: "older", resent: true });
+		enqueue(env, resumed);
+		if (kind === "merged") {
+			// Both routes were remembered independently by a previous version of the sender.
+			const dir = join(env.XDG_STATE_HOME!, "quest", "records", "remembered");
+			const folder = join(dir, readdirSync(dir)[0]!);
+			const file = join(folder, readdirSync(folder)[0]!);
+			const older = readFileSync(file);
+			await sendPass(sender(env, 200, [old]).deps);
+			writeFileSync(file, older);
+			expect(remembered(env)).toEqual(["old", "old"]);
+		}
+		await sendPass(pass.deps);
+		await sendPass(pass.deps);
+		expect(pass.uploads).toHaveLength(1);
+		expect(parseUpload(pass.uploads[0]!.body).records[0]).toMatchObject({ role: "reviewing", pulls: [7] });
+		expect(pending(env)).toEqual([]);
+		expect(remembered(env)).toEqual(["old"]);
+		expect(rememberedFiles(env).get("old")?.pending.reviewed?.pull).toEndWith("/7");
+	},
+);
+
+test("a historical parent cannot overwrite the rules on its child's own fresh stop", async () => {
+	const { env, pass, old } = await history();
+	const parent = rememberedFiles(env).get("old")!.pending;
+	const child = session("child", "main", { parent: "old" });
+	const grandchild = session("grandchild", "main", { parent: "child" });
+	enqueue(env, { ...parent, session: "child", queued: "child", rules: "new-rules" });
+	await sendPass({ ...pass.deps, sessions: async () => [child, grandchild, repriced(old)] });
+	expect(pass.uploads.flatMap((u) => parseUpload(u.body).records.map((r) => [r.session, r.rulesVersion]))).toEqual([
+		["child", "new-rules"],
+		["grandchild", "new-rules"],
+		["old", parent.rules],
+	]);
+	expect(remembered(env)).toEqual([]);
+});
+
+test("a review queue 401 also releases both record lanes", async () => {
+	const { env, pass, addFresh } = await history();
+	addFresh();
+	await expect(
+		sendPass({
+			...pass.deps,
+			sessions: async () => {
+				throw new Error("timeout");
+			},
+		}),
+	).rejects.toThrow("timeout");
+	expect(nextRetry(env, pass.clock.now)).toBe(pass.clock.now + BACKOFF_START);
+	queueMerge(env, 1001, {
+		repository: "acme/proj",
+		number: 1,
+		head: "a".repeat(40),
+		mode: "manual",
+		at: "2026-11-06T12:00:00.000Z",
+		rulesVersion: "dev",
+	});
+	await expect(
+		flushReviews({ ...pass.deps, fetch: (async () => new Response("", { status: 401 })) as typeof fetch }),
+	).rejects.toThrow("401");
+	expect(nextRetry(env, pass.clock.now)).toBeNull();
+	expect(remembered(env)).toEqual(["old"]);
+	expect(pending(env)).toHaveLength(1);
+});

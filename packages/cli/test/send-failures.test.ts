@@ -9,8 +9,8 @@ import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 import { ROUTING_AGE } from "../src/review/routing";
 import { digest } from "../src/sys/user-config";
 import { flushRequest, queue, writeFailure } from "../src/telemetry/queue";
-import { heartbeat, sendPass } from "../src/telemetry/send";
-import type { Session } from "../src/telemetry/sessions";
+import { heartbeat, nextRetry, sendPass } from "../src/telemetry/send";
+import { type Session, TOKEN_MAX_TIMEOUT } from "../src/telemetry/sessions";
 import { configureIngest } from "./kixel-fakes";
 import {
 	checkout,
@@ -297,7 +297,8 @@ test.each(["parent", "grandparent", "folder"])(
 		});
 		const pass = sender(env, 200, [selfSufficient, needsFallback], undefined, ["acme/proj", "acme/other"]);
 		pass.deps.sessions = async (_prices, _since, only) => {
-			if (only?.roots.includes("s1")) return [selfSufficient, needsFallback];
+			if (only?.roots.includes("s1")) return [selfSufficient];
+			if (only?.roots.includes("s2")) return [needsFallback];
 			if (lookup === "grandparent" && only?.roots.includes("parent"))
 				return [session("parent", "main", { parent: "grandparent" })];
 			if (lookup === "folder" ? only !== undefined : only?.roots[0] !== lookup) throw new Error("unexpected scan");
@@ -501,4 +502,47 @@ test("a refused ingest post drops only its own sessions", async () => {
 		expect.stringMatching(/claude session s1 was not stored and moved to .*answered 400: bad record$/),
 	]);
 	expect(quarantined(env)).toEqual({ s1: `${ENDPOINT} answered 400: bad record` });
+});
+
+test("a wedged initial scan spends only its share and backs off independently", async () => {
+	const env = home();
+	const other = checkout();
+	execFileSync("git", ["-C", other, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
+	queue(stopped(checkout()), env);
+	queue(
+		{
+			harness: "claude",
+			session: "wedged",
+			cwd: other,
+			start: Date.parse("2026-11-06T11:00:00Z"),
+			branch: "main",
+			pull: null,
+		},
+		env,
+	);
+	const pass = sender(env, 200, [], undefined, ["acme/proj", "acme/other"]);
+	const timeouts: number[] = [];
+	pass.deps.sessions = async (_, __, only, options) => {
+		const timeout = options!.timeout!;
+		timeouts.push(timeout);
+		if (only?.roots.includes("wedged")) {
+			pass.clock.now += timeout;
+			throw new Error("scan wedged");
+		}
+		return [session("s1", "main")];
+	};
+	await expect(sendPass(pass.deps)).rejects.toThrow("acme/other to");
+	expect(timeouts).toEqual([TOKEN_MAX_TIMEOUT / 2, TOKEN_MAX_TIMEOUT / 2]);
+	expect(parseUpload(pass.uploads[0]!.body).repositoryId).toBe(1001);
+	expect(pending(env)).toHaveLength(1);
+	expect(nextRetry(env, pass.clock.now)).toBe(pass.clock.now + pass.deps.interval);
+	expect(await sendPass(pass.deps)).toEqual([]);
+	pass.clock.now += pass.deps.interval;
+	pass.deps.sessions = async (_, __, ___, options) => {
+		expect(options?.timeout).toBe(TOKEN_MAX_TIMEOUT);
+		return [session("wedged", "main", { repositories: ["acme/other"] })];
+	};
+	await sendPass(pass.deps);
+	expect(pending(env)).toEqual([]);
+	expect(nextRetry(env, pass.clock.now)).toBeNull();
 });

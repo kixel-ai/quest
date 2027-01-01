@@ -13,7 +13,7 @@ import { digest } from "../src/sys/user-config";
 import { queue } from "../src/telemetry/queue";
 import { HEARTBEAT_INTERVAL, heartbeat, sendPass } from "../src/telemetry/send";
 import { claudeResumeLineage } from "../src/telemetry/session-logs";
-import type { Session } from "../src/telemetry/sessions";
+import { type Session, TOKEN_MAX_TIMEOUT } from "../src/telemetry/sessions";
 import { run, tempDir } from "./fixture";
 import {
 	checkout,
@@ -981,4 +981,40 @@ test("malformed heartbeat files are moved aside and said, and the rest still bea
 	expect(await heartbeat(sent.deps)).toEqual([]);
 	sent.clock.now += HEARTBEAT_INTERVAL;
 	expect(await heartbeat(sent.deps)).toEqual([{ endpoint: `${URL_}/ingest/heartbeats`, ended: 0 }]);
+});
+
+test("narrow windows run first and the last healthy group can spend the rest of the scan budget", async () => {
+	const env = home();
+	const root = checkout();
+	const other = checkout();
+	execFileSync("git", ["-C", other, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
+	queue(stopped(root), env);
+	const recent = Date.parse("2026-11-06T11:00:00Z");
+	queue({ harness: "claude", session: "recent", cwd: other, start: recent, branch: "main", pull: null }, env);
+	const slow = session("s1", "main");
+	const fast = session("recent", "main", { repositories: ["acme/other"], start: recent });
+	const pass = sender(env, 200, [], undefined, ["acme/proj", "acme/other"]);
+	const scans: unknown[] = [];
+	const waits: number[] = [];
+	pass.deps.waits = (since) => {
+		waits.push(since);
+		return [];
+	};
+	pass.deps.sessions = async (_, since, only, options) => {
+		const timeout = options!.timeout!;
+		scans.push([only?.roots, since.getTime(), timeout]);
+		const quick = only?.roots[0] === "recent";
+		const elapsed = quick ? 1000 : 7 * 60_000;
+		if (elapsed > timeout) throw new Error("healthy scan timed out");
+		pass.clock.now += elapsed;
+		return [quick ? fast : slow];
+	};
+	await sendPass(pass.deps);
+	expect(scans).toEqual([
+		[["recent"], recent, TOKEN_MAX_TIMEOUT / 2],
+		[["s1"], slow.start, TOKEN_MAX_TIMEOUT - 1000],
+	]);
+	expect(waits).toEqual([recent, slow.start]);
+	expect(pass.uploads.map((u) => parseUpload(u.body).repositoryId)).toEqual([1002, 1001]);
+	expect(pending(env)).toEqual([]);
 });

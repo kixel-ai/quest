@@ -2,7 +2,7 @@
 // sends what is queued (see send.ts), so this loads none of the sender.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -40,7 +40,7 @@ export interface Pending {
 	reviewed?: Reviewed;
 	/** The version of the `quest` that queued it, whose rules its session ran under; absent from an older stop. */
 	rules?: string;
-	/** Set on a stop whose session was already sent, which a heartbeat named then. */
+	/** The session was already noted for a heartbeat, even if its transcript was not yet readable. */
 	resent?: true;
 }
 
@@ -53,9 +53,16 @@ export function stateDirectory(env: NodeJS.ProcessEnv): string {
 export const refusal = (env: NodeJS.ProcessEnv, url: string, token: string) =>
 	join(stateDirectory(env), "refused", digest(`${url}\0${token}`));
 
+/** Record backoffs for one destination share a prefix so any token refusal can release both lanes. */
+export const recordBackoffPrefix = (url: string) => `${digest(url)}.`;
+
 export function refuse(env: NodeJS.ProcessEnv, url: string, token: string): void {
 	mkdirSync(join(stateDirectory(env), "refused"), { recursive: true, mode: 0o700 });
 	writeFileSync(refusal(env, url, token), "");
+	const dir = join(stateDirectory(env), "backoff");
+	if (!existsSync(dir)) return;
+	const prefix = recordBackoffPrefix(url);
+	for (const name of readdirSync(dir)) if (name.startsWith(prefix)) rmSync(join(dir, name), { force: true });
 }
 
 /** Say `notice` the first time only, by `key`, returning it then and null after. */

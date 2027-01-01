@@ -4,7 +4,7 @@ import { expect, mock, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -14,10 +14,23 @@ import { Interrupted } from "../src/sys/interrupt";
 import { flush, Maintenance, schedule } from "../src/telemetry/flush";
 import { flushRequest, queue } from "../src/telemetry/queue";
 import * as staleness from "../src/telemetry/release";
-import { HEARTBEAT_INTERVAL } from "../src/telemetry/send";
+import { HEARTBEAT_INTERVAL, sendPass } from "../src/telemetry/send";
+import { TOKEN_MAX_TIMEOUT } from "../src/telemetry/sessions";
 import { RECORDS_INTERVAL, startFlush } from "../src/telemetry/start-flush";
 import { tempDir } from "./fixture";
-import { checkout, flushing, home, pending, sender, session, stopped, URL_ } from "./send-fixture";
+import {
+	checkout,
+	flushing,
+	home,
+	pending,
+	remembered,
+	sender,
+	session,
+	stopped,
+	transcript,
+	URL_,
+	unpriced,
+} from "./send-fixture";
 
 /** Maintain `roots` at `now` and return what it logged. */
 async function maintain(env: NodeJS.ProcessEnv, roots: string[], now: number): Promise<string[]> {
@@ -538,4 +551,43 @@ test("a scheduler rechecks the request after losing the pass lock to a flush run
 	expect(raced).toBe(true);
 	expect(sent.beats).toEqual([]);
 	expect(log).toEqual([]);
+});
+
+test("a slow fresh scan holds the pass lock and requests a later reprice on an idle host", async () => {
+	const env = home();
+	const root = checkout();
+	const old = session("old", "main", { files: [transcript()] });
+	queue({ ...stopped(root), session: "old" }, env);
+	await sendPass(sender(env, 200, [unpriced(old)]).deps);
+	queue(stopped(root), env);
+	const sent = sender(env, 200, [old, session("s1", "main")]);
+	sent.deps.pricingKey = async () => "upgraded";
+	const { once, locks, log, passes, deps } = flushing(sent);
+	const start = sent.clock.now;
+	deps.sessions = async (prices, since, only, options) => {
+		const rows = await sent.deps.sessions(prices, since, only);
+		if (only?.roots.includes("s1")) {
+			expect(options?.timeout).toBe(TOKEN_MAX_TIMEOUT);
+			expect(await once()).toBe(true);
+			expect(log).toContain("another flush is sending, so this one leaves its request for a later flush");
+			expect(sent.selections).toEqual([["s1"]]);
+			// Consume the competing request to prove the unfinished reprice requests a pass itself.
+			rmSync(flushRequest(env));
+			sent.clock.now += TOKEN_MAX_TIMEOUT;
+		}
+		return rows;
+	};
+	expect(await once()).toBe(true);
+	expect(existsSync(flushRequest(env))).toBe(true);
+	expect(locks.size).toBe(0);
+	expect(remembered(env)).toEqual(["old"]);
+	expect(sent.selections).toEqual([["s1"]]);
+	expect(pending(env)).toEqual([]);
+	sent.clock.now = start + RECORDS_INTERVAL;
+	expect(await once()).toBe(true);
+	expect(passes).toEqual([start, start + RECORDS_INTERVAL]);
+	expect(sent.selections).toEqual([["s1"], ["old"]]);
+	expect(remembered(env)).toEqual([]);
+	expect(existsSync(flushRequest(env))).toBe(false);
+	expect(locks.size).toBe(0);
 });

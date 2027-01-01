@@ -10,8 +10,7 @@ a pass runs token-max. The background flush is the scheduler: one per user takes
 from the others and waits out the interval. Run by hand or from a timer,
 `quest records flush` makes at most one pass and never waits for the next: when one is
 running or started less than 15 minutes ago, it says so, leaves its request for a later flush, and
-exits 0. After a pass that failed, or left a repository backing off, it doesn't wait out the 15 minutes. Queued sending scans transcripts at most once per destination,
-from its earliest eligible session start. A separate OS lock keeps passes from overlapping,
+exits 0. After a pass that failed, or left a repository backing off, it doesn't wait out the 15 minutes. A separate OS lock keeps passes from overlapping,
 which a [backfill](session-records.md) also waits for and holds. The scheduler exits once no stop queued since its
 last pass, resend, or partly read transcript asks for another pass, so a queued
 record waits at most 15 minutes with no other trigger. A resend or partly read
@@ -69,14 +68,23 @@ Linux cgroup v2 scopes report lower-bound CPU milliseconds and peak memory bytes
 backing off from a minute to six hours, and entries older than a week are
 dropped. A 401 stops uploads until the token changes, which sends what stayed queued.
 
-Each pass runs token-max asynchronously on this host from the earliest queued session's first
-instant. It requests queued sessions and their descendants by ID, then makes up to
+Each pass sends fresh stops and their read retries first, then reprices historical
+records. Each lane scans repository groups separately, starting with the newest
+window. A group's window starts at its earliest eligible session in that lane.
+The group gets an equal share of the remaining ten-minute scan budget among the
+groups left in its lane. The last group can use all remaining time. If the budget
+runs out, the flush requests another pass for work it hasn't started.
+
+For each group, token-max reads sessions and their descendants by ID, then makes up to
 four more targeted queries for missing ancestors and sessions named by the same waits.
-Each ID is requested at most once per destination. A full scan is needed only when a
+Each ID is requested at most once per group in that lane. A full scan is needed only when a
 session has a directory but no repository of its own and may need to borrow one from
 another session in that directory after checkout deletion.
-Each scan has a ten-minute bound, captures at most 1 GiB, forwards interrupts, and reaps its complete process tree on POSIX and Windows. A timed-out scan fails the affected groups, retains their pending files for backoff retry, and never posts an empty session list. It then posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
-with `Authorization: Bearer <token>`, one upload per repository, each
+All these queries share the group's deadline. Each captures at most 1 GiB, forwards
+interrupts, and reaps its complete process tree on POSIX and Windows. A timeout
+backs off only that group in that lane. The group keeps its stops for retry.
+After a successful scan, the flush posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
+with `Authorization: Bearer <token>`, one upload per group, each
 queued session with its sub-agents. It lists no PRs: each record carries the
 branches its session reached, and Kixel Quest [names the PRs](session-records.md)
 they head, including one that opens later. `repositoryId` is the repository's GitHub ID
