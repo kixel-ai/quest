@@ -1,6 +1,7 @@
 // One coordinator round. The planner still decides what can run. Only the operations below may change state.
 import { Refusal } from "@kixel-ai/quest-core/errors";
 import type { LandingReceipt } from "@kixel-ai/quest-core/forge";
+import { PLANNING } from "@kixel-ai/quest-core/pr-policy";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../../sys/git";
 import type { Target } from "../claims";
@@ -8,6 +9,7 @@ import { fleet, type Pools, type ProbedHost, placements } from "../fleet";
 import { NotOpen } from "../hold";
 import { loopGuard, spillWaits } from "../loop";
 import { dispatchAction, type NextAction, nextAction, reason } from "./action";
+import { type Exclude, InvalidExclude } from "./exclude";
 
 export const applyOutput = s.object({
 	applied: s.array(
@@ -37,7 +39,7 @@ export const applyOutput = s.object({
 	deferred: s.array(
 		s.object({
 			target: s.string(),
-			reason: s.enum(["already_in_flight_in_loop", "busy", "no_eligible_host", "spillover_wait"]),
+			reason: s.enum(["already_in_flight_in_loop", "busy", "no_eligible_host", "spillover_wait", "excluded"]),
 			fleet: s.optional(fleet),
 		}),
 	),
@@ -82,11 +84,17 @@ function fastForward(root: string, at: Target, report: Report): void {
 /** Check ownership before even fetching, and again after the live reads before acting on the plan. */
 export async function applyNext(
 	root: string,
-	{ ff, afk }: { ff: boolean; afk?: boolean },
+	{ ff, afk, exclude }: { ff: boolean; afk?: boolean; exclude?: Exclude },
 	ops: Operations & {
 		now?(): number;
 		target(): Promise<Target>;
-		read(at: Target): Promise<{ actions: NextAction[]; probes: ProbedHost[]; pools: Pools | null }>;
+		read(at: Target): Promise<{
+			actions: NextAction[];
+			probes: ProbedHost[];
+			pools: Pools | null;
+			/** Each open PR's head branch, by the PR's URL. */
+			branches: ReadonlyMap<string, string>;
+		}>;
 	},
 ): Promise<Report> {
 	const guard = loopGuard(root);
@@ -100,29 +108,18 @@ export async function applyNext(
 	try {
 		if (ff && !clean(root)) return dirty();
 		const at = await ops.target();
+		if (at.up.github) exclude?.within(at.up.github.repository);
 		if (ff) {
 			guard();
 			if (!clean(root)) return dirty();
 			fastForward(root, at, report);
 		}
 		stage = "plan";
-		const { actions, probes, pools } = await ops.read(at);
-		const targets = new Set(actions.flatMap((item) => ("models" in item ? [item.pr ?? item.quest!] : [])));
-		let waits: Awaited<ReturnType<typeof spillWaits>>;
-		try {
-			waits = await spillWaits(root, targets, ops.now);
-		} catch (error) {
-			report.errors.push({
-				stage: "loop",
-				code: error instanceof Refusal ? "refused" : "failed",
-				message: message(error),
-			});
-			report.remaining.push(...actions);
-			return report;
-		}
-		await applyActions(report, actions, probes, guard, ops, { pools, afk, waits });
+		const { actions, probes, pools, branches } = await ops.read(at);
+		const spill = (targets: ReadonlySet<string>) => spillWaits(root, targets, ops.now);
+		await applyActions(report, actions, probes, guard, ops, { pools, afk, branches, exclude, spill });
 	} catch (error) {
-		if (error instanceof Refusal) throw error;
+		if (error instanceof Refusal || error instanceof InvalidExclude) throw error;
 		report.errors.push({ stage, code: "failed", message: message(error) });
 	}
 	return report;
@@ -144,23 +141,50 @@ function askAboutPark(
 	};
 }
 
-/** Apply independent items in order. A failed operation never hides an earlier success or stops the next item. */
+/**
+ * Apply independent items in order. A failed operation never hides an earlier success or stops the next item.
+ * Excluded PRs are set aside first, so nothing below can act on, count, wait for, or return one.
+ */
 export async function applyActions(
 	report: Report,
-	actions: readonly NextAction[],
+	planned: readonly NextAction[],
 	probes: readonly ProbedHost[],
 	guard: () => ReadonlySet<string>,
 	ops: Operations,
 	{
 		pools = null,
 		afk = false,
-		waits,
+		branches,
+		exclude,
+		spill,
 	}: {
 		afk?: boolean;
 		pools?: Pools | null;
-		waits?: Awaited<ReturnType<typeof spillWaits>>;
+		branches?: ReadonlyMap<string, string>;
+		exclude?: Exclude;
+		/** Open the spillover clocks of these targets, retiring every other. */
+		spill?: (targets: ReadonlySet<string>) => ReturnType<typeof spillWaits>;
 	} = {},
 ): Promise<void> {
+	const actions: NextAction[] = [];
+	for (const action of planned) {
+		if (action.pr !== null && exclude?.matches(action.pr, branches?.get(action.pr)))
+			report.deferred.push({ target: action.pr, reason: "excluded" });
+		else actions.push(action);
+	}
+	const targets = new Set(actions.flatMap((item) => ("models" in item ? [item.pr ?? item.quest!] : [])));
+	let waits: Awaited<ReturnType<typeof spillWaits>> | undefined;
+	try {
+		waits = await spill?.(targets);
+	} catch (error) {
+		report.errors.push({
+			stage: "loop",
+			code: error instanceof Refusal ? "refused" : "failed",
+			message: message(error),
+		});
+		report.remaining.push(...actions);
+		return;
+	}
 	const { rank, count } = placements(probes, pools);
 	const hosts = new Map(probes.map((at) => [at.host, at]));
 	for (const { host, error } of probes)
@@ -196,7 +220,10 @@ export async function applyActions(
 				report.deferred.push({ target, reason: "already_in_flight_in_loop" });
 				continue;
 			}
-			if (item.action === "merge_candidate") {
+			if (item.action === "merge_candidate" && PLANNING.test(branches?.get(item.pr!) ?? "")) {
+				// Its own loop lands a planning PR. This round cannot tell whether that is this one.
+				report.remaining.push(item);
+			} else if (item.action === "merge_candidate") {
 				stage = "land";
 				const landed = await ops.land(item.pr!, item.head!);
 				report.applied.push({ stage, pr: target, ...landed });

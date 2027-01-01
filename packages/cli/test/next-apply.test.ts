@@ -5,13 +5,15 @@ import { join } from "node:path";
 import { Refusal } from "@kixel-ai/quest-core/errors";
 import type { Infer } from "@kixel-ai/quest-protocol/schema";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import * as fc from "fast-check";
 import { admission } from "../src/ci/admission";
 import * as claims from "../src/pr/claims";
 import * as fleet from "../src/pr/fleet";
 import { NotOpen } from "../src/pr/hold";
-import { type LoopState, saveLoop, takeLoop } from "../src/pr/loop";
+import { type LoopState, saveLoop, spillWaits, takeLoop } from "../src/pr/loop";
 import { JUDGE, type JudgeGate, type NextAction, reason } from "../src/pr/next/action";
 import { applyActions, applyNext, applyOutput } from "../src/pr/next/apply";
+import { parseExclude } from "../src/pr/next/exclude";
 import * as gathering from "../src/pr/next/gather";
 import { GitHubWrites } from "../src/pr/writes";
 import { git } from "../src/sys/git";
@@ -33,7 +35,11 @@ function round(base: string, given = facts()) {
 		base,
 		branches: new Map(),
 		tree: { docs: given.docs, exists: () => true },
-		up: { git: "origin", push: "origin", github: { defaultBranch: "main" } as claims.Upstream["github"] },
+		up: {
+			git: "origin",
+			push: "origin",
+			github: { defaultBranch: "main", repository: { owner: "o", repo: "r" } } as claims.Upstream["github"],
+		},
 		remote: "origin",
 		onto: null,
 	};
@@ -46,7 +52,8 @@ function round(base: string, given = facts()) {
 test("apply has a JSON schema of its own and takes the whole round", async () => {
 	const schema = JSON.parse((await run("schema", "next", "--apply")).stdout);
 	expect(schema.required).toEqual(["applied", "dispatches", "deferred", "remaining", "errors"]);
-	for (const flags of [["--apply", "--back"], ["--apply", "3"], ["--no-ff"]])
+	expect(schema.properties.deferred.items.properties.reason.enum).toContain("excluded");
+	for (const flags of [["--apply", "--back"], ["--apply", "3"], ["--no-ff"], ["--exclude", "3"]])
 		expect(await run("next", ...flags)).toMatchObject({ code: 2, stdout: "" });
 });
 
@@ -553,7 +560,7 @@ test("the target clock survives interrupted admission, handoff and flapping prob
 				...ops,
 				now: () => now,
 				target: async () => at,
-				read: async () => ({ actions, probes: [primary, hot], pools: null }),
+				read: async () => ({ actions, probes: [primary, hot], pools: null, branches: new Map() }),
 			},
 		);
 	ops.admit.mockRejectedValueOnce(new Error("cancelled")).mockResolvedValue(false);
@@ -603,7 +610,7 @@ test("an expired spill clock still admits guarded work only where two reviewers 
 				...ops,
 				now: () => now,
 				target: async () => at,
-				read: async () => ({ actions: [guarded!], probes, pools: null }),
+				read: async () => ({ actions: [guarded!], probes, pools: null, branches: new Map() }),
 			},
 		);
 	ops.admit.mockImplementation(async ({ host }) => (host === "arm" ? false : "agent-42"));
@@ -676,3 +683,220 @@ test("--review-hosts refuses --back, and a viewer whose own PR needs its review 
 	const out = await run("--root", root, "next", "--review-hosts", "arm");
 	expect(out).toMatchObject({ code: 2, stdout: "", stderr: expect.stringContaining("write access") });
 });
+
+/** PRs 1 to 5: a planning merge, a fix merge, a stale draft to park, and two reviews, of which the last is unexcluded. */
+const shared = () => {
+	const branches = new Map([
+		[pr(1), "quest-import/3078"],
+		[pr(2), "fix/a/b"],
+		[pr(3), "quest/m0/a"],
+		[pr(4), "fix/c"],
+		[pr(5), "quest/m0/b"],
+	]);
+	const actions = [candidate, candidate, park, review, review].map((item, i) => ({ ...item, pr: pr(i + 1) }));
+	return { actions, branches };
+};
+const empty = (): Infer<typeof applyOutput> => ({
+	applied: [],
+	dispatches: [],
+	deferred: [],
+	remaining: [],
+	errors: [],
+});
+
+test.each([
+	["numbers, repeated", ["1", "#2", "3", "4"]],
+	["numbers, comma-separated", ["1,#2,3,4"]],
+	["URLs", [`${pr(1)},${pr(2)}/`, `${pr(3)}#discussion`, "https://github.com/O/R/pull/4"]],
+	["branch globs", ["quest-import/*,fix/*", "quest/m?/a"]],
+])("excluded PRs named by %s are never landed, parked, admitted or counted", async (_, values) => {
+	const { actions, branches } = shared();
+	const ops = operations();
+	const report = empty();
+	// The host takes one agent, which an excluded review must not use up.
+	const exclude = parseExclude(values);
+	await applyActions(report, actions, [probed("local", { headroom: 4 })], () => new Set(), ops, { branches, exclude });
+	expect(described(applyOutput, report)).toMatchObject({
+		applied: [{ stage: "admit", target: pr(5), host: "local" }],
+		dispatches: [{ item: { pr: pr(5), fleet: { ranked: [{ ready: true }] } } }],
+		deferred: [1, 2, 3, 4].map((number) => ({ target: pr(number), reason: "excluded" })),
+		remaining: [],
+		errors: [],
+	});
+	expect(ops.land).not.toHaveBeenCalled();
+	expect(ops.park).not.toHaveBeenCalled();
+	expect(ops.admit).toHaveBeenCalledTimes(1);
+});
+
+test("planning merge candidates stay in remaining, while other merges, and a planning PR's review, still apply", async () => {
+	const branches = new Map([
+		[pr(1), "quest-import/3078"],
+		[pr(2), "quest-plan/cache"],
+		[pr(3), "quest/m0/a"],
+		[pr(4), "fix/quest-plan/a"],
+		[pr(5), "quest-import/3079"],
+	]);
+	const actions = [1, 2, 3, 4].map((number): NextAction => ({ ...candidate, pr: pr(number) }));
+	actions.push({ ...review, pr: pr(5) });
+	const ops = operations();
+	const report = empty();
+	await applyActions(report, actions, [local], () => new Set(), ops, { branches });
+	expect(ops.land.mock.calls.map(([url]) => url)).toEqual([pr(3), pr(4)]);
+	expect(report.remaining).toEqual(actions.slice(0, 2));
+	expect(report.dispatches).toMatchObject([{ item: { pr: pr(5) } }]);
+	expect([report.errors, report.deferred]).toEqual([[], []]);
+});
+
+test("the CLI excludes by head branch and number, landing the rest", async () => {
+	stubEnv("GH_TOKEN", "token");
+	const root = initRepository();
+	const pulls = [
+		pull({ branch: "fix/a" }, 1),
+		pull({ branch: "quest/m0/a" }, 2),
+		pull({ branch: "fix/b" }, 3),
+		pull({ branch: "quest-plan/c" }, 4),
+		pull({ branch: "quest-import/d", reviewRecord: null }, 5),
+	];
+	round(HEAD, facts({ pulls, claims: [] }));
+	const pick = spyOn(GitHubWrites.prototype, "pick").mockResolvedValue({ head: HEAD, outcome: "armed" });
+	const admit = spyOn(fleet, "admitHost").mockResolvedValue(null);
+	const flags = ["--exclude", "1,quest-import/*", "--exclude", pr(3)];
+	const out = await run("--root", root, "next", "--apply", "--no-ff", ...flags);
+	expect(out.code, out.stderr).toBe(0);
+	const report: Infer<typeof applyOutput> = JSON.parse(out.stdout);
+	expect(report.applied.filter(({ stage }) => stage === "land")).toMatchObject([{ pr: pr(2) }]);
+	expect(pick).toHaveBeenCalledTimes(1);
+	expect(report.deferred).toEqual([1, 3, 5].map((number) => ({ target: pr(number), reason: "excluded" })));
+	expect(report.remaining.map((item) => item.pr)).toContain(pr(4));
+	// Only the ready quest is left to admit.
+	expect(admit.mock.calls.length).toBe(report.dispatches.length);
+	expect(report.dispatches.every(({ item }) => item.pr === null)).toBe(true);
+});
+
+test("an unusable selector exits 2 before the round reads or changes anything", async () => {
+	const repo = Tree.committed();
+	const from = git(repo.path, ["rev-parse", "HEAD"]);
+	git(repo.path, ["commit", "--allow-empty", "-m", "new base"]);
+	const { target, gather, probe } = round(git(repo.path, ["rev-parse", "HEAD"]));
+	git(repo.path, ["reset", "--hard", from]);
+	const malformed = ["", "3,", ",3", "3,,4", " 3", "3, 4", "fix/\t", "0", "#0", "03", "#3a", "9".repeat(20)];
+	malformed.push("https://github.com/o/r/issues/3", "http://github.com/o/r/pull/3", "github.com/o/r/pull/3", "o/r#3");
+	malformed.push("https://example.com/3", "a..b", "a@{b", "/a", "a/", "a//b", "a~", "a^", "a:b", "a\\b");
+	malformed.push("a[bc]", "a[", "{a,b}", "!a");
+	for (const selector of malformed)
+		expect(await repo.run("next", "--apply", "--exclude", selector), selector).toMatchObject({
+			code: 2,
+			stdout: "",
+			stderr: expect.stringContaining("--exclude"),
+		});
+	expect(target).not.toHaveBeenCalled();
+	// The upstream's name decides whose PR a URL is, before the fast-forward.
+	expect(await repo.run("next", "--apply", "--exclude", "https://github.com/o/other/pull/3")).toMatchObject({
+		code: 2,
+		stdout: "",
+		stderr: expect.stringContaining("not a PR of o/r"),
+	});
+	expect(git(repo.path, ["rev-parse", "HEAD"])).toBe(from);
+	expect(gather).not.toHaveBeenCalled();
+	expect(probe).not.toHaveBeenCalled();
+});
+
+test("a branch glob is refused exactly when git allows no such branch or it uses another glob's syntax", () => {
+	const root = initRepository();
+	const allowed = (branch: string) => {
+		try {
+			git(root, ["check-ref-format", `refs/heads/${branch}`]);
+			return true;
+		} catch {
+			return false;
+		}
+	};
+	const parts = ["a", "/", ".", "..", "@", "@{", ".lock", "~", "^", ":", "\\", " ", "\x7f", "é", "$(x)|+"];
+	for (const first of ["", ...parts])
+		for (const second of parts) {
+			const branch = `a${first}${second}`;
+			const accepted = () => parseExclude([branch]).matches(pr(1), branch);
+			if (allowed(branch) && !branch.includes("{")) expect(accepted(), branch).toBe(true);
+			else expect(accepted, branch).toThrow("--exclude");
+		}
+});
+
+test("branch globs match whole names as an independent matcher does", () => {
+	// Git branch names are case-sensitive.
+	expect(parseExclude(["fix/*"]).matches(pr(1), "Fix/a")).toBe(false);
+	const reference = (glob: string, name: string): boolean => {
+		if (glob === "") return name === "";
+		if (glob[0] === "*") return reference(glob.slice(1), name) || (name !== "" && reference(glob, name.slice(1)));
+		return name !== "" && (glob[0] === "?" || glob[0] === name[0]) && reference(glob.slice(1), name.slice(1));
+	};
+	const piece = (...extra: string[]) => fc.array(fc.constantFrom("a", "b", "-", "+", ...extra), { maxLength: 6 });
+	fc.assert(
+		fc.property(piece("*", "?"), piece("/", "."), (glob, name) => {
+			const pattern = `q${glob.join("")}`;
+			const branch = `q${name.join("")}`;
+			expect(parseExclude([pattern]).matches(pr(1), branch)).toBe(reference(pattern, branch));
+		}),
+		{ numRuns: 2_000 },
+	);
+});
+
+test("an excluded review loses its spillover clock, and one left in the round keeps its own", async () => {
+	const root = initRepository();
+	const { at } = round(HEAD);
+	const ops = operations();
+	ops.admit.mockResolvedValue(false);
+	let now = 0;
+	const actions = [1, 2].map((number) => ({ ...review, pr: pr(number) }));
+	const step = (exclude?: string) =>
+		applyNext(
+			root,
+			{ ff: false, exclude: exclude === undefined ? undefined : parseExclude([exclude]) },
+			{
+				...ops,
+				now: () => now,
+				target: async () => at,
+				read: async () => ({ actions, probes: [blip(), hot], pools: null, branches: new Map() }),
+			},
+		);
+	const reasons = (report: Infer<typeof applyOutput>) => report.deferred.map(({ target, reason }) => [target, reason]);
+	expect(reasons(await step())).toEqual([1, 2].map((number) => [pr(number), "spillover_wait"]));
+	now = fleet.SPILL_WAIT_MS / 2;
+	expect(reasons(await step("1"))).toEqual([
+		[pr(1), "excluded"],
+		[pr(2), "spillover_wait"],
+	]);
+	now = fleet.SPILL_WAIT_MS;
+	// The first starts its minute again. The second's has run out, so it tries every host.
+	expect(reasons(await step())).toEqual([
+		[pr(1), "spillover_wait"],
+		[pr(2), "busy"],
+	]);
+});
+
+test.each(["opening the spillover clocks", "mid-round"])(
+	"losing the loop %s keeps earlier receipts and never returns an excluded PR",
+	async (when) => {
+		const root = initRepository();
+		const { actions, branches } = shared();
+		const ops = operations();
+		const report = empty();
+		const opening = when !== "mid-round";
+		const guard = () => {
+			if (ops.land.mock.calls.length) throw new Refusal("lost loop");
+			return new Set<string>();
+		};
+		await applyActions(report, actions, [local], guard, ops, {
+			branches,
+			exclude: parseExclude(["1,4"]),
+			spill: async (targets) => {
+				expect([...targets]).toEqual([pr(3), pr(5)]);
+				if (opening) throw new Refusal("lost loop");
+				return spillWaits(root, targets);
+			},
+		});
+		expect(report.deferred).toEqual([1, 4].map((number) => ({ target: pr(number), reason: "excluded" })));
+		expect(report.errors).toMatchObject([{ stage: "loop", code: "refused", message: "lost loop" }]);
+		expect(report.applied).toMatchObject(opening ? [] : [{ stage: "land", pr: pr(2) }]);
+		expect(report.remaining.map((item) => item.pr)).toEqual((opening ? [2, 3, 5] : [3, 5]).map(pr));
+	},
+);

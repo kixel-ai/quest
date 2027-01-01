@@ -34,7 +34,8 @@ export function registerNext(cli: Cli): void {
 				"come back as a dispatch_iterate on --hosts. Reviews with needsEdits stay on --hosts, since they must edit the PR " +
 				"or answer findings. Without --hosts or --apply, only reviews get a fleet.\n\n" +
 				"--apply runs one round on the whole upstream, printing JSON. It fast-forwards the clean default branch, " +
-				"lands and parks eligible PRs and admits dispatches without starting them. It leaves judge gates to you. " +
+				"lands and parks eligible PRs and admits dispatches without starting them. It leaves judge gates and " +
+				"quest-import/* and quest-plan/* merge candidates to you. --exclude skips the PRs another loop owns. " +
 				"Exits 3 for another loop owner and 1 on partial failure. See quest schema next --apply.\n\n" +
 				"--back prints what /quest-back goes over instead: the PRs an AFK (unsure) decision holds, those that wait " +
 				"only for a merge pick, every other question for the user, and the merged PRs that record AFK: " +
@@ -51,6 +52,13 @@ export function registerNext(cli: Cli): void {
 			new Option("--apply", "Apply mechanical actions and print JSON (--hosts defaults to local)").conflicts("back"),
 		)
 		.option("--no-ff", "With --apply, skip updating the checkout")
+		.addOption(
+			new Option(
+				"--exclude <pr|branch-glob,...>",
+				"With --apply, leave these PRs alone: numbers, URLs, or head branches, where * matches any characters and ? one " +
+					"(repeatable)",
+			).argParser((value: string, earlier: string[] | undefined) => [...(earlier ?? []), value]),
+		)
 		.option("--afk", "Mark each ask_human as one /quest-afk may decide or must hold for /quest-back")
 		.addOption(
 			new Option(
@@ -78,6 +86,7 @@ export function registerNext(cli: Cli): void {
 					json?: boolean;
 					afk?: boolean;
 					apply?: boolean;
+					exclude?: string[];
 					ff: boolean;
 					hosts?: string[];
 					reviewHosts?: string[];
@@ -86,6 +95,8 @@ export function registerNext(cli: Cli): void {
 					remote: string;
 				},
 			) => {
+				if (options.exclude && !options.apply) throw new UsageError("--exclude needs --apply");
+				const exclude = options.exclude && (await import("../pr/next/exclude")).parseExclude(options.exclude);
 				const { claimDependencies, pulls } = await cli.forge();
 
 				const { localHost } = await import("../ci/probe");
@@ -151,13 +162,20 @@ export function registerNext(cli: Cli): void {
 					const { landHead } = await import("./pr/land");
 					const { parkDraft } = await import("./pr/park");
 					return settle(
-						applyNext(root(), options, {
-							target: upstream,
-							read,
-							land: (pr, head) => landHead(cli, pr, head),
-							park: (pr) => parkDraft(cli, pr, options.remote),
-							admit: (at) => admitHost(at, process.env),
-						}),
+						applyNext(
+							root(),
+							{ ff: options.ff, afk: options.afk, exclude },
+							{
+								target: upstream,
+								read: async (at) => {
+									const { facts, ...rest } = await read(at);
+									return { ...rest, branches: new Map(facts.pulls.map(({ sweep, pull }) => [sweep.url, pull.branch])) };
+								},
+								land: (pr, head) => landHead(cli, pr, head),
+								park: (pr) => parkDraft(cli, pr, options.remote),
+								admit: (at) => admitHost(at, process.env),
+							},
+						),
 						(report) => {
 							printJson(applyOutput, report);
 							const conflict = report.errors.find(({ stage, code }) => stage === "loop" && code === "refused");

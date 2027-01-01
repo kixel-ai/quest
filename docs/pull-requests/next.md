@@ -274,6 +274,7 @@ upstream and cannot be combined with `--back`.
 ```sh
 quest next --apply
 quest next --apply --hosts builder,local --json
+quest next --apply --exclude 3075 --exclude 'quest-import/*,fix/*'
 quest schema next --apply
 ```
 
@@ -286,6 +287,15 @@ with `stage: "ff_pull"` and `code: "dirty"` before any PR or admission work.
 Use `--no-ff` to skip the checkout update, for example from a linked worktree.
 An invalid upstream quest tree stops application before PR changes or admissions.
 
+When another loop shares the repository, `--exclude <pr|branch-glob,...>` keeps
+the round off its PRs: none is landed, parked, or admitted, whatever its action.
+Repeat it or separate selectors with commas. Each is a PR number (`3075` or
+`#3075`), a full PR URL of the upstream, or a glob over whole head branch names,
+where `*` matches any characters, `/` included, and `?` matches one. Quote globs.
+An empty or malformed selector, or another repository's URL, exits 2 before
+anything changes. It selects PRs only, so a ready quest without one can still be
+dispatched.
+
 Read all five arrays, including on exit 1.
 
 - `applied` records each fast-forward (`from` and `to`), landing, park and
@@ -293,12 +303,14 @@ Read all five arrays, including on exit 1.
   `merge_candidate`s use plain `quest pr land <pr> <head>` with the automatic
   gates. Replaying a merge counts as `already_merged` only for that PR and
   exact head. A `stale_blocked_draft` runs `quest pr park`.
+  Planning PRs, on `quest-import/*` and `quest-plan/*` branches, never land here.
 - `dispatches` contains admitted work. Launch each `item` on `host` with
   `item.models[entry]`, the dispatch's exact `routeCommand`, and its `env`
   when present. Save each launched thread in `quest loop --save` with its PR
   URL or quest path as `target` before another round. Quest neither starts
   threads nor updates the checkpoint's delegates.
-- `deferred` names targets already in the checkpoint's `delegates`
+- `deferred` names PRs that `--exclude` selects (`excluded`), which appear in no
+  other array, targets already in the checkpoint's `delegates`
   (`already_in_flight_in_loop`), those with every eligible host `busy`, and
   those with `no_eligible_host`. A `spillover_wait` includes the `fleet` with
   its routes and exclusions. Run another round to try again. Quest records
@@ -307,7 +319,8 @@ Read all five arrays, including on exit 1.
   by a busy admission cannot reset the minute. An admission on any host,
   delegation, a plan without that dispatch or `quest loop --clear` retires
   the wait. Expiry allows a fresh admission attempt and reserves no capacity.
-- `remaining` keeps every item with a nonempty `judge` verbatim, plus
+- `remaining` keeps every item with a nonempty `judge` verbatim, plus each planning
+  `merge_candidate`, which only the loop that opened it should land,
   `caused_by` and `landing_stopped` iterates for Merge picks,
   `conventional_title` iterates, whose reason gives the `quest pr edit --title`
   command that fixes them, other questions, waits and failed actions. A park refusal or `not landed: <why>` becomes
