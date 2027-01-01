@@ -1,3 +1,4 @@
+import { spendScale } from "../../src/shared/spend";
 // What share of spend writes net-new product code.
 
 import { identity, shown, today } from "./shared";
@@ -26,7 +27,7 @@ FROM (
     WITH ${identity}, (SELECT multipliers FROM v_subscription_multipliers) AS multipliers,
       if(repository_id != 0, repository_id, arrayLast(x -> x.1 <= named_at, aliases[repository]).2) AS id,
       -- As in ui_spend, cap a session's parts at its total.
-      arraySum(m -> m.cost, models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale,
+      arraySum(m -> m.cost, models) AS recorded, ${spendScale},
       arrayFilter(m -> mapContains(multipliers, ifNull(m.model, '')), models) AS mapped,
       arrayCount(n -> (id, n) IN (
         SELECT fix_repository_id, fix FROM v_breakage_links WHERE fix != 0 AND at <= now64(3)

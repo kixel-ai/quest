@@ -38,7 +38,7 @@ export function modelHealthTab() {
 		const target = obs.target_prs;
 		const progress = target ? `${num(obs.merged_prs ?? 0)} / ${num(target)}` : num(obs.prs ?? 0);
 		const eta = design.ended
-			? pill(`Ended ${design.ended}`, "muted")
+			? pill(`Ended ${e(design.ended)}`, "muted")
 			: obs.eta_at
 				? utc(obs.eta_at) <= now
 					? pill("Ready", "green")

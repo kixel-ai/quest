@@ -23,6 +23,8 @@
 // - QUEST_INTERNAL_OWNERS: comma-separated GitHub owners whose repositories the App admits, dropping others' deliveries
 //   (all four or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
 // - QUEST_QUEUE_SENDER: comma-separated person@host entries allowed to confirm landings and post queue snapshots
+// - QUEST_TREE_SYNC_STALL_MINUTES and QUEST_ATTRIBUTION_STALE_MINUTES: maximum tree sync wait and age of
+//   session attribution results, respectively (default 60 each).
 // - QUEST_QUEUE_STALL_MINUTES: age of a queue build, snapshot, or PR with no live build that degrades /api/health
 //   (default 60); a queue that keeps building without an outcome degrades it after five times as long
 // - QUEST_DISABLED_STREAMS: comma-separated ClickHouse-owned streams (queue_snapshots, ci_stages, ci_runs,
@@ -161,11 +163,17 @@ if (import.meta.main) {
 	const oidcOwners = ownerIds(process.env.QUEST_OIDC_OWNER_IDS ?? "");
 	const metaRepos = repositoryNames(process.env.QUEST_META_REPOS ?? "");
 	const expected = expectedHosts(process.env.QUEST_EXPECTED_HOSTS ?? "");
-	const staleSetting = process.env.QUEST_HEARTBEAT_STALE_MINUTES || undefined;
-	const stale = staleSetting === undefined ? STALE_MINUTES : staleMinutes(staleSetting);
-	if (stale === null) throw new Error("QUEST_HEARTBEAT_STALE_MINUTES is not whole minutes from 1 to 10080");
-	const stall = process.env.QUEST_QUEUE_STALL_MINUTES ? staleMinutes(process.env.QUEST_QUEUE_STALL_MINUTES) : undefined;
-	if (stall === null) throw new Error("QUEST_QUEUE_STALL_MINUTES is not whole minutes from 1 to 10080");
+	const minutes = (name: string) => {
+		const value = process.env[name];
+		if (!value) return undefined;
+		const parsed = staleMinutes(value);
+		if (parsed === null) throw new Error(`${name} is not whole minutes from 1 to 10080`);
+		return parsed;
+	};
+	const stale = minutes("QUEST_HEARTBEAT_STALE_MINUTES") ?? STALE_MINUTES;
+	const stall = minutes("QUEST_QUEUE_STALL_MINUTES");
+	const treeSyncStallMinutes = minutes("QUEST_TREE_SYNC_STALL_MINUTES");
+	const attributionStaleMinutes = minutes("QUEST_ATTRIBUTION_STALE_MINUTES");
 	const disabled = disabledStreams(process.env.QUEST_DISABLED_STREAMS ?? "");
 	if (senders.size === 0 && !disabled.includes("queue_snapshots")) disabled.push("queue_snapshots");
 	const verifyAccess =
@@ -230,6 +238,8 @@ if (import.meta.main) {
 			expectedHosts: expected,
 			staleMinutes: stale,
 			queueStallMinutes: stall,
+			treeSyncStallMinutes,
+			attributionStaleMinutes,
 			disabledStreams: disabled,
 			redelivery: redelivery ? redelivery.state : () => ({ status: "unconfigured" }),
 		},

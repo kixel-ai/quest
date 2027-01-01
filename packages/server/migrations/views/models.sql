@@ -75,8 +75,7 @@ outcomes AS (
 		AND o.harness = rr.harness AND o.session = rr.session AND o.round = rr.round
 	GROUP BY id, unresolved, version
 )
-SELECT multiIf(id = 0, unresolved, mapContains(names, id), names[id],
-		holders[any(seen)] IN (0, id), any(seen), concat(any(seen), ' (id ', toString(id), ')')) AS repository,
+SELECT {{repositoryName id unresolved any(seen)}} AS repository,
 	id AS repository_id, version AS rules_version, minOrNull(first) AS first_seen, sum(merged_prs) AS merged_prs,
 	sum(mature_prs) AS mature_prs, sum(escaped_prs) AS escaped_prs, sum(reviewed) AS reviewed_prs, sum(review_rounds) AS rounds,
 	sum(settled_findings) AS settled, sum(refuted_findings) AS refuted, sum(prs) AS spent_prs, sum(cost) AS spend_usd,
@@ -299,8 +298,7 @@ costs AS (
 	SELECT repository_id AS id, if(id = 0, repository, '') AS unresolved, number, total_cost, total_cost_complete
 	FROM v_pr_cost
 )
-SELECT multiIf(w.id = 0, w.unresolved, mapContains(names, w.id), names[w.id],
-		holders[f.seen] IN (0, w.id), f.seen, concat(f.seen, ' (id ', toString(w.id), ')')) AS repository,
+SELECT {{repositoryName w.id w.unresolved f.seen}} AS repository,
 	w.id AS repository_id, w.number AS number, nullIf(p.title, '') AS title, p.quest AS quest,
 	if(position(repository, ' ') = 0, concat('https://github.com/', repository, '/pull/', toString(w.number)), NULL) AS pr_url,
 	coalesce(p.size, f.routed_size) AS size, w.harness AS harness, w.model AS model, w.effort AS effort,

@@ -124,7 +124,7 @@ WITH
 				harness = 'agy' AND tupleElement(part, 1) IS NOT NULL, 'antigravity_claude_gpt', '') AS pool,
 			sum(tupleElement(part, 2)) AS api_usd, min(complete) AS api_complete
 		FROM (
-			WITH arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale
+			WITH arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, {{spendScale}}
 			SELECT start, harness, cost_complete AND (harness != 'agy' OR cost <= recorded + 1e-9) AS complete,
 				arrayConcat(arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'cost') * scale), models),
 					[(NULL, greatest(0, cost - recorded))]) AS parts
@@ -176,10 +176,9 @@ SELECT days, toDate(start) AS day, repository, role, size, harness, tupleElement
 	countIf(NOT tupleElement(part, 4)) AS incomplete_parts
 FROM (
 	WITH arrayAll(m -> tupleElement(m, 'complete'), models) AS priced_models,
-		arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale
+		arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, {{spendScale}}
 	SELECT harness, session, start,
-		multiIf(mapContains(names, id), names[id], holders[repository] = 0, repository,
-			concat(repository, ' (id ', toString(id), ')')) AS repository,
+		{{sessionName}} AS repository,
 		role, size, host,
 		notEmpty(pulls) OR notEmpty(ifNull(quest, '')) AS attributed,
 		cost_complete AS exact,
@@ -216,7 +215,7 @@ ended AS (
 	WHERE p.state = 'closed' OR l.landed_at IS NOT NULL
 ), parts AS (
 	-- As in ui_spend, cap the parts at the session total and preserve any residual. Divide before exploding pulls.
-	WITH arraySum(m -> m.cost, models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale
+	WITH arraySum(m -> m.cost, models) AS recorded, {{spendScale}}
 	SELECT if(repository_id != 0, repository_id, arrayLast(x -> x.1 <= named_at, aliases[repository]).2) AS id,
 		if(id = 0, repository, '') AS unresolved, pulls, length(pulls) AS divisor,
 		arrayConcat(arrayMap(m -> (m.model, m.cost * scale, m.complete), models),
@@ -287,8 +286,7 @@ costs AS (
 SELECT
 	-- An ID no evidence names, as a session's sender may carry, shows under the name its sessions gave, marked with its
 	-- ID while another holds that name.
-	multiIf(c.repository_id = 0, c.unresolved, mapContains(names, c.repository_id), names[c.repository_id],
-		holders[c.seen] IN (0, c.repository_id), c.seen, concat(c.seen, ' (id ', toString(c.repository_id), ')'))
+	{{repositoryName c.repository_id c.unresolved c.seen}}
 		AS repository, c.repository_id AS repository_id, c.number AS number,
 	nullIf(p.title, '') AS title, nullIf(p.state, '') AS state, p.merged_at AS merged_at, p.quest AS quest, p.size AS size,
 	c.sessions AS sessions, c.spent AS cost, c.writing_cost AS writing_cost, c.review_cost AS review_cost,
@@ -329,8 +327,7 @@ SELECT repository, quest, sum(direct) AS spend_usd, sum(followup) AS fix_usd, sp
 FROM (
 	SELECT
 		-- A path marks an unmatched session group; v_pr_cost's own quest marks a matched PR.
-		if(empty(u.path), p.repository, multiIf(u.id = 0, u.unresolved, mapContains(names, u.id), names[u.id],
-			holders[u.seen] IN (0, u.id), u.seen, concat(u.seen, ' (id ', toString(u.id), ')'))) AS repository,
+		if(empty(u.path), p.repository, {{repositoryName u.id u.unresolved u.seen}}) AS repository,
 		if(empty(u.path), assumeNotNull(p.quest), u.path) AS quest,
 		if(empty(u.path), p.cost, u.direct) AS direct,
 		-- Each unmatched PR's fix charge belongs to its one known quest. With conflicting paths only the PR total is

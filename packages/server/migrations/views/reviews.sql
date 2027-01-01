@@ -103,8 +103,7 @@ COMMENT 'Review runs, each once by its resolved repository ID (`id`, else its na
 -- the repository's shown name, so a rename keeps a PR's rounds and a reused name never shows them.
 CREATE OR REPLACE VIEW v_pr_review_rounds AS
 WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders
-SELECT multiIf(r.id = 0, r.repository, mapContains(names, r.id), names[r.id],
-		holders[r.repository] IN (0, r.id), r.repository, concat(r.repository, ' (id ', toString(r.id), ')')) AS repository, r.number AS number,
+SELECT {{repositoryName r.id r.repository}} AS repository, r.number AS number,
 	toString(r.head) AS head, r.run AS run, r.harness AS harness, r.session AS session, r.model AS model,
 	r.effort AS effort, r.seat AS seat, r.round AS round, r.score AS score, r.findings AS findings,
 	if(position(repository, ' ') = 0, concat('https://github.com/', repository, '/pull/', toString(r.number)), NULL) AS pr_url
@@ -224,7 +223,7 @@ by_round AS (
 ),
 -- Each session's spend at its own models' multipliers, capped at the session's total as ui_spend caps it.
 priced AS (
-	SELECT *, arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale,
+	SELECT *, arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, {{spendScale}},
 		arrayFilter(m -> mapContains(multipliers, ifNull(tupleElement(m, 'model'), '')), models) AS known,
 		cost_complete AND cost - recorded <= 1e-9
 			AND arrayAll(m -> tupleElement(m, 'cost') = 0 OR mapContains(multipliers, ifNull(tupleElement(m, 'model'), '')), models)
@@ -266,8 +265,7 @@ bugs AS (
 	SELECT repository_id AS id, culprit AS number, count() AS bugs
 	FROM v_breakage_links WHERE culprit != 0 GROUP BY id, number
 )
-SELECT multiIf(r.id = 0, r.unresolved, mapContains(names, r.id), names[r.id],
-		holders[any(r.repository)] IN (0, r.id), any(r.repository), concat(any(r.repository), ' (id ', toString(r.id), ')'))
+SELECT {{repositoryName r.id r.unresolved any(r.repository)}}
 		AS repository,
 	r.id AS repository_id, r.number AS number, any(nullIf(p.title, '')) AS title,
 	if(position(repository, ' ') = 0, concat('https://github.com/', repository, '/pull/', toString(r.number)), NULL) AS pr_url,

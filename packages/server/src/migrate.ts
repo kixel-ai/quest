@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type Connection, exec, rows } from "./shared/clickhouse";
+import { repositoryName, sessionName, spendScale } from "./shared/spend";
 
 /** The database production's schema lives in, which the baseline's materialized views name. */
 export const DATABASE = "quest";
@@ -66,6 +67,19 @@ export interface View {
 	needs: string[];
 }
 
+/** Expand only plain views, before dependency sorting. Numbered migration SQL is immutable. */
+function viewSql(source: string): string {
+	return source.replace(/'(?:(?:''|\\.)|[^'\\])*'|--.*$|\{\{([^{}\n]+)\}\}/gm, (text, fragment?: string) => {
+		if (!fragment) return text;
+		if (fragment === "spendScale") return spendScale;
+		if (fragment === "sessionName") return sessionName;
+		const [name, id, unresolved, seen, extra] = fragment.split(" ");
+		if (name === "repositoryName" && id && unresolved && extra === undefined)
+			return repositoryName(id, unresolved, seen);
+		throw new Error(`unknown view expression ${text}`);
+	});
+}
+
 /**
  * The plain views of every file in `directory`'s `views/`, each after the views it needs whatever file defines them,
  * failing on a repeated name or a cycle. The files only group views by domain; their order carries no meaning.
@@ -74,7 +88,7 @@ export function views(directory = DIRECTORY): View[] {
 	const found = new Map<string, string>();
 	for (const file of readdirSync(join(directory, "views")).sort()) {
 		if (!file.endsWith(".sql")) throw new Error(`views/${file}: a views file is named <domain>.sql`);
-		for (const sql of statements(readFileSync(join(directory, "views", file), "utf8"))) {
+		for (const sql of statements(viewSql(readFileSync(join(directory, "views", file), "utf8")))) {
 			const name = /^CREATE OR REPLACE VIEW (\w+)/.exec(stripComments(sql))?.[1];
 			if (name === undefined) throw new Error(`views/${file}: only CREATE OR REPLACE VIEW belongs here: ${sql}`);
 			if (found.has(name)) throw new Error(`views/${file}: view ${name} is defined twice`);

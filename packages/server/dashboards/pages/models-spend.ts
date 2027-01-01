@@ -1,4 +1,5 @@
 import { PR_SPEND_ACTIVE_MINUTES } from "../../src/health";
+import { openPullSpend } from "../../src/shared/spend";
 import { efficiency } from "./efficiency";
 import { projectNames, readerLimit, today, trends } from "./shared";
 
@@ -13,23 +14,7 @@ const changes = `SELECT repository r,day x,merged m,fix_count f,revert_count v
     WHERE days=30 AND day>=toDate(now(), 'UTC')-30 AND day<toDate(now(), 'UTC')
     ORDER BY day DESC`;
 
-const activePulls = `WITH (SELECT names FROM v_repository_lookup) AS names,
- (SELECT holders FROM v_repository_lookup) AS holders,
- spend AS (
-  SELECT
-   lower(multiIf(
-    repository_id = 0, repository,
-    mapContains(names, repository_id), names[repository_id],
-    holders[repository] IN (0, repository_id), repository,
-    concat(repository, ' (id ', toString(repository_id), ')')
-   )) AS repo,
-   number,
-   sum(cost) AS spend_usd,
-   max(end) AS latest_end
-  FROM v_session_pulls
-  WHERE role != 'coordinating'
-  GROUP BY repo, number
- )
+const activePulls = `${openPullSpend}
 SELECT
  p.repository AS r,
  p.number AS n,

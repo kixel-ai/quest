@@ -1,3 +1,4 @@
+import { sessionName } from "../../src/shared/spend";
 // SQL fragments and reads several tabs share.
 
 export const activity = `SELECT repository, day, merged AS merges, 0 AS escapes, 0. AS spend,NULL AS sub_spend
@@ -12,8 +13,7 @@ export const week = (prefix: string, when: string) =>
 	`sumIf(merges,${when}) AS ${prefix}merged, sumIf(escapes,${when}) AS ${prefix}escaped, round(sumIf(spend,${when}),2) AS ${prefix}spent, round(sumOrNullIf(sub_spend,${when}),2) AS ${prefix}sub_spent`;
 export const identity = `(SELECT aliases FROM v_alias_lookup) AS aliases,
  (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders`;
-export const shown = `multiIf(mapContains(names,id),names[id],holders[repository]=0,repository,
- concat(repository,' (id ',toString(id),')'))`;
+export const shown = sessionName;
 export const sessions = `WITH ${identity},
  if(repository_id!=0, repository_id, arrayLast(x -> x.1<=named_at,aliases[repository]).2) AS id
  SELECT *, ${shown} AS shown FROM v_sessions`;

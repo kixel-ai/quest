@@ -61,8 +61,7 @@ rounds AS (
 	SELECT resolve(repository, at), repository, number, 'pull', at, NULL, NULL, actor, action, concat(event, ' ', review_state)
 	FROM pull_events FINAL
 )
-SELECT multiIf(id = 0, seen, mapContains(names, id), names[id], holders[seen] IN (0, id), seen,
-		concat(seen, ' (id ', toString(id), ')')) AS repository,
+SELECT {{repositoryName id seen}} AS repository,
 	id AS repository_id, number, kind, at, end_at, duration_ms, actor, status, detail
 FROM events
 ORDER BY at, kind, end_at, actor, status, detail, duration_ms
@@ -71,8 +70,7 @@ COMMENT 'Dashboard: PR events by observed time, including each session once per 
 CREATE OR REPLACE VIEW v_pulls AS
 WITH (SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders
 SELECT p.repository_id AS repository_id,
-	multiIf(p.repository_id = 0, p.repository, mapContains(names, p.repository_id), names[p.repository_id],
-			holders[p.repository] IN (0, p.repository_id), p.repository, concat(p.repository, ' (id ', toString(p.repository_id), ')')) AS repository,
+	{{repositoryName p.repository_id p.repository}} AS repository,
 	p.number AS number, p.title AS title, p.state AS state, p.draft AS draft, p.auto_merge AS auto_merge, p.merge_queue AS merge_queue,
 	p.head_repository AS head_repository, p.head_repository_id AS head_repository_id, p.head_ref AS head_ref,
 	p.head_sha AS head_sha, p.base AS base, p.author AS author, p.quest AS quest, p.size AS size,

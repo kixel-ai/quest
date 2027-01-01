@@ -19,7 +19,8 @@ const $ = (id) => document.getElementById(id),
 	github = (r) => `https://github.com/${r.split("/").map(encodeURIComponent).join("/")}`,
 	// Recorded URLs reach here, so anything but HTTPS or this site, such as `javascript:`, stays plain text.
 	link = (href, title) =>
-		/^(?:https:\/\/|\/(?![/\\]))/.test(href)
+		// URL parsing strips tabs and line breaks, potentially joining two leading slashes.
+		!/[\t\n\r]/.test(href) && /^(?:https:\/\/|\/(?![/\\]))/.test(href)
 			? `<a href="${e(href)}" target="_blank" rel="noopener noreferrer">${title} ${icon("out", 13)}</a>`
 			: title,
 	join = (a, fn) => a.map(fn).join(""),

@@ -32,7 +32,7 @@ export const LOCKED = "kixel-ai/locked";
 export const DOWN = "kixel-ai/down";
 
 /** Serve the calling file's tests. Its fields are set once the file's `beforeAll` hooks have run. */
-export function ingestServer() {
+export function ingestServer(queueSenders?: ReadonlySet<string>) {
 	let db: Connection;
 	let server: ReturnType<typeof Bun.serve>;
 	let key: CryptoKeyPair;
@@ -64,6 +64,7 @@ export function ingestServer() {
 				},
 				ingest: {
 					db,
+					queueSenders,
 					tokens: ingestTokens(
 						`reader:2@reader=${digest(READER_TOKEN)}, error:3@error=${digest(OUTAGE_TOKEN)}, kixelated:1@laptop=${digest(TOKEN)}, kixelated:1@land=${digest(QUEUE_TOKEN)}, kixelated:1@dotted=${digest(DOTTED_TOKEN)}`,
 					),
@@ -107,7 +108,7 @@ export function ingestServer() {
 			headers: { Authorization: `Bearer ${QUERY_TOKEN}` },
 			body: sql,
 		});
-		expect(response.status).toBe(200);
+		if (!response.ok) throw new Error(`${sql} failed with HTTP ${response.status}: ${await response.text()}`);
 		const text = await response.text();
 		return text === ""
 			? []

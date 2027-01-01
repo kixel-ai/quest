@@ -12,11 +12,13 @@ The browser never needs a SQL token. Keep the Access policy separate from machin
     with no live build is older than `stallMinutes`. PRs waiting behind a live
     build degrade it only once the queue has gone five times as long without
     landing or dropping a PR, or has posted no events since the oldest joined.
-  - `sessionAttribution`: degrades once sessions have gone unmatched to PRs for
-    as long as a stalled stream (`refreshedAt`); an empty table never degrades.
+  - `treeSync` degrades when a pending push waits longer than `QUEST_TREE_SYNC_STALL_MINUTES`.
+  - `sessionAttribution` degrades when the last match to PRs (`refreshedAt`) is
+    at least `QUEST_ATTRIBUTION_STALE_MINUTES` old. An empty table never degrades.
+    Both settings default to 60 minutes independently of `QUEST_QUEUE_STALL_MINUTES`.
   - `storedViews`: degrades while any scheduled ClickHouse view has gone an hour
-    without a successful refresh (or has only failed since startup), listing
-    each in `stale`.
+    without a successful refresh, including a first refresh still pending an hour
+    after startup or view creation. A failed first refresh degrades immediately.
   - `webhookRedelivery`: degrades while a GitHub delivery has failed with no
     successful retry (`unresolvedGuids`). One still failing after GitHub's
     three-day redelivery window is logged, moves to `expiredCount`, and no

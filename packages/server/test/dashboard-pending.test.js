@@ -236,8 +236,177 @@ test("open PR titles are cut before escaping, and only HTTPS or same-site URLs b
 		"http://example.com",
 		"//example.com",
 		"/\\example.com",
+		"/\t/example.com",
+		"/\n\\example.com",
 		" https://x",
 		null,
 	])
 		expect(display.link(href, "title")).toBe("title");
+});
+
+test("every page and the host drawer preserve hostile text and only emit safe links", async () => {
+	// Sweep each metacharacter through the title cut, including payloads whose escaped form exceeds it.
+	const escaped = (s) =>
+		s
+			.replaceAll("&", "&amp;")
+			.replaceAll("<", "&lt;")
+			.replaceAll(">", "&gt;")
+			.replaceAll('"', "&quot;")
+			.replaceAll("'", "&#39;");
+	const chars = `&<>"'`;
+	const schemes = [
+		"javascript:alert(1)",
+		"data:text/html,x",
+		"//bad.invalid",
+		"/\\bad.invalid",
+		"https://example.org/?q=",
+	];
+	for (const [i, scheme] of schemes.entries()) {
+		const text = `Probe${chars.repeat(10)}${chars.slice(i)}${chars.repeat(3)}<injected data-bad="1">`;
+		const url = scheme + text;
+		const r = `org/${text}`;
+		const at = new Date().toISOString();
+		const day = new Date(Date.now() - 2 * 86400000).toISOString().slice(0, 10);
+		const releases = (mark) => [
+			{
+				tag: mark("release"),
+				upstream_repository: "org/upstream",
+				repository: mark("consumer"),
+				input_name: mark("input"),
+			},
+		];
+		const regressions = (mark) => ({
+			redStreaks: [
+				{
+					repository: "org/repo",
+					workflow: mark("workflow"),
+					event: text,
+					failures: 2,
+					redSince: at,
+					url,
+					redQuests: [{ title: text, url }],
+				},
+			],
+			queueBacklogs: [{ r: "org/app", n: 1, base: text, reason: mark("drop") }],
+		});
+		const runaways = (mark) => ({
+			sessions: [{ repository: "org/app", model: mark("runaway"), harness: text, role: text, host: text }],
+		});
+		const escalations = (mark) => ({
+			active: 1,
+			escalations: [
+				{ repository: "org/repo", source: text, host: text, title: mark("alert"), reason: text, escalatedAt: at },
+			],
+		});
+		const jobs = (mark) => [{ r: "org/repo", w: mark("ci"), j: text }];
+		const fixtures = {
+			attention: (mark) => ({
+				...regressions(mark),
+				gaps: [{ s: mark("gap"), st: text }],
+				ciFailing: [{ r: mark("failing") }],
+				expected: [mark("offline")],
+				hosts: [{ h: mark("offline"), s: "missing" }],
+				repoSummary: [{ r: mark("backlog"), ready: 1 }],
+				anomalies: {
+					alertEscalations: escalations(mark),
+					runawaySessions: runaways(mark),
+					unpricedModels: { models: [{ model: mark("unpriced") }] },
+					spend: { status: "elevated", topRepos: [{ repository: mark("spike") }] },
+					escapeRate: {
+						status: "degraded",
+						recent7d: { rate: 1 },
+						baseline21d: { rate: 0 },
+						topRepos: [{ repository: mark("escapes") }],
+					},
+				},
+			}),
+			projects: (mark) => ({ repoSummary: [{ r: mark("directory"), ready: 1 }], releases: releases(mark) }),
+			project: (mark) => ({ ci: jobs(mark), queueTimes: [{ x: day, w: 1000, b: 1000 }] }),
+			"models/spend": (mark) => {
+				const repo = mark("spend");
+				return {
+					activePulls: [{ r: "org/repo", n: 1, t: text, z: mark("size"), a: 1, active: true }],
+					shifts: [{ m: mark("model"), x: day, c: 1 }],
+					prices: [{ r: repo, x: day, c: 1, i: 1 }],
+					repositories: [{ r: repo }],
+					efficiency: [{ x: day, sub_total: 1, sub_build: 1 }],
+					runaways: runaways(mark),
+					wastedTrend: [{ week: mark("week") }],
+					costs: [{ r: mark("merge"), n: 1 }],
+				};
+			},
+			"models/quality": (mark) => ({ escapesByRepo: [{ r: mark("quality") }] }),
+			"models/health": (mark) => ({
+				models: [{ m: mark("mix"), e: text }],
+				durations: [{ m: mark("duration") }],
+				designs: [{ cohort: mark("cohort"), surface: text, label: text, arm: text, ended: mark("ended") }],
+			}),
+			"system/ci": (mark) => ({
+				...regressions(mark),
+				ci: jobs(mark),
+				releases: releases(mark),
+				benchmark: [{ r: "org/app", t: mark("benchmark"), m: mark("metric"), u: mark("unit") }],
+			}),
+			"system/alerts": (mark) => ({
+				escalations: escalations(mark),
+				alertHealth: [{ d: 7, s: text, r: mark("source") }],
+			}),
+			"system/caches": (mark) => ({
+				ratios: [{ r, k: mark("task") }],
+				cacheTrend: [{ x: day, k: "tasks", a: 1, b: 1 }],
+			}),
+			"system/fleet": (mark) => ({
+				expected: [text],
+				beats: [{ h: text, x: at }],
+				cpu: [{ h: text, r, c: mark("cpu") }],
+				waits: [{ h: text, r, c: mark("wait"), y: text }],
+			}),
+			"system/sources": (mark) => ({
+				events: [{ s: mark("stream"), st: text, why: text }],
+				counts: [{ k: mark("count") }],
+			}),
+		};
+		expect(Object.keys(fixtures).sort()).toEqual(Object.keys(pages).sort());
+		for (const page of Object.keys(fixtures)) {
+			const hash = page === "project" ? "#projects/org/repo" : `#${page}`;
+			// Every marked field must actually reach its panel, even when another panel uses the same renderer.
+			const expected = new Set();
+			const mark = (field) => {
+				const value = `${field}-${text}`;
+				expected.add(value);
+				return value;
+			};
+			const data = { [page]: fixtures[page](mark) };
+			if (page === "project") data.projects = { repoSummary: [{ r: mark("option") }] };
+			const { html, drawer } = await render(hash, data, page === "system/fleet" ? "host:0" : undefined);
+			for (const value of expected) expect(html, `${page} ${value.split("-")[0]}`).toContain(escaped(value));
+			if (page === "system/fleet") expect(drawer).toContain(escaped(text));
+			const output = html + (drawer ?? "");
+			const clipped = escaped(text.slice(0, 56));
+			if (page === "models/spend") expect(html).toContain(`#1 ${clipped} <svg`);
+			expect(output, page).toContain(escaped(text));
+			// Remove complete expected encodings. A raw insertion or a partial entity leaves the marker behind.
+			const rest = output
+				.replaceAll(escaped(text), "")
+				.replaceAll(encodeURIComponent(text), "")
+				.replaceAll(clipped, "");
+			expect(rest, page).not.toMatch(/<injected|probe[&<>"']/i);
+			const unsafe = [];
+			await new HTMLRewriter()
+				.on("*", {
+					element(node) {
+						for (const [name, value] of node.attributes) {
+							if (name.startsWith("on") || name === "data-bad") unsafe.push(name);
+							if (name === "href" || name === "src") {
+								const link = new URL(value, "https://dashboard.invalid/");
+								if (link.protocol !== "https:" || link.hostname === "bad.invalid") unsafe.push(value);
+							}
+						}
+					},
+				})
+				.transform(new Response(output))
+				.text();
+			expect(unsafe, page).toEqual([]);
+		}
+	}
 });

@@ -8,6 +8,7 @@
 // [--days 28]` prints JSON.
 
 import { QUERY_PATH } from "@kixel-ai/quest-protocol/query";
+import { spendScale } from "../src/shared/spend";
 
 /** One pool-hour as {@link hourlySql} returns it. */
 export interface Hour {
@@ -66,7 +67,7 @@ export function hourlySql(days: number): string {
 				CAST([], 'Array(Tuple(DateTime64(3, \\'UTC\\'), DateTime64(3, \\'UTC\\')))')) AS waited,
 			arrayFilter(m -> tupleElement(m, 'model') IS NOT NULL, models) AS named,
 			arraySum(m -> tupleElement(m, 'cost'), named) AS recorded,
-			cost_complete AND cost <= recorded + 1e-9 AS complete, if(recorded > cost, cost / recorded, 1) AS scale,
+			cost_complete AND cost <= recorded + 1e-9 AS complete, ${spendScale},
 			dateDiff('millisecond', start, end) AS span,
 			span - arraySum(w -> dateDiff('millisecond', tupleElement(w, 1), tupleElement(w, 2)), waited) AS active
 		FROM v_priced_sessions

@@ -3,8 +3,7 @@
 CREATE OR REPLACE VIEW ui_pr_disputes AS
 WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders
-SELECT multiIf(r.id = 0, r.repository, mapContains(names, r.id), names[r.id],
-		holders[r.repository] IN (0, r.id), r.repository, concat(r.repository, ' (id ', toString(r.id), ')')) AS repository,
+SELECT {{repositoryName r.id r.repository}} AS repository,
 	r.number AS number, toString(r.head) AS head, r.run AS run, r.tier AS tier, r.outcome AS outcome,
 	r.disputes AS disputes, r.ingested_at AS ingested_at
 FROM (
@@ -49,8 +48,7 @@ runs AS (
 	FROM v_breakages WHERE culprit != 0 AND at <= now64(3)
 	GROUP BY id, unresolved, number
 )
-SELECT multiIf(id = 0, posted, mapContains(names, id), names[id],
-		holders[posted] IN (0, id), posted, concat(posted, ' (id ', toString(id), ')')) AS repository,
+SELECT {{repositoryName id posted}} AS repository,
 	number, head, run, round_id, finding, seat, raising_model, peer_model, tiebreaker_model, path, title, reason, landed_at,
 	toBool(ifNull(landed_at <= now64(3) - INTERVAL 7 DAY, false)) AS mature,
 	tupleElement(bug, 1) AS found_at,
@@ -167,8 +165,7 @@ writers AS (
 	SELECT repository_id AS id, if(id = 0, repository, '') AS unresolved, number, (harness, model, effort) AS writer
 	FROM ui_writer_pulls
 )
-SELECT multiIf(x.id = 0, x.posted, mapContains(names, x.id), names[x.id],
-		holders[x.posted] IN (0, x.id), x.posted, concat(x.posted, ' (id ', toString(x.id), ')')) AS repository,
+SELECT {{repositoryName x.id x.posted}} AS repository,
 	x.id AS repository_id, x.number AS number, x.round_id AS round_id, x.finding AS finding, x.path AS path, x.title AS title,
 	multiIf(a.superseded, 'superseded', x.closed, 'tiebreaker',
 		a.deferred_at IS NOT NULL, multiIf(a.deferred_by = 'advisor', 'advisor', a.deferred_by = 'orchestrator', 'orchestrator', 'maintainer'),

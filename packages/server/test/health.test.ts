@@ -370,6 +370,7 @@ test("runaway sessions must reach the shared 7-day p98 and, unless coordinating,
 		await insert("implementing", 1, 10, "now64(3)"); // Above its own p98, below the shared one.
 		await insert("implementing", 1, 25, "now64(3) - INTERVAL 5 MINUTE");
 		await insert("planning", 1, 500, "now64(3)");
+		await insert("coordinating", 1, 900, "now64(3) + INTERVAL 1 DAY");
 		const response = await get(app(), "/api/health");
 		expect(response.status).toBe(200);
 		const check = ((await response.json()) as Health).checks.runawaySessions;
@@ -1457,6 +1458,25 @@ test("a default-branch or scheduled workflow stays red until a green run, whatev
 	}
 });
 
+test("tree sync and attribution age independently of queue stalls and each other", async () => {
+	const at = new Date(Date.now() - HOUR / 2).toISOString();
+	try {
+		await insert(db, "pending_tree_syncs", [{ repository_id: 1, queued_at: at }]);
+		await insert(db, "session_attribution", [{ harness: "test", session: "s", refreshed_at: at }]);
+		const check = async (config: Partial<HealthConfig>) => {
+			const response = await get(app(config), "/api/health");
+			const { treeSync, sessionAttribution } = ((await response.json()) as Health).checks;
+			return [treeSync.ok, sessionAttribution.ok];
+		};
+		expect(await check({ queueStallMinutes: 1 })).toEqual([true, true]);
+		expect(await check({ treeSyncStallMinutes: 1 })).toEqual([false, true]);
+		expect(await check({ attributionStaleMinutes: 1 })).toEqual([true, false]);
+	} finally {
+		await exec(db, "TRUNCATE TABLE pending_tree_syncs");
+		await exec(db, "TRUNCATE TABLE session_attribution");
+	}
+});
+
 test("a stopped refresh of sessions' PRs degrades, and one with nothing to store yet does not", async () => {
 	const check = async () => {
 		const response = await get(app(), "/api/health");
@@ -1492,6 +1512,20 @@ test("a stored view that stops refreshing, or never succeeds, is named with why"
 		"workflow_red_streaks_refresh",
 	]);
 	for (const { refreshedAt } of stale) expect(Date.now() - Date.parse(refreshedAt!)).toBeLessThan(HOUR);
+	await exec(
+		db,
+		"CREATE MATERIALIZED VIEW waiting_refresh REFRESH EVERY 1 YEAR ENGINE = Memory EMPTY AS SELECT 1 AS x",
+	);
+	try {
+		expect(await storedViews(readonly, signal())).toEqual({ ok: true, stale: [] });
+		expect((await storedViews(readonly, signal(), 0)).stale).toContainEqual({
+			view: "waiting_refresh",
+			refreshedAt: null,
+			reason: "",
+		});
+	} finally {
+		await exec(db, "DROP VIEW waiting_refresh SYNC");
+	}
 	await exec(
 		db,
 		"CREATE MATERIALIZED VIEW broken_refresh REFRESH EVERY 1 YEAR ENGINE = Memory AS SELECT throwIf(1, 'out of order') AS x",

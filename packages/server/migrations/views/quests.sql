@@ -28,8 +28,7 @@ filled AS (
 	LEFT JOIN counts AS c ON c.repository_id = g.repository_id AND c.unresolved = g.unresolved
 		AND c.milestone = g.milestone AND c.day = g.day
 )
-SELECT multiIf(repository_id = 0, seen, mapContains(names, repository_id), names[repository_id],
-		holders[seen] IN (0, repository_id), seen, concat(seen, ' (id ', toString(repository_id), ')')) AS repository,
+SELECT {{repositoryName repository_id seen}} AS repository,
 	milestone, day, quests, ready, claimed,
 	toInt64(quests) - lagInFrame(toInt64(quests), 1, toInt64(quests)) OVER (PARTITION BY repository_id, unresolved, milestone ORDER BY day ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS delta
 FROM filled
@@ -63,8 +62,7 @@ SELECT repository, repository_id, unresolved, quest,
 	if(tupleElement(claim, 1) = 1, tupleElement(claim, 3), if(position(repository, ' ') = 0,
 		concat('https://github.com/', repository, '/pull/', toString(tupleElement(claim, 2))), NULL)) AS claim_url
 FROM (
-SELECT multiIf(repository_id = 0, any(seen), mapContains(names, repository_id), names[repository_id],
-		holders[any(seen)] IN (0, repository_id), any(seen), concat(any(seen), ' (id ', toString(repository_id), ')')) AS repository,
+SELECT {{repositoryName repository_id any(seen)}} AS repository,
 	repository_id, unresolved, quest, argMin((priority, number, head_ref), (priority, opened_at, number)) AS claim
 FROM (
 	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, repository AS seen,
@@ -108,8 +106,7 @@ latest AS (
 	GROUP BY repository_id, unresolved
 )
 SELECT
-	multiIf(q.repository_id = 0, l.seen, mapContains(names, q.repository_id), names[q.repository_id],
-			holders[l.seen] IN (0, q.repository_id), l.seen, concat(l.seen, ' (id ', toString(q.repository_id), ')')) AS repository,
+	{{repositoryName q.repository_id l.seen}} AS repository,
 	q.repository_id AS repository_id, q.path AS path, q.milestone AS milestone, q.title AS title, q.size AS size,
 	q.kind AS kind, multiIf(q.scheduled_until > today(), 'scheduled',
 		q.state_after_schedule = 'blocked', 'blocked', c.quest != '', 'claimed', q.state_after_schedule) AS state,
@@ -148,8 +145,7 @@ past AS (
 -- Each quest as it was 7 days ago to the instant, which a day's count cannot say when a push followed later that day.
 before AS (
 	SELECT p.repository_id AS repository_id, p.unresolved AS unresolved,
-		multiIf(repository_id = 0, any(p.seen), mapContains(names, repository_id), names[repository_id],
-			holders[any(p.seen)] IN (0, repository_id), any(p.seen), concat(any(p.seen), ' (id ', toString(repository_id), ')')) AS shown,
+		{{repositoryName repository_id any(p.seen)}} AS shown,
 		tupleElement(q.was, 1) AS milestone, count() AS quests
 	FROM (
 		SELECT repository_id, unresolved, path, argMax((milestone, kind, deleted), (pushed_at, ingested_at)) AS was

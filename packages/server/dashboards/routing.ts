@@ -1,4 +1,5 @@
 import { ENDED_EXPERIMENTS, EXCLUDED, EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core/experiments";
+import { spendScale } from "../src/shared/spend";
 // The routing view's reads over migration 0046's per-PR views: writer cells, reviewer seat cells, the A/B
 // arms, merged PR coverage by host, and the PRs behind a cell. Reports filter them by `where`; the Models tab reads
 // them across every repository.
@@ -111,7 +112,7 @@ const prSpend = (where: string) => `SELECT id, unresolved, pull_number, count() 
 	FROM (
 		WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
 			(SELECT multipliers FROM v_subscription_multipliers) AS multipliers,
-			arraySum(m -> m.cost, models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale,
+			arraySum(m -> m.cost, models) AS recorded, ${spendScale},
 			arrayFilter(m -> mapContains(multipliers, ifNull(m.model, '')), models) AS known
 		SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 			if(id = 0, repository, '') AS unresolved,
