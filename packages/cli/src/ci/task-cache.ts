@@ -72,7 +72,7 @@ type Metadata = {
 };
 
 /** Target kinds no dependent builds, whose sources a change can reach only their own crate's tests through. */
-const LOCAL_KINDS = new Set(["example", "bench", "test", "bin"]);
+const LOCAL_KINDS = new Set(["example", "bench", "test"]);
 
 /** Build the Cargo workspace graph, with every path crate and target source that can affect a member's tests. */
 export function cargoWorkspace(output: string, top: string): CargoWorkspace {

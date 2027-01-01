@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
@@ -30,6 +31,7 @@ const OPERAND_FREE_LINKER_SWITCHES = new Set([
 	"no-as-needed",
 	"no-gc-sections",
 	"no-undefined",
+	"nostartfiles",
 	"strip-all",
 	"strip-debug",
 ]);
@@ -318,9 +320,135 @@ export function cargoIncludePaths(top: string): string[] | null {
 	const paths = new Set<string>();
 	for (const name of CONFIG_NAMES) {
 		const tree = cargoConfigTree(top, top, join(top, ".cargo", name), `repo:${name}`, paths);
-		if (tree === INCLUDE_LIMIT) return null;
+		if ("uncached" in tree) return null;
 	}
 	return [...paths].sort();
+}
+
+// Settings naming where Cargo writes, and aliases, whose commands the task's own inputs cover.
+const CARGO_OUTPUT_KEYS = new Set(["alias", "build-dir", "dep-info-basedir", "include", "root", "target-dir"]);
+/** Programs Cargo finds on `PATH` unless the value holds a separator. */
+const CARGO_PROGRAM_KEYS = new Set([
+	"linker",
+	"runner",
+	"rustc",
+	"rustc-wrapper",
+	"rustc-workspace-wrapper",
+	"rustdoc",
+]);
+/** Settings holding a compiler's or linker's arguments, as one string split at spaces or an array of whole ones. */
+const CARGO_FLAG_KEYS = new Set(["rustflags", "rustdocflags", "rustc-flags", "rustc-cdylib-link-arg"]);
+/** Compiler flags whose operand, in the flag or after it, names no file. */
+const FILELESS_FLAG = /^(?:-[ADFW]|--(?:allow|deny|forbid|warn|cfg|check-cfg|cap-lints|remap-path-prefix)(?=$|=))(.*)$/;
+
+/**
+ * Every part of the compiler or linker argument `flag` that may name a file, whichever flag it is: the operand joined
+ * to a one-letter flag (`-Lvendor`), after an `=` (`native=vendor`), or between commas (`-Wl,-T,app.ld`). Most name
+ * nothing, and only one that exists is keyed, so no list of the flags that take paths can fall behind the compiler's.
+ */
+function operands(flag: string): string[] {
+	const found = new Set<string>();
+	const visit = (text: string) => {
+		if (text === "" || found.has(text)) return;
+		found.add(text);
+		const joined = /^(?:-[A-Za-z]|@)(.+)$/s.exec(text)?.[1];
+		if (joined !== undefined) visit(joined);
+		const equals = text.indexOf("=");
+		if (equals >= 0) visit(text.slice(equals + 1));
+		if (text.includes(",")) for (const part of text.split(",")) visit(part);
+		// `link-args` holds several arguments, split at spaces, where a path in another may hold one.
+		if (/\s/.test(text)) for (const part of text.split(/\s+/)) visit(part);
+	};
+	visit(flag);
+	return [...found];
+}
+
+/** What the value of a flag setting may name, its string and array forms read alike. */
+function flagPaths(value: unknown): string[] {
+	const flags = typeof value === "string" ? value.split(/\s+/) : [value].flat();
+	const paths: string[] = [];
+	for (let at = 0; at < flags.length; at++) {
+		const flag = flags[at];
+		if (typeof flag !== "string") continue;
+		const fileless = FILELESS_FLAG.exec(flag);
+		if (fileless === null) paths.push(...operands(flag));
+		else if (fileless[1] === "") at++;
+	}
+	return paths;
+}
+
+/** Every path the Cargo `settings` may name. */
+function configPaths(settings: unknown, key = ""): string[] {
+	if (CARGO_OUTPUT_KEYS.has(key)) return [];
+	if (CARGO_FLAG_KEYS.has(key)) return flagPaths(settings);
+	if (CARGO_PROGRAM_KEYS.has(key)) {
+		// A runner or wrapper may be given arguments, which can name files too, as `qemu -L sysroot` does.
+		const [program, ...args] = typeof settings === "string" ? settings.split(/\s+/) : [settings].flat();
+		const named = typeof program === "string" && /[\\/]/.test(program) ? [program] : [];
+		// A path may hold a space, so the whole value is tried as well.
+		return [
+			...named,
+			...(typeof settings === "string" && /[\\/]/.test(settings) ? [settings] : []),
+			...flagPaths(args),
+		];
+	}
+	if (typeof settings === "string")
+		return CARGO_PATH_KEYS.has(key) || (key === "target" && settings.endsWith(".json")) ? [settings] : [];
+	if (Array.isArray(settings)) return settings.flatMap((each) => configPaths(each, key));
+	if (settings !== null && typeof settings === "object")
+		return Object.entries(settings).flatMap(([name, each]) => configPaths(each, name));
+	return [];
+}
+
+/**
+ * Each file the Cargo configuration names, such as a linker, a linker script, or a patch's directory, by path and
+ * content, or why the digest cannot name one. One that does not exist is left out, so creating it changes the digest.
+ */
+export function cargoConfigInputs(
+	top: string,
+	configs: Exclude<CargoConfigs, { uncached: string }>,
+	files: readonly TreeFile[],
+): string[][] | { uncached: string } {
+	const keyed = new Map<string, string>();
+	for (const [, text, location] of configs) {
+		if (text === null) continue;
+		// Cargo resolves a setting's path from above the directory holding its file, and the compiler a flag's from where it
+		// runs, so a path counts wherever it exists.
+		const bases = new Set([top, ...(location ?? []).slice(1).map((dir) => dirname(dir))]);
+		for (const path of new Set(configPaths(parseToml(text))))
+			for (const base of bases) {
+				const at = resolve(base, path);
+				// A store path names its own content.
+				if (at.startsWith("/nix/store/")) continue;
+				const within = relative(top, at).split(sep).join("/");
+				const outside = within === ".." || within.startsWith("../") || isAbsolute(within);
+				const name = outside ? at : within;
+				let info: Stats | undefined;
+				try {
+					info = statSync(at, { throwIfNoEntry: false });
+				} catch {
+					// A flag's text that is no path, such as one too long.
+				}
+				if (info === undefined) continue;
+				if (info.isFile()) {
+					keyed.set(name, createHash("sha256").update(readFileSync(at)).digest("hex"));
+					continue;
+				}
+				const tracked = outside
+					? []
+					: files.filter(
+							(file) =>
+								within === "" ||
+								file.path.startsWith(`${within}/`) ||
+								// A submodule holding it, whose files Git lists only as its commit.
+								(file.mode === "160000" && (file.path === within || within.startsWith(`${file.path}/`))),
+						);
+				if (tracked.length === 0)
+					return { uncached: `its Cargo configuration names ${path}, whose files Git does not list` };
+				for (const file of tracked) keyed.set(file.path, file.oid);
+			}
+	}
+	return [...keyed].sort(([a], [b]) => (a < b ? -1 : 1));
 }
 
 /** The Cargo configuration of the checkout at `top` and its ancestors, then of the Cargo home `home`. */

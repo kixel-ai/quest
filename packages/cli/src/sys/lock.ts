@@ -32,7 +32,10 @@ try {
  * null when another process holds it.
  * A child holds it and exits once our pipe to it closes.
  */
-export async function lockFile(path: string): Promise<(() => Promise<void>) | null> {
+export async function lockFile(
+	path: string,
+	{ signal }: { signal?: AbortSignal } = {},
+): Promise<(() => Promise<void>) | null> {
 	const windows = process.platform === "win32";
 	const tool = windows ? "WindowsPowerShell" : process.platform === "darwin" ? "lockf" : "flock";
 	const flags = tool === "lockf" ? ["-k", "-t", "0"] : ["--nonblock", "--conflict-exit-code", String(BUSY)];
@@ -65,12 +68,20 @@ export async function lockFile(path: string): Promise<(() => Promise<void>) | nu
 	void stderr.catch(() => {});
 	const stdout = child.stdout.getReader();
 	try {
+		if (signal?.aborted) {
+			child.kill("SIGTERM");
+			throw new Error("lock acquisition aborted");
+		}
+		const abort = () => child.kill("SIGTERM");
+		signal?.addEventListener("abort", abort, { once: true });
 		if (!(await stdout.read()).done) {
 			return async () => {
+				signal?.removeEventListener("abort", abort);
 				child.stdin.end();
 				await child.exited;
 			};
 		}
+		signal?.removeEventListener("abort", abort);
 	} catch (error) {
 		child.stdin.end();
 		await child.exited;

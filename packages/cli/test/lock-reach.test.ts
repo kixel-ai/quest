@@ -269,7 +269,7 @@ function jsReach(
 ): string[] | "all" {
 	const { top, listed } = checkout(head ?? base);
 	const workspace = jsWorkspace(top, listed);
-	const task = { unitInputs, unitAfter: {}, exclude: [] };
+	const task = { inputs: [], unitInputs, unitAfter: {}, exclude: [] };
 	return names(
 		lockReach(workspace.forTask(task), bunLockBase(top, listed, base["bun.lock"] ?? null)?.forTask(task) ?? null),
 	);

@@ -83,10 +83,11 @@ function dataDirectory(top: string, env: Record<string, string>): string {
 async function installing(directory: string, work: () => void): Promise<void> {
 	mkdirSync(directory, { recursive: true });
 	const lock = join(directory, "quest-install.lock");
-	let release = await lockFile(lock);
+	const signal = AbortSignal.timeout(5 * 60 * 1000);
+	let release = await lockFile(lock, { signal });
 	for (let delay = 50; release === null; delay = Math.min(delay * 2, 1000)) {
-		await sleep(delay);
-		release = await lockFile(lock);
+		await sleep(delay, undefined, { signal });
+		release = await lockFile(lock, { signal });
 	}
 	try {
 		work();

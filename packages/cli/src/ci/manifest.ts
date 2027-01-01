@@ -8,6 +8,7 @@ import {
 	type Manifest,
 	type ManifestTask,
 	type ReadFile,
+	unkeyedRun,
 } from "@kixel-ai/quest-core/manifest";
 import { miseProblem } from "./mise-problem";
 /** The operating system `platform` names, as a manifest's `os` writes it. */
@@ -38,6 +39,14 @@ export function parseRoot(read: ReadFile): { manifest: Manifest | null; problems
 	if (read(MANIFEST_FILE) === null) return null;
 	const parsed = loadQuestManifest(read);
 	return parsed.ok ? { manifest: parsed.manifest, problems: [] } : { manifest: null, problems: parsed.problems };
+}
+
+/** What the manifest `read` finds declares that cannot do what it asks, though it stays valid. */
+export function manifestWarnings(read: ReadFile): string[] {
+	return (parseRoot(read)?.manifest?.tasks ?? []).flatMap((task) => {
+		const unkeyed = task.cache === false ? null : unkeyedRun(task);
+		return unkeyed === null ? [] : [`${MANIFEST_FILE}: warning: ${task.name} is never cached, since ${unkeyed}`];
+	});
 }
 
 /** The working tree's manifest, or null when there is none, failing with every problem it has. */

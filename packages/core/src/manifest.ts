@@ -39,7 +39,14 @@ const CARGO_SHARED = [
 ];
 
 /** Files at a JS workspace's root that every package installs or tests with, besides its lockfile. */
-const JS_SHARED = ["package.json", "bunfig.toml", ".npmrc"];
+const JS_SHARED = ["package.json", "bunfig.toml", ".npmrc", "tsconfig.json"];
+
+/** Why a task's `run` keeps it from the cache whatever its `cache` says, or null. */
+export const unkeyedRun = ({ run }: Pick<ManifestTask, "run">): string | null =>
+	// They stay out of the digest so a pass holds across tiers and rebases.
+	/\bQUEST_(?:TIER|BASE)\b/.test(run)
+		? "its run reads QUEST_TIER or QUEST_BASE, which no digest names; set cache = false on it"
+		: null;
 
 /** Each workspace kind's root manifests or lockfiles that can affect dependency resolution. */
 export const WORKSPACE_LOCKS = { cargo: ["Cargo.toml", "Cargo.lock"], js: ["bun.lock"] } as const;

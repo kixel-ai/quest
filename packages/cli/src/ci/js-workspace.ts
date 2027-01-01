@@ -1,24 +1,39 @@
 // `workspace = "js"`'s units: the packages the root `package.json` lists in `workspaces`, each with the directories,
 // cross-tree files, and `bun.lock` packages its tests read.
-import { existsSync, readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { ManifestTask } from "@kixel-ai/quest-core/manifest";
 import { matches } from "@kixel-ai/quest-core/paths";
 import { isNpmPackageName } from "@kixel-ai/quest-protocol/unit-name";
+import { jsResolver } from "./js-resolve";
+import { type JsSource, jsSource } from "./js-source";
 import { isTestEntry, type WorkspaceMember } from "./task-cache";
+import type { TreeFile } from "./task-tree";
+
+/** A path a source builds from its own location that may lead anywhere under a directory holding its package. */
+interface ComputedPath {
+	file: string;
+	line: number;
+	/** That directory, from the repository root, or `""` for the root. */
+	under: string;
+	/** The workspace package holding the source, if one does. */
+	owner: { name: string; dir: string } | null;
+}
 
 /** One package of a JS workspace and everything its tests read. */
 export interface JsPackage extends WorkspaceMember {
 	/** Its own directory, from the repository root. */
 	dir: string;
+	/** The paths that may read what no inference names, so the task must declare it. */
+	computed: ComputedPath[];
 }
 
 /** A JS workspace's packages, and every directory a file belongs to the package of: each one's own and its `bench/`. */
 export interface JsWorkspace {
 	packages: JsPackage[];
 	dirs: string[];
-	/** Include the runtime resolutions of packages whose files this task's unit_inputs reach. */
-	forTask(task: Pick<ManifestTask, "unitInputs" | "exclude">): JsPackage[];
+	/** The packages as a task's tests read them, following each source its `inputs` and `unit_inputs` name too. */
+	forTask(task: Pick<ManifestTask, "inputs" | "unitInputs" | "exclude">): JsPackage[];
 }
 
 const DEPENDENCIES = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
@@ -32,11 +47,6 @@ const TYPED: Record<string, string[]> = {
 	".mjs": [".mts"],
 	".cjs": [".cts"],
 };
-/** A string literal climbing out of its file's directory, like a test reading another tree's source or fixture. */
-const ESCAPING = /["'`]((?:\.\.\/)+[^"'`$?\s]*)/g;
-/** Any relative string literal, which a source file followed from another tree resolves from its own directory. */
-const RELATIVE = /["'`](\.\.?\/[^"'`$?\s]*)/g;
-
 type Manifest = Partial<Record<(typeof DEPENDENCIES)[number], Record<string, string>>> & {
 	name?: unknown;
 	workspaces?: unknown;
@@ -72,6 +82,8 @@ export function parseBunLock(text: string): unknown {
 
 interface Lock {
 	workspaces: Record<string, Partial<Record<(typeof DEPENDENCIES)[number], Record<string, string>>>>;
+	/** The patch file of each package Bun patches as it installs it. */
+	patchedDependencies?: Record<string, string>;
 	/** Each installed package by its key, the names of the packages it is nested under then its own, `/`-joined. */
 	packages: Record<string, [string, ...unknown[]]>;
 }
@@ -121,12 +133,13 @@ function expand(pattern: string, manifests: readonly string[]): { dir: string; g
 
 /**
  * The packages of the JS workspace at `top`, whose files Git lists as `listed`: those the root `package.json`'s
- * `workspaces` names, each with its directory and those of the workspace packages it depends on through any kind of
- * dependency, and what those depend on without their dev-dependencies; the files its sources name outside its tree,
- * following each source file it names from there; and each `bun.lock` package its closure resolves to, the root
- * package's included, since Bun hoists them where every package resolves them. A `bun.lock` that disagrees with a
- * manifest is an error, as `bun install --frozen-lockfile` would find it. With `baseLock`, another revision's `bun.lock`
- * text, each package resolves through it instead, with the dependencies it declares for each package.
+ * `workspaces` names, each with what a walk of everything its tests load finds: its directory and those of the workspace
+ * packages it depends on through any kind of dependency, and what those depend on without their dev-dependencies; the
+ * files its sources name or import outside its tree, following each source file among them from there; and each
+ * `bun.lock` package those packages resolve to, the root package's included, since Bun hoists them where every package
+ * resolves them. A `bun.lock` that disagrees with a manifest is an error, as `bun install --frozen-lockfile` would find
+ * it. With `baseLock`, another revision's `bun.lock` text, each package resolves through it instead, with the
+ * dependencies it declares for each package.
  */
 export function jsWorkspace(top: string, listed: readonly string[], baseLock?: string): JsWorkspace {
 	const read = (path: string): string => readFileSync(join(top, path), "utf8");
@@ -205,38 +218,34 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 		}
 		return undefined;
 	};
-	/**
-	 * The workspace package that `from`'s dependency `dep`, declared as `spec`, links: by name, or by the path a
-	 * `workspace:` spec names, which installs it under the alias `dep`. Undefined for a lock package.
-	 */
-	const linked = (from: string, dep: string, spec: string): string | undefined => {
-		const target = spec.startsWith("workspace:") ? spec.slice("workspace:".length) : null;
-		if (target !== null && (target.startsWith(".") || target.startsWith("/")))
-			return byDir.get(posix.normalize(posix.join(members.get(from)!.dir, target)).replace(/\/$/, ""));
-		if (target === null && spec.startsWith("npm:")) return undefined;
-		return members.has(dep) ? dep : undefined;
+	/** `path`, which a package in `dir` names, from the repository root. */
+	const fromRoot = (dir: string, path: string): string =>
+		isAbsolute(path) ? relative(top, path).split(sep).join("/") : posix.join(dir, path).replace(/(?<=.)\/$/, "");
+	/** The path a `file:` or `link:` dependency of a package in `dir` names, or null for another kind. */
+	const localPath = (dir: string, spec: string): string | null => {
+		const path = /^(?:file|link):(.+)$/.exec(spec)?.[1];
+		return path === undefined ? null : fromRoot(dir, path);
 	};
-	/** The workspace packages `name` loads: itself, and through `fields`, then each one's runtime dependencies. */
-	const internal = (name: string, fields: readonly (typeof DEPENDENCIES)[number][]): Set<string> => {
-		const seen = new Set<string>([name]);
-		const visit = (each: string, through: readonly (typeof DEPENDENCIES)[number][]) => {
-			for (const field of through)
-				for (const [dep, spec] of Object.entries(members.get(each)!.manifest[field] ?? {})) {
-					const target = linked(each, dep, spec);
-					if (target !== undefined && !seen.has(target)) {
-						seen.add(target);
-						visit(target, RUNTIME);
-					}
-				}
-		};
-		visit(name, fields);
-		return seen;
+	/**
+	 * The workspace package that the dependency `dep` of a package in `dir`, declared as `spec`, links: by name, or by the
+	 * name or path `spec` gives, which installs it under the alias `dep`. Undefined for a lock package.
+	 */
+	const linked = (dir: string, dep: string, spec: string): string | undefined => {
+		const local = localPath(dir, spec);
+		if (local !== null) return byDir.get(local);
+		if (spec.startsWith("npm:")) return undefined;
+		const target = spec.startsWith("workspace:") ? spec.slice("workspace:".length) : "";
+		if (/^[./]/.test(target)) return byDir.get(fromRoot(dir, target));
+		const name = /^(@?[^@]+)@/.exec(target)?.[1] ?? (members.has(target) ? target : dep);
+		return members.has(name) ? name : undefined;
 	};
 	/**
 	 * Each lock entry the dependencies of `from` resolve to, recursively, as its key and `name@version integrity`,
 	 * `\0`-joined. The key names the package it is nested under, so two nested resolutions swapping owners still differ.
 	 */
 	const resolved = new Set<string>();
+	/** The directory in the repository that an entry, as `resolved` names it, installs. */
+	const installs = new Map<string, string>();
 	const resolve = (
 		scope: string[],
 		deps: Record<string, string>,
@@ -245,7 +254,7 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 		member?: string,
 	) => {
 		for (const [dep, spec] of Object.entries(deps)) {
-			if (member !== undefined ? linked(member, dep, spec) !== undefined : members.has(dep)) continue;
+			if (member !== undefined ? linked(members.get(member)!.dir, dep, spec) !== undefined : members.has(dep)) continue;
 			let key: string | undefined;
 			for (let depth = scope.length; depth >= 0 && key === undefined; depth--) {
 				const candidate = [...scope.slice(0, depth), dep].join("/");
@@ -261,6 +270,8 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 			const id = entry.filter((each) => typeof each === "string" && each !== "").join(" ");
 			if (resolved.has(`${key}\0${id}`)) continue;
 			resolved.add(`${key}\0${id}`);
+			const local = /@(file:.+)$/.exec(entry[0])?.[1];
+			if (local !== undefined) installs.set(`${key}\0${id}`, localPath("", local)!);
 			const meta = (entry.slice(1).find((each) => typeof each === "object" && each !== null) ?? {}) as Partial<
 				Record<(typeof DEPENDENCIES)[number], Record<string, string>>
 			>;
@@ -279,8 +290,14 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 		);
 	/** The root's hoisted lock entries, resolved once, which every package's closure starts from. */
 	const hoisted = [...resolved];
-	/** The lock entries each workspace package loads through the given fields, plus the root's hoisted ones. */
-	const external = (loads: Map<string, readonly (typeof DEPENDENCIES)[number][]>): string[] => {
+	/**
+	 * The lock entries each workspace package loads through the given fields, plus the root's hoisted ones and those an
+	 * import reaches undeclared, each from the package importing it.
+	 */
+	const external = (
+		loads: Map<string, readonly (typeof DEPENDENCIES)[number][]>,
+		undeclared: [importer: string | undefined, name: string][],
+	): string[] => {
 		resolved.clear();
 		for (const each of hoisted) resolved.add(each);
 		for (const [name, fields] of loads)
@@ -292,6 +309,14 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 					name,
 					name,
 				);
+		for (const [importer, name] of undeclared)
+			resolve(
+				importer === undefined ? [] : [importer],
+				{ [name]: "*" },
+				false,
+				importer ?? "the root package",
+				importer,
+			);
 		return [...resolved];
 	};
 
@@ -311,65 +336,119 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 		].find((each) => sources.has(each));
 	};
 
-	/** Each source file's literals `pattern` matches, read and matched once however many packages reach the file. */
-	const literals = new Map<RegExp, Map<string, string[]>>();
-	const literalsOf = (file: string, pattern: RegExp): string[] => {
-		let byFile = literals.get(pattern);
-		if (byFile === undefined) {
-			byFile = new Map();
-			literals.set(pattern, byFile);
+	const texts = new Map<string, string | null>();
+	const resolver = jsResolver(
+		(path) => {
+			let text = texts.get(path);
+			if (text === undefined) {
+				text = statSync(join(top, path), { throwIfNoEntry: false })?.isFile() ? read(path) : null;
+				texts.set(path, text);
+			}
+			return text;
+		},
+		(name) => members.get(name)?.dir,
+	);
+	const parsed = new Map<string, JsSource>();
+	const sourceOf = (file: string): JsSource => {
+		let source = parsed.get(file);
+		if (source === undefined) {
+			source = jsSource(file, read(file));
+			parsed.set(file, source);
 		}
-		let found = byFile.get(file);
-		if (found === undefined) {
-			found = [...read(file).matchAll(pattern)].map(([, literal]) => literal!);
-			byFile.set(file, found);
-		}
-		return found;
+		return source;
 	};
 
+	/** What some source files read outside the package they were followed from. */
+	interface Found {
+		reads: Set<string>;
+		/** The workspace packages owning the sources among `reads`. */
+		reached: Set<string>;
+		/** Each package a source imports by name, where `followed` sources lie outside the package. */
+		imports: { importer: string | undefined; name: string; followed: boolean }[];
+		computed: ComputedPath[];
+		/** Paths outside the repository, which no digest can name. */
+		unlisted: Set<string>;
+	}
 	/**
-	 * What `seeds`, source files of the package in `dir`, read outside it: each path a relative literal names, and each
-	 * source file it reaches but another package's test entry files, followed through its own relative imports; and the
-	 * workspace packages owning those.
+	 * What `seeds` read outside the package in `dir`: each path they name or import, and each source file among those but
+	 * another package's test entry files, followed from there. `followed` seeds lie outside it themselves.
 	 */
-	const scan = (dir: string, seeds: string[]): { reads: Set<string>; reached: Set<string> } => {
-		const reads = new Set<string>();
-		const reached = new Set<string>();
+	const scan = (dir: string, seeds: readonly string[], followed = false): Found => {
+		const found: Found = { reads: new Set(), reached: new Set(), imports: [], computed: [], unlisted: new Set() };
 		const inside = (path: string) => path === dir || path.startsWith(`${dir}/`);
-		const queue = seeds.map((file) => ({ file, pattern: ESCAPING }));
-		const followed = new Set<string>();
-		while (queue.length > 0) {
-			const { file, pattern } = queue.pop()!;
-			for (const literal of literalsOf(file, pattern)) {
-				const path = posix.normalize(posix.join(posix.dirname(file), literal)).replace(/\/$/, "");
-				// Outside the repository, the repository or an ancestor of the package, the package itself, or an
-				// installed package, which the lockfile covers.
-				if (
-					path === "." ||
-					path === ".." ||
-					path.startsWith("../") ||
-					path.split("/").includes("node_modules") ||
-					inside(path) ||
-					dir.startsWith(`${path}/`)
-				)
-					continue;
-				reads.add(path);
-				// A `.js` specifier may load a TypeScript source, which its stem matches even once deleted.
-				const stem = path.replace(/\.(?:js|jsx|mjs|cjs)$/, "");
-				if (stem !== path) reads.add(stem);
-				const source = sourceAt(path);
-				if (source === undefined || inside(source)) continue;
-				const from = owner(source);
-				if (from !== undefined && isTestEntry(source)) continue;
-				reads.add(source);
-				if (from !== undefined) reached.add(from);
-				if (!followed.has(source)) {
-					followed.add(source);
-					queue.push({ file: source, pattern: RELATIVE });
-				}
+		const outside = (path: string) => path === ".." || path.startsWith("../");
+		/** Whether `path` is a directory holding the package. */
+		const holds = (path: string) => path === "." || dir.startsWith(`${path}/`);
+		const queue = seeds.map((file) => ({ file, followed }));
+		const seen = new Set(seeds);
+		const name = (at: string) => {
+			const path = posix.normalize(at).replace(/\/$/, "");
+			// An installed package is covered by the lockfile.
+			if (outside(path) || holds(path) || inside(path) || path.split("/").includes("node_modules")) return;
+			found.reads.add(path);
+			// A `.js` specifier may load a TypeScript source, which its stem matches even once deleted.
+			const stem = path.replace(/\.(?:js|jsx|mjs|cjs)$/, "");
+			if (stem !== path) found.reads.add(stem);
+			const source = sourceAt(path);
+			if (source === undefined || inside(source)) return;
+			const from = owner(source);
+			if (from !== undefined && isTestEntry(source)) return;
+			found.reads.add(source);
+			if (from !== undefined) found.reached.add(from);
+			if (!seen.has(source)) {
+				seen.add(source);
+				queue.push({ file: source, followed: true });
 			}
+		};
+		/** Each directory whose sources were all followed, since a path may lead to any of them. */
+		const entered = new Set<string>();
+		while (queue.length > 0) {
+			const { file, followed } = queue.pop()!;
+			const at = posix.dirname(file);
+			const importer = owner(file);
+			const source = sourceOf(file);
+			const prefixes = source.prefixes.map(({ text, line }) => ({ ...resolver.open(file, text), text, line }));
+			const resolutions = [
+				resolver.config(at),
+				...source.specifiers.map((specifier) => resolver.resolve(file, specifier)),
+				...prefixes,
+				...prefixes.map(({ text }) => ({
+					paths: [],
+					packages: [...members.keys()].filter((each) => each.startsWith(text)),
+				})),
+			];
+			for (const { paths, packages } of resolutions) {
+				for (const path of paths) {
+					if (outside(posix.normalize(path)) && existsSync(join(top, path))) found.unlisted.add(posix.normalize(path));
+					name(path);
+				}
+				for (const each of packages) if (each !== importer) found.imports.push({ importer, name: each, followed });
+			}
+			for (const path of source.relative) name(posix.join(at, path));
+			const led = [
+				...source.built,
+				...prefixes.flatMap(({ directories, line }) =>
+					directories.map((each) => ({ path: posix.normalize(each).replace(/(?<=.)\/$/, ""), open: true, line })),
+				),
+			];
+			for (const { path, line, open } of led)
+				if (outside(path) || holds(path))
+					found.computed.push({
+						file,
+						line,
+						under: outside(path) || path === "." ? "" : path,
+						owner: importer === undefined ? null : { name: importer, dir: members.get(importer)!.dir },
+					});
+				else {
+					name(path);
+					// Any source there may load, and loads what it names in turn.
+					if (open && !entered.has(path)) {
+						entered.add(path);
+						for (const each of sources) if (each.startsWith(`${path}/`)) name(each);
+					}
+				}
 		}
-		return { reads, reached };
+		return found;
 	};
 	// What each package's sources read outside it, less its bench/ and test entry files, which only its own tests run,
 	// and what those read. A package nested in its directory keeps its own test entry files.
@@ -392,66 +471,113 @@ export function jsWorkspace(top: string, listed: readonly string[], baseLock?: s
 		}),
 	);
 
-	const packages = [...members].map(([name, { dir }]): JsPackage => {
-		const { shared, local } = scanned.get(name)!;
-		const reads = new Set(local.reads);
-		const reached = new Set(local.reached);
-		// Each workspace package it loads whole: those it depends on, and those that the packages whose files it
-		// reaches depend on. Each one's sources load what they read outside it too.
-		const whole = internal(name, DEPENDENCIES);
-		for (const each of whole) {
-			const theirs = each === name ? shared : scanned.get(each)!.shared;
-			for (const path of theirs.reads) reads.add(path);
-			for (const from of theirs.reached) {
-				reached.add(from);
-				for (const dep of internal(from, RUNTIME)) if (dep !== from) whole.add(dep);
-			}
-		}
-		for (const from of local.reached) for (const dep of internal(from, RUNTIME)) if (dep !== from) whole.add(dep);
+	/**
+	 * The package `self` and everything its tests load: one walk, which treats every workspace package it meets alike,
+	 * however it meets it. `inputs` are the files the task declares for every package, and `declared` those it declares
+	 * for one and its dependents, whose sources are followed as if a literal named them.
+	 */
+	const walk = (self: string, inputs: readonly string[], declared: (name: string) => readonly string[]): JsPackage => {
+		const { dir } = members.get(self)!;
 		// What it loads lock packages through: its own dependencies of every kind, and the others' runtime ones.
-		const loads = new Map<string, readonly (typeof DEPENDENCIES)[number][]>([[name, DEPENDENCIES]]);
-		for (const each of [...whole, ...reached]) if (!loads.has(each)) loads.set(each, RUNTIME);
+		const loads = new Map<string, readonly (typeof DEPENDENCIES)[number][]>();
+		// The packages it loads whole, rather than only the files a path reaches: those a dependency or an import names.
+		const whole = new Set<string>();
+		const reads = new Set<string>();
+		const unlisted = new Set<string>();
+		const computed: ComputedPath[] = [];
+		const undeclared: [importer: string | undefined, name: string][] = [];
+		/** A file or directory something installs from, which the digest can name only if Git lists it. */
+		const installed = (path: string) => {
+			if (byDir.has(path)) return;
+			if (files.some((file) => file === path || file.startsWith(`${path}/`))) reads.add(path);
+			else unlisted.add(path);
+		};
+		const load = (name: string, entire: boolean, fields: readonly (typeof DEPENDENCIES)[number][] = RUNTIME) => {
+			if (!loads.has(name)) {
+				loads.set(name, fields);
+				const { dir, manifest } = members.get(name)!;
+				for (const [dep, spec] of fields.flatMap((field) => Object.entries(manifest[field] ?? {}))) {
+					const target = linked(dir, dep, spec);
+					const path = localPath(dir, spec);
+					if (target !== undefined) load(target, true);
+					else if (path !== null) installed(path);
+				}
+				follow(declared(name));
+			}
+			if (!entire || whole.has(name)) return;
+			whole.add(name);
+			absorb(scanned.get(name)!.shared);
+		};
+		const follow = (paths: readonly string[]) => {
+			for (const from of new Set(paths.map(owner))) if (from !== undefined) load(from, false);
+			const seeds = paths.filter((path) => sources.has(path));
+			if (seeds.length > 0) absorb(scan(dir, seeds, true));
+		};
+		const absorb = (found: Found) => {
+			for (const path of found.reads) reads.add(path);
+			for (const path of found.unlisted) unlisted.add(path);
+			computed.push(...found.computed);
+			for (const from of found.reached) load(from, false);
+			for (const { importer, name, followed } of found.imports) {
+				const from = importer === undefined ? null : members.get(importer)!;
+				if (from !== null) {
+					// Loading the importer loads its runtime dependencies, and `self` its dev-dependencies too. What a
+					// dependency's own test helpers import through its dev-dependencies, a dependent never loads.
+					if (RUNTIME.some((field) => from.manifest[field]?.[name] !== undefined)) continue;
+					if (from.manifest.devDependencies?.[name] !== undefined && (importer === self || !followed)) continue;
+				}
+				const spec = (from?.manifest ?? root).devDependencies?.[name] ?? "*";
+				const target = linked(from?.dir ?? "", name, spec);
+				if (target !== undefined) load(target, true);
+				else undeclared.push([importer, name]);
+			}
+		};
+		load(self, true, DEPENDENCIES);
+		absorb(scanned.get(self)!.local);
+		follow(inputs);
+		const packages = external(loads, undeclared).sort();
+		for (const field of DEPENDENCIES)
+			for (const spec of Object.values(root[field] ?? {})) {
+				const path = localPath("", spec);
+				if (path !== null) installed(path);
+			}
+		for (const each of packages) if (installs.has(each)) installed(installs.get(each)!);
+		for (const patch of Object.values(lock.patchedDependencies ?? {})) installed(fromRoot("", patch));
 		return {
-			name,
+			name: self,
 			dir,
 			units: [...loads.keys()],
 			dirs: [...whole].map((each) => members.get(each)!.dir).sort(),
 			local: [`${dir}/bench`],
 			testsIn: dir,
 			reads: [...reads].sort(),
-			packages: external(loads).sort(),
-			unlisted: [],
+			packages,
+			unlisted: [...unlisted].sort(),
+			computed,
 		};
-	});
+	};
+	const names = [...members.keys()].sort();
+	const packages = names.map((name) => walk(name, [], () => []));
 	const all = new Set<string>();
 	for (const { dir } of members.values()) {
 		all.add(dir);
 		all.add(`${dir}/bench`);
 	}
-	packages.sort((a, b) => (a.name < b.name ? -1 : 1));
 	return {
 		packages,
 		dirs: [...all].sort(),
-		forTask({ unitInputs, exclude }) {
-			// Resolve each declaration once, including those of excluded members a selected package still uses.
-			const extra = new Map<string, string[]>();
-			for (const [name, patterns] of Object.entries(unitInputs)) {
-				const loads = new Map<string, typeof RUNTIME>();
-				for (const path of files) {
-					if (!patterns.some((p) => matches(p, path)) || exclude.some((p) => matches(p, path))) continue;
-					const from = owner(path);
-					if (from === undefined || loads.has(from)) continue;
-					for (const dep of internal(from, RUNTIME)) loads.set(dep, RUNTIME);
-				}
-				if (loads.size > 0) extra.set(name, external(loads));
-			}
-			if (extra.size === 0) return packages;
-			return packages.map((member) => {
-				const locks = member.units.flatMap((name) => extra.get(name) ?? []);
-				return locks.length === 0
-					? member
-					: { ...member, packages: [...new Set([...member.packages, ...locks])].sort() };
-			});
+		forTask({ inputs, unitInputs, exclude }) {
+			const named = (patterns: readonly string[]) =>
+				patterns.length === 0
+					? []
+					: files.filter(
+							(path) => patterns.some((each) => matches(each, path)) && !exclude.some((each) => matches(each, path)),
+						);
+			const common = named(inputs);
+			// Each declaration read once, including those of excluded members a selected package still uses.
+			const declared = new Map(Object.entries(unitInputs).map(([name, patterns]) => [name, named(patterns)]));
+			if (common.length === 0 && [...declared.values()].every((paths) => paths.length === 0)) return packages;
+			return names.map((name) => walk(name, common, (each) => declared.get(each) ?? []));
 		},
 	};
 }
@@ -473,4 +599,39 @@ export function bunLockBase(top: string, listed: readonly string[], base: string
 	} catch {
 		return null;
 	}
+}
+
+/**
+ * Why `member`'s digest cannot name all its tests read, or null: a source builds a path that may lead anywhere under a
+ * directory holding its package, such as `join(import.meta.dir, "../../..", name)`, and `task` declares nothing there.
+ * Only the author knows where such a path leads, so one declared file under that directory and outside the package, in
+ * the task's `inputs` or in the `unit_inputs` of `member` or of the source's package, says the declarations name it all.
+ */
+export function undeclaredPath(
+	task: Pick<ManifestTask, "name" | "kind" | "inputs" | "unitInputs" | "exclude">,
+	member: JsPackage,
+	files: readonly TreeFile[],
+): string | null {
+	const checked = new Set<string>();
+	for (const { file, line, under, owner } of member.computed) {
+		const key = `${under}\0${owner?.name}`;
+		if (checked.has(key)) continue;
+		checked.add(key);
+		const declared = [
+			...task.inputs,
+			...(task.unitInputs[member.name] ?? []),
+			...(owner === null ? [] : (task.unitInputs[owner.name] ?? [])),
+		];
+		const homes = [member.dir, owner?.dir ?? member.dir];
+		const covered = files.some(
+			({ path }) =>
+				(under === "" || path.startsWith(`${under}/`)) &&
+				!homes.some((dir) => path.startsWith(`${dir}/`)) &&
+				declared.some((pattern) => matches(pattern, path)) &&
+				!task.exclude.some((pattern) => matches(pattern, path)),
+		);
+		if (!covered)
+			return `${file}:${line} builds a path under ${under === "" ? "the repository root" : `${under}/`} at run time; list what it reads under [tests.${task.name}.unit_inputs] as ${JSON.stringify(member.name)} = [...], or write it as one relative literal`;
+	}
+	return null;
 }

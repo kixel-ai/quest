@@ -208,10 +208,20 @@ The digest a pass is recorded under covers:
   Running `rustc` or `rustfmt` alone does not count. For whole-tree tasks, Quest checks the declared inputs
   and looks for a lockfile anywhere or a manifest or Cargo config at the root.
   Wrappers that run Cargo without these signals can declare `inputs = ["Cargo.toml"]`.
+- the path and content of each file those Cargo configurations name that exists:
+  a linker, wrapper, or runner given by path, a target specification, a
+  certificate, a `[patch]` or `paths` directory, and any part of a `rustflags`
+  or `rustdocflags` argument, whether the setting is a string or an array. A
+  directory Git lists no file of leaves the task uncached. Files in the Nix
+  store are named by their path alone
 - the digests of the tasks it runs after, since it may read what they wrote,
   which for a workspace task's units are its `after` and their own `unit_after`
 - the Git ids and tracked state of the files it reads: its `paths` and `inputs`, or every file
   when it declares no `paths`, less `exclude`, plus `invalidate_all`
+
+A symbolic link among those files adds the files it leads to. One that dangles,
+passes through another link, or leads to what Git does not list leaves the task
+uncached.
 
 A modified or untracked file counts as its own bytes, unfiltered, as does a
 clean one whose bytes checkout may convert: through a `filter` driver, such as
@@ -247,7 +257,8 @@ or the same `--unit`s, and the same `--env`s, on both, since a Cargo batch's dig
 selection. It prints no value, but a short one can be guessed from its hash.
 
 The digest leaves out `QUEST_TIER` and `QUEST_BASE`, so a pass holds across
-tiers and rebases; a task whose outcome depends on either sets `cache = false`.
+tiers and rebases. A task whose `run` names either one runs uncached and says
+to set `cache = false`, as `quest check` warns. A script it runs is not searched.
 
 A task with `workspace = "cargo"` has a unit per crate of the Cargo workspace
 at the repository root, less the crates its `exclude_units` patterns match,
@@ -363,25 +374,50 @@ Each package's digest reads:
   their dev-dependencies, their `bench/`, or their `*.test.*` files, though with
   the helpers and fixtures beside those
 - the files its sources, and those of the workspace packages it depends on
-  but their `bench/` and `*.test.*` files, name outside their directories by a
-  relative path, such as `../../cli/src/bin.ts` or a fixture directory, and each source file those
-  import by a relative path in turn, wherever it lies, a `.js` specifier
-  loading its TypeScript source, but no other package's `*.test.*` file
+  but their `bench/` and `*.test.*` files, name or import outside their
+  directories, and what each source file among those names or imports in turn,
+  wherever it lies, but no other package's `*.test.*` file. A source names:
+  - each quoted relative path, such as `"../../cli/src/bin.ts"` or a fixture
+    directory
+  - each path it builds from `import.meta` or `__dirname` with `join`,
+    `resolve`, `new URL`, a template, or `+`. Once a part is known only at run
+    time, the directory the literals before it name counts whole, as `shared/`
+    does for `join(import.meta.dir, "../../../shared", name)`, and each
+    source file under it is followed
+  - each module it imports, requires, resolves, or mocks, types included,
+    resolved through the nearest `tsconfig.json` or `jsconfig.json` above it,
+    with the `extends` and `paths` it sets, and the nearest `package.json`'s
+    `imports`. A `.js` specifier loads its TypeScript source. A package name
+    leads to the workspace package of that name, even undeclared, or to its
+    `bun.lock` entry. One whose end is known only at run time, such as
+    `@shared/${name}`, counts each directory its alias may lead to
+- each of those configuration files, and where a nearer one would be, since
+  adding it changes what an import resolves to
+- the `file:` and `link:` dependencies of every package above, and the patch files
+  `bun.lock` names. One Git does not list leaves the package uncached
 - the `bun.lock` packages its closure resolves to, and those of the root
   package and of each workspace package whose source it reaches that way, since
   any package may load them
 - the root `package.json`, `bunfig.toml`, and `.npmrc`
 - files outside the member packages that the task's `paths` select
 - the task's `inputs`, such as a preload `bunfig.toml` names, and the package's and
-  its dependencies' `unit_inputs`, including their owners' runtime resolutions
+  its dependencies' `unit_inputs`, following each source file among them as above
 - the digests of the tasks it runs `after`, and of the package's and its dependencies'
   `unit_after` tasks
 
-A file a test reads only through a path its source builds at runtime, such as
-`join(dir, "..", "cli")`, is no literal, so name it in `inputs` or spell it as
-one relative literal. A package whose tests read another's `*.test.*` file, even
-through a literal, must name it, and what it reads outside its package, in
-`inputs` or `unit_inputs`.
+A path that may lead anywhere under a directory holding the package, such as
+`join(import.meta.dir, "../../..", name)`, names nothing Quest can key: only the
+author knows what it reads. So the package runs uncached, with a diagnostic
+naming the file and line, until the task declares what it reads: at least one
+file under that directory and outside the package, in `inputs`, or in the
+`unit_inputs` of the package or of the one holding the source. Under the
+repository root, that is any file outside the package. Quest trusts such a
+declaration to be complete, as it does any other, so list everything the path
+reads, or write each path as one relative literal. A path that a function or
+another module builds from its arguments is not followed, nor is one relative to
+the working directory, so declare those too. A package whose tests read
+another's `*.test.*` file, even through a literal, must name it in `inputs` or
+`unit_inputs`.
 
 Passes live in `$XDG_CACHE_HOME/quest/tasks.sqlite`, or `~/.cache/quest/tasks.sqlite`, at
 most 256 MiB, least recently used first out. Shell derivation paths and

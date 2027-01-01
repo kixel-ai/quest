@@ -9,12 +9,13 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	readlinkSync,
 	realpathSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { availableParallelism } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { HOST, type Host } from "@kixel-ai/quest-core/doc";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import {
@@ -40,6 +41,7 @@ import {
 	type TaskTier,
 	TOOLCHAINS,
 	unitMatches,
+	unkeyedRun,
 	variableProblem,
 } from "@kixel-ai/quest-core/manifest";
 import { SHIM_FIRST } from "@kixel-ai/quest-core/wrappers";
@@ -55,7 +57,7 @@ import { changes, resolveBase } from "./changed";
 import { hostCpuFeatures } from "./cpu-features";
 import { worktree } from "./failures";
 import { COMMAND_CPUS, gate, LIGHT_CPUS, LIGHT_MEMORY } from "./gate";
-import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
+import { bunLockBase, type JsPackage, type JsWorkspace, jsWorkspace, undeclaredPath } from "./js-workspace";
 import { nativeOs, parseRoot, readManifest, toolchainProblem, workingTree } from "./manifest";
 import { miseEnvironment } from "./mise";
 import {
@@ -67,6 +69,7 @@ import {
 	cachedDevShell,
 	cachedShellDelta,
 	cachedShellEnvironment,
+	cargoConfigInputs,
 	cargoConfigs,
 	cargoIncludePaths,
 	cargoLockReach,
@@ -385,6 +388,8 @@ interface KeyMaterial {
 	environment: [string, string][];
 	variables: [string, string][];
 	cargoConfig: Exclude<CargoConfigs, { uncached: string }>;
+	/** Each file that configuration names, by path and content. */
+	cargoFiles: string[][] | undefined;
 	junit: string | null;
 	metrics: string | null;
 	unit: unknown;
@@ -410,6 +415,7 @@ function explainKey(name: string, key: { digest: string; material: KeyMaterial }
 	const lines = [["digest", key.digest]];
 	for (const [part, value] of Object.entries(key.material)) {
 		if (part === "cargoConfig" && key.material.cargoConfig.length === 0) continue;
+		if (part === "cargoFiles" && value === undefined) continue;
 		lines.push([part, value === undefined ? "unset" : digest(value)]);
 		if (part === "variables")
 			for (const [variable, text] of key.material.variables) lines.push([`${part}:${variable}`, digest(text)]);
@@ -709,18 +715,40 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 
 	// Cargo's crate graph belongs to the toolchain that reported it. The host has its own graph too.
 	const workspaces = new Map<string | null, CargoWorkspace>();
+	const cargoWorkspaceKey = (task: ManifestTask): string =>
+		`${shellOf(task)}\0${JSON.stringify({
+			environment: Object.entries(task.environment).sort(),
+			pass: [
+				...new Set(
+					tasks
+						.filter((each) => each.workspace === "cargo" && shellOf(each) === shellOf(task))
+						.flatMap((each) => each.pass),
+				),
+			].sort(),
+			cargo: Object.entries(taskEnv)
+				.filter(([name]) => /^CARGO_/i.test(name))
+				.sort(),
+		})}`;
+	const cargoWorkspaceFor = (task: ManifestTask): CargoWorkspace => {
+		const exact = workspaces.get(cargoWorkspaceKey(task));
+		if (exact !== undefined) return exact;
+		throw new Error(`Cargo metadata was not discovered for ${task.name}`);
+	};
 	// Read as declared, without this run's --env, since every Cargo task in the shell shares it.
-	for (const cargo of picked) {
-		if (cargo.workspace !== "cargo" || workspaces.has(shellOf(cargo))) continue;
+	for (const cargo of tasks) {
+		if (cargo.workspace !== "cargo" || workspaces.has(cargoWorkspaceKey(cargo))) continue;
 		const metadata = ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"];
 		// The cache's digests read it, so it comes from the shell they name, in the environment a Cargo task gets: its
 		// `environment`, and the registry credentials Cargo tasks in this shell pass. Inside `nix develop`, the task's
 		// settings apply once the shell is entered, as a task's do.
 		const passed = Object.fromEntries(
-			variables(
-				taskEnv,
-				tasks.flatMap((task) => (task.workspace === "cargo" && shellOf(task) === shellOf(cargo) ? task.pass : [])),
-			),
+			variables(taskEnv, [
+				...new Set(
+					tasks
+						.filter((each) => each.workspace === "cargo" && shellOf(each) === shellOf(cargo))
+						.flatMap((each) => each.pass),
+				),
+			]),
 		);
 		const unkeyedEnv = cargo.toolchain === "mise" ? miseCallers! : taskEnv;
 		const keyedEnv =
@@ -743,7 +771,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		if (result.error) throw result.error;
 		if (result.status !== 0) throw new Error(`cargo metadata --locked failed:\n${result.stderr.trim()}`);
 		// A dev shell's hook may print before Cargo's one line of JSON.
-		workspaces.set(shellOf(cargo), cargoWorkspace(result.stdout.trim().split("\n").pop()!, top));
+		workspaces.set(cargoWorkspaceKey(cargo), cargoWorkspace(result.stdout.trim().split("\n").pop()!, top));
 	}
 	// A JS workspace task's units are the packages the root package.json's workspaces list, read from the files Git
 	// lists, as the cache's digests are.
@@ -754,7 +782,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const workspaceUnit = (task: ManifestTask, member: WorkspaceMember): WorkspaceUnit => ({
 		kind: task.workspace!,
 		member,
-		dirs: task.workspace === "js" ? js!.dirs : workspaces.get(shellOf(task))!.dirs,
+		dirs: task.workspace === "js" ? js!.dirs : cargoWorkspaceFor(task).dirs,
 	});
 	// A change selects the crates it reaches, --only included, unless the run takes every unit: with --all, or after a
 	// change to the manifest's [repo] table or an invalidate_all path, which reaches every task.
@@ -777,15 +805,16 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const atHead = (path: string): string | null =>
 		existsSync(join(top, path)) ? readFileSync(join(top, path), "utf8") : null;
 	// A changed lockfile selects only the units whose locked packages it changes, read once for each workspace.
-	const cargoReach = new Map<string | null, LockReach>();
+	const cargoReach = new Map<string, LockReach>();
 	let jsBase: JsWorkspace | null | undefined;
 	const lockFor = (task: ManifestTask, members: readonly WorkspaceMember[]): LockReach => {
 		if (task.workspace === "cargo") {
 			if (!changed!.includes("Cargo.lock")) return EVERY_UNIT;
-			let reach = cargoReach.get(shellOf(task));
+			const key = cargoWorkspaceKey(task);
+			let reach = cargoReach.get(key);
 			if (reach === undefined) {
-				reach = cargoLockReach(atBase("Cargo.lock"), atHead("Cargo.lock"), workspaces.get(shellOf(task))!);
-				cargoReach.set(shellOf(task), reach);
+				reach = cargoLockReach(atBase("Cargo.lock"), atHead("Cargo.lock"), cargoWorkspaceFor(task));
+				cargoReach.set(key, reach);
 			}
 			return reach;
 		}
@@ -799,7 +828,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const taskProducers = new Map<string, ReadonlySet<string>>();
 	const selectUnits = (task: ManifestTask): Unit[] => {
 		if (task.workspace === null) return [{ task, member: null, name: task.name, digest: null }];
-		const all = task.workspace === "js" ? js!.forTask(task) : workspaces.get(shellOf(task))!.crates;
+		const all = task.workspace === "js" ? js!.forTask(task) : cargoWorkspaceFor(task).crates;
 		for (const key of ["unitInputs", "unitAfter"] as const)
 			for (const name of Object.keys(task[key]))
 				if (!all.some((member) => member.name === name))
@@ -902,6 +931,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	/** The working tree as the run read it at its start, which every digest names. */
 	let tree: Tree | null = null;
 	if (caching) {
+		const realTop = realpathSync(top);
 		const cargoInputs = new WeakMap<TreeFile[], Map<string, string>>();
 		const cargoHomes = new Map<string, CargoConfigs>();
 		const cargoRepos = new WeakMap<TreeFile[], boolean>();
@@ -909,6 +939,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		let cpuFeatures: string[] | undefined;
 		digestOf = (group, files, prior) => {
 			const { task, member } = group[0]!;
+			const unkeyed = unkeyedRun(task);
+			if (unkeyed !== null) return { uncached: unkeyed };
 			const isCargo = task.workspace === "cargo";
 			const read = new Set<TreeFile>();
 			for (const { member } of group)
@@ -919,6 +951,28 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					member === null ? null : workspaceUnit(task, member),
 				))
 					read.add(file);
+			// A link is read as what it leads to.
+			for (const file of read) {
+				if (file.mode !== "120000") continue;
+				const linkPath = join(top, file.path);
+				let target: string;
+				try {
+					// Where the host makes no links, Git writes the link's text as a file, whose bytes are hashed.
+					if (!lstatSync(linkPath).isSymbolicLink()) continue;
+					target = relative(realTop, realpathSync(linkPath)).split(sep).join("/");
+					// A link it passes through may be one Git ignores, which could lead elsewhere with no keyed change.
+					const direct = relative(top, resolve(dirname(linkPath), readlinkSync(linkPath)));
+					if (direct.split(sep).join("/") !== target)
+						return { uncached: `it reads the symbolic link ${file.path}, which leads through another` };
+				} catch {
+					return { uncached: `it reads the symbolic link ${file.path}, whose target cannot be read` };
+				}
+				const targets = files.filter((each) => each.path === target || each.path.startsWith(`${target}/`));
+				if (targets.length === 0)
+					return { uncached: `it reads the symbolic link ${file.path}, whose target Git does not list` };
+				// The loop reaches these too, so a link among them is followed in turn.
+				for (const each of targets) read.add(each);
+			}
 			// Tasks come after those they run after, whose digests each covers, since it may read what they wrote.
 			const producers = groupProducers(group);
 			const before = units.filter((each) => producers.has(each.task.name));
@@ -926,10 +980,16 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			if ([...read].some((file) => file.oid === DIRTY))
 				return { uncached: "it reads a submodule with uncommitted changes" };
 			const unlisted = group.flatMap(({ member }) => member?.unlisted ?? []);
-			if (unlisted.length > 0)
+			if (isCargo && unlisted.length > 0)
 				return {
 					uncached: `cargo metadata lists no crate at ${[...new Set(unlisted)].join(", ")}, a path dependency it may build`,
 				};
+			if (!isCargo && unlisted.length > 0)
+				return { uncached: `it reads ${unlisted.join(", ")}, which Git does not list in this repository` };
+			if (task.workspace === "js") {
+				const undeclared = undeclaredPath(task, member as JsPackage, files);
+				if (undeclared !== null) return { uncached: undeclared };
+			}
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
 			if (task.toolchain === "host") return { uncached: UNPINNED };
 			if (task.toolchain === "mise")
@@ -958,17 +1018,19 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					)
 				: [];
 			if ("uncached" in cargoConfig) return cargoConfig;
+			const cargoFiles = cargoConfigInputs(top, cargoConfig, files);
+			if ("uncached" in cargoFiles) return cargoFiles;
 			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 			if (uncachedBefore !== undefined)
 				return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
 			// Manifests outside the selection can still contribute features (e.g. workspace-wide unification).
 			// Read them and the lockfile even if Git ignores them or the task's paths exclude them.
-			let cargoGraph = isCargo ? cargoInputs.get(files)?.get(shellOf(task)!) : undefined;
+			let cargoGraph = isCargo ? cargoInputs.get(files)?.get(cargoWorkspaceKey(task)) : undefined;
 			if (isCargo && cargoGraph === undefined) {
-				const cargoFiles = ["Cargo.lock", ...workspaces.get(shellOf(task)!)!.manifests];
-				cargoGraph = digest(cargoFiles.map((path) => [path, readFileSync(join(top, path), "utf8")]));
+				const manifests = ["Cargo.lock", ...cargoWorkspaceFor(task).manifests];
+				cargoGraph = digest(manifests.map((path) => [path, readFileSync(join(top, path), "utf8")]));
 				if (!cargoInputs.has(files)) cargoInputs.set(files, new Map());
-				cargoInputs.get(files)!.set(shellOf(task)!, cargoGraph);
+				cargoInputs.get(files)!.set(cargoWorkspaceKey(task), cargoGraph);
 			}
 			if (task.cpuFeatures) cpuFeatures ??= (io.cpuFeatures ?? hostCpuFeatures)();
 			const material: KeyMaterial = {
@@ -984,6 +1046,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				variables: task.ci ? shell.variables : shell.variables.filter(([name]) => !isCi(name)),
 				// Read for each digest, so a pass is recorded only while the configuration it ran with still holds.
 				cargoConfig,
+				cargoFiles: cargoFiles.length === 0 ? undefined : cargoFiles,
 				junit: task.junit,
 				metrics: task.metrics,
 				unit: isCargo
@@ -1695,8 +1758,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		);
 	if (cancel.signal.aborted) return cancelled(cancel.signal);
 	if (nightly) {
-		appendFileSync(io.env.GITHUB_STEP_SUMMARY!, `${nightlySummary.join("\n")}\n`);
-		if (gateFailed || !incomplete)
+		if (io.env.GITHUB_STEP_SUMMARY !== undefined)
+			appendFileSync(io.env.GITHUB_STEP_SUMMARY, `${nightlySummary.join("\n")}\n`);
+		if ((gateFailed || !incomplete) && io.env.GITHUB_OUTPUT !== undefined)
 			appendFileSync(io.env.GITHUB_OUTPUT!, `checkpoint=${nightly} ${gateFailed ? "red" : "green"} ${io.now()}\n`);
 	}
 	return counts.has("failed") || counts.has("cancelled") || refused.length > 0 ? 1 : 0;

@@ -87,7 +87,10 @@ function checksummed(entry: Table): boolean {
 	const platforms = Object.entries(entry).flatMap(([key, value]) =>
 		key.startsWith("platforms.") ? [value] : key === "platforms" && isTable(value) ? Object.values(value) : [],
 	);
-	return platforms.length > 0 && platforms.every((each) => isTable(each) && typeof each.checksum === "string");
+	return (
+		platforms.length > 0 &&
+		platforms.every((each) => isTable(each) && typeof each.checksum === "string" && each.checksum !== "")
+	);
 }
 
 /** What is wrong with mise.toml's `config` for a task whose digest names only its bytes and mise.lock's, or null. */
@@ -133,7 +136,7 @@ const movingRust = (lock: Table): string[] =>
 		versions(entries).flatMap((entry) => {
 			if (!isTable(entry) || (entry.backend ?? name) !== "core:rust") return [];
 			const version = String(entry.version);
-			return /^\d+\.\d+\.\d+|-\d{4}-\d{2}-\d{2}$/.test(version) ? [] : [version];
+			return /^(?:\d+\.\d+\.\d+|(?:nightly|beta)-\d{4}-\d{2}-\d{2})$/.test(version) ? [] : [version];
 		}),
 	);
 
@@ -157,6 +160,8 @@ function lockProblem(lock: Table): string | null {
 export function miseProblem(read: ReadFile, users: string[]): string | null {
 	if (users.length === 0) return null;
 	const needed = `${MANIFEST_FILE}: mise is needed by ${users.join(", ")}, but`;
+	let rustLocked = false;
+	const rustVersions: string[] = [];
 	for (const path of MISE_FILES) {
 		const file = read(path);
 		if (file === null) return `${needed} there is no ${path} at its root; \`mise lock\` writes mise.lock`;
@@ -170,6 +175,31 @@ export function miseProblem(read: ReadFile, users: string[]): string | null {
 		}
 		const problem = path === "mise.toml" ? configProblem(parsed) : lockProblem(parsed);
 		if (problem !== null) return `${needed} ${path} ${problem}`;
+		if (path === "mise.lock")
+			for (const [name, entries] of Object.entries(isTable(parsed.tools) ? parsed.tools : {}))
+				for (const entry of versions(entries))
+					if (isTable(entry) && (entry.backend ?? name) === "core:rust") {
+						rustLocked = true;
+						rustVersions.push(String(entry.version));
+					}
+	}
+	let rustToolchain: ReturnType<ReadFile> | null = null;
+	try {
+		rustToolchain = read("rust-toolchain.toml");
+	} catch {
+		// Older ReadFile callers expose only the two mise roots.
+	}
+	if (rustLocked && rustToolchain?.kind === "file") {
+		let channel: string | undefined;
+		try {
+			const parsed = parseToml(rustToolchain.text) as Table;
+			const toolchain = isTable(parsed.toolchain) ? parsed.toolchain : parsed;
+			if (typeof toolchain.channel === "string") channel = toolchain.channel;
+		} catch {
+			// A malformed toolchain file is handled by the normal manifest/toolchain checks.
+		}
+		if (channel !== undefined && !rustVersions.includes(channel))
+			return `${needed} rust-toolchain.toml selects ${channel}, outside mise.lock's pinned Rust release`;
 	}
 	return null;
 }

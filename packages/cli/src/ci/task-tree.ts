@@ -103,7 +103,6 @@ export function treeFiles(top: string, { tracked = false }: { tracked?: boolean 
 			// An untracked nested repository, such as an agent's worktree, is no part of the tree.
 			if (indexed.get(path)?.mode === "160000") files.set(path, { path, mode: "160000", oid: DIRTY });
 		} else {
-			if (path.includes("\n")) throw new Error(`cannot hash ${JSON.stringify(path)}, whose name holds a newline`);
 			const file = { path, mode: regularMode(info.mode, indexed.get(path)?.mode), oid: "" };
 			regular.push(file);
 			files.set(path, file);
@@ -111,11 +110,14 @@ export function treeFiles(top: string, { tracked = false }: { tracked?: boolean 
 	}
 	if (regular.length > 0) {
 		// Unfiltered, so a file whose bytes differ from its commit's, such as with CRLF endings, never matches it.
-		const paths = regular.map((file) => file.path).join("\n");
-		const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], { input: paths }).split("\n");
-		regular.forEach((file, index) => {
-			file.oid = oids[index]!;
-		});
+		const batch = regular.filter((file) => !file.path.includes("\n"));
+		if (batch.length > 0) {
+			const paths = batch.map((file) => file.path).join("\n");
+			const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], { input: paths }).split("\n");
+			for (const [index, file] of batch.entries()) file.oid = oids[index]!;
+		}
+		for (const file of regular.filter((file) => file.path.includes("\n")))
+			file.oid = git(top, ["hash-object", "--no-filters", "--", file.path]);
 	}
 	for (const path of untracked) {
 		const file = files.get(path);

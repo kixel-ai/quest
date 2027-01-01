@@ -29,6 +29,7 @@ export function registerCheck(cli: Cli): void {
 				"--issues also reads GitHub for open issues labeled quest that no quest here mentions, and prints each one's " +
 				"URL, the PRs it links with their state, and title, tab-separated. It changes nothing, and what it lists fails " +
 				"no check. Fast-forward the checkout first.\n\n" +
+				"A task in quest.toml that asks for the cache but can never use it is a warning, which fails nothing.\n\n" +
 				"Prints the document count when nothing fails, and each finding on stderr. Exits 0 when the tree is " +
 				"sound or --base finds only older mistakes, 1 on any other finding or failure, and 2 for invalid " +
 				"arguments.\n\n" +
@@ -51,7 +52,7 @@ export function registerCheck(cli: Cli): void {
 				throw new UsageError("--branch requires --base");
 			}
 			if (options.remote !== undefined && !options.issues) throw new UsageError("--remote requires --issues");
-			const { manifestProblems } = await import("../ci/manifest");
+			const { manifestProblems, manifestWarnings, workingTree } = await import("../ci/manifest");
 			const { checkTree, PREEXISTING } = await import("../pr/landed");
 			const { checkoutRoot } = await import("../sys/path");
 			const { referenced, referenceFindings, stubFindings } = await import("../quest/setup");
@@ -78,6 +79,7 @@ export function registerCheck(cli: Cli): void {
 			);
 			for (const finding of existing) warn(`${PREEXISTING} ${options.base}: ${finding}`);
 			for (const finding of introduced) warn(finding);
+			if (options.stubs && manifest) for (const warning of manifestWarnings(workingTree(root()))) warn(warning);
 			if (introduced.length > 0) outcome.code = 1;
 			else {
 				const count = collect(root()).length;
