@@ -258,7 +258,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	const base = commit(repo.path, {
 		".github/workflows/queue.yml": QUEUE_WORKFLOW,
 		".github/workflows/notes.md": "not a workflow",
-		"quest.toml": '[repo]\nauto_merge = false\ninclude = ["ci/quest.toml"]\n',
+		"quest.toml": '[repo]\nauto_merge = false\nreview = "guarded"\ninclude = ["ci/quest.toml"]\n',
 		"ci/quest.toml": '[tests.a]\ntier = "pr"\nrun = "a"\n',
 		".release-plz.toml": "",
 	});
@@ -382,6 +382,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		resolvesThreads: true,
 		workflows: [QUEUE_WORKFLOW.trim()],
 		optOut: "the base's quest.toml sets [repo] auto_merge = false",
+		reviewGuard: 'the base\'s quest.toml sets [repo] review = "guarded"',
 		conventionalTitles: ".release-plz.toml",
 		routine: null,
 	});
@@ -424,6 +425,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	expect((await stalls(stalled.progress))[0]).toBeNull();
 	expect(found.waiting.map(({ path, pr }) => [path, pr])).toEqual([["quest/m0/out.md", null]]);
 	expect(found).toMatchObject({ repository: "o/r", viewer: "writer", push: true });
+	expect(found.reviewGuard).toBe('the base\'s quest.toml sets [repo] review = "guarded"');
 	// Asked for by name, it reads those PRs, the statuses the sweep settles included, and no quest's waits or claims.
 	const sweep = spyOn(files, "openPullFilesAndPulls").mockClear();
 	const holders = spyOn(github, "held").mockClear();

@@ -81,6 +81,7 @@ nix = false
 		ci: true,
 		autoMerge: true,
 		decisions: "maintainer",
+		review: "sized",
 		conventionalTitles: null,
 		toolchain: "nix",
 	});
@@ -534,6 +535,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 			ci: true,
 			autoMerge: true,
 			decisions: "maintainer",
+			review: "sized",
 			conventionalTitles: null,
 			toolchain: "nix",
 		},
@@ -1541,6 +1543,13 @@ test('[repo] decisions = "orchestrator" opts a base into orchestrator decisions,
 	expect(problems('[repo]\ndecisions = "bot"\n')).toEqual([
 		'quest.toml: [repo] decisions: expected "maintainer" or "orchestrator"',
 	]);
+});
+
+test("[repo] review is sized unless guarded, and refuses anything else", () => {
+	expect(manifest("").repo.review).toBe("sized");
+	expect(manifest('[repo]\nreview = "sized"\n').repo.review).toBe("sized");
+	expect(manifest('[repo]\nreview = "guarded"\n').repo.review).toBe("guarded");
+	expect(problems('[repo]\nreview = "strict"\n')).toEqual(['quest.toml: [repo] review: expected "sized" or "guarded"']);
 });
 
 test("toolchain names what pins a task's tools, with nix as its shorthand and [repo] as its default", () => {

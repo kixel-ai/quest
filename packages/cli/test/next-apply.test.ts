@@ -363,6 +363,23 @@ test("admission reuses the probe's shell, requesting and forwarding a lease only
 	).rejects.toThrow("lease ID");
 });
 
+test("an applied round admits no one-family host for a quest into a base that guards every review", async () => {
+	const repo = Tree.committed();
+	const base = git(repo.path, ["rev-parse", "HEAD"]);
+	const docs = tree({ "a.md": "" }, "XS");
+	const missing = { state: "missing" as const, error: "not installed" };
+	const given = (reviewGuard: string | null) => facts({ docs, claims: [], reviewGuard });
+	const { gather, probe } = round(base, given("the base guards it"));
+	const one = { ...local.probe!, reviewers: { ...local.probe!.reviewers, codex: missing, agy: missing } };
+	probe.mockResolvedValue([{ host: "local", probe: one, error: null }]);
+	const admit = spyOn(fleet, "admitHost").mockResolvedValue("agent-1");
+	const apply = async () => JSON.parse((await run("--root", repo.path, "next", "--apply", "--no-ff")).stdout);
+	expect((await apply()).deferred).toEqual([{ target: "quest/m0/a.md", reason: "no_eligible_host" }]);
+	expect(admit).not.toHaveBeenCalled();
+	gather.mockResolvedValue(given(null));
+	expect((await apply()).dispatches).toHaveLength(1);
+});
+
 test("a failed probe is reported once and leaves a busy round deferred", async () => {
 	const ops = operations();
 	ops.admit.mockResolvedValue(false);
@@ -391,9 +408,12 @@ test("a loop transfer between hosts is never attributed to the busy host", async
 	expect(report.remaining).toEqual([start]);
 });
 
-test("an in-base bot still needs two review seats despite its security pass exemption", async () => {
+test.each([
+	["an ordinary base", null],
+	["a base that guards every review", "the base guards it"],
+])("an in-base bot on %s still needs two review seats despite its security pass exemption", async (_, reviewGuard) => {
 	const bot = pull({ author: { login: "dependabot", access: "read" }, securityPassExempt: true, reviewRecord: null });
-	const { probe } = round(HEAD, facts({ pulls: [bot] }));
+	const { probe } = round(HEAD, facts({ pulls: [{ ...bot, reviewGuard }] }));
 	probe.mockResolvedValue([
 		probed("single", { reviews: { M: { seats: 1, models: [local.probe!.reviews!.M!.models[0]!] } } }),
 		probed("local"),
@@ -403,7 +423,12 @@ test("an in-base bot still needs two review seats despite its security pass exem
 	expect(result.code).toBe(0);
 	expect(JSON.parse(result.stdout).dispatches).toMatchObject([
 		{
-			item: { pr: pr(1), fleet: { excluded: [{ host: "single", why: expect.stringContaining("too few reviewers") }] } },
+			item: {
+				pr: pr(1),
+				// The bot's own reason wins on a guarded base, which keeps its review read-only.
+				twoSeats: { why: "for a contributor's PR", contributor: true },
+				fleet: { excluded: [{ host: "single", why: expect.stringContaining("too few reviewers") }] },
+			},
 			host: "local",
 			env: { QUEST_GATE_ADMIT_LEASE: "agent-local" },
 		},
@@ -527,7 +552,7 @@ test("the target clock survives interrupted admission, handoff and flapping prob
 				...ops,
 				now: () => now,
 				target: async () => at,
-				read: async () => ({ actions, probes: [primary, hot], contributors: new Set(), pools: null }),
+				read: async () => ({ actions, probes: [primary, hot], pools: null }),
 			},
 		);
 	ops.admit.mockRejectedValueOnce(new Error("cancelled")).mockResolvedValue(false);
@@ -560,6 +585,34 @@ test("the target clock survives interrupted admission, handoff and flapping prob
 	expect((await step(blip())).deferred).toMatchObject([{ reason: "spillover_wait" }]);
 });
 
+test("an expired spill clock still admits guarded work only where two reviewers can run", async () => {
+	const root = initRepository();
+	const { at } = round(HEAD);
+	const ops = operations();
+	const missing = { state: "missing" as const, error: "not installed" };
+	const one = probed("one");
+	one.probe!.reviewers = { ...one.probe!.reviewers, codex: missing, agy: missing };
+	const [guarded] = plan(facts({ docs: tree({ "a.md": "" }, "XS"), claims: [], reviewGuard: "the base guards it" }));
+	let now = 0;
+	const step = (probes: fleet.ProbedHost[]) =>
+		applyNext(
+			root,
+			{ ff: false },
+			{
+				...ops,
+				now: () => now,
+				target: async () => at,
+				read: async () => ({ actions: [guarded!], probes, pools: null }),
+			},
+		);
+	ops.admit.mockImplementation(async ({ host }) => (host === "arm" ? false : "agent-42"));
+	expect((await step([blip(), one, hot])).deferred).toMatchObject([{ reason: "spillover_wait" }]);
+	now = fleet.SPILL_WAIT_MS;
+	expect((await step([blip(), one])).deferred).toMatchObject([{ reason: "busy" }]);
+	expect((await step([blip(), one, hot])).dispatches).toMatchObject([{ host: "x86" }]);
+	expect(ops.admit.mock.calls.map(([{ host }]) => host)).toEqual(["arm", "arm", "x86"]);
+});
+
 test("apply sends reviews to --review-hosts, probes a shared host once, and counts it in both pools", async () => {
 	const root = initRepository();
 	const docs = tree({ "a.md": "\n## Hosts\n\n- x86_64\n", "b.md": "\n## Hosts\n\n- x86_64\n" });
@@ -587,6 +640,32 @@ test("apply sends reviews to --review-hosts, probes a shared host once, and coun
 	]);
 	expect(probe.mock.lastCall![0]).toEqual(["both", "spare"]);
 	expect(admit).toHaveBeenCalledTimes(4);
+});
+
+test("--review-hosts takes a PR into a base that guards every review only where two reviewers can run", async () => {
+	const root = initRepository();
+	const given = (reviewGuard: string | null) => {
+		const body = "## Models\n\n- Size: XS";
+		return facts({ pulls: [{ ...pull({ reviewRecord: null, body }), reviewGuard }] });
+	};
+	const missing = { state: "missing" as const, error: "not installed" };
+	const { gather, probe } = round(HEAD, given("the base guards it"));
+	const one = probed("one");
+	one.probe!.reviewers = { ...one.probe!.reviewers, codex: missing, agy: missing };
+	probe.mockResolvedValue([local, one, probed("two")]);
+	const admit = spyOn(fleet, "admitHost").mockResolvedValue(null);
+	const next = async (reviewHosts: string) => {
+		const out = await run("--root", root, "next", "--apply", "--no-ff", "--review-hosts", reviewHosts);
+		expect(out.code, out.stderr).toBe(0);
+		const { dispatches, deferred } = JSON.parse(out.stdout) as Infer<typeof applyOutput>;
+		return [dispatches.map(({ host }) => host), deferred.map(({ reason }) => reason)];
+	};
+	// `local` seats two, but a review never falls back to the hosts that build.
+	expect(await next("one")).toEqual([[], ["no_eligible_host"]]);
+	expect(admit).not.toHaveBeenCalled();
+	expect(await next("one,two")).toEqual([["two"], []]);
+	gather.mockResolvedValue(given(null));
+	expect(await next("one")).toEqual([["one"], []]);
 });
 
 test("--review-hosts refuses --back, and a viewer whose own PR needs its review recorded", async () => {

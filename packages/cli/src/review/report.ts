@@ -18,19 +18,21 @@ function nextStep(
 		decisions = 0,
 		contributor = false,
 		orchestrator = false,
+		accepts = false,
 		asksNone = false,
 		stallReason,
 	}: {
 		decisions?: number;
 		contributor?: boolean;
 		orchestrator?: boolean;
+		/** Whether the orchestrator may accept the open findings. */
+		accepts?: boolean;
 		asksNone?: boolean;
 		stallReason?: string;
 	} = {},
 ): string {
 	const open = rounds.some((round) => round.findings.length > 0);
-	if (open && stallReason !== undefined)
-		return `next escalate: ${escalation(stallReason, orchestrator && !contributor)}`;
+	if (open && stallReason !== undefined) return `next escalate: ${escalation(stallReason, accepts)}`;
 	if (open)
 		return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
 	const done = rounds.some((round) => round.notes.length > 0)
@@ -44,8 +46,8 @@ function nextStep(
 	return `${done}; the maintainer settles the ${decisions} flagged decision(s), so ask, record each answer ${contributor ? "in a PR comment, never its body" : "as `Maintainer:` in the PR's `## Decisions`"}, and change nothing for them before that`;
 }
 
-const escalation = (stallReason: string, orchestrator = false) =>
-	orchestrator
+const escalation = (stallReason: string, accepts: boolean) =>
+	accepts
 		? `${stallReason}; stop iterating — the orchestrator decides whether to change approach or accept findings with --orchestrator, and asks the maintainer before dropping the PR`
 		: `${stallReason}; stop iterating and ask the maintainer whether to change approach, accept findings, or drop the PR`;
 
@@ -57,10 +59,21 @@ export const disposition = s.enum(["done", "respond", "unrecorded"]);
  * `unrecorded`, whatever it found. `record` is where it went, absent when `recordError` stopped it.
  */
 export function conclusion(
-	{ rounds, decisions, askFirst, body, accepted, acceptedBy, orchestratorDecisions, stallReason }: ReviewResult,
+	{
+		rounds,
+		decisions,
+		askFirst,
+		body,
+		accepted,
+		acceptedBy,
+		orchestratorDecisions,
+		guarded,
+		stallReason,
+	}: ReviewResult,
 	record: Recorded | undefined,
 	recordError: string | null,
 ): { disposition: Infer<typeof disposition>; next: string } {
+	const accepts = orchestratorDecisions === true && body === undefined && guarded !== true;
 	const open = rounds.reduce((sum, round) => sum + round.findings.length, 0);
 	const status = record !== undefined && "url" in record ? record.status : undefined;
 	if (record !== undefined && "url" in record && status === undefined) {
@@ -75,6 +88,7 @@ export function conclusion(
 				decisions: decisions?.length,
 				contributor: body !== undefined,
 				orchestrator: orchestratorDecisions === true,
+				accepts,
 				asksNone: Array.isArray(askFirst) && askFirst.length === 0,
 				stallReason,
 			}),
@@ -98,7 +112,7 @@ export function conclusion(
 		open === 0
 			? ""
 			: stallReason !== undefined
-				? `; ${escalation(stallReason, orchestratorDecisions === true && body === undefined)}`
+				? `; ${escalation(stallReason, accepts)}`
 				: `; it left ${open} finding(s) open, which the next round takes --responses for`;
 	return { disposition: "unrecorded", next: `next stop: ${why}${answer}` };
 }

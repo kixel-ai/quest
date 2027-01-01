@@ -136,6 +136,30 @@ fakes(
 	},
 );
 
+fakes(
+	"an orchestrator acceptance a base's review setting refuses names that setting, not protected paths",
+	async () => {
+		for (const [review, why] of [
+			["guarded", 'the base\'s quest.toml sets [repo] review = "guarded"'],
+			["strict", "the base's quest.toml is malformed or sets an unknown [repo] review"],
+		] as const) {
+			const { repo } = setup();
+			moveBase(repo, (dir) => write(dir, "quest.toml", `[repo]\ndecisions = "orchestrator"\nreview = "${review}"\n`));
+			git(repo, "merge", "-q", "--no-edit", "origin/main");
+			onGitHub(repo, [{ number: 12, body: "" }]);
+			try {
+				expect((await quest("--root", repo, "review")).code).toBe(0);
+				const res = await quest("--root", repo, "review", "accept", "--reason", "Ship.", "--orchestrator");
+				expect(res.code).toBe(3);
+				expect(res.stderr).toContain(`--orchestrator cannot accept findings on this PR, since ${why}`);
+				expect(res.stderr).not.toContain("protected paths");
+			} finally {
+				unstubAllGlobals();
+			}
+		}
+	},
+);
+
 fakes("orchestrator acceptances upload who accepted, on the reviewed head and carried past a base merge", async () => {
 	for (const carried of [false, true]) {
 		const s = setup();

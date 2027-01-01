@@ -17,6 +17,7 @@ shell_env_cache = true            # set false if a custom shellHook reads untrac
 ci = true                         # set false to strip CI from every task that sets no ci of its own
 auto_merge = true                 # set false so every PR into this branch waits for a person to pick it
 decisions = "maintainer"          # set "orchestrator" on low-blast-radius non-prod repos so coordinators decide waits, stalls, breaking titles, and Ask first gates other than trust_boundary and irreversible; destructive migrations stay with a person
+review = "sized"                  # set "guarded" where mistakes cost most, so two reviewer families read every PR at every size; the base's own setting decides (see review/seats.md)
 conventional_titles = true        # whether PR titles must be Conventional Commits; unset, only when the root has release-plz.toml or .release-plz.toml
 platforms = ["linux/aarch64", "linux/x86_64", "macos/aarch64"]  # what a task that names none targets
 primary = "linux/aarch64"         # the platform the portable gate runs on; this unless set

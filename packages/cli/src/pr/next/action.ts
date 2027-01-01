@@ -7,7 +7,7 @@ import { ARMS } from "@kixel-ai/quest-core/record";
 import { checkedWait, gate } from "@kixel-ai/quest-core/unblocked";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { model } from "../../review/models";
-import { fleet } from "../fleet";
+import { fleet, twoSeats } from "../fleet";
 
 /** What a coordinator can do, in the order `quest next` lists them. */
 export const ACTIONS = [
@@ -76,6 +76,8 @@ const routed = {
 	arm: s.nullable(s.enum(ARMS)),
 	cohort: s.nullable(s.string()),
 	models: s.array(routedModel),
+	/** Why two reviewers read the PR whatever its size. Absent when the size and the host's ladder decide. */
+	twoSeats: s.optional(twoSeats),
 };
 
 const dispatches = [

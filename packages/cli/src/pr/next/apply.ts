@@ -86,12 +86,7 @@ export async function applyNext(
 	ops: Operations & {
 		now?(): number;
 		target(): Promise<Target>;
-		read(at: Target): Promise<{
-			actions: NextAction[];
-			probes: ProbedHost[];
-			contributors: ReadonlySet<string>;
-			pools: Pools | null;
-		}>;
+		read(at: Target): Promise<{ actions: NextAction[]; probes: ProbedHost[]; pools: Pools | null }>;
 	},
 ): Promise<Report> {
 	const guard = loopGuard(root);
@@ -111,7 +106,7 @@ export async function applyNext(
 			fastForward(root, at, report);
 		}
 		stage = "plan";
-		const { actions, probes, contributors, pools } = await ops.read(at);
+		const { actions, probes, pools } = await ops.read(at);
 		const targets = new Set(actions.flatMap((item) => ("models" in item ? [item.pr ?? item.quest!] : [])));
 		let waits: Awaited<ReturnType<typeof spillWaits>>;
 		try {
@@ -125,7 +120,7 @@ export async function applyNext(
 			report.remaining.push(...actions);
 			return report;
 		}
-		await applyActions(report, actions, probes, guard, ops, { contributors, pools, afk, waits });
+		await applyActions(report, actions, probes, guard, ops, { pools, afk, waits });
 	} catch (error) {
 		if (error instanceof Refusal) throw error;
 		report.errors.push({ stage, code: "failed", message: message(error) });
@@ -139,7 +134,7 @@ function askAboutPark(
 	why: string,
 	afk: boolean,
 ): NextAction {
-	const { size, arm, cohort, models, fleet, ...common } = item;
+	const { size, arm, cohort, models, fleet, twoSeats, ...common } = item;
 	return {
 		...common,
 		action: "ask_human",
@@ -157,18 +152,16 @@ export async function applyActions(
 	guard: () => ReadonlySet<string>,
 	ops: Operations,
 	{
-		contributors,
 		pools = null,
 		afk = false,
 		waits,
 	}: {
-		contributors?: ReadonlySet<string>;
 		afk?: boolean;
 		pools?: Pools | null;
 		waits?: Awaited<ReturnType<typeof spillWaits>>;
 	} = {},
 ): Promise<void> {
-	const { rank, count } = placements(probes, contributors, pools);
+	const { rank, count } = placements(probes, pools);
 	const hosts = new Map(probes.map((at) => [at.host, at]));
 	for (const { host, error } of probes)
 		if (error !== null) report.errors.push({ stage: "probe", host, code: "failed", message: error });

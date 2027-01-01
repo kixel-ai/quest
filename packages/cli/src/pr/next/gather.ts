@@ -18,6 +18,7 @@ import {
 	MANIFEST_FILE,
 	orchestratorDecisions,
 	PROMOTION,
+	reviewGuard,
 } from "@kixel-ai/quest-core/manifest";
 import { handedBack } from "@kixel-ai/quest-core/pr-body";
 import { destructiveMigrationReason, MIGRATION, PICK_CLEARS } from "@kixel-ai/quest-core/pr-policy";
@@ -78,6 +79,8 @@ export interface PullState {
 	conventionalTitles?: string | null;
 	/** Whether its base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
 	orchestratorDecisions?: boolean;
+	/** Why its base's `quest.toml` guards every PR's review, or null when size decides. */
+	reviewGuard?: string | null;
 	/** Whether it is a planning PR that needs no pick of its own. */
 	routine: Routine | null;
 	/** Whether `quest pr park` can retire a draft into its base. */
@@ -118,6 +121,8 @@ export interface NextFacts {
 	afk: boolean;
 	/** Whether the upstream default branch's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
 	orchestratorDecisions?: boolean;
+	/** Why the upstream default branch's `quest.toml` guards every PR's review, or null when size decides. */
+	reviewGuard?: string | null;
 	/**
 	 * The PRs asked for by number, the only ones to get an action, or null for every PR, quest, and wait. `pulls` may
 	 * hold others that decide theirs.
@@ -235,6 +240,7 @@ export async function gather(
 						resolvesThreads,
 						workflows: workflowsAt(root, tip),
 						optOut,
+						guard: reviewGuard(read),
 						titles: conventionalTitles(read),
 						orchestrator,
 						parkable,
@@ -329,8 +335,8 @@ export async function gather(
 		),
 	);
 
-	const defaultOrchestrator =
-		required.get(defaultBranch)?.orchestrator ?? orchestratorDecisions(commitReader((args) => git(root, args), base));
+	const readDefault = commitReader((args) => git(root, args), base);
+	const defaultOrchestrator = required.get(defaultBranch)?.orchestrator ?? orchestratorDecisions(readDefault);
 	const facts: NextFacts = {
 		repository: name,
 		viewer,
@@ -356,6 +362,7 @@ export async function gather(
 				optOut: at?.optOut ?? null,
 				conventionalTitles: at?.titles ?? null,
 				orchestratorDecisions: at?.orchestrator ?? false,
+				reviewGuard: at?.guard ?? null,
 				parkable: at?.parkable ?? false,
 				routine: routines.get(sweep.number) ?? null,
 				recorded: records.get(sweep.number) ?? null,
@@ -367,6 +374,7 @@ export async function gather(
 		waiting: waiting.filter(({ pr }) => pr === null),
 		claims,
 		orchestratorDecisions: defaultOrchestrator,
+		reviewGuard: reviewGuard(readDefault),
 		...options,
 		only,
 	};

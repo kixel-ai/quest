@@ -143,10 +143,7 @@ export function registerNext(cli: Cli): void {
 					if (stale !== null) warn(stale);
 					const probes = await probing;
 					for (const { host, error } of probes) if (error !== null) warn(`${host}: ${error}`);
-					const contributors = facts.pulls
-						.filter(({ status }) => status?.author?.access !== "write")
-						.map(({ sweep }) => sweep.url);
-					return { invalid, facts, probes, actions, pools, contributors: new Set(contributors) };
+					return { invalid, facts, probes, actions, pools };
 				};
 				if (options.apply) {
 					const { Refusal } = await import("@kixel-ai/quest-core/errors");
@@ -175,7 +172,7 @@ export function registerNext(cli: Cli): void {
 				settle(
 					(async () => {
 						const at = await upstream();
-						const { invalid, facts, actions, probes, pools, contributors } = await read(at);
+						const { invalid, facts, actions, probes, pools } = await read(at);
 						if (options.back) {
 							const { repository } = at.up.github!;
 							const merged = await mergedAfk(await deps.reader(repository), repository, options.since ?? null);
@@ -184,7 +181,7 @@ export function registerNext(cli: Cli): void {
 								.map(({ sweep }) => sweep.url);
 							return { invalid, actions: back(actions, new Set(undecided), merged) };
 						}
-						const ranked = probes.length ? rankFleet(actions, probes, contributors, pools) : actions;
+						const ranked = probes.length ? rankFleet(actions, probes, pools) : actions;
 						warnSpill(ranked, warn);
 						return { invalid, actions: ranked };
 					})(),

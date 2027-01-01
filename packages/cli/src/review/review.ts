@@ -318,8 +318,8 @@ export async function runReviewEngine(
 
 	const { files, rules, guarded, docsOnly } = baseRules(root, baseSha, mergeBase, head);
 	const orchestrator = orchestratorDecisions(commitReader((args) => git(root, args), baseSha));
-	// Two reviewers read untrusted code and a protected path at every size, and no later round skips one.
-	const both = contributor !== null || guarded;
+	// Two reviewers read untrusted code and a guarded change at every size, and no later round skips one.
+	const both = contributor !== null || guarded !== null;
 
 	let level = levelAt(sized.size);
 	// Keep a PR whose saved Claude session already reviewed below xhigh (pre-pilot, pre-PR, or replaced PR) out of both
@@ -442,9 +442,10 @@ export async function runReviewEngine(
 				);
 			if (!author?.writer)
 				throw new ReviewRefusal("--orchestrator cannot accept findings without verified writer access");
+			if (guarded !== null)
+				throw new ReviewRefusal(`--orchestrator cannot accept findings on this PR, since ${guarded}`);
 			const changed = changedPaths(root, mergeBase, head);
 			const blocked =
-				(guarded ? "protected paths or CODEOWNERS" : null) ??
 				(changed.some((path) => /(?:^|\/)quest\.toml$/.test(path)) ? "quest.toml" : null) ??
 				(instructionReason(changed) !== null ? "agent rules, skills, or context" : null) ??
 				((prior?.askFirst ?? []).includes("trust_boundary") ? "trust boundaries" : null) ??
@@ -777,6 +778,7 @@ export async function runReviewEngine(
 		...attestedGates(rounds, state),
 		...(pull && { pull }),
 		...(orchestrator && { orchestratorDecisions: true }),
+		...(guarded !== null && { guarded: true }),
 		...(contributor && { body: contributor.body }),
 		outcomes: mergeOutcomes(state.pending, state.superseded),
 		state,

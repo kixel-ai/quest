@@ -341,6 +341,8 @@ export interface ReviewFields {
 	acceptedBy?: "maintainer" | "orchestrator";
 	/** Whether the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
 	orchestratorDecisions?: boolean;
+	/** Whether two reviewers read the change at every size, whose findings no orchestrator accepts. */
+	guarded?: boolean;
 	/** The seat whose session keys the run in Kixel Quest, absent for the pick's. */
 	runSeat?: ExtraSeat;
 	/** Every decision the branch's rounds flagged, which no one has settled; absent when none. */

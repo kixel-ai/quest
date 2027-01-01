@@ -14,8 +14,17 @@ import { canonicalModel } from "../telemetry/models-record";
 import type { NextAction, RoutedModel } from "./next/action";
 import { type RoutedAction, routeWork, withRoutes } from "./next/route";
 
+/** Why a dispatch's review seats two whatever its size. */
+export const twoSeats = s.object({
+	/** A clause such as `for a contributor's PR`. */
+	why: s.string(),
+	/** Whether it is a contributor's PR, whose code no session may check out. */
+	contributor: s.boolean,
+});
+export type TwoSeats = Infer<typeof twoSeats>;
+
 /** What ranking reads of an action: any `quest next` action is one. */
-type Placed = { pr?: string | null; needsEdits?: boolean } & (
+type Placed = { needsEdits?: boolean; twoSeats?: TwoSeats } & (
 	| {
 			action: RoutedAction;
 			hosts: Infer<typeof hostsNamed> | null;
@@ -198,6 +207,7 @@ const rankInput = s.object({
 		arm: s.optional(s.nullable(s.enum(ARMS))),
 		cohort: s.optional(s.nullable(s.string())),
 		needsEdits: s.optional(s.boolean),
+		twoSeats: s.optional(twoSeats),
 	}),
 	/** Rank a review as `--review-hosts` does: whatever the quest's hosts, and read-only on every one. */
 	readOnlyReview: s.optional(s.boolean),
@@ -216,7 +226,7 @@ export function rankWork(input: string): Fleet {
 		throw new InputError(error instanceof Error ? error.message : String(error));
 	}
 	if (new Set(probes.map(({ host }) => host)).size !== probes.length) throw new InputError("give each host once");
-	const { action, size, models, hosts = null, arm = null, cohort = null, needsEdits } = given.work;
+	const { action, size, models, hosts = null, arm = null, cohort = null, needsEdits, twoSeats } = given.work;
 	const work = {
 		action,
 		size,
@@ -224,12 +234,13 @@ export function rankWork(input: string): Fleet {
 		arm,
 		cohort,
 		needsEdits,
+		...(twoSeats && { twoSeats }),
 		models: withRoutes(action, size, { arm, cohort, models }),
 	};
 	if (given.readOnlyReview && !readOnlyReview(work))
 		throw new InputError("readOnlyReview needs a dispatch_review that quest review alone can settle");
 	const pools = given.readOnlyReview ? { hosts: [], reviewHosts: probes.map(({ host }) => host) } : null;
-	return placements(probes, new Set(), pools).rank(work, given.waitedMs).fleet!;
+	return placements(probes, pools).rank(work, given.waitedMs).fleet!;
 }
 
 /** `value` as a quest's snapshot. Another release may have printed it, so what ranking reads is checked. */
@@ -338,17 +349,19 @@ function obstacle({ host, probe }: { host: string; probe: HostProbe }, { harness
 	return sessionBound ? undefined : found;
 }
 
-/** Why `host` cannot finish work that ends in `quest review` at `level`, or null. A `contributor`'s PR seats two there. */
+/** Why `host` cannot finish work that ends in `quest review` at `level`, or null. It seats two there when `two` says why. */
 function unreviewable(
 	at: { host: string; probe: HostProbe },
 	level: Size,
-	contributor: boolean,
+	two: TwoSeats | undefined,
 	quota: Quota,
 ): string | null {
 	// The review runs there, on that host's own ladder; an older quest reports none and runs the built-in one.
 	const { seats: own, models } = at.probe.reviews?.[level] ?? REVIEWS[level];
-	const seats = contributor ? 2 : own;
-	if (models.length < seats) return `its models.json lists too few reviewers at ${level} for a contributor's PR`;
+	const seats = two ? 2 : own;
+	// Say why only where the host's own ladder would seat fewer.
+	const why = !two || own >= 2 ? "" : ` ${two.why}`;
+	if (models.length < seats) return `its models.json lists too few reviewers at ${level}${why}`;
 	for (const entry of models.slice(0, seats)) {
 		const found = obstacle(at, entry);
 		if (found?.state === "unsupported") return `${entry.harness} cannot review there: ${found.error}`;
@@ -357,7 +370,7 @@ function unreviewable(
 		const state = quota(at.probe, entry)?.remainingPercent === 0 ? "limited" : obstacle(at, entry)?.state;
 		return state === undefined ? [] : [`${entry.harness} ${state}`];
 	});
-	return models.length - out.length < seats ? `too few reviewers can run: ${out.join(", ")}` : null;
+	return models.length - out.length < seats ? `too few reviewers can run${why}: ${out.join(", ")}` : null;
 }
 
 /** Why `entry` cannot write on `host`, as `quest records route --passed` names it, or null. */
@@ -380,7 +393,6 @@ type Candidate = { host: string; probe: HostProbe | null; error: string | null }
 function place(
 	item: Extract<Placed, { action: RoutedAction }>,
 	{ host, probe, error }: Candidate,
-	contributor: boolean,
 	review: { builds: boolean } | null,
 	quota: Quota,
 ): { ranked: RankedHost; quota: QuotaReading | null } | string {
@@ -389,7 +401,8 @@ function place(
 	const pinned = os.length > 0 || arch.length > 0 || nix;
 	const unmet = probe === null ? null : unmetHosts({ os, arch, nix }, probe);
 	const unfit = unmet !== null || (probe === null && pinned);
-	const readOnly = review !== null && (contributor || !review.builds || unfit) ? { readOnly: true as const } : {};
+	const readOnly =
+		review !== null && (item.twoSeats?.contributor || !review.builds || unfit) ? { readOnly: true as const } : {};
 	if (probe === null) {
 		if (pinned && review === null) return `unknown whether it meets the quest's hosts: ${error}`;
 		const routeCommand = item.models[0]!.routeCommand;
@@ -398,7 +411,7 @@ function place(
 	if (unmet !== null && review === null) return unmet;
 	// An iterate's size is the work left, while its review covers the whole PR.
 	const level = item.action === "dispatch_iterate" ? DEFAULT_SIZE : item.size;
-	const broken = unreviewable({ host, probe }, level, contributor, quota);
+	const broken = unreviewable({ host, probe }, level, item.twoSeats, quota);
 	if (broken !== null) return broken;
 	const passed: Routing["passed"] = [];
 	for (const { harness, model, effort } of item.models) {
@@ -431,16 +444,14 @@ function place(
  * quota-reporting host in that tier omits it, ahead of unknown quota), then `--hosts` order; one whose probe failed
  * comes last. Hosts reporting the same `account` share their freshest reading so within-account ties keep `--hosts`
  * order. Each action is counted on its first host before the next is ranked, so a batch fills one host's CPUs or memory
- * before moving on. `contributors` holds the URLs of the PRs whose author cannot push to the base, which two reviewers
- * read. `pools` sends reviews to hosts of their own.
+ * before moving on. `pools` sends reviews to hosts of their own.
  */
 export function rankFleet<T extends Placed>(
 	actions: readonly T[],
 	probes: readonly ProbedHost[],
-	contributors: ReadonlySet<string> = new Set(),
 	pools: Pools | null = null,
 ): (T & { fleet?: Fleet })[] {
-	const { rank, count } = placements(probes, contributors, pools);
+	const { rank, count } = placements(probes, pools);
 	return actions.map((item) => {
 		const ranked = rank(item);
 		const first = ranked.fleet?.ranked[0];
@@ -516,11 +527,7 @@ function order(candidates: Placement[], recovering: boolean) {
  * Read-only plans count the first choice. An applied round counts only successful admissions, on the chosen host. A host
  * in both `pools` has one state, so a review there takes room from later builds.
  */
-export function placements(
-	probes: readonly ProbedHost[],
-	contributors: ReadonlySet<string> = new Set(),
-	pools: Pools | null = null,
-) {
+export function placements(probes: readonly ProbedHost[], pools: Pools | null = null) {
 	const state = probes.map((each): Candidate => ({ ...each }));
 	const shared = sharedAccountReadings(state);
 	const among = (hosts: readonly string[]) =>
@@ -535,11 +542,10 @@ export function placements(
 		// Only `--review-hosts` was given, which says nothing about where anything else may run.
 		if (pools !== null && !reviewing && pools.hosts.length === 0) return item as T;
 		const candidates = pools === null ? state : among(reviewing ? pools.reviewHosts : pools.hosts);
-		const contributor = item.pr != null && contributors.has(item.pr);
 		const excluded: Fleet["excluded"] = [];
 		const placed = candidates.flatMap((at) => {
 			const review = reviewing ? { builds: pools.hosts.includes(at.host) } : null;
-			const found = place(item, at, contributor, review, shared);
+			const found = place(item, at, review, shared);
 			if (typeof found !== "string") {
 				return [{ at, ...found }];
 			}

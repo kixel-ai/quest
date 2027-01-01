@@ -15,6 +15,7 @@ import {
 import { TASK_VISIBILITIES, type TaskVisibility } from "@kixel-ai/quest-protocol/task-cache";
 import { BYTES_EXPECTED, parseBytes } from "./bytes";
 import { InputError } from "./forge";
+import { DECISION_OWNERS, REVIEW_POLICIES } from "./manifest-decisions";
 import { matches, patternError } from "./paths";
 import { parseToml, TomlError } from "./toml";
 
@@ -173,9 +174,8 @@ interface ManifestFmt {
 	environment: Record<string, string>;
 }
 
-/** Who decides open quest and PR choices: the maintainer (default), or the orchestrator on low-blast-radius repos. */
-export const DECISION_OWNERS = ["maintainer", "orchestrator"] as const;
 export type DecisionOwner = (typeof DECISION_OWNERS)[number];
+export type ReviewPolicy = (typeof REVIEW_POLICIES)[number];
 
 /** The manifest's `[repo]` table. */
 interface ManifestRepo {
@@ -211,6 +211,8 @@ interface ManifestRepo {
 	autoMerge: boolean;
 	/** Who decides open quest and PR choices (`maintainer` by default, or `orchestrator`). The base's own manifest decides. */
 	decisions: DecisionOwner;
+	/** Whether every PR gets the guarded two-family review, whatever its size (`sized` by default). The base's own manifest decides. */
+	review: ReviewPolicy;
 	/**
 	 * Whether PR titles must be Conventional Commits, or null to follow whether the root holds a release-plz config. The
 	 * base's own manifest decides, as {@link conventionalTitles} reads it.
@@ -350,6 +352,7 @@ const REPO_KEYS = [
 	"ci",
 	"auto_merge",
 	"decisions",
+	"review",
 	"conventional_titles",
 	"os",
 	"arch",
@@ -715,6 +718,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		ci: true,
 		autoMerge: true,
 		decisions: "maintainer",
+		review: "sized",
 		conventionalTitles: null,
 		platforms: [...DEFAULT_PLATFORMS],
 		primary: "linux/aarch64",
@@ -746,6 +750,11 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		const value = DECISION_OWNERS.find((each) => each === table.decisions);
 		if (value !== undefined) repo.decisions = value;
 		else read.problem("[repo] decisions", 'expected "maintainer" or "orchestrator"');
+	}
+	if (table.review !== undefined) {
+		const value = REVIEW_POLICIES.find((each) => each === table.review);
+		if (value !== undefined) repo.review = value;
+		else read.problem("[repo] review", 'expected "sized" or "guarded"');
 	}
 	if (table.conventional_titles !== undefined)
 		repo.conventionalTitles = read.boolean("[repo] conventional_titles", table.conventional_titles) ?? null;
@@ -784,7 +793,7 @@ export function autoMergeOptOut(readFile: ReadFile): string | null {
 	return parsed.manifest.repo.autoMerge ? null : `the base's ${MANIFEST_FILE} sets [repo] auto_merge = false`;
 }
 
-export { orchestratorDecisions } from "./manifest-decisions";
+export { DECISION_OWNERS, orchestratorDecisions, REVIEW_POLICIES, reviewGuard } from "./manifest-decisions";
 
 /** The configs release-plz reads at a repository's root, whose changelogs and bumps come from conventional titles. */
 const RELEASE_PLZ_FILES = ["release-plz.toml", ".release-plz.toml"];

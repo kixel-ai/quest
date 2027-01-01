@@ -134,7 +134,8 @@ any work ([Headless agents](../routing.md#headless-agents)). `dispatch_iterate` 
 `size`, `arm`, `cohort`, and `models` (no `role`), sized by [the work left on the PR](../routing.md#size-an-iterate).
 `dispatch_review` adds the same fields, with the PR's recorded `## Models` size
 (M when absent), null arm and cohort, and `--role reviewing`, plus
-[`needsEdits`](#send-reviews-to-other-hosts). Its `models`
+[`needsEdits`](#send-reviews-to-other-hosts). Any dispatch has
+[`twoSeats`](#choose-a-host) when two reviewers read it whatever its size. Its `models`
 rank the delegate that runs `/quest-review`. The chosen host seats the actual
 reviewers from its own review ladder.
 When the `quest` running it is older than the latest release, stderr says so.
@@ -169,7 +170,9 @@ available. Starts check reviewer availability at the quest's size and reviews
 at the recorded PR size. Iterates check at M because their own size covers
 only the work left. XS and S need one reviewer and larger sizes need two unless
 [that host's `models.json`](../routing.md#configure-a-hosts-models) says otherwise.
-A PR by a non-writer always needs two, including an in-base bot exempt from the security pass.
+A PR by a non-writer, including an in-base bot exempt from the security pass, and
+work into a base whose `quest.toml` sets `[repo] review = "guarded"`, always need
+two, and their dispatch says why in `twoSeats`. No wait for a busy host lifts this.
 
 Hosts sharing an account use the same quota for both writer and reviewer
 selection. The freshest model-specific reading takes precedence unless the
@@ -247,7 +250,8 @@ once, and a review placed there takes room from later builds.
 
 A ranked host, and an `--apply` dispatch to it, has `readOnly: true` when it is not
 in `--hosts`, does not meet or cannot be shown to meet `## Hosts`, or reviews a
-contributor's PR. Plain output marks it `(read-only)`. That session runs only:
+contributor's PR. A base with `[repo] review = "guarded"` still needs two reviewers
+there, but does not by itself make a review read-only. Plain output marks it `(read-only)`. That session runs only:
 
 ```sh
 quest --root <clean-base> review <pr-url>

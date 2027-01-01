@@ -3,6 +3,7 @@
 import { posix } from "node:path";
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import type { FileChange } from "@kixel-ai/quest-core/forge";
+import { commitReader, reviewGuard } from "@kixel-ai/quest-core/manifest";
 import { changesCodeowners, INSTRUCTIONS, matches, protectedReason } from "@kixel-ai/quest-core/paths";
 import { git } from "../sys/git";
 import { exists, show } from "./history";
@@ -54,19 +55,22 @@ export function changedFiles(
 
 /**
  * What a round of `mergeBase..head` follows from the base commit `base`: the instructions for every path it changes
- * and the base's REVIEW.md, if any. `guarded` is whether it changes a protected path or the code owners, which two
- * reviewers read at every size, and `docsOnly` whether one reviewer is otherwise enough at every size.
+ * and the base's REVIEW.md, if any. `guarded` is why two reviewers read it at every size, or null: it changes a
+ * protected path or the code owners, or the base's `quest.toml` guards every PR. `docsOnly` is whether one reviewer is otherwise enough at every size.
  */
 export function baseRules(
 	root: string,
 	base: string,
 	mergeBase: string,
 	head: string,
-): { files: Instructions[]; rules: string | null; guarded: boolean; docsOnly: boolean } {
+): { files: Instructions[]; rules: string | null; guarded: string | null; docsOnly: boolean } {
 	const changed = changedPaths(root, mergeBase, head);
 	return {
 		files: baseInstructions(root, base, changed),
-		guarded: protectedReason(changed) !== null || changesCodeowners(changed),
+		guarded:
+			protectedReason(changed) !== null || changesCodeowners(changed)
+				? "it changes protected paths or CODEOWNERS"
+				: reviewGuard(commitReader((args) => git(root, args), base)),
 		docsOnly: docsOnly(changed),
 		rules: exists(root, base, "REVIEW.md") ? show(root, base, "REVIEW.md") : null,
 	};

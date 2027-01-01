@@ -11,7 +11,7 @@ import type { Round, Started } from "../src/review/types";
 import { enableExperiments } from "./fixture";
 import { configureIngest } from "./kixel-fakes";
 import { accept, FINDING, fakes, git, quest, questFrom, review, setup, UNRECORDED, write } from "./review-fakes";
-import { onGitHub, reviewersOf } from "./review-shared";
+import { moveBase, onGitHub, reviewersOf } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
@@ -478,6 +478,29 @@ fakes("open findings escalate once they stall, with no lock, until a writer comm
 	}
 });
 
+fakes("a stall offers the orchestrator an acceptance only where the base does not guard every review", async () => {
+	for (const review of ["sized", "guarded"]) {
+		const { repo } = setup();
+		moveBase(repo, (dir) => write(dir, "quest.toml", `[repo]\ndecisions = "orchestrator"\nreview = "${review}"\n`));
+		git(repo, "merge", "-q", "--no-edit", "origin/main");
+		onGitHub(repo, [{ number: 11, body: "" }]);
+		try {
+			expect((await quest("--root", repo, "review")).code).toBe(0);
+			write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n2. The fix is in src/lib.ts.\n");
+			stubEnv("FAKE_DISPOSITION", "open");
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 6, rationale: "Needs work.", findings: [] }));
+			const again = () => quest("--root", repo, "review", "--responses", join(repo, ".tmp", "responses.md"));
+			await again();
+			const { stdout } = await again();
+			expect(stdout).toContain("next escalate: ");
+			expect(stdout.includes("accept findings with --orchestrator"), review).toBe(review === "sized");
+		} finally {
+			unstubAllGlobals();
+			unstubAllEnvs();
+		}
+	}
+});
+
 fakes("open findings escalate without an ingest token", async () => {
 	const { repo } = setup();
 	onGitHub(repo, [{ number: 11, body: "" }]);
@@ -545,6 +568,70 @@ fakes("an acceptance needs the user's attestation", async () => {
 	} finally {
 		unstubAllGlobals();
 	}
+});
+
+fakes("a base's review setting seats two at every size, docs-only or not, and only the base's own counts", async () => {
+	enableExperiments();
+	stubEnv("FAKE_REPLY", JSON.stringify({ reviewed: true, score: 10, rationale: "Ready.", findings: [] }));
+	const at = async (repo: string, size: Size, fresh: boolean) => {
+		const queued: Started[] = [];
+		const result = await review(
+			{ root: repo, size, fresh },
+			{
+				env: process.env,
+				queue: (session) => queued.push(session),
+				// Unguarded code at M and up would draw arm B, Opus at xhigh.
+				posting: async () => ({ repository: "acme/widget", repositoryId: 1, number: 5 }),
+				author: async () => ({ writer: true, login: "acme", body: "", comments: [] }),
+			},
+		);
+		const experiments = queued.map(({ routing }) => routing?.experiments?.[REVIEW_OPUS_XHIGH.id]);
+		return { rounds: result.rounds.map((r) => `${r.reviewer} ${r.effort}`), experiments };
+	};
+	const SIZED: Size[] = ["XS", "S", "M", "L", "XL"];
+	const edit = (repo: string, path: string, text: string) => {
+		write(repo, path, text);
+		git(repo, "add", "-A");
+		git(repo, "commit", "-qm", "edit");
+	};
+	const based = (manifest: string, docs: boolean) => {
+		const { repo } = setup();
+		moveBase(repo, (dir) => write(dir, "quest.toml", manifest));
+		git(repo, "fetch", "-q", "origin");
+		if (docs) git(repo, "reset", "-q", "--hard", "origin/main");
+		else git(repo, "merge", "-q", "--no-edit", "origin/main");
+		if (docs) edit(repo, "docs/a.md", "# A\n");
+		return repo;
+	};
+	const GUARDED = '[repo]\nreview = "guarded"\n';
+	for (const docs of [false, true]) {
+		const repo = based(GUARDED, docs);
+		for (const size of SIZED) {
+			const first = await at(repo, size, true);
+			expect(first.rounds, `${size} docs=${docs}`).toEqual([
+				`claude ${size === "XS" ? "medium" : "high"}`,
+				`codex ${size === "XL" ? "high" : "medium"}`,
+			]);
+			expect(first.experiments).not.toContain("B");
+			expect(first.experiments).not.toContain("A");
+			// A later round that touches no new file would otherwise skip the second seat.
+			edit(repo, docs ? "docs/a.md" : "src/lib.ts", `export const at = "${size}";\n`);
+			expect((await at(repo, size, false)).rounds, `${size} docs=${docs} again`).toHaveLength(2);
+		}
+	}
+
+	// A head that weakens the setting stays guarded by its base, as it does on a base nothing can read.
+	const weakened = based(GUARDED, false);
+	edit(weakened, "quest.toml", '[repo]\nreview = "sized"\n');
+	expect((await at(weakened, "S", true)).rounds).toHaveLength(2);
+	for (const broken of ["[repo\n", '[repo]\nreview = "strict"\n'])
+		expect((await at(based(broken, false), "S", true)).rounds, broken).toHaveLength(2);
+	// A head cannot guard itself, and any other base is sized.
+	const itself = setup().repo;
+	edit(itself, "quest.toml", GUARDED);
+	expect((await at(itself, "S", true)).rounds).toHaveLength(1);
+	for (const sized of ['[repo]\nreview = "sized"\n', '[repo]\nmerge = "main"\n'])
+		expect((await at(based(sized, false), "S", true)).rounds, sized).toHaveLength(1);
 });
 
 fakes(

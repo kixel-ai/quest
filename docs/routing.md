@@ -74,14 +74,17 @@ change; every size you leave out keeps its built-in ladder:
 - `harness` is `claude`, `codex`, or `agy`. `effort` is `low`,
   `medium`, `high`, or `xhigh`, never `max`.
 - A guarded PR seats two reviewers whatever `seats` says, and a docs-only one
-  seats one ([Levels and seats](review/seats.md)). List models of at least two harnesses at every size you
+  seats one ([Levels and seats](review/seats.md)). A repository guards every PR with
+  `[repo] review = "guarded"` in its `quest.toml`, which says what its mistakes cost and never
+  which models, efforts, or seats answer them. List models of at least two harnesses at every size you
   change, or `quest review` refuses a guarded PR there.
 - Replacing any size of `writers` keeps the host out of the writer A/B at every
   size, and replacing any size of `reviews` keeps it out of the reviewer A/B
   ([`review-opus-xhigh`](review/seats.md)), so your ladder always leads. Work kept out records `excluded`, so the
   experiments panel does not count it as a missing draw.
 - `quest next --hosts` ranks writers by the file of the host it runs on, and checks that each
-  host's reviewers can run by that host's own `reviews`.
+  host's reviewers can run by that host's own `reviews`, two of them for a contributor's PR or a
+  repository that guards every PR.
 - `quest triage` runs the `M` review ladder's `claude` model, and fails without one.
 
 A file that is malformed, holds an unknown field, or breaks a rule above fails

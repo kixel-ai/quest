@@ -156,19 +156,24 @@ test("a contributor's PR goes only to a host that can seat two reviewers, whatev
 		probed("single", { reviews: { M: { seats: 1, models: [opus!] } } }),
 		probed("both"),
 	];
-	const place = (contributors?: ReadonlySet<string>) => {
-		const [item] = rankFleet(plan(facts({ pulls: [pull({ reviewRecord: null })] })), probes, contributors);
+	const place = (access: "read" | "write") => {
+		const given = facts({ pulls: [pull({ reviewRecord: null })] });
+		given.pulls[0]!.status!.author = { login: "author", access };
+		const [item] = rankFleet(plan(given), probes);
 		expect(item).toMatchObject({ action: "dispatch_review", pr: url });
 		const { ranked, excluded } = item!.fleet!;
 		return { names: ranked.map(({ host }) => host), excluded: excluded.map(({ host, why }) => `${host}: ${why}`) };
 	};
-	const missing = "too few reviewers can run: codex missing, agy missing";
-	expect(place()).toEqual({ names: ["one", "backup", "single", "both"], excluded: [`missing: ${missing}`] });
-	expect(place(new Set([url]))).toEqual({
+	const missing = "codex missing, agy missing";
+	expect(place("write")).toEqual({
+		names: ["one", "backup", "single", "both"],
+		excluded: [`missing: too few reviewers can run: ${missing}`],
+	});
+	expect(place("read")).toEqual({
 		names: ["backup", "both"],
 		excluded: [
-			`missing: ${missing}`,
-			`one: ${missing}`,
+			`missing: too few reviewers can run: ${missing}`,
+			`one: too few reviewers can run for a contributor's PR: ${missing}`,
 			"single: its models.json lists too few reviewers at M for a contributor's PR",
 		],
 	});
@@ -600,7 +605,36 @@ test("a review dispatch uses the recorded size for both host seats and the deleg
 		routeCommand: `${route(third!)} --passed ${passed(first!)}=missing --passed ${passed(second!)}=limited`,
 	});
 	expect(rankWork(JSON.stringify({ hosts: probes, work: review }))).toEqual(ranked!.fleet!);
-	expect(rankFleet([review!], probes, new Set([review!.pr!]))[0]!.fleet!.ranked).toEqual([]);
+	expect(
+		rankFleet([{ ...review!, twoSeats: { why: "for a test", contributor: false } }], probes)[0]!.fleet!.ranked,
+	).toEqual([]);
+});
+
+test("a base that guards every review places its PRs and new quests only where two reviewers can run", () => {
+	const guard = 'the base\'s quest.toml sets [repo] review = "guarded"';
+	const one = probed("one", { reviewers: { ...all, codex: bad("missing"), agy: bad("missing") } });
+	const placed = (own: string | null, upstream: string | null) => {
+		const body = "## Models\n\n- Size: XS";
+		const given = facts({
+			docs: tree({ "a.md": "" }, "XS"),
+			claims: [],
+			pulls: [{ ...pull({ reviewRecord: null, body }), reviewGuard: own }],
+			reviewGuard: upstream,
+		});
+		given.pulls[0]!.status!.author = { login: "writer", access: "write" };
+		return Object.fromEntries(
+			rankFleet(plan(given), [one, probed("both")]).map(({ action, fleet }) => [
+				action,
+				[fleet!.ranked.map(({ host }) => host), fleet!.excluded.map(({ why }) => why)],
+			]),
+		);
+	};
+	const open = [["one", "both"], []];
+	const guarded = [["both"], [`too few reviewers can run since ${guard}: codex missing, agy missing`]];
+	expect(placed(null, null)).toEqual({ dispatch_review: open, dispatch_start: open });
+	// Each PR follows its own base, and a quest with no PR yet the default branch.
+	expect(placed(guard, null)).toEqual({ dispatch_review: guarded, dispatch_start: open });
+	expect(placed(null, guard)).toEqual({ dispatch_review: open, dispatch_start: guarded });
 });
 
 test("the freshest account quota decides writer fallbacks and reviewer seats independently of host order", () => {
@@ -636,7 +670,7 @@ test("the freshest account quota decides writer fallbacks and reviewer seats ind
 				const { ranked, excluded } = fleetOf([...group, probed("unknown")]);
 				// A review-only host can report a fresher account balance than the build host.
 				const pools = { hosts: ["old"], reviewHosts: ["new"] };
-				const [build] = rankFleet(starts(tree({ "c.md": "" }, "S")), group, undefined, pools);
+				const [build] = rankFleet(starts(tree({ "c.md": "" }, "S")), group, pools);
 				expect(build!.fleet!.ranked.map(({ host, entry }) => [host, entry])).toEqual(
 					review ? [["old", writer ? 0 : 1]] : [],
 				);
@@ -683,6 +717,65 @@ test.each(["load", "queue"] as const)(
 		expect(() => rankWork(JSON.stringify({ hosts: [primary(-1)], work }))).toThrow("busyForMs");
 	},
 );
+
+test("a spill never takes guarded work to a host without two ready reviewers, before or after its wait", () => {
+	const missing = { ...all, codex: bad("missing"), agy: bad("missing") };
+	const two = { why: "since the base guards it", contributor: false };
+	const body = "## Models\n\n- Size: XS";
+	const given = facts({
+		docs: tree({ "a.md": "" }, "XS"),
+		claims: [],
+		pulls: [
+			{ ...pull({ reviewRecord: null, body }, 1), reviewGuard: "the base guards it" },
+			pull({ mergeable: "conflicting" }, 2),
+		],
+		reviewGuard: "the base guards it",
+	});
+	given.pulls[1]!.reviewGuard = "the base guards it";
+	const guarded = plan(given);
+	expect(guarded.map(({ action }) => action).sort()).toEqual(["dispatch_iterate", "dispatch_review", "dispatch_start"]);
+	const busy = (busyForMs: number, reviewers: NonNullable<Parameters<typeof probed>[1]>["reviewers"] = all) =>
+		probed("busy", { ready: false, reason: "queue", busyForMs, reviewers });
+	const one = probed("one", { reviewers: missing });
+	const spent = probed("spent", { quota: { codex: percent(0), agy: percent(0) } });
+	const hot = probed("hot", { load: 36 });
+	for (const item of guarded) {
+		expect(item).toMatchObject({ twoSeats: two });
+		// An iterate's review is at M, which seats two everywhere.
+		const sized = item.action === "dispatch_iterate";
+		const check = (hosts: ProbedHost[], waitedMs: number, names: string[], retryAfterMs?: number) => {
+			const reviewHosts = hosts.map(({ host }) => host);
+			const fleets = [rankWork(JSON.stringify({ hosts, work: item, waitedMs }))];
+			if (waitedMs === 0)
+				fleets.push(
+					rankFleet([item], hosts)[0]!.fleet!,
+					rankFleet([item], hosts, { hosts: reviewHosts, reviewHosts })[0]!.fleet!,
+				);
+			if (item.action === "dispatch_review")
+				fleets.push(rankWork(JSON.stringify({ hosts, work: item, waitedMs, readOnlyReview: true })));
+			for (const fleet of fleets) {
+				expect(fleet.ranked.map(({ host }) => host)).toEqual(names);
+				expect(fleet.retryAfterMs).toBe(retryAfterMs);
+				for (const { host, why } of fleet.excluded)
+					if (host === "one" || host === "spent")
+						expect(why).toStartWith(`too few reviewers can run${sized ? "" : ` ${two.why}`}: codex`);
+			}
+		};
+		// The idle one-family hosts would end an unguarded wait at once. Here only `hot` can, once the minute is up.
+		const hosts = (age: number) => [busy(age), one, spent, hot];
+		check(hosts(0), 0, ["busy"], SPILL_WAIT_MS);
+		check(hosts(0), SPILL_WAIT_MS - 1, ["busy"], 1);
+		check(hosts(0), SPILL_WAIT_MS, ["hot", "busy"]);
+		check(hosts(SPILL_WAIT_MS), 0, ["hot", "busy"]);
+		// With no other host to seat two, expiry changes nothing.
+		for (const waitedMs of [0, SPILL_WAIT_MS, SPILL_WAIT_MS * 10]) check([busy(0), one, spent], waitedMs, ["busy"]);
+		// Nor does a host that could never take the work hold it up.
+		check([busy(0, missing), hot], 0, ["hot"]);
+	}
+	const open = plan(facts({ docs: tree({ "a.md": "" }, "XS"), claims: [] }))[0]!;
+	expect(open).not.toHaveProperty("twoSeats");
+	expect(rankFleet([open], [busy(0), one, hot])[0]!.fleet!.ranked.map(({ host }) => host)).toEqual(["one", "busy"]);
+});
 
 test("watermark uses unrounded commitments and both pressure windows, only below an eligible preferred host", () => {
 	const busy = probed("arm", { ready: false, reason: "load", busyForMs: 0 });
@@ -740,13 +833,13 @@ const spread = (...given: Parameters<typeof rankFleet>) =>
 test("review hosts take reviews off the quest's platform, read-only, and never a build", () => {
 	const probes = [probed("x64"), arm("arm"), { host: "down", probe: null, error: "refused" } as const];
 	const actions = pinned();
-	expect(spread(actions, probes, undefined, { hosts: ["x64"], reviewHosts: ["arm", "x64", "down"] })).toEqual({
+	expect(spread(actions, probes, { hosts: ["x64"], reviewHosts: ["arm", "x64", "down"] })).toEqual({
 		dispatch_iterate: ["x64"],
 		dispatch_review: ["(arm)", "x64", "(down)"],
 		dispatch_start: ["x64"],
 	});
 	// Being listed in --hosts as well does not make a host fit to build.
-	expect(spread(actions, probes, undefined, { hosts: ["arm", "down", "x64"], reviewHosts: ["down", "arm"] })).toEqual({
+	expect(spread(actions, probes, { hosts: ["arm", "down", "x64"], reviewHosts: ["down", "arm"] })).toEqual({
 		dispatch_iterate: ["x64"],
 		dispatch_review: ["(arm)", "(down)"],
 		dispatch_start: ["x64"],
@@ -758,7 +851,7 @@ test("review hosts take reviews off the quest's platform, read-only, and never a
 		dispatch_start: ["x64"],
 	});
 	// Without --hosts, nothing says where a build may go.
-	const alone = rankFleet(actions, probes, undefined, { hosts: [], reviewHosts: ["x64"] });
+	const alone = rankFleet(actions, probes, { hosts: [], reviewHosts: ["x64"] });
 	expect(alone.map(({ fleet }) => fleet?.ranked.map(({ readOnly }) => readOnly))).toEqual([
 		undefined,
 		[true],
@@ -780,8 +873,42 @@ test("review hosts still need reviewers, and a contributor's PR is read-only eve
 		probed("x64"),
 	];
 	const pools = { hosts: ["x64"], reviewHosts: probes.map(({ host }) => host) };
-	expect(spread(review, probes, undefined, pools)).toEqual({ dispatch_review: ["(one)", "x64"] });
-	expect(spread(review, probes, new Set([review[0]!.pr!]), pools)).toEqual({ dispatch_review: ["(x64)"] });
+	expect(spread(review, probes, pools)).toEqual({ dispatch_review: ["(one)", "x64"] });
+	expect(
+		spread([{ ...review[0]!, twoSeats: { why: "for a contributor's PR", contributor: true } }], probes, pools),
+	).toEqual({
+		dispatch_review: ["(x64)"],
+	});
+});
+
+test("a base that guards every review needs two reviewers on review hosts, and its writers' PRs stay open to builders", () => {
+	const guard = 'the base\'s quest.toml sets [repo] review = "guarded"';
+	const spent = { codex: percent(0), agy: percent(0) };
+	const probes = [
+		arm("one", { reviewers: { ...all, codex: bad("missing"), agy: bad("missing") } }),
+		arm("spent", { quota: spent }),
+		arm("arm"),
+		probed("x64"),
+	];
+	const pools = { hosts: ["x64"], reviewHosts: probes.map(({ host }) => host) };
+	const placed = (reviewGuard: string | null, author: "write" | "read") => {
+		const docs = tree({ "a.md": X86 }, "XS");
+		const body = "## Models\n\n- Size: XS";
+		const given = facts({ docs, pulls: [{ ...pull({ reviewRecord: null, body }), reviewGuard }] });
+		given.pulls[0]!.status!.author = { login: "someone", access: author };
+		const review = plan(given).filter(({ action }) => action === "dispatch_review");
+		const [item] = rankFleet(review, probes, pools);
+		const { ranked, excluded } = item!.fleet!;
+		return [ranked.map(({ host, readOnly }) => (readOnly ? `(${host})` : host)).sort(), excluded];
+	};
+	const short = (why: string) => [
+		{ host: "one", why: `too few reviewers can run ${why}: codex missing, agy missing` },
+		{ host: "spent", why: `too few reviewers can run ${why}: codex limited, agy limited` },
+	];
+	expect(placed(null, "write")).toEqual([["(arm)", "(one)", "(spent)", "x64"], []]);
+	// Two seats are about risk, and only a contributor's code is unsafe to check out.
+	expect(placed(guard, "write")).toEqual([["(arm)", "x64"], short(`since ${guard}`)]);
+	expect(placed(guard, "read")).toEqual([["(arm)", "(x64)"], short("for a contributor's PR")]);
 });
 
 const settled = "## Waiting\n\n- [x] Maintainer: which?\n  - One (Recommended) - why\n  - Two - why not\n";
@@ -794,7 +921,7 @@ test.each([
 	const [item] = plan(facts({ docs, pulls: [pull(given as Given)] }));
 	expect(item).toMatchObject({ action: "dispatch_review", reasons: [{ code }], needsEdits: true });
 	const probes = [probed("x64"), arm("arm")];
-	expect(spread([item!], probes, undefined, { hosts: ["x64"], reviewHosts: ["arm"] })).toEqual({
+	expect(spread([item!], probes, { hosts: ["x64"], reviewHosts: ["arm"] })).toEqual({
 		dispatch_review: ["x64"],
 	});
 	expect(() => rankWork(JSON.stringify({ hosts: probes, work: item, readOnlyReview: true }))).toThrow("readOnlyReview");
@@ -838,11 +965,11 @@ test("a host in both pools has one capacity, so a review there displaces the nex
 	);
 	const probes = [probed("both", { headroom: 4 }), probed("spare")];
 	const pools = { hosts: ["both", "spare"], reviewHosts: ["both"] };
-	expect(spread([review!, start!], probes, undefined, pools)).toEqual({
+	expect(spread([review!, start!], probes, pools)).toEqual({
 		dispatch_review: ["both"],
 		dispatch_start: ["spare", "both"],
 	});
-	expect(spread([start!], probes, undefined, pools)).toEqual({ dispatch_start: ["both", "spare"] });
+	expect(spread([start!], probes, pools)).toEqual({ dispatch_start: ["both", "spare"] });
 });
 
 test("read-only reviews keep their pool and restrictions when the spill clock expires", () => {

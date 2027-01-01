@@ -13,7 +13,10 @@ an older one, except when accepting the same head. `XS` and `S` seat one reviewe
 at every size, at its level's effort, unless it touches agent or review instructions such as
 `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `VISION.md`, `CONTRIBUTING.md`, rules, or skills. A contributor's PR, and one that touches
 `.github/workflows/`, `.github/actions/`, or a `CODEOWNERS` file GitHub reads, is
-guarded: it seats two at every size. Claude Code, Codex, and Antigravity review.
+guarded: it seats two at every size. So is every PR into a base whose [`quest.toml`](../ci.md)
+sets `[repo] review = "guarded"`, docs-only ones included. Only the base's own file counts, so a PR that removes the
+setting is still reviewed under it, and one that adds it is not. A base `quest.toml` that is malformed, a symlink, or
+names an unknown `review` guards too. A review that passed before the base set it still counts on its head. Claude Code, Codex, and Antigravity review.
 The seats go in order to the first reviewers that can run. One that cannot (missing, logged out, unconfined, or at
 its usage limit) or explicitly declines with `reviewed=false` passes its seat to the next, so Antigravity's Neon starts
 while Opus or Astra is out and keeps Seat 2 while its continuing session remains selected. Too few left to fill the seats is an outage until another can run. These are the built-in

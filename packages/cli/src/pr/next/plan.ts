@@ -18,6 +18,7 @@ import { type CheckedWait, unblocked } from "@kixel-ai/quest-core/unblocked";
 import { isPhysicalWait, onMaintainer, standingWaits } from "@kixel-ai/quest-core/waiting";
 import { leavesFindings } from "../../review/hydrate";
 import { DEFAULT_SIZE, ladders, questWriters } from "../../review/models";
+import type { TwoSeats } from "../fleet";
 import { iterateWriters } from "../writers";
 import { ACTIONS, JUDGE, type JudgeGate, type NextAction, reason } from "./action";
 import { classify } from "./classify";
@@ -26,6 +27,12 @@ import { iterateSize, withRoutes } from "./route";
 
 /** Branches quest's own skills and commands open, which their skill or quest already covers. */
 const SKILL_BRANCH = /^(?:quest-[a-z]+|retire)\//;
+
+/** A dispatch's {@link TwoSeats}: a contributor's PR, or a base that guards every review. */
+const seated = (guard: string | null | undefined, contributor = false): { twoSeats?: TwoSeats } => {
+	if (contributor) return { twoSeats: { why: "for a contributor's PR", contributor } };
+	return guard ? { twoSeats: { why: `since ${guard}`, contributor } } : {};
+};
 
 const judging = (gates: readonly JudgeGate[]) => gates.map((gate) => ({ gate, question: JUDGE[gate] }));
 
@@ -88,6 +95,7 @@ export function plan(facts: NextFacts): NextAction[] {
 			};
 			return [{ ...item, action, hold }];
 		}
+		const seats = seated(state.reviewGuard, status?.author?.access !== "write");
 		if (action === "dispatch_review") {
 			// This session runs /quest-review. Keep the review ladder so Neon still covers review-only fallbacks.
 			const size = recordedSize(pull.body) ?? DEFAULT_SIZE;
@@ -97,7 +105,7 @@ export function plan(facts: NextFacts): NextAction[] {
 			const needsEdits =
 				reasons.some(({ code }) => code === "cleared_wait" || code === "decisions_pending") ||
 				(answers && leavesFindings(state.recorded!.progress));
-			return [{ ...item, action, needsEdits, size, ...route, models: withRoutes(action, size, route) }];
+			return [{ ...item, action, needsEdits, size, ...route, models: withRoutes(action, size, route), ...seats }];
 		}
 		if (action === "dispatch_iterate") {
 			const doc = byPath.get(named);
@@ -109,7 +117,15 @@ export function plan(facts: NextFacts): NextAction[] {
 				doc ? questRole(doc) : "code",
 			);
 			return [
-				{ ...item, action, size: sized, arm, cohort, models: withRoutes(action, sized, { arm, cohort, models }) },
+				{
+					...item,
+					action,
+					size: sized,
+					arm,
+					cohort,
+					models: withRoutes(action, sized, { arm, cohort, models }),
+					...seats,
+				},
 			];
 		}
 		if (action === "decide") return [{ ...item, action, gates: null }];
@@ -134,6 +150,8 @@ export function plan(facts: NextFacts): NextAction[] {
 		return {
 			...common(path),
 			action: "dispatch_start",
+			// Its PR opens into the default branch.
+			...seated(facts.reviewGuard),
 			reasons: [reason(cleared.length ? "cleared_wait" : "ready_quest")],
 			judge: judging([
 				...(cleared.length ? (["wait_cleared"] as const) : []),

@@ -125,7 +125,8 @@ export function ladders(): Ladders {
 }
 
 /**
- * `level`'s ladder, seating two when `guarded`: a contributor's PR, or a change to a protected path or the code owners.
+ * `level`'s ladder, seating two when `guarded`: a contributor's PR, a change to a protected path or the code owners, or any PR
+ * into a base whose `quest.toml` sets `[repo] review = "guarded"`.
  * Any other of documents alone (`docsOnly`) seats one, at the level's effort. `opusXhigh` raises Claude's `high`
  * effort to `xhigh` for the reviewer effort pilot on unguarded M–XL writer PRs.
  */

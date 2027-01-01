@@ -1,4 +1,4 @@
-// The repository decision owner, kept in a small protected module because it controls landing autonomy.
+// The repository decision owner and review policy, kept in a small protected module because they control landing autonomy.
 
 import { parseToml, TomlError } from "./toml";
 
@@ -19,23 +19,36 @@ export function unreadableManifest(error: unknown): boolean {
 	);
 }
 
-const decision = (source: DecisionSource): { ok: true; value: string } | { ok: false } => {
-	if (source === null) return { ok: true, value: "maintainer" };
+/** Who decides open quest and PR choices: the maintainer (default), or the orchestrator on low-blast-radius repos. */
+export const DECISION_OWNERS = ["maintainer", "orchestrator"] as const;
+
+/** How `quest review` seats a PR: by its size (default), or guarded, with two reviewer families at every size. */
+export const REVIEW_POLICIES = ["sized", "guarded"] as const;
+
+/**
+ * `source`'s `[repo] <key>`, or the first of `values` when it sets none. Only this key is read, so a manifest written
+ * for another quest release still answers.
+ */
+const setting = <T extends string>(
+	source: DecisionSource,
+	key: string,
+	values: readonly [T, ...T[]],
+): { ok: true; value: T } | { ok: false } => {
+	if (source === null) return { ok: true, value: values[0] };
 	if (source.kind !== "file") return { ok: false };
 	try {
-		const root = parseToml(source.text);
-		const repo = root.repo;
-		if (repo === undefined) return { ok: true, value: "maintainer" };
+		const { repo = {} } = parseToml(source.text);
 		if (typeof repo !== "object" || repo === null || Array.isArray(repo)) return { ok: false };
-		const value = (repo as Record<string, unknown>).decisions;
-		return value === undefined || value === "maintainer" || value === "orchestrator"
-			? { ok: true, value: value ?? "maintainer" }
-			: { ok: false };
+		const { [key]: given = values[0] } = repo as Record<string, unknown>;
+		const value = values.find((each) => each === given);
+		return value === undefined ? { ok: false } : { ok: true, value };
 	} catch (error) {
 		if (error instanceof TomlError) return { ok: false };
 		throw error;
 	}
 };
+
+const decision = (source: DecisionSource) => setting(source, "decisions", DECISION_OWNERS);
 
 /** Why changing the repository decision owner needs a maintainer pick, or null when it does not. */
 export function repoDecisionsChanged(base: DecisionSource, head: DecisionSource): string | null {
@@ -52,4 +65,14 @@ export function orchestratorDecisions(readFile: DecisionReader): boolean {
 	const source = readFile(MANIFEST_FILE);
 	const parsed = decision(source);
 	return parsed.ok && parsed.value === "orchestrator";
+}
+
+/**
+ * Why the base whose tree `readFile` reads guards every PR, or null when size decides. A manifest that cannot be read,
+ * or names an unknown policy, may hide the setting, so it guards too.
+ */
+export function reviewGuard(readFile: DecisionReader): string | null {
+	const parsed = setting(readFile(MANIFEST_FILE), "review", REVIEW_POLICIES);
+	if (!parsed.ok) return `the base's ${MANIFEST_FILE} is malformed or sets an unknown [repo] review`;
+	return parsed.value === "guarded" ? `the base's ${MANIFEST_FILE} sets [repo] review = "guarded"` : null;
 }

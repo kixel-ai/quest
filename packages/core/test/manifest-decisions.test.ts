@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { orchestratorDecisions, repoDecisionsChanged } from "../src/manifest-decisions";
+import { orchestratorDecisions, repoDecisionsChanged, reviewGuard } from "../src/manifest-decisions";
 
 test("orchestratorDecisions fails closed and reads only a valid root manifest", () => {
 	const read = (text: string | null) => (path: string) =>
@@ -26,4 +26,16 @@ test("orchestratorDecisions fails closed and reads only a valid root manifest", 
 			{ kind: "file", text: '[repo]\ndecisions = "orchestrator"' },
 		),
 	).toContain("[repo] decisions");
+});
+
+test("reviewGuard guards on the setting or on a manifest that may hide it, and nothing else", () => {
+	const guard = (text: string) => reviewGuard(() => ({ kind: "file", text }));
+	expect(reviewGuard(() => null)).toBeNull();
+	for (const text of ["", "[repo]\n", '[repo]\nreview = "sized"', "[repo]\nkey_of_a_newer_quest = 1"])
+		expect(guard(text), text).toBeNull();
+	expect(guard('[repo]\nreview = "guarded"')).toBe('the base\'s quest.toml sets [repo] review = "guarded"');
+	const malformed = "the base's quest.toml is malformed or sets an unknown [repo] review";
+	for (const text of ["not = [", "repo = 1", "[[repo]]", '[repo]\nreview = "strict"', "[repo]\nreview = true"])
+		expect(guard(text), text).toBe(malformed);
+	expect(reviewGuard(() => ({ kind: "link" }))).toBe(malformed);
 });
