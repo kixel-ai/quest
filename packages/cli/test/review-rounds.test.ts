@@ -45,9 +45,14 @@ fakes("an unread seat cannot complete a review or save a round", async () => {
 		stubEnv("FAKE_REVIEW_RESULT", undefined);
 		for (const [verdict, code, reason] of [
 			[{ reviewed: false, score: 9 }, 3, "reviewed=false"],
-			[{ reviewed: true, score: 0 }, 1, "score=0 with no findings"],
+			[{ reviewed: true, score: 0 }, 1, "score=0 with no findings above low"],
+			[
+				{ reviewed: true, score: 0, findings: [{ ...FINDING, severity: "low" }] },
+				1,
+				"score=0 with no findings above low",
+			],
 		] as const) {
-			stubEnv("FAKE_REPLY", JSON.stringify({ ...verdict, rationale: "Unread.", findings: [] }));
+			stubEnv("FAKE_REPLY", JSON.stringify({ rationale: "Unread.", findings: [], ...verdict }));
 			const failed = await run();
 			expect(failed.code, failed.stderr).toBe(code);
 			expect(failed.stderr).toContain("claude claude-opus-5-6 findings turn");
@@ -142,7 +147,7 @@ fakes("Codex distinguishes missing and invalid confirmation and an empty zero wi
 	for (const [fields, reason] of [
 		[{}, "missing reviewed"],
 		[{ reviewed: "false", findings: null }, "invalid reviewed"],
-		[{ reviewed: true, score: 0 }, "score=0 with no findings"],
+		[{ reviewed: true, score: 0 }, "score=0 with no findings above low"],
 	] as const) {
 		const rationale = "I did not independently read and verify the requested head.";
 		stubEnv("FAKE_CODEX_REPLY", JSON.stringify({ score: 9, rationale, findings: [], ...fields }));
@@ -508,6 +513,7 @@ fakes(
 						outcome: "findings accepted",
 						acceptedBy: "maintainer",
 						status: "SC_3",
+						order: 3,
 						unneeded: astra,
 						rounds: secondRounds,
 					},

@@ -8,7 +8,7 @@ import type { ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import type { ReviewAttempt, ReviewedFinding } from "@kixel-ai/quest-protocol/pr-state";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import * as fc from "fast-check";
-import { type Merged, merged, openHydrated } from "../src/review/hydrate";
+import { leavesFindings, type Merged, merged, openHydrated } from "../src/review/hydrate";
 import { type Open, soleSettler } from "../src/review/seats";
 import { postedLevel } from "../src/review/size";
 import { sessionFile } from "../src/review/state";
@@ -229,6 +229,13 @@ test("a clone keeps its open findings until their outcome is recorded, and adds 
 	expect(sessionsOf(read([settled, attempt("claude:b:1")], [local("a")]))).toEqual(["b"]);
 	// This clone settled b's round already, in one whose upload is still queued.
 	expect(sessionsOf(read([settled, attempt("claude:b:1")], [local("queued")], ["claude:b:1"]))).toEqual(["queued"]);
+});
+
+test("an acceptance never stands in for the round whose findings its outcomes settle", () => {
+	const failing = { ...attempt("claude:b:1"), ordered: true };
+	const accepted = { ...failing, seats: failing.seats.map((seat) => ({ ...seat, open: false })) };
+	expect(sessionsOf(read([failing, accepted]))).toEqual(["b"]);
+	expect(leavesFindings({ attempts: [failing, accepted], skipped: false })).toBe(true);
 });
 
 test("a run recorded without an order, which sorts last, never stands in for the latest one", () => {

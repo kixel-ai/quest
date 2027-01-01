@@ -176,7 +176,8 @@ const runFields = s.object({
 	rulesVersion: s.optional(s.text),
 	/**
 	 * The id GitHub gave the `quest review` status the run set on its head before posting, which orders one person's
-	 * rounds in a seat across hosts; absent where the run set none, so nothing infers what it replaced.
+	 * rounds in a seat across hosts; absent where the run set none, so nothing infers what it replaced. An acceptance's
+	 * orders only its run, and is the status of the moved head when it was accepted past a base merge.
 	 */
 	order: s.optional(s.ordinal),
 	/**

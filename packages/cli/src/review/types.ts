@@ -149,8 +149,8 @@ export const round = s.object({
 /** One reviewer's finished round, as `quest review` prints it. */
 export type Round = Infer<typeof round>;
 
-/** Whether a round read nothing: earlier CLIs could save a zero with no findings after a failed review. */
-export const unread = (round: Round) => round.score === 0 && round.findings.length === 0 && round.notes.length === 0;
+/** Whether a round gave no verdict: earlier CLIs could save a zero that holds nothing, which its notes do not explain. */
+export const unread = (round: Round) => round.score === 0 && round.findings.length === 0;
 
 /** A reply's verdict on the reviewed head; `earlier` settles the last round's findings by their number. */
 export type Verdict = Pick<

@@ -350,6 +350,24 @@ test.skipIf(process.platform !== "linux")("masks the default Codex home around a
 	expect(profile).not.toContain(`${JSON.stringify(current)}="deny"`);
 });
 
+test.skipIf(process.platform !== "linux")("masks links in the Codex home that lead nowhere", () => {
+	const { root, home } = layout();
+	const codex = join(home, ".codex");
+	const install = join(codex, "packages", "bin");
+	const bin = join(home, "bin");
+	for (const dir of [install, bin]) mkdirSync(dir, { recursive: true });
+	writeFileSync(join(install, "codex"), "", { mode: 0o755 });
+	symlinkSync(join(install, "codex"), join(bin, "codex"));
+	symlinkSync(join(home, "gone"), join(codex, "dangling"));
+	symlinkSync("loop", join(codex, "loop"));
+	symlinkSync(join(install, "codex", "child"), join(codex, "through-file"));
+	const env = { HOME: home, PATH: [bin, process.env.PATH].join(delimiter) };
+	const profile = codexPermissions(root, env).find((arg) => arg.startsWith("permissions.quest_review.filesystem="));
+	for (const name of ["dangling", "loop", "through-file"])
+		expect(profile).toContain(`${JSON.stringify(join(codex, name))}="deny"`);
+	expect(profile).toContain(`${JSON.stringify(join(install, "codex"))}="read"`);
+});
+
 test.skipIf(process.platform !== "darwin")("keeps CODEX_HOME denied around its canonical standalone executable", () => {
 	const { root, home } = layout();
 	const realCodexHome = join(home, "codex-home");

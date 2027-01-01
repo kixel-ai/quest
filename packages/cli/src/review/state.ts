@@ -152,16 +152,17 @@ export async function openStore(
 	mkdirSync(join(common, "quest", "review"), { recursive: true });
 	const local = sessionPath(common, branch, own);
 	const path = pull ? sessionPath(common, pullKey(pull), own) : local;
-	// The branch before the PR, in every process, so no two wait on each other.
 	const resource = `the review of ${pull ? `${pull.repository}#${pull.number}` : branch}`;
-	const locks = [await lockAll(isolated && pull ? [path] : [local, path], resource, waits)];
+	const locks = [await lockAll([isolated ? path : local], resource, waits)];
 	const release = () => {
 		for (const unlockEach of locks.splice(0).reverse()) unlockEach();
 	};
 	try {
 		const last = isolated ? local : sessionFile(common, branch, own);
-		// Between a PR's closing and its replacement's opening, a checkout's rounds still belong to the closed one.
-		if (!pull && last !== local) locks.push(await lockAll([last], resource, waits));
+		// Between a PR's closing and its replacement's opening, a checkout's rounds still belong to the closed one, and the
+		// replacement continues them. Every process takes its branch first and then the PRs in one order, so no two wait on
+		// each other.
+		if (!isolated) locks.push(await lockAll([path, last].filter((each) => each !== local).sort(), resource, waits));
 		const exactLoaded = loadState(path, fresh, path !== local || !existsSync(`${local}.last`));
 		const exact = exactLoaded.state;
 		let unreadable = exactLoaded.unreadable;

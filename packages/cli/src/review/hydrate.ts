@@ -7,6 +7,7 @@ import { ReviewInputError } from "./errors";
 import { REVIEW_HARNESSES } from "./harness";
 import type { Copy } from "./outcomes";
 import type { Open } from "./seats";
+import { acceptance } from "./stall";
 import { located, type PostedOn, type SeatId, samePull, sameSeat, seatKey, type Tally } from "./types";
 import { digest } from "./values";
 
@@ -53,10 +54,11 @@ export const recordedTurns = (progress: PullProgress | null) =>
 
 /**
  * The seats that left findings open in the latest run. Nothing says what an unordered run, such as one of a head not
- * pushed yet, came before, so all of its open ones stand.
+ * pushed yet, came before, so all of its open ones stand. An acceptance reviewed nothing, so the round it accepts still
+ * says what its outcomes leave open.
  */
 function openSeats(attempts: PullProgress["attempts"]) {
-	const latest = attempts.filter(({ ordered = true }) => ordered).at(-1);
+	const latest = attempts.filter((each) => each.ordered !== false && !acceptance(each)).at(-1);
 	return attempts
 		.filter((each) => each === latest || each.ordered === false)
 		.flatMap(({ seats }) => seats)

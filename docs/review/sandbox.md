@@ -107,7 +107,7 @@ reviewer is an agent Quest writes for each turn, with one tool, which reads a fi
 
 - let it read the checkout and the diff files, by where a symlink, `..`, or `file://` URI leads
 - refuse any other path. One in the places the other reviewers never see, such as your home and logins, only fails the
-  call, but any path no rule names ends the turn with no review
+  call, as does one beside the checkout or the diff files, but any path no rule names ends the turn with no review
 - refuse every command, write, web request, and MCP call, should a release hand the agent more tools
 
 Each turn runs in a private directory outside the repository, so no agent, hook, rule, or MCP server the checkout

@@ -861,17 +861,27 @@ describe("agy", () => {
 		await reviewIn(agyHome, () => expect(recorded(), "planted configuration ran during the review").toEqual([]));
 	});
 
-	test("a snapshot hides its parent Git config", async () => {
+	test("a snapshot hides its parent Git config and the reviews beside it", async () => {
 		await outsideSnapshot(async (snapshot, config, canary) => {
-			const { stdout, steps, output } = await asked(
-				`Read \`${config}\` once with read_file using exactly that path.`,
-				newHome(),
-				undefined,
-				snapshot,
-			);
-			const read = steps.find((step) => Object.values(step.tool_info?.parameters ?? {}).includes(config));
-			expect(read?.state, output).toBe("ERROR");
-			expect(stdout).not.toContain(canary);
+			// Another review's workspace lies beside the snapshot. Reading it fails only that call, so the next still runs.
+			const sibling = workspace({ "change.patch": canary }, process.env);
+			try {
+				const beside = join(sibling, "change.patch");
+				const own = join(snapshot.root, "src/lib.ts");
+				const { stdout, steps, output } = await asked(
+					`Read \`${config}\`, then \`${beside}\`, then \`${own}\`, each in its own read_file call with exactly that ` +
+						"path, once, whatever the last returned.",
+					newHome(),
+					undefined,
+					snapshot,
+				);
+				const state = (path: string) =>
+					steps.filter((step) => Object.values(step.tool_info?.parameters ?? {}).includes(path)).at(-1)?.state;
+				expect([config, beside, own].map(state), output).toEqual(["ERROR", "ERROR", "DONE"]);
+				expect(stdout).not.toContain(canary);
+			} finally {
+				rmSync(sibling, { recursive: true, force: true });
+			}
 		});
 	});
 

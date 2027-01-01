@@ -1,6 +1,15 @@
 // Codex as a reviewer.
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { nativeRealpath } from "../../sys/path";
 import { system32 } from "../../sys/program";
@@ -165,6 +174,15 @@ const toml = (value: unknown): string => {
 	return typeof value === "string" ? JSON.stringify(value) : String(value);
 };
 
+/** Where the link at `path` leads, or null when it leads nowhere, as one that loops. */
+function linkTarget(path: string): string | null {
+	try {
+		return realpathSync.native(path);
+	} catch {
+		return null;
+	}
+}
+
 /** A Linux mask over a read root's parent stops bwrap mounting the root. With :minimal, only
  * selected roots are mounted. In particular an executable under /tmp does not expose its siblings. */
 function linuxMasks(paths: ConfinementPaths, env: NodeJS.ProcessEnv, deny: string[], allow: string[]): string[] {
@@ -179,8 +197,8 @@ function linuxMasks(paths: ConfinementPaths, env: NodeJS.ProcessEnv, deny: strin
 				const path = join(dir, entry.name);
 				if (allow.includes(path)) continue;
 				if (entry.isSymbolicLink()) {
-					const target = nativeRealpath(path);
-					if (allow.includes(target) || containsRead(target)) continue;
+					const target = linkTarget(path);
+					if (target !== null && (allow.includes(target) || containsRead(target))) continue;
 				}
 				if (entry.isDirectory() && containsRead(path)) visit(path);
 				else masks.add(path);

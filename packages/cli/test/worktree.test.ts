@@ -137,3 +137,32 @@ test.each([
 		expect(absent()).toEqual([]);
 	},
 );
+
+test.each(["blob:none", "tree:0"])(
+	"a %s clone's snapshot holds the history between the base and the head",
+	async (filter) => {
+		const repo = realpathSync(tempDir());
+		const commit = (path: string, text: string) => {
+			write(repo, path, text);
+			git(repo, "add", ".");
+			git(repo, "commit", "-qm", text);
+		};
+		git(repo, "init", "-q", "-b", "main");
+		commit("main", "fork");
+		git(repo, "checkout", "-qb", "topic");
+		commit("topic", "first");
+		commit("topic", "second");
+		git(repo, "checkout", "-q", "main");
+		commit("main", "moved");
+		commit("main", "moved again");
+		git(repo, "checkout", "-q", "topic");
+		git(repo, "merge", "-q", "--no-edit", "main");
+		commit("topic", "third");
+		const [head, base] = [git(repo, "rev-parse", "topic"), git(repo, "rev-parse", "main")];
+		const clone = partial(repo, filter, base);
+		await isolatedSnapshot(clone, head, base, process.env, async ({ root }) => {
+			const log = git(root, "log", "-p", `${base}..HEAD`);
+			for (const text of ["first", "second", "third"]) expect(log).toContain(`+${text}`);
+		});
+	},
+);

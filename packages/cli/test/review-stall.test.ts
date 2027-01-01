@@ -68,3 +68,18 @@ test("an attested passing acceptance resets the failing streak", () => {
 	accepted.seats[0]!.open = false;
 	expect(attemptStall([run("a:1"), run("b:2"), accepted, run("d:4")])).toBeNull();
 });
+
+test("an acceptance of the round before it resets the streak and the findings carried to it", () => {
+	const accepted = (id: string) => {
+		const attempt = { ...run(id), ordered: true };
+		attempt.seats[0]!.open = false;
+		return attempt;
+	};
+	const three = [run("a:1"), run("b:2"), run("c:3")];
+	expect(attemptStall([...three, accepted("c:3")])).toBeNull();
+	expect(attemptStall([...three, accepted("c:3"), run("d:4"), run("e:5")])).toBeNull();
+	expect(attemptStall([...three, accepted("c:3"), run("d:4"), run("e:5"), run("f:6")])).toBe(ROUNDS);
+	const carried = [run("a:1", { carriedTo: "b:1" }), run("b:1", { carriedTo: "c:1" }), run("c:1")];
+	expect(attemptStall(carried)).toBe(CARRIED);
+	expect(attemptStall([...carried, accepted("c:1")])).toBeNull();
+});

@@ -45,7 +45,8 @@ the repository's GitHub ID, `{"repositoryId", "runs", "outcomes"}`, as
 `quest review` status its sender set on its head. The newest ordered session a
 person posts in a seat supersedes the open findings of their older ones there,
 whichever arrives first, while a run with no order supersedes nothing beyond its
-explicit outcomes. An explicit outcome always outranks a supersession. Both a
+explicit outcomes. A maintainer's or orchestrator's acceptance has its own status's order, which places it after
+the rounds it accepts without reordering them. An explicit outcome always outranks a supersession. Both a
 moved-head acceptance and a moved-head clean replay on an identical diff can
 include a `carried` run naming the original head and reason alongside the rounds
 on the reviewed commit. Reviewed runs can also include the `askFirst` gates the

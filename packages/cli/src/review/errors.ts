@@ -179,7 +179,7 @@ export class UnreviewedError extends Error {
 	readonly rationale: string;
 
 	constructor(
-		readonly reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings",
+		readonly reason: "reviewed=false" | "missing reviewed" | "invalid reviewed" | "score=0 with no findings above low",
 		rationale: unknown,
 	) {
 		const said = typeof rationale === "string" ? flat(rationale) : "";

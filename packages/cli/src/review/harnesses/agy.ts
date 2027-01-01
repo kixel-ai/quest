@@ -1,6 +1,6 @@
 // Google's Antigravity CLI as a reviewer, which backs up the other two.
 
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../../sys/git";
 import { nativeRealpath } from "../../sys/path";
@@ -44,8 +44,9 @@ async function supported(transport: Transport, dir: string, env: NodeJS.ProcessE
  * A turn's settings, which replace the user's own. In its default mode agy asks before it reads outside its workspace,
  * and a headless turn cannot ask, so it reads only the checkout and the diff files, by where a symlink, `..`, or
  * `file://` URI leads. A refused ask also ends the turn, so the places a reviewer may stray to are denied by name, which
- * only fails the one call; a deny rule beats an allow, so none may hold a directory the turn reads. No command, write,
- * web request, or MCP call runs, should a release hand the agent more than its own tools.
+ * only fails the one call; a deny rule beats an allow, so a place that holds a directory the turn reads has each entry
+ * beside the way there denied instead. No command, write, web request, or MCP call runs, should a release hand the agent
+ * more than its own tools.
  */
 export function agySettings(context: Context): string {
 	const env = context.sandboxEnv ?? context.env;
@@ -53,10 +54,21 @@ export function agySettings(context: Context): string {
 	assertConfinable(paths, "agy");
 	const spelled = (path: string) => [...new Set([path, existsSync(path) ? nativeRealpath(path) : path])];
 	const read = [context.root, ...(context.readable === undefined ? [] : [context.readable])].flatMap(spelled);
-	const denied = [...confinementDeniedRead(paths, env), ...paths.sources, "/nix/store", "/usr"]
-		.flatMap(spelled)
-		// agy matches a rule by where its path leads, so macOS's `/tmp` link hides what `/private/tmp` holds.
-		.filter((dir) => !spelled(dir).some((place) => read.some((path) => inside(path, place))));
+	// agy matches a rule by where its path leads, so macOS's `/tmp` link hides what `/private/tmp` holds.
+	const holds = (place: string) => spelled(place).some((each) => read.some((path) => inside(path, each)));
+	const around = (dir: string): string[] =>
+		read.includes(dir)
+			? []
+			: readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+					const path = join(dir, entry.name);
+					// A link to, around, or into what the turn reads stays unnamed, since a rule on it would hide what it leads to.
+					if (spelled(path).some((place) => read.some((root) => inside(place, root)))) return [];
+					if (!holds(path)) return [path];
+					return entry.isDirectory() ? around(path) : [];
+				});
+	const denied = [...confinementDeniedRead(paths, env), ...paths.sources, "/nix/store", "/usr"].flatMap((place) =>
+		holds(place) ? around(nativeRealpath(place)) : spelled(place),
+	);
 	return JSON.stringify({
 		agentMode: "",
 		toolPermission: "request-review",
@@ -109,15 +121,18 @@ export function agyTurn(context: Context, prompt: string, session?: string): Tur
 			[`.agents/agents/${AGENT}.md`]: agent(context.instructions),
 			[SETTINGS]: settings,
 			[SCHEMA]: JSON.stringify(context.schema),
-			...(session === undefined && { [FILES]: tracked(context.root) }),
+			[FILES]: tracked(context.root),
 		},
 		context.env,
 		"agy",
 	);
+	const files = join(dir, FILES);
 	const opening =
 		`You have no shell and no search tool, so run no command: read files by absolute path. The checkout is ` +
-		`\`${context.root}\`, and \`${join(dir, FILES)}\` lists its tracked files; name each file by its path inside the ` +
+		`\`${context.root}\`, and \`${files}\` lists its tracked files; name each file by its path inside the ` +
 		"checkout. Reading anything but those files and the diffs named below ends your turn with no review.";
+	// The opening turn's own list went with its workspace.
+	const resumed = `The checkout's tracked files are now listed in \`${files}\`, and the earlier list is gone.`;
 	return {
 		argv: [
 			"agy",
@@ -144,7 +159,7 @@ export function agyTurn(context: Context, prompt: string, session?: string): Tur
 		],
 		stdin: `${JSON.stringify({
 			event: "user",
-			message: { role: "user", content: session === undefined ? `${opening}\n\n${prompt}` : prompt },
+			message: { role: "user", content: `${session === undefined ? opening : resumed}\n\n${prompt}` },
 		})}\n`,
 		env: {},
 		workspace: { dir, cwd: dir },

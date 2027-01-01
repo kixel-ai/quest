@@ -83,8 +83,13 @@ export function verdict(
 	if (fields?.reviewed === undefined) throw new UnreviewedError("missing reviewed", fields?.rationale);
 	if (fields.reviewed === false) throw new UnreviewedError("reviewed=false", fields.rationale);
 	if (fields.reviewed !== true) throw new UnreviewedError("invalid reviewed", fields.rationale);
-	if (fields.score === 0 && Array.isArray(fields.findings) && fields.findings.length === 0)
-		throw new UnreviewedError("score=0 with no findings", fields.rationale);
+	// A note holds nothing, so a zero with only notes would pass the head.
+	if (
+		fields.score === 0 &&
+		Array.isArray(fields.findings) &&
+		fields.findings.every((each) => record(each)?.severity === "low")
+	)
+		throw new UnreviewedError("score=0 with no findings above low", fields.rationale);
 	const shape: Schema<Reply> = s.object({
 		...reply.shape,
 		...(earlier > 0 ? settling : settlingNone),

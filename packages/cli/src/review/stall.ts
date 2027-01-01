@@ -23,8 +23,8 @@ export function reducedStall(state: ReducedState, answered = -Infinity): string 
 	);
 }
 
-/** Whether an attempt is an acceptance, which repeats findings as open that no seat holds, and sorts last whenever it ran. */
-const acceptance = ({ seats, handBack }: ReviewAttempt) =>
+/** Whether an attempt is an acceptance, which repeats the accepted round's turns and findings with no seat holding them. */
+export const acceptance = ({ seats, handBack }: ReviewAttempt) =>
 	!handBack && !seats.some(({ open }) => open) && seats.some(({ findings }) => findings.some(({ open }) => open));
 
 /** Convert a finished local run to the wire-shaped attempt used for PR-level stall counting. */
@@ -83,16 +83,19 @@ export function linkCarried(
 	}));
 }
 
-/** Why a PR's `recorded` attempts, oldest first, stalled, or null, counting only the `latest` rounds. */
+/** Why a PR's `recorded` attempts, oldest first, stalled since its last acceptance, or null, counting only the `latest` rounds. */
 export function attemptStall(recorded: readonly ReviewAttempt[], latest = recorded.length): string | null {
-	// Unordered rows are replayed or still waiting for their status. Collapse duplicate uploads by their turn set.
+	// Unordered rows are replayed or still waiting for their status. Collapse duplicate uploads by their turn set, apart
+	// from an acceptance's, which are those of the round it accepts.
 	const unique = new Map<string, ReviewAttempt>();
 	for (const each of recorded) {
 		if (each.ordered === false) continue;
-		const key = [...each.seats.map(({ id }) => id)].sort().join("\0");
+		const key = [acceptance(each), ...each.seats.map(({ id }) => id).sort()].join("\0");
 		if (!unique.has(key)) unique.set(key, each);
 	}
-	const attempts = [...unique.values()].filter((each) => !acceptance(each) || each.ordered === true);
+	// A server too old to say what it ordered sorts an acceptance last, wherever it ran.
+	const ordered = [...unique.values()].filter((each) => !acceptance(each) || each.ordered === true);
+	const attempts = ordered.slice(ordered.map(acceptance).lastIndexOf(true) + 1);
 	const counted = attempts.slice(Math.max(0, attempts.length - latest));
 	let rounds = 0;
 	for (const each of [...counted].reverse()) {

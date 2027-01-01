@@ -2,9 +2,11 @@
 
 import { afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { parseReviews } from "@kixel-ai/quest-core/reviews";
 import { PR_STATE, type PrStateRequest, parsePrStateResponse } from "@kixel-ai/quest-protocol/pr-state";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
+import { reviews } from "../src/endpoints/reviews";
 import { routes } from "../src/main";
 import { type Connection, insert } from "../src/shared/clickhouse";
 import type { PushCheck } from "../src/shared/github";
@@ -241,7 +243,7 @@ test("progress reads verified runs in order, with their rulings, and says when u
 			seats: [seat("second", { seat: "second" }), seat("r2")],
 		}),
 		verified(20, 1),
-		// A maintainer's acceptance has no order, so it comes last.
+		// An older quest's maintainer acceptance has no order, so it comes last.
 		verified(20, 3, { review_order: null, outcome: "findings accepted", level: "L" }),
 		// Carried, and another PR's.
 		verified(20, 4, { carried_from: sha(1) }),
@@ -286,6 +288,54 @@ test("progress reads verified runs in order, with their rulings, and says when u
 			{ handBack: true, seats: [{ open: false }] },
 		],
 	});
+});
+
+test("an acceptance follows the round it accepts and precedes the next, without reordering that round", async () => {
+	const upload = (session: string, order: number, acceptedBy?: "maintainer" | "orchestrator") =>
+		parseReviews({
+			repositoryId: open,
+			runs: [
+				{
+					repository: OPEN,
+					number: 40,
+					head: sha(40),
+					base: { ref: "main", sha: sha(0) },
+					outcome: acceptedBy ? "findings accepted" : "findings open",
+					...(acceptedBy && { acceptedBy }),
+					level: "S",
+					order,
+					status: `SC_${order}`,
+					rounds: [
+						{
+							...{ harness: "claude", model: "m", effort: "high", seat: "pick", session, round: 1, score: 5 },
+							...{ rationale: "Broken.", notes: [] },
+							findings: [{ path: "a.ts", start: 1, end: 1, severity: "high", title: "Bug", body: "Details." }],
+						},
+					],
+				},
+			],
+			outcomes: [],
+		});
+	const sender = { person: "p", githubId: 1, host: "h" };
+	// Uploaded out of order, as a queue drains.
+	const posts = [upload("d", 5), upload("a", 2, "maintainer"), upload("a", 1), upload("d", 6, "orchestrator")];
+	const orders = [];
+	for (const post of posts) {
+		const rows = reviews(post, sender, iso(0), { [OPEN]: open });
+		await insert(db, "verified_review_runs", rows.verified_review_runs!);
+		orders.push(...rows.review_round_orders!.map((row) => [row.session, row.review_order]));
+	}
+	expect(orders).toEqual([
+		["d", 5],
+		["a", 1],
+	]);
+	const { progress } = await ask({ pulls: [pull(40)] });
+	expect(progress[0]!.attempts.map(({ ordered, seats }) => [seats[0]!.id, seats[0]!.open, ordered])).toEqual([
+		["claude:a:1", true, true],
+		["claude:a:1", false, true],
+		["claude:d:1", true, true],
+		["claude:d:1", false, true],
+	]);
 });
 
 test("a turn claimed in one repository never reads another's findings", async () => {

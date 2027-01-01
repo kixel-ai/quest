@@ -513,6 +513,32 @@ test("legacy continuation hashes match an exact imported object", async () => {
 	}
 });
 
+test("a replacement PR waits for a review of the PR it continues, then reads what that left", async () => {
+	const common = tempDir();
+	const branch = "topic";
+	const newPull = { repository: pull.repository, number: pull.number + 1 };
+	const open = (on: typeof pull, isolated: boolean, warn?: (text: string) => void) =>
+		openStore(common, branch, on, { isolated, ...(warn && { warn }) });
+	const first = await open(pull, false);
+	first.savePending({ state: reduceRounds([finish(1, pick, "S")]) });
+	first.release();
+	const prior = await open(pull, true);
+	let replacement!: ReturnType<typeof open>;
+	const outcome = await new Promise((resolve) => {
+		replacement = open(newPull, false, () => resolve("waits"));
+		replacement.then(() => resolve("read"), resolve);
+	});
+	expect(outcome).toBe("waits");
+	prior.savePending({ state: reduceRounds([...prior.saved!.records, finish(2, pick, "S", { round: 2 })]) });
+	prior.release();
+	const store = await replacement;
+	try {
+		expect(store.saved?.records).toHaveLength(2);
+	} finally {
+		store.release();
+	}
+});
+
 test("corrupt legacy files fail loudly and --new marks them unreadable", async () => {
 	const common = tempDir();
 	const directory = join(common, "quest", "review");

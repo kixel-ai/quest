@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseRouting } from "@kixel-ai/quest-core/record";
+import type { ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { runsFromCheckout, runsFromHead } from "../src/ci/own-build";
 import { baseInstructions } from "../src/review/instructions";
@@ -75,7 +76,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 			acceptedBy: "maintainer",
 			status: "SC_2",
 		});
-		expect(writes.posts[1]!.runs[0]).not.toHaveProperty("order");
+		expect(writes.posts[1]!.runs[0]).toMatchObject({ order: 2 });
 		expect(writes.posts[1]!.outcomes.map((o) => o.number).sort()).toEqual([11, 11, 12, 12]);
 		expect(writes.posts[1]!.outcomes.every((o) => o.outcome === "deferred" && o.reason === "Fine.")).toBe(true);
 	} finally {
@@ -181,10 +182,14 @@ fakes("orchestrator acceptances upload who accepted, on the reviewed head and ca
 				carried
 					? [
 							{ ...run, head, rounds: [], carried: { from, reason: "Low risk." } },
-							{ ...run, head: from },
+							{ ...run, head: from, order: 2 },
 						]
-					: [{ ...run, head: from }],
+					: [{ ...run, head: from, order: 2 }],
 			);
+			// The acceptance repeats the failing round's turns, and only its order places it after them.
+			const turns = (post: ReviewUpload) => post.runs.at(-1)!.rounds.map(({ session, round }) => [session, round]);
+			expect(writes.posts[0]!.runs[0]).toMatchObject({ outcome: "findings open", order: 1 });
+			expect(turns(writes.posts.at(-1)!)).toEqual(turns(writes.posts[0]!));
 		} finally {
 			unstubAllGlobals();
 		}

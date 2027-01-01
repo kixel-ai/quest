@@ -87,7 +87,6 @@ export function reviews(
 			carried_from: carried?.from ?? null,
 		};
 		// Older senders omit `acceptedBy`; until they drain, advisor acceptances are the ones with a review order, even on replay.
-		// An acceptance sends no order, regardless of the maintainer's reason.
 		const runAcceptedBy = r.acceptedBy ?? (r.status !== undefined && r.order !== undefined ? "advisor" : "maintainer");
 		rows.review_runs!.push({
 			...attempt,
@@ -108,7 +107,6 @@ export function reviews(
 		});
 		// A later upload may replace any telemetry row, including a seat, finding or order.
 		// Capture the gating facts together while they still belong to this verified attempt.
-		const ordered = r.outcome !== "findings accepted" || runAcceptedBy === "advisor";
 		const seats = r.rounds
 			.filter((round) => round.seat !== "shadow")
 			.map(({ seat, harness, session, round, score, findings }) => {
@@ -136,7 +134,7 @@ export function reviews(
 			ask_first: r.askFirst ?? [],
 			sender: sender.githubId,
 			seats,
-			review_order: ordered ? (r.order ?? null) : null,
+			review_order: r.order ?? null,
 		});
 		for (const round of r.rounds) {
 			const key = {
@@ -170,9 +168,9 @@ export function reviews(
 				findings: u16(round.findings.length, "a round's findings"),
 				notes: u16(notes.length, "a round's notes"),
 			});
-			// Only an advisor acceptance preserves the original review's order.
+			// A maintainer's or orchestrator's acceptance orders its run, never the rounds it accepts, which keep their own.
 			// Keyed by GitHub user ID, as the Worker's posts name their sender, so one round never has two owners.
-			if (r.order !== undefined && ordered)
+			if (r.order !== undefined && (r.outcome !== "findings accepted" || runAcceptedBy === "advisor"))
 				rows.review_round_orders!.push({
 					...key,
 					seat: round.seat,

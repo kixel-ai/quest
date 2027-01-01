@@ -1,7 +1,7 @@
 // Antigravity's CLI as the reviewer that backs up the other two.
 
 import { afterEach, expect, test } from "bun:test";
-import { mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { inside } from "../src/review/claude-sandbox";
@@ -72,6 +72,31 @@ fakes("a temporary directory's link is not denied where it leads to what the tur
 	expect(paths(deny)).not.toContain(link);
 });
 
+fakes("what lies beside the checkout in a place the turn may not read is denied by name", () => {
+	const given = context();
+	const beside = realpathSync(tempDir());
+	const readable = join(beside, "own", "diffs");
+	mkdirSync(readable, { recursive: true });
+	mkdirSync(join(beside, "other"));
+	mkdirSync(join(beside, "own", "private"));
+	symlinkSync(beside, join(beside, "up"));
+	symlinkSync(join(given.root, "src"), join(beside, "into"));
+	const settings = agySettings({ ...given, readable, env: { ...process.env, TMPDIR: beside } });
+	const denied = paths(JSON.parse(settings).permissions.deny);
+	expect(denied).toEqual(expect.arrayContaining([join(beside, "other"), join(beside, "own", "private")]));
+	expect(denied).toContain(join(given.home, ".ssh"));
+	for (const read of [
+		beside,
+		join(beside, "own"),
+		readable,
+		join(beside, "up"),
+		join(beside, "into"),
+		given.root,
+		given.home,
+	])
+		expect(denied).not.toContain(read);
+});
+
 fakes("a turn runs quest's own agent in a workspace of its own, and a resumed one keeps its conversation", () => {
 	const given = context();
 	const first = agyTurn(given, "Review it.");
@@ -92,7 +117,12 @@ fakes("a turn runs quest's own agent in a workspace of its own, and a resumed on
 	const content = (stdin: string) => JSON.parse(stdin).message.content;
 	expect(content(first.stdin)).toContain(given.root);
 	expect(content(first.stdin)).toEndWith("\n\nReview it.");
-	expect(content(later.stdin)).toBe("Fix the JSON.");
+	// The first turn's workspace is gone by then, and its list with it.
+	const files = join(later.workspace!.dir, "files.txt");
+	expect(files).not.toBe(join(dir, "files.txt"));
+	expect(content(later.stdin)).toContain(files);
+	expect(content(later.stdin)).toEndWith("\n\nFix the JSON.");
+	expect(readFileSync(files, "utf8").split("\n")).toContain("src/lib.ts");
 });
 
 test("a turn's reply takes its own steps' usage, and fails on an error or a refused read", () => {

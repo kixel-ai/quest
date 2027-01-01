@@ -105,7 +105,8 @@ disputes AS (
 ),
 -- `review_runs` replaces a same-head replay in place, losing the first upload's `named_at`.
 -- `verified_review_runs` keys by `review_status` and `outcome`, preserving the earliest attested ruling time
--- across replays (advisor-accepted runs carry a non-null `review_order`, while maintainer `--accept` runs do not).
+-- across replays (advisor-accepted runs carry a non-null `review_order`, while the maintainer `--accept` runs of every
+-- `quest` that uploaded disputes do not).
 verified_disputes AS (
 	SELECT repository_id AS id, '' AS unresolved,
 		JSONExtractString(d, 'roundId') AS round_id, toUInt16(JSONExtractUInt(d, 'finding')) AS finding,

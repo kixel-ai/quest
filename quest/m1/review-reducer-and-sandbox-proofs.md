@@ -19,12 +19,8 @@ Decided 2026-12-31 (maintainer, `/quest-plan` after codebase bug hunt): ✅ repl
 - **Add stateful model checks & property tests (`packages/cli/test/`):**
   - Extend `reducer.test.ts` with a general `fc.commands` stateful transition model over the full `RoundRecord` alphabet (`round`, `stamp[replay=false|true]`, `reset`, `externalSettled`, `accept`, `posted`, `legacy`, seat failovers, `--harness` alone runs, spared seats) + `commitReview` -> stall-reducer round-trip, checking open/fixed/refuted tally conservation, monotone floor, `localOpens` bijection, serialization idempotency, and acceptance stall reset after every step.
   - Add a `fast-check` property test for `size.ts` proving no PR that adds or modifies a quest of size `S` (or claims a `quest/*` branch of size `S`) can be reviewed below `S` via `--size`, while preserving `docs/review/seats.md:98-100` (deleted quests and permanent READMEs count for nothing).
-  - Add a lock-coverage test for `openStore()` (`state.ts`) verifying every file path read or written is held under its `.lock`, plus regression tests for partial-clone (`--filter=tree:0`) multi-commit snapshots, dangling symlinks in `$CODEX_HOME`, and dedicated `packages/github/test/` unit/property tests for `packages/github/src/review-trust.ts` (`bindingFault` on slash branches, mixed-case SHAs, unreadable-permission status precedence, `contributorClearance`).
+  - Add a lock-coverage test for `openStore()` (`state.ts`) verifying every file path read or written is held under its `.lock`, plus dedicated `packages/github/test/` unit/property tests for `packages/github/src/review-trust.ts` (`bindingFault` on slash branches, mixed-case SHAs, unreadable-permission status precedence, `contributorClearance`).
 - **Verification:** `just gate` passes.
-
-## Required
-
-- [Fix review stall-reset, verdict, and sandbox bugs](/quest/m0/fix-review-stall-and-sandbox-bugs.md) - fixes live stall/verdict/sandbox/lock bugs before unifying the stall reducer and sandbox root
 
 ## Related
 

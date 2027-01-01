@@ -632,8 +632,9 @@ export async function commitReview(
 	};
 	const accepted = reviewed.accepted !== undefined;
 	const attested = "id" in verdict;
-	// Acceptances and moved-head carries have no review order. A new head's status cannot order source rounds.
-	const order = attested && !accepted && !moved ? verdict.id : undefined;
+	// A moved head's status cannot order the source rounds a clean replay repeats, but always orders an acceptance, which
+	// Kixel Quest never reads as the order of the rounds it accepts.
+	const order = attested && (accepted || !moved) ? verdict.id : undefined;
 	const result = attested ? on : { ...on, status: verdict };
 	// An acceptance ran no new reviewer rounds, so if GitHub did not attest it, upload nothing.
 	if (!attested && accepted) return result;

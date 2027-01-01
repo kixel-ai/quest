@@ -22,14 +22,18 @@ const promisors = (root: string) =>
 
 export const partialClone = (root: string) => promisors(root).length > 0;
 
-/** Fetch what the checkout, instructions and diff need, since the snapshot has no remote to fetch it from later. */
+/** Fetch what the checkout, instructions, diff and its history need, since the snapshot has no remote to fetch it from later. */
 async function requireObjects(root: string, head: string, base: string, signal?: AbortSignal) {
 	const remotes = promisors(root);
 	if (remotes.length === 0) return;
-	const shared = git(root, ["merge-base", head, base], { allowFailure: true });
-	const commits = [head, base, ...(shared.status === 0 ? [shared.stdout.trim()] : [])];
+	const shared = git(root, ["merge-base", "--all", head, base], { allowFailure: true });
+	// Each commit the head adds, and each one's parent, which `git log -p` diffs it against and which, in a branch that
+	// merged the base again, is no merge base.
+	const added = git(root, ["rev-list", "--boundary", head, `^${base}`]).replaceAll("-", "");
+	const commits = [head, base, shared.stdout.trim(), added].filter(Boolean).join("\n");
 	const missing = () =>
-		git(root, ["rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", ...commits], {
+		git(root, ["rev-list", "--objects", "--no-object-names", "--no-walk", "--missing=print", "--stdin"], {
+			input: `${commits}\n`,
 			env: { GIT_NO_LAZY_FETCH: "1" },
 		})
 			.split("\n")
@@ -68,7 +72,7 @@ async function requireObjects(root: string, head: string, base: string, signal?:
 				}
 		if (input === asked || failure)
 			throw new ReviewRefusal(
-				`cannot fetch the objects this partial clone lacks for the head, base and merge base. Fetch them or review from a full clone.${failure}`,
+				`cannot fetch the objects this partial clone lacks for the head, base and the commits between them. Fetch them or review from a full clone.${failure}`,
 			);
 		asked = input;
 	}

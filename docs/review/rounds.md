@@ -34,7 +34,7 @@ reads the change and reports the verdict in the same turn. Claude Code runs
 `/code-review <effort> <merge-base>...HEAD`, which Claude Code (2.1.261 or later) runs in a sub-agent given the
 same instructions, then reports in the same session without reading the change again. Both must confirm they reviewed this head.
 Quest rejects empty output and JSON verdicts with missing, invalid or negative
-confirmation or a zero score without findings. Only an explicit `reviewed=false`
+confirmation or a zero score without a high or medium finding. Only an explicit `reviewed=false`
 lets another reviewer take over for an incomplete verdict. The local `skipped` line
 and `--json` skip detail include the refusal rationale when supplied. Nonempty prose and
 other schema errors get one repair turn in the same session. That turn must
@@ -48,10 +48,10 @@ ends with the fix the reviewer recommends. A high or medium finding holds the
 head until a round settles it or the maintainer accepts it. A low one is a
 note, printed and recorded for the author to take or leave, never numbered,
 answered, or carried to a later round, so a round with only notes passes the
-head. A reviewer that would
+head, unless it scores 0, which counts as no review. A reviewer that would
 build the change another way reports that approach as its recommendation, which
 informs the author's choice but holds nothing. A score of 9 or 10 with a medium or high finding is invalid.
-A clean review passes at any valid score. Later rounds take `--responses`,
+A clean review passes at any score above 0. Later rounds take `--responses`,
 the author's fixes and refutations, required after a round with open findings.
 
 Each round with open findings prints `next respond`, and the writer fixes or
