@@ -222,6 +222,42 @@ test("a verified multi-commit range dispatches one native bisect per green strea
 	const quest = git(root, "show", `${readRed(state).filings[0]!.head}:quest/m0/red/unit.md`);
 	expect(quest).toContain(`Suspect range:`);
 	expect(quest).toContain(`${green}..${redSha}`);
+
+	// Lose the acknowledgement after GitHub took the dispatch. A new watcher sees the intent.
+	const interrupted = tempDir();
+	const stop = new AbortController();
+	let sends = 0;
+	const scan = (signal?: AbortSignal, sha = redSha) =>
+		scanRed(
+			new GitHub({
+				...baseDeps,
+				signal,
+				fetch: async (input, init) => {
+					if (!String(input).endsWith("/bisect.yml/dispatches")) return baseDeps.fetch(input, init);
+					sends++;
+					stop.abort();
+					return new Response(null, { status: 204 });
+				},
+			}),
+			"upstream/project",
+			{ ref: "main", sha },
+			interrupted,
+			context,
+			github.now,
+			async () => true,
+		);
+	await expect(scan(stop.signal)).rejects.toMatchObject({ name: "AbortError" });
+	expect(readRed(interrupted).automations).toMatchObject([{ status: "dispatching" }]);
+	await scan();
+	expect(sends).toBe(1);
+
+	// An unanswered request only covers its own range. A later failing revision can still get a bisect.
+	const later = repo.pull(4, { "later.txt": "advance\n" });
+	git(repo.origin, "update-ref", "refs/heads/main", later);
+	github.runs.push(scheduled(11, later, "unit | (fail) broken [1ms]\nquest: unit:packages/core failed\n", "failure"));
+	await scan(undefined, later);
+	expect(sends).toBe(2);
+	expect(readRed(interrupted).automations?.at(-1)).toMatchObject({ status: "dispatched", redSha: later });
 });
 
 test("a verified one-commit range opens a clean draft revert and deduplicates an advancing red streak", async () => {

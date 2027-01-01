@@ -978,36 +978,6 @@ export function ejection(entry: Entry, reason: Reason, detail: string): Ejection
 	return { id, number, url, head, enabledAt, reason, detail };
 }
 
-/**
- * Remove `ejection` from the queue: disable its auto-merge and comment with the
- * reason. A PR whose auto-merge was enabled again since the queue was read is a
- * new entry and is left alone. Returns whether it ejected.
- */
-export async function eject(github: GitHub, plan: Plan, ejection: Ejection): Promise<boolean> {
-	const data = await github.graphql(
-		"query($id: ID!) { node(id: $id) { ... on PullRequest { state autoMergeRequest { enabledAt } } } }",
-		{ id: ejection.id },
-	);
-	const pull = object(data.node);
-	if (pull.state !== "OPEN") return false;
-	const request = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
-	if (request !== null && string(request.enabledAt) !== ejection.enabledAt) return false;
-	if (request !== null) {
-		await github.graphql(
-			"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
-			{ id: ejection.id },
-		);
-	}
-	const [owner, repo] = plan.repository.split("/");
-	const issue = `${repositoryPath({ owner, repo })}/issues/${ejection.number}`;
-	await github.request(`${issue}/comments`, {
-		body: {
-			body: `quest land removed this pull request from the queue: ${ejection.detail}.\n\n<!-- quest land: ${ejection.reason} -->`,
-		},
-	});
-	return true;
-}
-
 /** The repository from which approved heads and the base are fetched. */
 export function baseRemote(plan: Pick<Plan, "repository">): string {
 	return `https://github.com/${plan.repository}.git`;

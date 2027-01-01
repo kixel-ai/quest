@@ -6,7 +6,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Pull } from "@kixel-ai/quest-test-support/github";
 import { saveRed } from "../src/land-watch-red";
-import { git, questOnPath, queued, queueSetup, report } from "./land-shared";
+import { git, questOnPath, queued, queueSetup, report, shown } from "./land-shared";
 
 questOnPath();
 
@@ -40,6 +40,39 @@ describe("the own queue's reviews", () => {
 		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);
 		expect([covered.merged, covered.head, forge.main()]).toEqual([true, tested, tested]);
+	});
+
+	test.each([false, true])("an interrupted ejection posts once on restart, comment accepted: %s", async (accepted) => {
+		const stop = new AbortController();
+		const { forge, queue, pass, intercept } = queueSetup({ stop: stop.signal });
+		const pull = forge.pull(
+			"Edited",
+			{ "edited.txt": "e\n" },
+			{
+				contributor: "outside",
+				edits: true,
+				pull: { body: "Fix." },
+			},
+		);
+		expect(await pass()).toEqual(["building 1"]);
+		pull.security = { pass: "clear", body: "Fix." };
+		pull.body = "Changed after clearance.";
+		intercept.push((url, real) => {
+			if (!url.endsWith("/issues/1/comments")) return;
+			return (async () => {
+				if (accepted) await real();
+				stop.abort();
+				throw stop.signal.reason;
+			})();
+		});
+		await expect(pass()).rejects.toMatchObject({ name: "AbortError" });
+		expect(pull.landing).toBe(false);
+		intercept.length = 0;
+		queue.stop = undefined;
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(await pass()).toEqual([]);
+		expect(pull.comments!.filter(({ body }) => body.includes("<!-- quest land: security_pass -->"))).toHaveLength(1);
+		expect(shown(forge)[1]).toBe("failure Removed from the queue");
 	});
 
 	test("reads a pick's changed paths and its review once while neither commit moves", async () => {

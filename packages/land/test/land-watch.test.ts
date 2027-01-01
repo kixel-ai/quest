@@ -116,6 +116,42 @@ test("a failed merge_group build is commented with its failing job's log and rec
 	expect(readFileSync(removal.log, "utf8")).toContain("FAIL queue.test.ts");
 });
 
+test("aborting a drop comment leaves the event unhandled and spends no recovery attempt", async () => {
+	const state = tempDir();
+	const github = world([
+		{
+			number: 3,
+			head: HEAD,
+			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+			removals: [{ id: "R1", createdAt: at(2), reason: "merge_conflict", actor: "github-merge-queue", before: null }],
+		},
+	]);
+	github.now = Date.parse(at(3));
+	const api = deps(github);
+	const stop = new AbortController();
+	const pass = watchPass(
+		REPOSITORY,
+		{ state },
+		{
+			...api,
+			signal: stop.signal,
+			fetch: (async (input, init) => {
+				if (String(input).endsWith("/issues/3/comments") && init?.method === "POST") {
+					stop.abort();
+					throw stop.signal.reason;
+				}
+				return api.fetch(input, init);
+			}) as typeof fetch,
+		},
+	);
+	await expect(pass).rejects.toMatchObject({ name: "AbortError" });
+	expect(readRemoval(state, 3)!.failed).toBeUndefined();
+	github.now += SETTLE * 2;
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual(["removed 3 merge_conflict fix"]);
+	expect(await watchPass(REPOSITORY, { state }, deps(github))).toEqual([]);
+	expect(github.comments[3]).toHaveLength(1);
+});
+
 test("a restart neither repeats nor misses a removal", async () => {
 	const state = tempDir();
 	const pull: Pull = {

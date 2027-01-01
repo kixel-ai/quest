@@ -38,7 +38,14 @@ export async function push(
 			(old) => old !== "" && git(root, ["diff", "--name-only", old, to, "--", ".github/workflows"]) !== "",
 		);
 	return github.retry(
-		() => authenticatedPush(root, [remote, `${to}:${ref}`, `--force-with-lease=${ref}:${lease}`], token, grant),
+		() =>
+			authenticatedPush(
+				root,
+				[remote, `${to}:${ref}`, `--force-with-lease=${ref}:${lease}`],
+				token,
+				grant,
+				github.deps.signal,
+			),
 		(result) =>
 			result.status !== 0 && /^remote: Repository not found\.\s*$/m.test(result.stderr)
 				? `pushing ${ref} to ${remote}: GitHub answered Repository not found`
@@ -72,7 +79,14 @@ export async function deleteRef(
 	ref: string,
 	sha: string,
 	token: PushToken,
+	signal?: AbortSignal,
 ): Promise<void> {
-	const deleted = await authenticatedPush(root, [remote, `:${ref}`, `--force-with-lease=${ref}:${sha}`], token, false);
+	const deleted = await authenticatedPush(
+		root,
+		[remote, `:${ref}`, `--force-with-lease=${ref}:${sha}`],
+		token,
+		false,
+		signal,
+	);
 	if (deleted.status !== 0) throw gitFailure(`deleting ${ref} failed: ${deleted.stderr.trim()}`, deleted);
 }

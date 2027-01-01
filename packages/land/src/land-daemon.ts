@@ -49,12 +49,16 @@ export async function installationToken(
 	repository: Repository,
 	app: GitHubApp,
 	permissions: Record<string, "read" | "write">,
+	signal?: AbortSignal,
 ): Promise<string> {
 	const outage = (error: unknown): never => {
+		signal?.throwIfAborted();
 		throw new GitHubOutage(`GitHub App request failed: ${String(error)}`, { cause: error });
 	};
 	const request = async (path: string, body?: object) => {
-		const response = await app.request(path, await app.jwt(), body && { method: "POST", body }).catch(outage);
+		const response = await app
+			.request(path, await app.jwt(), { signal, ...(body && { method: "POST", body }) })
+			.catch(outage);
 		if (!response.ok) {
 			let reason = "";
 			if (response.status === 403) reason = await response.text().catch(outage);
@@ -72,6 +76,37 @@ export async function installationToken(
 		permissions,
 	});
 	return string(minted.token);
+}
+
+/**
+ * One third of systemd's 90s stop limit. Process groups get 10s grace and up to 10s to
+ * confirm the kill, concurrently with each other and the remaining alert deliveries.
+ */
+export class Shutdown {
+	private readonly work = new AbortController();
+	private readonly budget = new AbortController();
+	readonly stop = this.work.signal;
+	readonly deadline = this.budget.signal;
+	private until = Infinity;
+	private timer?: ReturnType<typeof setTimeout>;
+
+	halt(milliseconds = 30_000): void {
+		if (this.stop.aborted) return;
+		this.until = performance.now() + milliseconds;
+		this.timer = setTimeout(() => this.budget.abort(), Math.max(0, this.until - performance.now()));
+		this.work.abort();
+	}
+
+	/** Check between synchronous cleanup steps too, where the timer cannot run. */
+	expired(): boolean {
+		if (performance.now() >= this.until) this.budget.abort();
+		return this.deadline.aborted;
+	}
+
+	/** A stray descriptor must not keep the service alive past the budget even after drain returned. */
+	close(): void {
+		this.timer?.unref();
+	}
 }
 
 /** Whether the daemon's stop cut the step short, as it ends every wait. */

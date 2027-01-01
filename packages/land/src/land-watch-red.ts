@@ -97,7 +97,7 @@ export interface RedAutomation {
 	redSha: string;
 	suspects: string[];
 	kind: "revert" | "bisect";
-	status: "open" | "dispatched";
+	status: "open" | "dispatching" | "dispatched";
 	branch?: string;
 	head?: string;
 	number?: number;
@@ -458,6 +458,7 @@ export async function scanRed(
 	const milestone = firstMilestone(context.root, base.sha);
 	const output: string[] = [];
 	for (const run of unread.sort((a, b) => string(a.created_at).localeCompare(string(b.created_at)))) {
+		github.deps.signal?.throwIfAborted();
 		const key = attempt(run);
 		const url = string(run.html_url);
 		try {
@@ -503,6 +504,7 @@ export async function scanRed(
 							);
 							if (action !== undefined) output.push(action);
 						} catch (error) {
+							github.deps.signal?.throwIfAborted();
 							output.push(`red automation failed ${suite}: ${String(error)}`);
 						}
 					}
@@ -617,7 +619,15 @@ async function automate(
 	redQuestBranch: string | undefined,
 ): Promise<string | undefined> {
 	red.automations ??= [];
-	if (red.automations.some((item) => item.suite === suite && item.lastGreenSha === range.lastGreenSha))
+	// A confirmed dispatch covers the streak. A lost answer only rules out repeating the same range.
+	if (
+		red.automations.some(
+			(item) =>
+				item.suite === suite &&
+				item.lastGreenSha === range.lastGreenSha &&
+				(item.status !== "dispatching" || item.redSha === range.redSha),
+		)
+	)
 		return undefined;
 	const culprit = range.commits.length === 1 ? range.commits[0]!.sha : undefined;
 	const parent = culprit === undefined ? undefined : tryGit(context.root, ["rev-parse", `${culprit}^1`]).stdout.trim();
@@ -701,22 +711,26 @@ async function automate(
 	const workflow = tryGit(context.root, ["show", `${base.sha}:.github/workflows/bisect.yml`]);
 	if (redQuestBranch !== undefined && /\bred_quest_branch:\s*/.test(workflow.stdout))
 		inputs.red_quest_branch = redQuestBranch;
-	const response = await github.request(`/repos/${repository}/actions/workflows/bisect.yml/dispatches`, {
-		body: {
-			ref: base.ref,
-			inputs,
-		},
-		allow: [404],
-	});
-	if (!response.ok) return undefined;
-	red.automations.push({
+	// GitHub supplies no idempotency key. Keep the intent on a lost answer and only undo a definite refusal.
+	const intent: RedAutomation = {
 		suite,
 		lastGreenSha: range.lastGreenSha,
 		redSha: range.redSha,
 		suspects: range.commits.map(({ sha }) => sha),
 		kind: "bisect",
-		status: "dispatched",
+		status: "dispatching",
+	};
+	const response = await github.request(`/repos/${repository}/actions/workflows/bisect.yml/dispatches`, {
+		body: { ref: base.ref, inputs },
+		allow: [404],
+		onAttempt: (attempt) => {
+			if (attempt === "sending") red.automations!.push(intent);
+			else red.automations = red.automations!.filter((item) => item !== intent);
+			saveRed(state, red);
+		},
 	});
+	if (!response.ok) return undefined;
+	intent.status = "dispatched";
 	saveRed(state, red);
 	return `red bisect dispatched ${suite} ${range.lastGreenSha}..${range.redSha}`;
 }

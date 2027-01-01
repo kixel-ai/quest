@@ -91,6 +91,73 @@ function fixture(replies: Reply[], deadline = Infinity, quota: GitHubDependencie
 	return { github, calls, sleeps, warnings, now: () => now };
 }
 
+describe("request cancellation", () => {
+	test.each(["GET", "POST", "mutation", "storage", "body"])(
+		"a caller can stop a blocked %s without a retry",
+		async (kind) => {
+			const { github, warnings, sleeps } = fixture([]);
+			const stop = new AbortController();
+			let blocked!: () => void;
+			const ready = new Promise<void>((resolve) => (blocked = resolve));
+			let attempts = 0;
+			const client = new GitHub({
+				...github.deps,
+				token: "token",
+				credentialSource: undefined,
+				signal: stop.signal,
+				fetch: (async (url, init) => {
+					if (kind === "storage" && !String(url).startsWith("https://storage.test"))
+						return new Response(null, { status: 302, headers: { location: "https://storage.test/zip" } });
+					attempts++;
+					const signal = init!.signal!;
+					if (kind === "body")
+						return new Response(
+							new ReadableStream({
+								start(controller) {
+									signal.addEventListener("abort", () => controller.error(new Error("read failed")));
+									blocked();
+								},
+							}),
+						);
+					return new Promise<Response>((_, reject) => {
+						signal.addEventListener("abort", () => reject(new Error("socket closed")));
+						blocked();
+					});
+				}) as typeof fetch,
+			});
+			const request =
+				kind === "storage"
+					? client.download("/zip", 10)
+					: kind === "mutation"
+						? client.graphql("mutation { example }", {})
+						: client.request("/example", kind === "POST" ? { body: {}, repeat: false } : {});
+			await ready;
+			stop.abort();
+			await expect(request).rejects.toBe(stop.signal.reason);
+			expect([attempts, warnings, sleeps]).toEqual([1, [], []]);
+		},
+	);
+
+	test("without a caller deadline each attempt has a timeout and only repeatable requests retry it", async () => {
+		const { github, sleeps } = fixture([]);
+		const signals: (AbortSignal | null | undefined)[] = [];
+		const client = new GitHubReader({
+			...github.deps,
+			fetch: (async (_, init) => {
+				signals.push(init?.signal);
+				if (signals.length === 1) throw new DOMException("timeout", "TimeoutError");
+				return json({});
+			}) as typeof fetch,
+		});
+		await client.request("/example");
+		expect(signals.every((signal) => signal instanceof AbortSignal)).toBe(true);
+		expect(sleeps).toEqual([1000]);
+		const write = fixture([new DOMException("timeout", "TimeoutError")]);
+		await expect(write.github.request("/example", { body: {}, repeat: false })).rejects.toBeInstanceOf(GitHubOutage);
+		expect(write.sleeps).toEqual([]);
+	});
+});
+
 describe("transient failures", () => {
 	test("a read retries a 5xx with backoff and returns the next success", async () => {
 		const { github, calls, sleeps, warnings } = fixture([bad(502), bad(500), json({ ok: true })]);

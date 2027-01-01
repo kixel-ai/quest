@@ -189,12 +189,20 @@ directory holds each PR's requested heads until the PR merges.
 
 ## Stop and restart
 
-On `SIGTERM` or `SIGINT` the watcher ends every wait, finishes the step under
-way, sends `SIGTERM` to the `--generator` process group (`SIGKILL` after 10s),
-waits for alerts being sent, clears its temporary files and exits `0`. A
-second signal ends it at once. The next start resumes from the state
-directory, and clears what a crash left there. All temporary files stay in
-that directory, so watchers never touch each other's.
+The first `SIGTERM` or `SIGINT` starts one 30-second monotonic deadline for
+the entire stop, including the active pass. The watcher stops taking work,
+cancels GitHub, App and event requests, and signals the process groups for
+network Git commands, background garbage collection and the generator.
+Each group gets up to 10 seconds after `SIGTERM` before `SIGKILL`. Groups
+stop in parallel while alerts already in flight can finish. A second signal
+ends the watcher immediately.
+
+The watcher exits `0` on a stop. If the deadline expires, it reports the
+incomplete drain and leaves unfinished work for the next start. Alerts cut
+short by the deadline keep their pending record and retry count. On restart
+the watcher clears transient files under the state lock and checks the
+remote refs against its saved landing. It finishes a push that reached the
+base or restores moved heads before checking the candidate again.
 
 Each state file is replaced atomically and flushed to disk. If one is still
 unreadable at startup, the watcher moves it to `<name>.corrupt` and warns.

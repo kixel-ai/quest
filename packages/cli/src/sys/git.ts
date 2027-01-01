@@ -1,6 +1,7 @@
 // Git run on an explicit path. Quest may itself run from a Git hook or `git submodule foreach`, whose
 // repository-local variables would otherwise point every such call at the repository that started it.
 import { execFileSync, spawnSync } from "node:child_process";
+import { collectPiped } from "./piped";
 import { commandEnvironment, spawnPiped } from "./program";
 
 let located: string[] | undefined;
@@ -102,12 +103,32 @@ export function git(root: string, args: string[], options: GitOptions = {}): str
 /**
  * {@link git} with `allowFailure`, without blocking the event loop, so several can run at once. It takes no input.
  */
-export async function gitAsync(root: string, args: string[], options: Omit<GitOptions, "input" | "allowFailure"> = {}) {
+export async function gitAsync(
+	root: string,
+	args: string[],
+	options: Omit<GitOptions, "input" | "allowFailure"> & { signal?: AbortSignal; killGraceMs?: number } = {},
+) {
+	const { signal, killGraceMs } = options;
+	if (signal?.aborted) throw new GitInterrupted(args[0]!, "SIGTERM");
 	const command = invocation(root, args, options);
-	const child = spawnPiped(["git", ...command.args], { env: command.env, stdin: "ignore", detached: false });
-	const [status, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+	const child = spawnPiped(["git", ...command.args], {
+		env: command.env,
+		stdin: "ignore",
+		detached: !!signal && process.platform !== "win32",
+	});
+	const [status, stdout, stderr] = signal
+		? await collectPiped(child, text, signal, killGraceMs)
+		: await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+	if (signal?.aborted) throw new GitInterrupted(args[0]!, child.signalCode ?? "SIGTERM");
 	if (child.signalCode !== null) throw new GitInterrupted(args[0]!, child.signalCode);
 	return { status, stdout, stderr } satisfies GitResult;
+}
+
+async function text(chunks: AsyncIterable<Uint8Array>): Promise<string> {
+	const decoder = new TextDecoder();
+	let output = "";
+	for await (const chunk of chunks) output += decoder.decode(chunk, { stream: true });
+	return output + decoder.decode();
 }
 
 /** The arguments and environment that run Git as `options` say. */

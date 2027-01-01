@@ -66,6 +66,7 @@ export async function pruneRecords(
 	now: number,
 	isOpen: (number: number) => Promise<boolean>,
 	warn: (message: string) => void,
+	stop?: AbortSignal,
 ): Promise<string[]> {
 	const pruned: string[] = [];
 	try {
@@ -81,7 +82,9 @@ export async function pruneRecords(
 			aged.set(number, [...(aged.get(number) ?? []), name]);
 		}
 		for (const [number, names] of aged) {
+			stop?.throwIfAborted();
 			const open = await isOpen(number);
+			stop?.throwIfAborted();
 			for (const name of names) {
 				if (open) utimesSync(join(state, name), now / 1000, now / 1000);
 				else {
@@ -91,6 +94,7 @@ export async function pruneRecords(
 			}
 		}
 	} catch (error) {
+		stop?.throwIfAborted();
 		warn(`quest land: pruning records failed: ${error instanceof Error ? error.message : String(error)}`);
 	}
 	return pruned;
@@ -100,16 +104,20 @@ export async function pruneRecords(
  * Remove what a daemon of `state` left mid-step: generator and replay checkouts, half-written state files, and the
  * filing index of a dead process. Only the holder of `state`'s lock may call it, at its start and its end.
  */
-export function reapTransient(state: string): void {
+export function reapTransient(state: string, expired = () => false): void {
 	const names = readdirSync(state);
-	for (const name of names)
+	for (const name of names) {
+		if (expired()) return;
 		if (/^(?:generate|quest-regenerate)-/.test(name) || DRAFT.test(name))
 			rmSync(join(state, name), { recursive: true, force: true });
+	}
+	if (expired()) return;
 	const repository = join(state, "repository.git");
 	if (!existsSync(repository)) return;
 	// A replay's checkout was registered as a worktree.
 	if (names.some((name) => name.startsWith("quest-regenerate-"))) git(repository, ["worktree", "prune"]);
 	for (const name of readdirSync(repository)) {
+		if (expired()) return;
 		const pid = Number(/^quest-land-file-(\d+)\.index(?:\.lock)?$/.exec(name)?.[1]);
 		if (pid && (pid === process.pid || !alive(pid))) rmSync(join(repository, name), { force: true });
 	}

@@ -679,6 +679,7 @@ export function queueSetup(
 		const forged = await forge.deps(watchPermissions(true).api, true);
 		const deps: GitHubDependencies = {
 			...forged,
+			signal: queue.stop,
 			now: () => now + minutes * 60_000,
 			warn: (message) => void warnings.push(message),
 			sleep: async (delay) => {

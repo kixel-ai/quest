@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { type LandingReceipt, type Method, Refusal, type Repository } from "@kixel-ai/quest-core/forge";
 import type { HoldEnds } from "@kixel-ai/quest-core/hold";
 import { clockOffset } from "@kixel-ai/quest-protocol/clock";
+import { requestSignal } from "@kixel-ai/quest-protocol/request";
 import { enabledHead } from "./activity";
 import { Unreadable } from "./artifact";
 import { LAND_CHECK, manualPicked, pinned } from "./land-markers";
@@ -46,6 +47,8 @@ export type BaseMergeReaches = (merges: {
  * read-only permissions. A write takes {@link GitHubDependencies}.
  */
 export interface GitHubReadDependencies {
+	/** Stop requests and retries, independently of the per-attempt timeout. */
+	signal?: AbortSignal;
 	fetch: typeof fetch;
 	now(): number;
 	sleep(milliseconds: number): Promise<unknown>;
@@ -102,6 +105,8 @@ export interface GitHubReadDependencies {
 export interface GitHubDependencies
 	extends Omit<GitHubReadDependencies, "readToken" | "exhaustToken" | "credentialSource"> {
 	token: GitHubReadDependencies["readToken"];
+	/** Called synchronously at the transport boundary for an arm, enqueue or merge. */
+	onLandingAttempt?: RequestOptions["onAttempt"];
 	/** Where `token` came from. */
 	credentialSource?: CredentialSource;
 }
@@ -112,6 +117,7 @@ export interface GitHubDependencies
  */
 export function reading(deps: GitHubDependencies): GitHubReadDependencies {
 	return {
+		signal: deps.signal,
 		fetch: ((input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
 			deps.fetch(input, init)) as typeof fetch,
 		now: () => deps.now(),
@@ -311,6 +317,8 @@ type Repeat = boolean | ((started: number) => Promise<Response | undefined>);
 
 /** How {@link GitHub.request} sends a request and which refusals it returns rather than throws. */
 interface RequestOptions {
+	/** Checkpoint a non-repeatable write at the transport boundary and undo a definite refusal. */
+	onAttempt?(state: "sending" | "refused"): void;
 	body?: unknown;
 	method?: "POST" | "PUT" | "PATCH" | "DELETE";
 	allow?: number[];
@@ -574,7 +582,7 @@ export class GitHubReader {
 			try {
 				const response = await this.deps.fetch(location, {
 					headers: { "User-Agent": "quest" },
-					signal: AbortSignal.timeout(Math.ceil(Math.min(remaining, STORAGE_TIMEOUT))),
+					signal: requestSignal(Math.min(remaining, STORAGE_TIMEOUT), this.deps.signal),
 				});
 				if (response.ok) return await bounded(response, path, limit);
 				await response.body?.cancel();
@@ -586,6 +594,7 @@ export class GitHubReader {
 				failure = new Error(`storage HTTP ${response.status} for ${path}`);
 				if (response.status < 500 && response.status !== 408 && response.status !== 429) failures = TRANSIENT_RETRIES;
 			} catch (error) {
+				this.deps.signal?.throwIfAborted();
 				if (error instanceof Unreadable) throw error;
 				if (this.deps.now() >= this.deadline) throw new GitHubDeadline();
 				failure = new Error(`cannot read storage for ${path}: ${message(error)}`, { cause: error });
@@ -599,6 +608,7 @@ export class GitHubReader {
 	}
 
 	private currentToken(): Promise<string> {
+		this.deps.signal?.throwIfAborted();
 		return typeof this.deps.readToken === "function" ? this.deps.readToken() : Promise.resolve(this.deps.readToken);
 	}
 
@@ -613,6 +623,7 @@ export class GitHubReader {
 	 * it a POST unless `method` says otherwise.
 	 */
 	protected async send(path: string, options: RequestOptions = {}): Promise<Response> {
+		this.deps.signal?.throwIfAborted();
 		// Follow only same-origin pagination links; never send a token to another host.
 		const url = new URL(path, API);
 		if (url.origin !== API || url.username || url.password) throw new Error("invalid GitHub pagination URL");
@@ -683,6 +694,9 @@ export class GitHubReader {
 			if (remaining <= 0) throw new GitHubDeadline();
 			let response: Response | undefined;
 			let failure: unknown;
+			// Without a caller deadline use the same limit as a GitHub App request.
+			const signal = requestSignal(Number.isFinite(remaining) ? remaining : 30_000, this.deps.signal);
+			options.onAttempt?.("sending");
 			try {
 				response = await this.deps.fetch(url, {
 					...(options.redirect && { redirect: options.redirect }),
@@ -696,14 +710,16 @@ export class GitHubReader {
 						"User-Agent": "quest",
 						...(cached ? { "If-None-Match": cached.etag } : {}),
 					},
-					...(Number.isFinite(remaining) ? { signal: AbortSignal.timeout(Math.ceil(remaining)) } : {}),
+					signal,
 				});
 			} catch (error) {
+				this.deps.signal?.throwIfAborted();
 				if (this.deps.now() >= this.deadline) throw new GitHubDeadline();
 				failure = error;
 			}
 			let retry: number | undefined;
 			if (response) {
+				if (response.status >= 400 && response.status < 500) options.onAttempt?.("refused");
 				this.deps.onRateLimit?.(response.headers);
 				this.#clockOffset = clockOffset(response, this.deps.now()) ?? this.#clockOffset;
 				this.pollInterval = Math.max(this.pollInterval, seconds(response.headers.get("x-poll-interval")) ?? 0);
@@ -712,6 +728,7 @@ export class GitHubReader {
 					(text) => ({ text }),
 					(error: unknown) => ({ error }),
 				);
+				this.deps.signal?.throwIfAborted();
 				const source = sourceOf();
 				// GitHub turned the request away unprocessed, so any request repeats.
 				if (response.status === 401 && this.deps.invalidateToken && !invalidated) {
@@ -805,6 +822,7 @@ export class GitHubReader {
 							try {
 								next = await this.currentToken();
 							} catch {
+								this.deps.signal?.throwIfAborted();
 								// Fall through so waitOut reports the rate limit instead of masking it.
 							}
 							if (next !== undefined && next !== token && !exhaustedTokens.has(next)) {
@@ -853,6 +871,7 @@ export class GitHubReader {
 	 */
 	async retry<T>(attempt: () => Promise<T>, transient: (result: T) => string | undefined): Promise<T> {
 		for (let failures = 0; ; failures++) {
+			this.deps.signal?.throwIfAborted();
 			const result = await attempt();
 			const reason = transient(result);
 			if (reason === undefined || failures >= TRANSIENT_RETRIES) return result;
@@ -982,13 +1001,20 @@ export class GitHubReader {
 		variables: ObjectValue,
 		repeat: Repeat,
 		resend?: RequestOptions["resend"],
+		onAttempt?: RequestOptions["onAttempt"],
 	): Promise<ObjectValue> {
 		const operation = `GraphQL ${operationName(query)}`;
 		let rotations = 0;
 		const exhaustedTokens = new Set<string>();
 		let nextToken: string | undefined;
 		for (let limits = 0; ; limits++) {
-			const response = await this.send("/graphql", { body: { query, variables }, repeat, resend, token: nextToken });
+			const response = await this.send("/graphql", {
+				body: { query, variables },
+				repeat,
+				resend,
+				onAttempt,
+				token: nextToken,
+			});
 			nextToken = undefined;
 			const body = object(await response.json(), operation);
 			if (body.errors === undefined) return object(body.data, `${operation} data`);
@@ -999,6 +1025,7 @@ export class GitHubReader {
 					errors.map((error) => String(error.message)),
 					sources.get(response),
 				);
+			onAttempt?.("refused");
 			const limit = primaryLimit(response.headers);
 			const secondary =
 				seconds(response.headers.get("retry-after")) !== undefined ||
@@ -1023,6 +1050,7 @@ export class GitHubReader {
 				try {
 					next = await this.currentToken();
 				} catch {
+					this.deps.signal?.throwIfAborted();
 					// Fall through so waitOut reports the rate limit instead of masking it.
 				}
 				if (next !== undefined && next !== used && !exhaustedTokens.has(next)) {
@@ -1042,12 +1070,15 @@ export class GitHubReader {
 
 /** A client that reads and writes on the caller's own credential. */
 export class GitHub extends GitHubReader {
+	private readonly onLandingAttempt?: RequestOptions["onAttempt"];
+
 	constructor(
 		deps: GitHubDependencies,
 		deadline = Infinity,
 		private readonly retryMutations = true,
 	) {
 		super(reading(deps), deadline);
+		this.onLandingAttempt = deps.onLandingAttempt?.bind(deps);
 	}
 
 	/** A request of any method, with {@link GitHubReader.send}'s retries. */
@@ -1130,7 +1161,13 @@ export class GitHub extends GitHubReader {
 			undefined,
 			reader,
 		);
-		const data = await this.operate(query, variables, this.retryMutations ? repeat : false);
+		const data = await this.operate(
+			query,
+			variables,
+			this.retryMutations ? repeat : false,
+			undefined,
+			this.onLandingAttempt,
+		);
 		const result = data[mutation];
 		let outcome = confirmed;
 		if (outcome === undefined && result != null) {

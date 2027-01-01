@@ -1,22 +1,23 @@
 // The land daemon's durable state, and how it stops.
 import { describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
-import { treeCheck } from "@kixel-ai/quest-cli/pr/landed";
+import { landingCheck, treeCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { unreachable } from "@kixel-ai/quest-cli/sys/git";
 import { alive, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
-import { tempDir } from "@kixel-ai/quest-cli/test/fixture";
+import { pipeReceipt, tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { repository } from "@kixel-ai/quest-cli/test/quest-repository";
 import { commit, git } from "@kixel-ai/quest-core/test/git-history";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
 import { Alerts } from "../src/land-alerts";
-import { daemonLoop, recoverState, save, transient } from "../src/land-daemon";
+import { daemonLoop, recoverState, Shutdown, save, transient } from "../src/land-daemon";
 import { regenerate } from "../src/land-generated";
-import { tryGit } from "../src/land-git";
+import { authenticatedPush, authenticatedRead, Maintenance, pinBase, tryGit } from "../src/land-git";
 import { pushForbidden } from "../src/land-head";
 import { regeneratedFrom } from "../src/land-regenerate";
 import { drain } from "../src/land-watch";
@@ -122,6 +123,160 @@ describe("a stop", () => {
 		}
 	});
 
+	test.each(["ls-remote", "fetch", "push", "check ls-remote", "check fetch", "gc"])(
+		"stops a blocked %s and reaps its process group",
+		async (kind) => {
+			const shutdown = new Shutdown();
+			const maintenance = new Maintenance();
+			const state = tempDir();
+			const root = repository();
+			const sha = commit(root, { a: "a" });
+			const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+			const ready = join(state, "ready");
+			const started = pipeReceipt(ready);
+			const operation = kind.split(" ").at(-1);
+			writeFileSync(
+				join(state, "git"),
+				`#!/bin/sh
+case " $* " in
+*" ${operation} "*)
+	echo "$$ $*" > '${ready}'
+	exec sleep 300;;
+*" ls-remote "*) printf '%s\\trefs/heads/main\\n' '${sha}'; exit 0;;
+esac
+exec '${real}' "$@"
+`,
+				{ mode: 0o755 },
+			);
+			stubEnv("PATH", `${state}:${process.env.PATH}`);
+			const token = async () => "read";
+			const remote = "https://github.com/upstream/project.git";
+			const signal = shutdown.stop;
+			const warnings: string[] = [];
+			const warn = (line: string) => warnings.push(line);
+			const run = () => {
+				if (kind === "gc") {
+					pinBase(root, "main", sha);
+					maintenance.start(root, signal, warn);
+					const first = maintenance.running;
+					maintenance.start(root, signal, warn);
+					expect(maintenance.running).toBe(first);
+					return first!;
+				}
+				if (kind.startsWith("check"))
+					return landingCheck(root)({
+						remote,
+						base: "main",
+						branch: "topic",
+						sha,
+						token: "t",
+						repository: "upstream/project",
+						closing: new Set(),
+						signal,
+					});
+				if (kind === "push") return authenticatedPush(root, [remote], token, false, signal);
+				return authenticatedRead(token, Date.now, signal)(root, [kind, remote]);
+			};
+			const result = Promise.resolve(run()).catch((error: unknown) => error);
+			const receipt = await started;
+			const pid = Number(receipt.split(" ")[0]);
+			expect(alive(pid)).toBe(true);
+			if (kind === "gc") expect(receipt).toContain("-c gc.autoDetach=false gc --auto --quiet");
+			shutdown.halt();
+			await drain({ state }, shutdown, maintenance, warn);
+			if (kind !== "gc") expect(await result).toMatchObject({ name: "AbortError" });
+			expect(alive(pid)).toBe(false);
+			maintenance.start(root, signal, warn);
+			expect(maintenance.running).toBeUndefined();
+			expect(warnings).toEqual([]);
+			shutdown.close();
+		},
+	);
+
+	test("all alerts get only what remains of the same stop deadline", async () => {
+		const state = tempDir();
+		const shutdown = new Shutdown();
+		const warnings: string[] = [];
+		const warn = (line: string) => warnings.push(line);
+		const signals: AbortSignal[] = [];
+		const alerts = new Alerts({ url: "https://alerts.example", token: "t" }, state, {
+			signal: shutdown.deadline,
+			now: () => 0,
+			warn,
+			fetch: (async (_, init) => {
+				const signal = init!.signal!;
+				signals.push(signal);
+				if (signals.length === 1) return Response.json({ action: "ok", threadId: "t1" });
+				return new Promise<Response>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+			}) as typeof fetch,
+		});
+		for (const key of ["sent", "left", "also-left"]) {
+			alerts.raise([key], {
+				key,
+				title: "t",
+				repo: "o/r",
+				body: "b",
+				url: "u",
+				ref: "main",
+				event: "restore_refused",
+				source: "queue",
+			});
+			if (key === "sent") await alerts.settled();
+		}
+		shutdown.halt(0);
+		shutdown.halt();
+		await drain({ state, alerts }, shutdown, new Maintenance(), warn);
+		await alerts.settled();
+		expect(signals.slice(1).map((signal) => signal.aborted)).toEqual([true, true]);
+		expect(Object.values(read(join(state, "alerts.json")))).toEqual([
+			{ at: 0 },
+			expect.objectContaining({ pending: expect.objectContaining({ attempts: 0 }) }),
+			expect.objectContaining({ pending: expect.objectContaining({ attempts: 0 }) }),
+		]);
+		expect(warnings).toEqual([expect.stringMatching(/incomplete drain.*alert left.*alert also-left/)]);
+		shutdown.close();
+	});
+
+	test("an escaped process holding the generator's pipes cannot hold up shutdown", async () => {
+		const root = repository();
+		const merge = commit(root, { a: "a" });
+		const state = tempDir();
+		const ready = join(state, "ready");
+		const started = pipeReceipt(ready);
+		const sandbox = join(state, "sandbox");
+		const script = `trap "" TERM; echo $$ > '${ready}'; exec sleep 300`;
+		writeFileSync(
+			sandbox,
+			`#!${process.execPath}
+const child = Bun.spawn(["sh", "-c", ${JSON.stringify(script)}], {detached:true, stdout:"inherit", stderr:"inherit"});
+child.unref();
+process.exit(0);
+`,
+			{ mode: 0o755 },
+		);
+		const shutdown = new Shutdown();
+		const pass = {
+			generated: { paths: ["a"], command: ["true"], onFailureUnits: [] },
+			merge,
+			parents: [merge],
+			emptied: [],
+			settledDeleted: [],
+		};
+		const result = regenerate(root, state, 1, pass, sandbox, false, shutdown.stop).catch((error: unknown) => error);
+		const pid = Number(await started);
+		try {
+			shutdown.halt();
+			const running = { number: 1, event: "R1", done: result.then(() => undefined) };
+			const warnings: string[] = [];
+			await drain({ state, running }, shutdown, new Maintenance(), (line) => warnings.push(line));
+			expect(warnings).toEqual([]);
+			expect(await result).toMatchObject({ name: "AbortError" });
+		} finally {
+			if (alive(pid)) process.kill(pid, "SIGKILL");
+			shutdown.close();
+		}
+	});
+
 	test("wakes an idle daemon at once, and is no failed pass", async () => {
 		const stop = new AbortController();
 		const warnings: string[] = [];
@@ -188,7 +343,7 @@ describe("a stop", () => {
 
 		stop.abort();
 		const running = { number: 1, event: "R1", done: done.then(() => undefined) };
-		const drained = drain({ running, alerts, state });
+		const drained = drain({ running, alerts, state }, new Shutdown(), new Maintenance(), () => {});
 		expect(await done).toContain("SIGTERM");
 		acknowledge();
 		await drained;
@@ -210,6 +365,60 @@ describe("a stop", () => {
 		await alerts.settled();
 		expect(Object.values(read(join(state, "alerts.json")))).toMatchObject([{ pending: { attempts: 0, next: 0 } }]);
 	});
+
+	test.each(["installation", "access_tokens", "rules"])(
+		"SIGTERM interrupts a blocked %s request with exit zero",
+		async (stage) => {
+			const root = repository();
+			git(root, "remote", "add", "origin", "https://github.com/upstream/project.git");
+			const state = tempDir();
+			const key = join(tempDir(), "key");
+			const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+			writeFileSync(key, privateKey.export({ type: "pkcs8", format: "pem" }));
+			// The only network implementation in this child is this stalled transport.
+			const preload = join(tempDir(), "transport.js");
+			writeFileSync(
+				preload,
+				`globalThis.fetch = async (url, init) => {
+			const path = new URL(url).pathname;
+			if (!path.includes("/${stage}")) {
+				if (path.endsWith("/installation")) return Response.json({id: 1});
+				if (path.endsWith("/access_tokens")) return Response.json({token: "read"});
+				throw new Error(path);
+			}
+			return new Promise((_, reject) => {
+				init.signal.addEventListener("abort", () => {
+					console.error("cancelled");
+					reject(init.signal.reason);
+				});
+				console.error("blocked");
+			});
+		};`,
+			);
+			const args = ["--app-id", "1", "--state", state, "--root", root];
+			if (stage === "rules") args.push("--base", "main");
+			const child = spawnPiped([process.execPath, `--config=${bunfig}`, "--preload", preload, bin, ...args], {
+				env: { PATH: process.env.PATH, HOME: state, QUEST_LAND_KEY: key },
+				stdin: "ignore",
+				detached: false,
+			});
+			let said = "";
+			try {
+				const decoder = new TextDecoder();
+				let sent = false;
+				for await (const bytes of child.stderr) {
+					said += decoder.decode(bytes, { stream: true });
+					if (sent || !said.includes("blocked")) continue;
+					sent = true;
+					child.kill("SIGTERM");
+				}
+				expect(said.trim().split("\n")).toEqual(["blocked", "quest land: stopping on SIGTERM", "cancelled"]);
+				expect(await child.exited).toBe(0);
+			} finally {
+				if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+			}
+		},
+	);
 
 	test.each(["SIGTERM", "SIGINT"] as const)("by %s ends the running daemon cleanly between retries", async (signal) => {
 		const root = repository();

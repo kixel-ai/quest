@@ -5,6 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { pipeReceipt } from "@kixel-ai/quest-cli/test/fixture";
 import { pin } from "@kixel-ai/quest-github/land";
 import { git, members, questOnPath, queued, queueSetup, report } from "./land-shared";
 
@@ -207,6 +208,45 @@ until ${arrived("topic-1")} && ${arrived("topic-2")}; do tries=$((tries + 1)); [
 		await landAll(context);
 		expect(one.merged).toBe(true);
 	});
+
+	test.each(["topic-1", "main"])(
+		"a stop after the remote accepted %s reconciles the ambiguous push on restart",
+		async (branch) => {
+			const stop = new AbortController();
+			const { forge, queue, pass } = queueSetup({ stop: stop.signal });
+			const one = forge.pull("One", { "one.txt": "1\n" });
+			await pass();
+			const tested = queued(forge)!;
+			report(forge, "SUCCESS");
+			const ready = join(queue.state, "pushed");
+			const pushed = pipeReceipt(ready);
+			const hook = join(forge.origin, "hooks", "post-receive");
+			writeFileSync(
+				hook,
+				`#!/bin/sh
+read old new ref
+[ "$ref" = "refs/heads/${branch}" ] || exit 0
+echo "$new" > '${ready}'
+exec sleep 300
+`,
+				{ mode: 0o755 },
+			);
+			const landing = pass();
+			expect((await pushed).trim()).toBe(tested);
+			stop.abort();
+			await expect(landing).rejects.toMatchObject({ name: "AbortError" });
+			rmSync(hook);
+			queue.stop = undefined;
+			const moved = moves(forge.origin).length;
+			expect(await pass()).toEqual(["landed 1"]);
+			expect(await pass()).toEqual([]);
+			expect(moves(forge.origin).slice(moved)).toEqual(
+				branch === "main" ? [] : ["refs/heads/topic-1", "refs/heads/topic-1", "refs/heads/main"],
+			);
+			expect(forge.main()).toBe(tested);
+			expect(one.comments!.filter(({ body }) => body.includes("quest land: landed"))).toHaveLength(1);
+		},
+	);
 
 	test("a restart between a head's move and the base push restores the head, then lands the candidate", async () => {
 		const { forge, pass, hooks } = queueSetup();

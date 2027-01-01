@@ -27,7 +27,7 @@ import {
 	type Note,
 	parseCommitted,
 } from "../quest/tree";
-import { GitInterrupted, git } from "../sys/git";
+import { GitError, GitInterrupted, git, gitAsync } from "../sys/git";
 import { conflicted } from "./conflicted";
 
 /** Branches opened by `/quest-import`, which settle decisions before writing quests. */
@@ -241,6 +241,7 @@ function lines(root: string, args: string[]): string[] {
 
 /** The PR head `quest pr land` is about to land, and where to fetch it and its base. */
 export interface LandingHead {
+	signal?: AbortSignal;
 	/** The base repository's Git URL, which serves the head's commits even from a fork. */
 	remote: string;
 	/** The base branch's name; the check reads its tip from `remote`, since GitHub's `base.sha` for a PR can lag it. */
@@ -260,6 +261,7 @@ export type LandingCheck = (head: LandingHead) => Promise<Finding[]>;
 
 /** The inputs needed to validate closing keywords before a PR body write. */
 export interface ClosingHead {
+	signal?: AbortSignal;
 	remote: string;
 	headRemote?: string;
 	base: string;
@@ -284,14 +286,15 @@ interface FetchedObjects {
 	cleanup(): void;
 }
 
-function fetchedObjects(root: string, head: ClosingHead): FetchedObjects {
+async function fetchedObjects(root: string, head: ClosingHead): Promise<FetchedObjects> {
+	head.signal?.throwIfAborted();
 	const local = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--is-shallow-repository"], {
 		allowFailure: true,
 	});
 	const [common, shallow] = local.stdout.trim().split("\n");
 	const borrowed = local.status === 0 && shallow === "false" && writable(common);
 	const dir = borrowed ? common : mkdtempSync(join(tmpdir(), "quest-merge-"));
-	const run = (args: string[], env?: Record<string, string>) => git(dir, args, { hooks: false, env });
+	const run = (args: string[]) => git(dir, args, { hooks: false });
 	try {
 		if (!borrowed) run(["init", "--quiet", "--bare"]);
 		const count = Number(process.env.GIT_CONFIG_COUNT ?? 0) || 0;
@@ -304,35 +307,26 @@ function fetchedObjects(root: string, head: ClosingHead): FetchedObjects {
 			[`GIT_CONFIG_KEY_${count + 1}`]: "http.https://github.com/.extraheader",
 			[`GIT_CONFIG_VALUE_${count + 1}`]: `Authorization: basic ${basic}`,
 		};
-		const ref = `refs/heads/${head.base}`;
-		const base = run(["ls-remote", head.remote, ref], auth)
-			.split("\n")
-			.find((line) => line.endsWith(`\t${ref}`))
-			?.split("\t")[0];
-		if (base === undefined) throw new Error(`base branch ${head.base} no longer exists`);
-		const tip =
-			head.sha ??
-			(() => {
-				const branchRef = `refs/heads/${head.branch}`;
-				const found = run(["ls-remote", head.headRemote ?? head.remote, branchRef], auth)
-					.split("\n")
-					.find((line) => line.endsWith(`\t${branchRef}`))
-					?.split("\t")[0];
-				if (found === undefined) throw new Error(`head branch ${head.branch} no longer exists`);
-				return found;
-			})();
-		run(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", head.remote, base], auth);
-		run(
-			[
-				"fetch",
-				"--quiet",
-				"--no-tags",
-				"--no-write-fetch-head",
-				head.sha === undefined ? (head.headRemote ?? head.remote) : head.remote,
-				tip,
-			],
-			auth,
-		);
+		const network = async (args: string[]) => {
+			const { stdout, stderr, status } = await gitAsync(dir, args, { hooks: false, env: auth, signal: head.signal });
+			if (status !== 0) throw new GitError(args[0]!, status, stdout, stderr);
+			return stdout;
+		};
+		const resolve = async (remote: string, branch: string, kind: string) => {
+			const ref = `refs/heads/${branch}`;
+			const found = (await network(["ls-remote", remote, ref]))
+				.split("\n")
+				.find((line) => line.endsWith(`\t${ref}`))
+				?.split("\t")[0];
+			if (found === undefined) throw new Error(`${kind} branch ${branch} no longer exists`);
+			return found;
+		};
+		const base = await resolve(head.remote, head.base, "base");
+		const remote = head.sha === undefined ? (head.headRemote ?? head.remote) : head.remote;
+		const tip = head.sha ?? (await resolve(remote, head.branch, "head"));
+		const fetch = ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance"];
+		await network([...fetch, head.remote, base]);
+		await network([...fetch, remote, tip]);
 		return {
 			dir,
 			base,
@@ -372,7 +366,7 @@ export function landingCheck(root: string, check: TreeChecker = treeCheck): Land
 		return found;
 	};
 	return async (head) => {
-		const fetched = fetchedObjects(root, head);
+		const fetched = await fetchedObjects(root, head);
 		const { dir, base, tip, run, tidy } = fetched;
 		const tidied = (finding: Finding): Finding => ({ ...finding, message: tidy(finding.message) });
 		try {
@@ -443,7 +437,7 @@ export function landingCheck(root: string, check: TreeChecker = treeCheck): Land
 export function closingCheck(root: string): ClosingCheck {
 	return async (head) => {
 		if (head.closing.size === 0) return [];
-		const fetched = fetchedObjects(root, head);
+		const fetched = await fetchedObjects(root, head);
 		const { dir, base, tip, tidy } = fetched;
 		try {
 			const [based, headed] = [hasQuests(dir, base), hasQuests(dir, tip)];

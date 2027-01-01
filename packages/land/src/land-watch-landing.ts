@@ -204,9 +204,11 @@ export async function scanLanding(
 	const milestone = firstMilestone(context.root, base.sha);
 	const output: string[] = [];
 	for (const check of checks) {
+		github.deps.signal?.throwIfAborted();
 		try {
 			const runs = await pushRuns(github, repository, base.ref, check, now);
 			for (const run of runs) {
+				github.deps.signal?.throwIfAborted();
 				const key = `${check.name}:${Number(run.id)}:${Number(run.run_attempt ?? 1)}`;
 				if (key in landing.handled) continue;
 				const line = await readRun(github, repository, base, context.root, landing, milestone, check, run, open);
@@ -216,6 +218,7 @@ export async function scanLanding(
 			}
 		} catch (error) {
 			saveLanding(state, landing);
+			github.deps.signal?.throwIfAborted();
 			output.push(`landing unread ${check.name}: ${String(error)}`);
 		}
 	}

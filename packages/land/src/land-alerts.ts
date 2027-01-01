@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { httpsOrigin, isObject } from "@kixel-ai/quest-cli/sys/user-config";
+import { requestSignal } from "@kixel-ai/quest-protocol/request";
 import { redactTokens } from "./land-checks";
 import { IDLE_DELAY, interrupted, save } from "./land-daemon";
 
@@ -76,6 +77,7 @@ export class Alerts {
 		private readonly target: AlertTarget,
 		state: string,
 		private readonly deps: {
+			signal?: AbortSignal;
 			fetch: typeof fetch;
 			now(): number;
 			warn(line: string): void;
@@ -109,6 +111,11 @@ export class Alerts {
 		}
 	}
 
+	/** Identities still awaiting acknowledgement, including deliveries due on a later pass. */
+	get pending(): string[] {
+		return Object.values(this.records).flatMap(({ pending }) => (pending ? [pending.alert.key] : []));
+	}
+
 	/** Wait for the deliveries under way. */
 	async settled(): Promise<void> {
 		await Promise.all(this.sending.values());
@@ -121,7 +128,7 @@ export class Alerts {
 			delete record.pending;
 		} catch (error) {
 			// The daemon is stopping, so its next start delivers this.
-			if (interrupted(error)) return;
+			if (this.deps.signal?.aborted || interrupted(error)) return;
 			const last = ++pending.attempts >= ATTEMPTS;
 			pending.next = this.deps.now() + IDLE_DELAY * 2 ** (pending.attempts - 1);
 			if (last) delete record.pending;
@@ -141,7 +148,7 @@ export class Alerts {
 		const response = await this.deps.fetch(this.target.url, {
 			method: "POST",
 			redirect: "error",
-			signal: AbortSignal.timeout(30_000),
+			signal: requestSignal(30_000, this.deps.signal),
 			headers: { authorization: `Bearer ${this.target.token}`, "content-type": "application/json" },
 			body: JSON.stringify(alert),
 		});

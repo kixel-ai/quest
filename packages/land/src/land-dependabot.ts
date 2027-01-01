@@ -129,6 +129,7 @@ export class Dependabot {
 		if (!needs.mergeQueue && needs.landApps.length === 0) return lines;
 		const judged = needs.mergeQueue ? null : await this.judge(github, needs);
 		for (const pull of pulls) {
+			github.deps.signal?.throwIfAborted();
 			if (pull.draft === true) continue;
 			const number = Number(pull.number);
 			const head = string(object(pull.head).sha);
@@ -198,6 +199,7 @@ export class Dependabot {
 		const pr = { ...repository, number };
 		/** Whether {@link claim} recorded the head. */
 		let claimed = false;
+		let attempted = false;
 		try {
 			if (base.optOut !== null) throw new Handoff(base.optOut);
 			const action = await classifyBot(github, pr, head, rules);
@@ -225,10 +227,17 @@ export class Dependabot {
 					},
 					retryMutations: false,
 				},
-				deps,
+				{
+					...deps,
+					onLandingAttempt: (state) => {
+						attempted = state === "sending";
+					},
+				},
 			);
 			say(outcome);
 		} catch (error) {
+			// The last reads after claim may have stopped before any mutation. Keep ambiguous attempts.
+			if (claimed && !attempted && interrupted(error)) this.forget(number, head);
 			if (!(error instanceof Error) || interrupted(error) || transient(error) || error instanceof GitHubOutage)
 				throw error;
 			if (error instanceof ActivityUnlistedRefusal) {
@@ -380,6 +389,7 @@ export class Dependabot {
 			for (const number of memory.keys()) if (!open.has(number)) memory.delete(number);
 		for (const number of open) this.closed.delete(number);
 		for (const number of Object.keys(this.requested).map(Number)) {
+			github.deps.signal?.throwIfAborted();
 			if (open.has(number) || this.closed.has(number)) continue;
 			const path = `${repositoryPath(this.options.repository)}/pulls/${number}`;
 			const response = await github.request(path, { allow: [404] });

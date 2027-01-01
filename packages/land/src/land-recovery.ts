@@ -307,6 +307,7 @@ export async function announceDrop(
 			(room) => jobsSection(notice.blocks, room),
 		);
 	} catch (error) {
+		github.deps.signal?.throwIfAborted();
 		const attempts = (removal.failed?.attempts ?? 0) + (transient(error) ? 0 : 1);
 		if (state && removal.failure && attempts < COLLECTION_ATTEMPTS) {
 			removal.failed = { attempts, at: now };
@@ -337,6 +338,7 @@ export async function advanceRemovals(
 		if (latest?.event !== job.event || latest.taken) context.running = undefined;
 	}
 	for (const file of readdirSync(state)) {
+		github.deps.signal?.throwIfAborted();
 		const match = /^recovery-(\d+)\.json$/.exec(file);
 		if (!match) continue;
 		const number = Number(match[1]);
@@ -378,6 +380,7 @@ export async function advanceRemovals(
 				save(path, removal);
 			}
 		} catch (error) {
+			github.deps.signal?.throwIfAborted();
 			// An outage is no evidence against this pull request, so only GitHub's refusals run out its attempts.
 			const outage = transient(error);
 			const attempts = (removal.failed?.attempts ?? 0) + (outage ? 0 : 1);
@@ -399,6 +402,7 @@ export async function advanceRemovals(
 			);
 		}
 	}
+	github.deps.signal?.throwIfAborted();
 	lines.push(...(await advanceFiled(github, repository, current, state, context, deps, queue)));
 	return lines;
 
@@ -696,6 +700,7 @@ async function advanceFiled(
 	try {
 		output.push(...(await scanRed(github, repository, base, state, context, deps.now(), open)));
 	} catch (error) {
+		github.deps.signal?.throwIfAborted();
 		output.push(`red unread: ${String(error)}`);
 	}
 	output.push(
@@ -716,6 +721,7 @@ async function advanceFiled(
 	try {
 		output.push(...(await scanLanding(github, repository, base, state, context, deps.now(), open)));
 	} catch (error) {
+		github.deps.signal?.throwIfAborted();
 		output.push(`landing unread: ${String(error)}`);
 	}
 	output.push(
@@ -766,6 +772,7 @@ async function advanceFilings<F extends Filing, S extends { filings: F[] }>(
 	const stored = kind.read(state);
 	const ended = new Set<F>();
 	for (const filing of stored.filings) {
+		github.deps.signal?.throwIfAborted();
 		try {
 			if (filing.done !== undefined) {
 				const landed = tryGit(context.root, ["show", `${base.sha}:${filing.quest}`]);
@@ -838,6 +845,7 @@ async function advanceFilings<F extends Filing, S extends { filings: F[] }>(
 			}
 			kind.save(state, stored);
 		} catch (error) {
+			github.deps.signal?.throwIfAborted();
 			deps.warn(`quest-land: ${kind.word} filing of ${filing.quest} pending: ${String(error)}`);
 		}
 	}

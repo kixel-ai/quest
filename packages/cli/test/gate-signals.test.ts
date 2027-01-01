@@ -10,12 +10,12 @@ import { basename, dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import { reap } from "../src/sys/groups";
 import * as interrupt from "../src/sys/interrupt";
 import {
 	CgroupMonitor,
 	parseCpuUsage,
 	parseMemoryPeak,
-	reap,
 	type SuperviseMetrics,
 	type SuperviseOptions,
 	scopeUnit,

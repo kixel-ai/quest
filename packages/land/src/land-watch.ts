@@ -46,19 +46,21 @@ import {
 	excerpt,
 	IDLE_DELAY,
 	installationToken,
+	interrupted,
 	landApp,
 	type PassState,
 	privateRepository,
 	type RateLimit,
 	recoverState,
 	repositoryId,
+	type Shutdown,
 	save,
 	startDaemon,
 	transient,
 } from "./land-daemon";
 import { Dependabot } from "./land-dependabot";
 import { type QueueReporter, queueReporter } from "./land-events";
-import { authenticatedRead, pushTokens } from "./land-git";
+import { authenticatedRead, Maintenance, pushTokens } from "./land-git";
 import { pruneLogs, pruneRecords, reapTransient } from "./land-prune";
 import { COLLECTION_ATTEMPTS, carriedOf, post, quoted } from "./land-publish";
 import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
@@ -356,6 +358,7 @@ async function enqueueArmed(
 	const output: string[] = [];
 	const refused: Record<number, string> = {};
 	for (const pull of pulls) {
+		github.deps.signal?.throwIfAborted();
 		if (pull.autoMergeRequest == null || pull.mergeQueueEntry != null) continue;
 		// An armed pick waiting on a required approval is auto-merge's to enqueue once it arrives.
 		if (!READY.includes(string(pull.mergeStateStatus)) || lacksApproval(pull.reviewDecision)) continue;
@@ -453,6 +456,7 @@ async function readCachedSignals(
 	const uncached: ObjectValue[] = [];
 	const result = new Map<number, { head: string; signals: Signal[] }>();
 	for (const pull of pulls) {
+		github.deps.signal?.throwIfAborted();
 		const number = Number(pull.number);
 		const head = string(pull.headRefOid);
 		const mayCache = cacheable(pull);
@@ -587,6 +591,7 @@ async function dequeueSignaled(
 		(pull) => !front.has(Number(pull.number)),
 	);
 	for (const pull of picked) {
+		github.deps.signal?.throwIfAborted();
 		const number = Number(pull.number);
 		const head = string(pull.headRefOid);
 		const found = read.get(number);
@@ -678,6 +683,7 @@ async function sayUnsaid(
 	const name = `${repository.owner}/${repository.repo}`;
 	const output: string[] = [];
 	for (const [key, entry] of Object.entries(progress.unsaid ?? {})) {
+		github.deps.signal?.throwIfAborted();
 		const current = now();
 		if (entry.failedAt !== undefined && current - entry.failedAt >= 0 && current - entry.failedAt < IDLE_DELAY)
 			continue;
@@ -704,6 +710,7 @@ async function sayUnsaid(
 				entry.reason,
 			);
 		} catch (error) {
+			github.deps.signal?.throwIfAborted();
 			const reason = error instanceof Error ? error.message : String(error);
 			if (!transient(error)) entry.failures++;
 			if (entry.failures >= COLLECTION_ATTEMPTS) {
@@ -782,6 +789,7 @@ export async function failingJobs(
 	const failed: { run: ObjectValue; job: ObjectValue }[] = [];
 	const cancelled: { run: ObjectValue; job: ObjectValue }[] = [];
 	for (const run of runs) {
+		github.deps.signal?.throwIfAborted();
 		const path = `/repos/${repository}/actions/runs/${Number(run.id)}/jobs?filter=latest&per_page=100`;
 		const listedJobs = await listed(github, path, "jobs");
 		// The queue's final status only repeats a failed gate. Classify the cause once, in the job that ran it.
@@ -1068,6 +1076,8 @@ export async function watchPass(
 		account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
 	if (cache) cache.app = app;
 	const progress = saved ?? { since: new Date(github.serverNow(before)).toISOString(), handled: {} };
+	// An interrupted first pass must replay this window even after a long outage.
+	if (!saved) save(path, progress);
 	const since = new Date(Date.parse(progress.since) - SETTLE).toISOString();
 
 	const pulls: ObjectValue[] = [];
@@ -1093,6 +1103,7 @@ export async function watchPass(
 		after = string(object(page.pageInfo).endCursor);
 	}
 
+	github.deps.signal?.throwIfAborted();
 	const started = new Date(github.serverNow(before)).toISOString();
 	const failed = observe?.(pulls, github);
 	const output: string[] = [];
@@ -1106,8 +1117,10 @@ export async function watchPass(
 	progress.superseding = [...superseding, ...gone];
 	if (superseding.length > 0) save(path, progress);
 	for (const pull of pulls) {
+		github.deps.signal?.throwIfAborted();
 		const number = Number(pull.number);
 		for (const event of await removalsOf(github, pull, since)) {
+			github.deps.signal?.throwIfAborted();
 			const at = string(event.createdAt);
 			const id = string(event.id);
 			progress.handled[number] ??= {};
@@ -1132,6 +1145,7 @@ export async function watchPass(
 			save(path, progress);
 		}
 	}
+	github.deps.signal?.throwIfAborted();
 	output.push(
 		...(await dequeueSignaled(
 			github,
@@ -1146,7 +1160,9 @@ export async function watchPass(
 			rules,
 		)),
 	);
+	github.deps.signal?.throwIfAborted();
 	if (recovery?.dependabot) output.push(...(await recovery.dependabot.pass(deps)));
+	github.deps.signal?.throwIfAborted();
 	output.push(...(await enqueueArmed(github, ref, pulls, progress, (text) => output.push(text))));
 	// The next pass reads from SETTLE before this one's start; nothing older can come back.
 	const kept = new Date(Date.parse(started) - SETTLE).toISOString();
@@ -1158,6 +1174,7 @@ export async function watchPass(
 	save(path, progress);
 	if (recovery)
 		for (const number of gone) {
+			github.deps.signal?.throwIfAborted();
 			const landed: Superseding = { number, failed: progress.unclosed?.[number] };
 			const { lines, pending } = await closeSuperseded(github, repository, recovery, landed, deps.now());
 			output.push(...lines);
@@ -1182,7 +1199,7 @@ type DropFailures = (event: string, jobs: FailedJob[]) => void;
  * drops its candidate first, so one requeued between two polls still reports its drop and reason. A drop is reported
  * before its logs are read, so each poll returns how to add their failures, for drops of earlier polls too.
  */
-export function observeQueue(report: QueueReporter, warn: (line: string) => void) {
+export function observeQueue(report: QueueReporter, warn: (line: string) => void, stop?: AbortSignal) {
 	const active = new Map<number, { id: string; head: string; enqueued: number }>();
 	const removed = new Map<number, Set<string>>();
 	const drops = new Map<string, { number: number; add: NonNullable<ReturnType<QueueReporter>> }>();
@@ -1195,6 +1212,7 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 		const current = new Set<number>();
 		const open = new Set<number>();
 		for (const pull of pulls) {
+			stop?.throwIfAborted();
 			const number = Number(pull.number);
 			open.add(number);
 			const seen = removed.get(number) ?? new Set<string>();
@@ -1229,6 +1247,7 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 		for (const number of removed.keys()) if (!open.has(number)) removed.delete(number);
 		for (const [event, { number }] of drops) if (!open.has(number)) drops.delete(event);
 		for (const [number, { id, head }] of active) {
+			stop?.throwIfAborted();
 			if (current.has(number)) continue;
 			active.delete(number);
 			void readPull(github, id)
@@ -1236,7 +1255,10 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 					if (active.has(number)) return;
 					report(number, head, pull.state === "MERGED" && pull.headRefOid === head ? "landed" : "dropped");
 				})
-				.catch((error: unknown) => warn(`quest land: reading queue outcome failed: ${String(error)}`));
+				.catch((error: unknown) => {
+					if (stop?.aborted && interrupted(error)) return;
+					warn(`quest land: reading queue outcome failed: ${String(error)}`);
+				});
 		}
 		return failed;
 	};
@@ -1312,6 +1334,7 @@ interface WatchIterationContext {
 	deps: GitHubDependencies;
 	ownDeps: GitHubDependencies;
 	queue: OwnQueue;
+	maintenance?: Maintenance;
 
 	observe?: ReturnType<typeof observeQueue>;
 
@@ -1324,6 +1347,8 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 	let pendingBuild: ActiveBuild | undefined;
 	const cache: WatchCache = { signals: new Map() };
 	return async () => {
+		const stop = ctx.queue.stop;
+		stop?.throwIfAborted();
 		const now = ctx.deps.now();
 		const since = now - lastFullPassAt;
 		if (
@@ -1333,11 +1358,13 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 			!(await activeBuildChanged(ctx.repository, ctx.queue, pendingBuild, ctx.ownDeps))
 		)
 			return "active";
+		stop?.throwIfAborted();
 		pendingBuild = undefined;
 		pruneLogs(ctx.state, now, ctx.deps.warn);
 		ctx.queue.alerts?.flush();
 		const api = new GitHub(ctx.probe);
 		const { isOwn, rules } = await branchRulesSnapshot(api, ctx.repository, ctx.base);
+		stop?.throwIfAborted();
 		let passState: PassState;
 		if (isOwn) {
 			const pass = await ownPass(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps, cache);
@@ -1346,6 +1373,7 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 			passState = pass.state;
 		} else {
 			for (const line of await leaveOwnQueue(ctx.repository, ctx.base, ctx.queue, ctx.ownDeps)) ctx.warn(line);
+			stop?.throwIfAborted();
 			const lines = await watchPass(
 				ctx.repository,
 				{ base: ctx.base, state: ctx.state },
@@ -1365,25 +1393,50 @@ export function createWatchIteration(ctx: WatchIterationContext): () => Promise<
 			const response = await github.request(`/repos/${owner}/${repo}/pulls/${number}`, { allow: [404] });
 			return response.ok && object(await response.json()).state === "open";
 		};
-		await pruneRecords(ctx.state, now, open, ctx.deps.warn);
+		stop?.throwIfAborted();
+		await pruneRecords(ctx.state, now, open, ctx.deps.warn, stop);
+		if (stop) ctx.maintenance?.start(ctx.queue.root, stop, ctx.warn);
 		lastFullPassAt = ctx.deps.now();
 		return passState;
 	};
 }
 
-/**
- * Finish what a stopped daemon left running: the generator, which `stop` ended, and the alerts being sent. Then clear
- * the files both used, so nothing is left for the next start to reap.
- */
-export async function drain({ running, alerts, state }: Pick<OwnQueue, "running" | "alerts" | "state">): Promise<void> {
-	await running?.done;
-	await alerts?.settled();
-	reapTransient(state);
+/** Wait concurrently, never deleting the working files of a generator still running at the deadline. */
+export async function drain(
+	{ running, alerts, state }: Pick<OwnQueue, "running" | "alerts" | "state">,
+	shutdown: Shutdown,
+	maintenance: Maintenance,
+	warn: (line: string) => void,
+): Promise<void> {
+	let generator = running?.number;
+	const pending = Promise.all([
+		running?.done.then(() => {
+			generator = undefined;
+		}),
+		maintenance.running,
+		alerts?.settled(),
+	]);
+	await new Promise<void>((resolve, reject) => {
+		const end = () => resolve();
+		shutdown.deadline.addEventListener("abort", end, { once: true });
+		pending.then(end, reject).finally(() => shutdown.deadline.removeEventListener("abort", end));
+		if (shutdown.expired()) end();
+	});
+	if (!shutdown.expired()) reapTransient(state, () => shutdown.expired());
+	if (shutdown.expired()) {
+		const left = [
+			...(alerts?.pending ?? []).map((key) => `alert ${key}`),
+			...(maintenance.running ? ["gc"] : []),
+			...(generator !== undefined ? [`generator for PR ${generator}`] : []),
+			"transient files",
+		];
+		warn(`quest land: incomplete drain at shutdown deadline; next start will resume or reap: ${left.join(", ")}`);
+	}
 }
 
 /**
- * Watch the queue of `repository`'s base until `stop`, which ends every wait at once and lets the step under way
- * finish, leaving the rest in the state the next start resumes from. The base lands through GitHub's merge queue where
+ * Watch the queue of `repository`'s base until the first stop cancels active work. The next start resumes
+ * from durable state. The base lands through GitHub's merge queue where
  * its rules have one, otherwise the watcher's own, each full pass deciding from the rules. GitHub's merge queue scans on the 60s
  * idle cadence; the watcher's own queue sleeps 0 ms on immediate follow-up work, adapts between 5-10s (backing off on
  * low quota) with conditional ETag check polls while a candidate build is active, and sleeps 60s when idle.
@@ -1393,17 +1446,18 @@ export async function watch(
 	repository: Repository,
 	options: WatchOptions,
 	warn: (text: string) => void,
-	stop: AbortSignal,
+	shutdown: Shutdown,
 ): Promise<void> {
+	const { stop } = shutdown;
 	const sleep = (milliseconds: number) => wait(milliseconds, undefined, { signal: stop });
 	if (options.generator !== undefined) {
 		options.generator = resolve(options.generator);
 		accessSync(options.generator, constants.X_OK);
 	}
 	const target = options.alertUrl === undefined ? undefined : alertTarget(options.alertUrl, process.env);
-	const now = { fetch, now: Date.now };
+	const now = { fetch, now: Date.now, signal: stop };
 	const app = await landApp(options.appId, now);
-	const mint = (wanted: Permissions) => installationToken(repository, app, wanted);
+	const mint = (wanted: Permissions) => installationToken(repository, app, wanted, stop);
 	// The daemon outlasts a spent quota rather than exit, since nothing would restart its pass sooner.
 	const quota = "wait" as const;
 	const limits = new Map<string, RateLimit>();
@@ -1422,7 +1476,7 @@ export async function watch(
 		const github = watchPermissions();
 		const own = watchPermissions(true);
 		const token = pushTokens((workflows) => mint(workflows ? own.pushWorkflows : own.push));
-		const read = authenticatedRead(() => mint(own.read));
+		const read = authenticatedRead(() => mint(own.read), now.now, stop);
 		const trusted = privateRepository(options.state);
 		const reaches = baseMergeReaches(trusted, async ({ owner, repo }, shas) => {
 			const remote = baseRemote({ repository: `${owner}/${repo}` });
@@ -1445,7 +1499,7 @@ export async function watch(
 			process.env,
 			{ ...now, warn },
 		);
-		const observe = report && observeQueue(report, warn);
+		const observe = report && observeQueue(report, warn, stop);
 		const check = landingCheck(trusted);
 		const queue: OwnQueue = {
 			report,
@@ -1457,7 +1511,7 @@ export async function watch(
 			timeout: options.timeout,
 			refuseForks: options.refuseForks === true,
 			...(options.candidateChecks?.length ? { candidateChecks: options.candidateChecks } : {}),
-			...(target ? { alerts: new Alerts(target, options.state, { ...now, warn }) } : {}),
+			...(target ? { alerts: new Alerts(target, options.state, { ...now, warn, signal: shutdown.deadline }) } : {}),
 			...(options.dependabot
 				? {
 						dependabot: new Dependabot({
@@ -1466,7 +1520,7 @@ export async function watch(
 							state: options.state,
 							rules: options.dependabot,
 							// The Git check needs only read permission, even when the queue can write.
-							check: async (head) => check({ ...head, token: await mint(own.read) }),
+							check: async (head) => check({ ...head, token: await mint(own.read), signal: stop }),
 						}),
 					}
 				: {}),
@@ -1474,6 +1528,7 @@ export async function watch(
 			read,
 			stop,
 		};
+		const maintenance = new Maintenance();
 		await daemonLoop(
 			createWatchIteration({
 				repository,
@@ -1483,6 +1538,7 @@ export async function watch(
 				deps,
 				ownDeps,
 				queue,
+				maintenance,
 				observe,
 				warn,
 			}),
@@ -1490,7 +1546,7 @@ export async function watch(
 			() => stop.aborted,
 			() => activePollDelay(limits.values(), deps.now()),
 		);
-		await drain(queue);
+		await drain(queue, shutdown, maintenance, warn);
 	} finally {
 		unlock();
 	}

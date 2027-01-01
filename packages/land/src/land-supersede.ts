@@ -73,13 +73,16 @@ export async function closeSuperseded(
 			parked: inBase(landed, name) && string(object(landed.head).ref).startsWith(PARK),
 		};
 		for (const entry of entries) {
+			github.deps.signal?.throwIfAborted();
 			try {
 				lines.push(...(await supersede(github, name, remote, replacement, entry)));
 			} catch (error) {
+				github.deps.signal?.throwIfAborted();
 				failures.push({ what: `superseded ${entry.number}`, error });
 			}
 		}
 	} catch (error) {
+		github.deps.signal?.throwIfAborted();
 		failures.push({ what: `Supersedes of ${number}`, error });
 	}
 	if (failures.length === 0) return done(...lines);
@@ -152,6 +155,6 @@ async function supersede(
 	const tip = await remoteHead(remote.root, baseRemote({ repository: name }), ref, remote.read);
 	if (tip === null) return lines;
 	if (tip !== head) return [...lines, `kept ${branch} ${tip}`];
-	await deleteRef(remote.root, baseRemote({ repository: name }), ref, head, remote.token);
+	await deleteRef(remote.root, baseRemote({ repository: name }), ref, head, remote.token, github.deps.signal);
 	return [...lines, `deleted ${branch} ${head}`];
 }

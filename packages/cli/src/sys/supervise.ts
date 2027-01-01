@@ -26,7 +26,8 @@ import { constants, hostname, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { stubbed } from "../ci/job";
-import { type Cancellation, follow, processes, requested, signalGroup } from "./interrupt";
+import { DRAIN_MS, drain, reap, STOP_TIMEOUT, send, session } from "./groups";
+import { type Cancellation, follow, requested } from "./interrupt";
 
 /** A process, identified so that a reused PID never looks like its predecessor. */
 export interface Owner {
@@ -75,12 +76,6 @@ export const CANCEL_GRACE = 2_000;
 /** How far past its deadline systemd ends a scope, leaving the gate that owns it to report the deadline first. */
 const ORPHAN_GRACE = 60_000;
 
-/** How often a cancelled run checks whether the processes it signalled are gone. */
-const DRAIN_MS = 50;
-
-/** The gate allows the same ten seconds to confirm teardown of a scope or a macOS process group. */
-const STOP_TIMEOUT = 10_000;
-
 /** How often a running systemd scope is sampled for its cgroup resource counters. */
 const CGROUP_POLL_MS = 1_000;
 
@@ -89,71 +84,6 @@ const CGROUP_DISCOVERY_MS = 1_000;
 
 /** How often the memory it holds is reported, for the gates that wait beside it. */
 const USAGE_MS = 5_000;
-
-/** Signal a process group, if it still runs. One this user may not signal, such as sudo's, only warns. */
-function send(group: number, name: NodeJS.Signals): void {
-	try {
-		signalGroup(group, name);
-	} catch (error) {
-		process.stderr.write(`quest: cannot signal process group ${group}: ${(error as Error).message}\n`);
-	}
-}
-
-/**
- * Every running process of the session `leader` started: its own group, and on Linux those a job-control shell gave its
- * jobs. The session a nested gate gives its command is not among them.
- */
-const session = (leader: number, all = processes()) =>
-	all.filter((each) => each.group === leader || each.session === leader);
-
-/**
- * SIGKILL the session `leader` started and the group of every process its members started, such as a nested gate's
- * command. A process whose parents already exited is no longer linked to them; only a systemd scope holds it.
- */
-export function reap(leader: number, groups = new Set<number>()): void {
-	const all = processes();
-	const found = session(leader, all);
-	const held = new Set(found);
-	// The array grows as it is walked.
-	for (const { pid } of found)
-		for (const child of all) {
-			if (child.parent !== pid || held.has(child)) continue;
-			held.add(child);
-			found.push(child);
-		}
-	// A ps snapshot can miss a fork. Always target the command's own group, even after its leader exits.
-	for (const group of new Set([leader, ...found.map(({ group }) => group)])) {
-		groups.add(group);
-		send(group, "SIGKILL");
-	}
-}
-
-/**
- * A fork can race the group signal. Probe the known groups directly, even if their parents have
- * exited and ps can no longer link them. Retire each empty group before its ID can be reused.
- */
-async function drain(groups: Set<number>): Promise<void> {
-	const deadline = performance.now() + STOP_TIMEOUT;
-	for (;;) {
-		// Linux kill(-pgid, 0) counts zombies. On macOS a ps snapshot can miss a live fork,
-		// so trust the kernel's group probe there, including its exiting-group EPERM handling.
-		const live = process.platform === "linux" ? processes() : undefined;
-		for (const group of groups) {
-			if (live && !live.some((member) => member.group === group)) {
-				groups.delete(group);
-				continue;
-			}
-			try {
-				if (!signalGroup(group, 0) || !signalGroup(group, "SIGKILL")) groups.delete(group);
-			} catch (error) {
-				throw new Error(`cannot confirm that process group ${group} stopped: ${(error as Error).message}`);
-			}
-		}
-		if (!groups.size) return;
-		if (performance.now() >= deadline) throw new Error(`process groups still running after SIGKILL: ${[...groups]}`);
-		await sleep(DRAIN_MS);
-	}
-}
 
 /** Captured, silent, and bounded, since a broken user bus can hang. */
 const SYSTEMD: ExecFileSyncOptionsWithStringEncoding = {

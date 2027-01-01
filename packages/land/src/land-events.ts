@@ -10,7 +10,8 @@ import {
 	type QueueSnapshot,
 	type QueueUpload,
 } from "@kixel-ai/quest-protocol/queue";
-import { IDLE_DELAY } from "./land-daemon";
+import { requestSignal } from "@kixel-ai/quest-protocol/request";
+import { IDLE_DELAY, interrupted } from "./land-daemon";
 import type { FailedJob } from "./land-watch";
 
 /** The longest wait before trying a refused token again unchanged, as after the server lost and regained it. */
@@ -54,7 +55,7 @@ export function queueReporter(
 	repositoryId: () => Promise<number>,
 	base: string,
 	env: NodeJS.ProcessEnv,
-	deps: { fetch: typeof fetch; now(): number; warn(line: string): void },
+	deps: { signal?: AbortSignal; fetch: typeof fetch; now(): number; warn(line: string): void },
 ) {
 	const configured = ingestTarget(env);
 	if (!configured) return undefined;
@@ -80,7 +81,7 @@ export function queueReporter(
 		return true;
 	};
 	/** Whether a post may be tried: always, unless the server refused this token and its wait is not over. */
-	const open = (): boolean => !refused || reload() || deps.now() >= refused.until;
+	const open = (): boolean => !deps.signal?.aborted && (!refused || reload() || deps.now() >= refused.until);
 	/** Post `body`, warning of a failure, and return whether the server took it. */
 	const post = (body: Omit<QueueUpload, "repositoryId">): Promise<boolean> =>
 		(async () => {
@@ -95,7 +96,7 @@ export function queueReporter(
 				return deps.fetch(used.url + INGEST.queue.path, {
 					method: "POST",
 					redirect: "error",
-					signal: AbortSignal.timeout(10_000),
+					signal: requestSignal(10_000, deps.signal),
 					headers: { authorization: `Bearer ${used.token}`, "content-type": "application/json" },
 					body: JSON.stringify(posted),
 				});
@@ -124,6 +125,7 @@ export function queueReporter(
 			if (!response.ok) throw new Error(`HTTP ${response.status}`);
 			return true;
 		})().catch((error: unknown) => {
+			if (deps.signal?.aborted && interrupted(error)) return false;
 			deps.warn(`quest land: posting queue ${body.snapshot ? "snapshot" : "event"} failed: ${String(error)}`);
 			return false;
 		});

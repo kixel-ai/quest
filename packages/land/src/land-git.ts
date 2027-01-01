@@ -123,11 +123,14 @@ export async function authenticatedPush(
 	args: string[],
 	token: PushToken,
 	workflows: boolean,
+	signal?: AbortSignal,
 ): Promise<GitResult> {
 	for (let attempt = 0; ; attempt++) {
+		signal?.throwIfAborted();
 		const credential = await token(workflows);
 		const result = await gitAsync(root, ["push", "--quiet", ...args], {
 			env: gitAuthentication(credential),
+			signal,
 			trusted: true,
 		});
 		if (attempt > 0 || !token.invalidate || !refusedToken(result)) return result;
@@ -136,14 +139,17 @@ export async function authenticatedPush(
 }
 
 /** Refresh before expiry, and retry an authentication refusal once with a newly minted token. */
-export function authenticatedRead(mint: () => Promise<string>, now = Date.now): RemoteRead {
+export function authenticatedRead(mint: () => Promise<string>, now = Date.now, signal?: AbortSignal): RemoteRead {
 	const cached = cachedToken(mint, now);
 	return async (root, args) => {
 		if (!(["fetch", "ls-remote"].includes(args[0]) && args.some((arg) => arg.startsWith("https://github.com/"))))
 			throw new Error("authenticated reads require a GitHub HTTPS fetch or ls-remote");
 		for (let attempt = 0; ; attempt++) {
+			signal?.throwIfAborted();
 			const token = await cached.token();
-			const result = tryGit(root, args, { env: gitAuthentication(token) });
+			// Only the watcher's tracked background gc may start maintenance.
+			const command = args[0] === "fetch" ? ["fetch", "--no-auto-maintenance", ...args.slice(1)] : args;
+			const result = await gitAsync(root, command, { trusted: true, env: gitAuthentication(token), signal });
 			if (result.status === 0) return result.stdout.trim();
 			if (attempt === 0 && refusedToken(result)) {
 				cached.invalidate(token);
@@ -157,11 +163,33 @@ export function authenticatedRead(mint: () => Promise<string>, now = Date.now): 
 
 /**
  * Keep the fetched `sha` of `base` under a local ref, so the next fetch of a bare SHA offers GitHub what this repository
- * already holds and downloads only what changed, then let Git collect what no ref reaches.
+ * already holds and downloads only what changed.
  */
 export function pinBase(root: string, base: string, sha: string): void {
 	const ref = `refs/quest/base/${base}`;
 	if (tryGit(root, ["rev-parse", "--verify", "--quiet", ref]).stdout.trim() === sha) return;
 	git(root, ["update-ref", ref, sha]);
-	git(root, ["gc", "--auto", "--quiet"]);
+}
+
+/** One foreground-mode auto-gc beside full passes. Neither fetch nor gc may detach maintenance. */
+export class Maintenance {
+	running?: Promise<void>;
+
+	start(root: string, stop: AbortSignal, warn: (line: string) => void): void {
+		if (stop.aborted || this.running) return;
+		this.running = gitAsync(root, ["-c", "gc.autoDetach=false", "gc", "--auto", "--quiet"], {
+			trusted: true,
+			signal: stop,
+		})
+			.then((result) => {
+				if (result.status !== 0) throw new Error(result.stderr.trim());
+			})
+			.catch((error: unknown) => {
+				if (!(stop.aborted && error instanceof Error && error.name === "AbortError"))
+					warn(`quest land: gc failed: ${String(error)}`);
+			})
+			.finally(() => {
+				this.running = undefined;
+			});
+	}
 }

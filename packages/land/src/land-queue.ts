@@ -15,6 +15,7 @@ import {
 	array,
 	GitHub,
 	type GitHubDependencies,
+	GitHubHttpError,
 	link,
 	type ObjectValue,
 	object,
@@ -34,7 +35,6 @@ import {
 	causedByRefusal,
 	type Ejection,
 	type Entry,
-	eject,
 	ejection,
 	failedReview,
 	isHeld,
@@ -251,6 +251,8 @@ interface QueueState {
 	 */
 	suspects: PickKey[];
 	drop?: Drop;
+	/** Disarming may have reached GitHub before the watcher could post its reason. */
+	ejection?: { item: Ejection; summary?: string };
 	/** Landed PRs whose `Supersedes:` lines are still to act on. */
 	superseding?: Superseding[];
 	/** Landings kixel.quest has not taken yet, to post again on later passes. */
@@ -406,7 +408,7 @@ export async function activeBuildChanged(
 	deps: GitHubDependencies,
 ): Promise<boolean> {
 	const current = readState(queue.state);
-	if (current.drop || current.active?.tip !== active.commit || current.active.landing) return true;
+	if (current.ejection || current.drop || current.active?.tip !== active.commit || current.active.landing) return true;
 	const digest = await commitChecksDigest(new GitHub(deps), repository, active.commit, active.checkStatuses);
 	return digest !== active.digest;
 }
@@ -484,7 +486,7 @@ class Queue {
 	save(): void {
 		const { active, drop, suspects, superseding = [], unreported = [] } = this.data;
 		const path = statePath(this.queue.state);
-		if (active || drop || suspects.length > 0 || superseding.length > 0 || unreported.length > 0)
+		if (this.data.ejection || active || drop || suspects.length > 0 || superseding.length > 0 || unreported.length > 0)
 			save(path, this.data, true);
 		else for (const file of [path, `${path}.prev`]) rmSync(file, { force: true });
 	}
@@ -599,7 +601,7 @@ class Queue {
 	async delete(ref: string): Promise<void> {
 		const sha = await remoteHead(this.queue.root, this.remote, ref, this.queue.read);
 		if (sha === null) return;
-		await deleteRef(this.queue.root, this.remote, ref, sha, this.queue.token);
+		await deleteRef(this.queue.root, this.remote, ref, sha, this.queue.token, this.queue.stop);
 	}
 
 	/** Give up the active candidate at no cost to its members: its runs and branch go, and the queue forgets it. */
@@ -749,25 +751,64 @@ class Queue {
 		return { base: plan.base.sha, members, tip, started: "" };
 	}
 
-	/** Eject `item` from the queue. */
-	async disarm(plan: Plan, item: Ejection): Promise<void> {
-		// An ejection ends a paused pick, which any arm would otherwise continue.
+	/** Record the explanation before disarming. A later arm is a new pick. */
+	async disarm(item: Ejection, summary?: string): Promise<void> {
 		const paused = requeuedHeads(this.queue.state, item.number);
 		if (paused?.paused) endPick(this.queue.state, item.number, paused.pick);
-		if (!(await eject(this.github, plan, item))) return;
-		this.lines.push(`ejected ${item.number} ${item.reason}`);
+		const pull = await readPull(this.github, item.id);
+		if (pull.state !== "OPEN") return;
+		const request = pull.autoMergeRequest;
+		if (request != null && string(object(request).enabledAt) !== item.enabledAt) return;
+		this.data.ejection = { item, summary };
+		this.save();
+		if (request != null)
+			await this.github.graphql(
+				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+				{ id: item.id },
+			);
+		await this.finishEjection(false);
+	}
+
+	/** Only replay a notice. An arm still present after a lost answer must pass the gates afresh. */
+	async finishEjection(resuming: boolean): Promise<void> {
+		const { item, summary } = this.data.ejection!;
+		const { number, head, reason } = item;
+		try {
+			const pull = resuming ? await readPull(this.github, item.id) : undefined;
+			if (!pull || (pull.state === "OPEN" && pull.autoMergeRequest === null && pull.headRefOid === head)) {
+				await post(
+					this.github,
+					{ repository: this.name },
+					item,
+					`quest land removed this pull request from the queue: ${item.detail}.`,
+					"ejected",
+					"quest land",
+					reason,
+				);
+				this.lines.push(`ejected ${number} ${reason}`);
+				if (summary !== undefined) {
+					this.ended.add(number);
+					await this.show(number, head, {
+						status: "completed",
+						conclusion: "failure",
+						title: "Removed from the queue",
+						summary,
+					});
+				}
+			}
+		} catch (error) {
+			// A locked PR must not block the whole queue on every subsequent pass.
+			if (!(error instanceof GitHubHttpError)) throw error;
+			this.deps.warn(`quest land: could not report the ejection of ${number}: ${error.message}`);
+		}
+		this.data.ejection = undefined;
+		this.save();
 	}
 
 	/** Eject `entry` for `reason` and show `summary` on its queue check. */
-	async refuse(plan: Plan, entry: Entry, reason: Reason, detail: string, summary = detail): Promise<void> {
-		await this.disarm(plan, ejection(entry, reason, detail));
+	async refuse(entry: Entry, reason: Reason, detail: string, summary = detail): Promise<void> {
+		await this.disarm(ejection(entry, reason, detail), summary);
 		this.ended.add(entry.number);
-		await this.show(entry.number, entry.head, {
-			status: "completed",
-			conclusion: "failure",
-			title: "Removed from the queue",
-			summary,
-		});
 	}
 
 	/**
@@ -792,7 +833,7 @@ class Queue {
 			if (pull === null) continue;
 			const caused = causedByRefusal(pull);
 			if (caused !== null) {
-				await this.refuse(plan, entry, "caused_by", caused);
+				await this.refuse(entry, "caused_by", caused);
 				continue;
 			}
 			// A fork's or uncleared contributor's waiting head is its author's; a queued one passed both checks this pass.
@@ -1026,6 +1067,7 @@ class Queue {
 		// Actions may wait for quota. Revalidate the picks after that wait, before moving any head, their reviews included:
 		// the commit a head moves to has none, so the verdict on the tested head carries to it.
 		for (const member of active.members) {
+			this.queue.stop?.throwIfAborted();
 			const [stands, review] = await Promise.all([
 				this.standsAt(member, member.entry.approved, resolvesThreads, true),
 				this.unreviewed(member.entry, active.base, true),
@@ -1047,6 +1089,7 @@ class Queue {
 		if (lagging) return this.giveUp(lagging.entry);
 		// Then revalidate them all again just before it, as one may have been closed or pushed to while the heads moved.
 		for (const member of active.members) {
+			this.queue.stop?.throwIfAborted();
 			const moved = active.landing.heads.find((head) => head.number === member.entry.number);
 			if (!(await this.standsAt(member, moved?.to ?? member.entry.approved, resolvesThreads)))
 				return this.giveUp(member.entry);
@@ -1216,6 +1259,7 @@ class Queue {
 		const landing = this.data.active!.landing!;
 		let failure: Error | undefined;
 		for (const head of [...landing.heads]) {
+			this.queue.stop?.throwIfAborted();
 			const at = () => remoteHead(this.queue.root, this.remote, `refs/heads/${head.ref}`, this.queue.read);
 			// Read first, since a push that never reached a branch leaves nothing to restore, whatever refused it.
 			if ((await at()) !== head.to) continue;
@@ -1355,6 +1399,7 @@ class Queue {
 		const active = this.data.active!;
 		const landing = active.landing!;
 		for (const member of active.members) {
+			this.queue.stop?.throwIfAborted();
 			const number = member.entry.number;
 			this.ended.add(number);
 			if (landing.settled.includes(number)) continue;
@@ -1404,7 +1449,7 @@ class Queue {
 		const expected = moved ? commit : entry.approved;
 		try {
 			if ((await remoteHead(root, this.remote, ref, read)) !== expected) return;
-			await deleteRef(root, this.remote, ref, expected, token);
+			await deleteRef(root, this.remote, ref, expected, token, this.queue.stop);
 		} catch (error) {
 			if (transient(error)) throw error;
 			// A branch GitHub will not delete, or a push that beat the lease, must not hold the landing.
@@ -1425,6 +1470,7 @@ class Queue {
 	/** Close what landed PRs supersede, keeping those to try again on a later pass. It never throws for one. */
 	async closeSuperseded(): Promise<void> {
 		for (const landed of this.data.superseding ?? []) {
+			this.queue.stop?.throwIfAborted();
 			const { lines, pending } = await closeSuperseded(
 				this.github,
 				this.repository,
@@ -1683,25 +1729,32 @@ export async function ownPass(
 	if (cache) cache.app = app;
 	const own = new Queue(repository, base, queue, deps, app);
 	const { state } = queue;
+	queue.stop?.throwIfAborted();
 	own.deliverLandings();
+	if (own.data.ejection) await own.finishEjection(true);
 	let again = false;
 	let probeDigest: string | undefined;
 	if (own.data.drop) {
 		await own.finishDrop();
 		again = true;
 	}
+	queue.stop?.throwIfAborted();
 	if (!queue.pruned) {
 		await own.prune(own.data.active ? candidateBranch(base) : undefined);
 		queue.pruned = true;
 	}
+	queue.stop?.throwIfAborted();
 	if (own.data.active?.landing) {
 		await own.resume();
 		again = true;
 	}
+	queue.stop?.throwIfAborted();
 	await own.closeSuperseded();
 	// Before the queue is read, so a request a push left stale is replaced rather than ejected as `head_moved`.
+	queue.stop?.throwIfAborted();
 	if (queue.dependabot) own.lines.push(...(await queue.dependabot.pass(deps)));
 
+	queue.stop?.throwIfAborted();
 	const seenWarnings = new Set<string>();
 	queue.agentRules ??= {};
 	const plan = await resolveQueue(
@@ -1736,9 +1789,9 @@ export async function ownPass(
 			`${own.name}'s ${base} requires no check besides ${LAND_CHECK}, so the queue has no build result to wait for`,
 		);
 	for (const wait of plan.waiting ?? []) {
+		queue.stop?.throwIfAborted();
 		if (!wait.activityUnlisted || activityGrace(wait.entry)) continue;
 		await own.refuse(
-			plan,
 			wait.entry,
 			wait.activityReason ?? "unreviewed",
 			[wait.activityDetail, activityLagDetail(wait.entry)]
@@ -1748,13 +1801,17 @@ export async function ownPass(
 	}
 	for (const wait of plan.waiting ?? [])
 		if (wait.activityUnlisted && activityGrace(wait.entry)) activityWaiting.add(wait.entry.number);
-	for (const item of plan.eject) await own.disarm(plan, item);
+	for (const item of plan.eject) {
+		queue.stop?.throwIfAborted();
+		await own.disarm(item);
+	}
 	for (const number of queue.reviewed?.keys() ?? [])
 		if (!plan.queue.some((entry) => entry.number === number)) queue.reviewed!.delete(number);
 	for (const number of queue.gates?.keys() ?? [])
 		if (!plan.queue.some((entry) => entry.number === number)) queue.gates!.delete(number);
 	const held = new Set<number>();
 	for (const entry of plan.queue) {
+		queue.stop?.throwIfAborted();
 		if (own.ended.has(entry.number)) continue;
 		const pull = await readPull(github, entry.id);
 		if (isHeld(pull)) {
@@ -1781,7 +1838,7 @@ export async function ownPass(
 				activityWaiting.add(entry.number);
 				continue;
 			}
-			await own.refuse(plan, entry, "unreviewed", activityLagDetail(entry));
+			await own.refuse(entry, "unreviewed", activityLagDetail(entry));
 			continue;
 		}
 		let reason: Reason = fork
@@ -1805,7 +1862,7 @@ export async function ownPass(
 						activityWaiting.add(entry.number);
 						continue;
 					}
-					await own.refuse(plan, entry, "unreviewed", activityLagDetail(entry));
+					await own.refuse(entry, "unreviewed", activityLagDetail(entry));
 					continue;
 				}
 			}
@@ -1816,7 +1873,7 @@ export async function ownPass(
 			reason = "merge_refused";
 			detail = `it syncs release branches, so it lands only as a merge commit, but ${sync}`;
 		}
-		await own.refuse(plan, entry, reason, detail, fork ? "Fork pull requests cannot use the private runner." : detail);
+		await own.refuse(entry, reason, detail, fork ? "Fork pull requests cannot use the private runner." : detail);
 	}
 	/** The live pick `member` was tested as, unless it ended or is held. */
 	const standing = ({ entry }: Member) =>
@@ -1937,6 +1994,7 @@ export async function ownPass(
 	}
 
 	// After a landing, the next candidate waits for the next pass, which reads the base it moved to.
+	queue.stop?.throwIfAborted();
 	if (!own.data.active && !own.settled) {
 		const eligible = plan.queue.filter(
 			(entry) => !held.has(entry.number) && !own.ended.has(entry.number) && !activityWaiting.has(entry.number),
@@ -1986,6 +2044,7 @@ export async function ownPass(
 			!activityWaiting.has(entry.number),
 	);
 	for (const entry of plan.queue) {
+		queue.stop?.throwIfAborted();
 		if (own.ended.has(entry.number)) continue;
 		open.add(entry.number);
 		if (activityWaiting.has(entry.number)) {
@@ -2036,6 +2095,7 @@ export async function ownPass(
 	}
 	// A pick waiting on its own required checks or an approval shows what, so the wait is never silent.
 	for (const { entry, pending, approval } of plan.waiting ?? []) {
+		queue.stop?.throwIfAborted();
 		if (own.ended.has(entry.number)) continue;
 		open.add(entry.number);
 		if (activityWaiting.has(entry.number)) {
@@ -2056,6 +2116,7 @@ export async function ownPass(
 			summary: `It keeps its place and joins the queue once nothing is left to wait for: ${waits.join(", ")}.`,
 		});
 	}
+	queue.stop?.throwIfAborted();
 	const fixedLines = await advanceRemovals(own.name, plan.base, state, queue, deps, {
 		kind: "own",
 		method: queue.method,
@@ -2091,10 +2152,13 @@ export async function leaveOwnQueue(
 	const github = new GitHub(deps);
 	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
 	const own = new Queue(repository, base, queue, deps, app);
+	queue.stop?.throwIfAborted();
 	own.deliverLandings();
+	if (own.data.ejection) await own.finishEjection(true);
 	if (own.data.drop) await own.finishDrop();
 	if (own.data.active?.landing) await own.resume();
 	if (own.data.active) await own.abandon();
+	queue.stop?.throwIfAborted();
 	await own.closeSuperseded();
 	own.data.suspects = [];
 	own.save();

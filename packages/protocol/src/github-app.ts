@@ -3,6 +3,7 @@
 
 import { clockOffset } from "./clock";
 import { base64url, fromBase64 } from "./crypto";
+import { requestSignal } from "./request";
 
 const utf8 = new TextEncoder();
 
@@ -83,7 +84,11 @@ export interface GitHubApp {
 	 * `path` on api.github.com with `token`, answering any status. It never follows a redirect, which the caller sees
 	 * as its 3xx answer: Workers support no `redirect: "error"`, and a moved repository's 301 names its new ID.
 	 */
-	request(path: string, token: string, init?: { method?: string; body?: object }): Promise<Response>;
+	request(
+		path: string,
+		token: string,
+		init?: { method?: string; body?: object; signal?: AbortSignal },
+	): Promise<Response>;
 	/** A JWT acting as the App itself. */
 	jwt(): Promise<string>;
 	/** How far GitHub's clock runs ahead of this host's, in milliseconds, as its last answer said; 0 before one. */
@@ -121,7 +126,7 @@ export async function githubApp(options: {
 			method: init.method ?? "GET",
 			body: init.body ? JSON.stringify(init.body) : undefined,
 			redirect: "manual",
-			signal: AbortSignal.timeout(30_000),
+			signal: requestSignal(30_000, init.signal),
 			headers: {
 				Accept: "application/vnd.github+json",
 				Authorization: `Bearer ${token}`,

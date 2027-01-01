@@ -4,8 +4,10 @@ import { afterEach, expect, test } from "bun:test";
 import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
-import { discoveryEnv, GitError, git } from "../src/sys/git";
-import { initRepository, tempDir } from "./fixture";
+import { discoveryEnv, GitError, GitInterrupted, git, gitAsync } from "../src/sys/git";
+import { alive } from "../src/sys/program";
+import { initRepository, pipeReceipt, tempDir } from "./fixture";
+import { stopped } from "./gate-shared";
 
 afterEach(unstubAllEnvs);
 
@@ -72,3 +74,37 @@ test("a failure throws with what Git printed, or is returned when allowed", () =
 	// Only a lookup may match nothing; a refused write fails.
 	expect(() => git(root, ["config", "invalid", "x"])).toThrow(GitError);
 });
+
+test.skipIf(process.platform === "win32")(
+	"cancelling Git reaps a leader and child ignoring TERM and holding both pipes",
+	async () => {
+		const root = tempDir();
+		const ready = join(root, "ready");
+		const started = pipeReceipt(ready);
+		writeFileSync(
+			join(root, "git"),
+			`#!/bin/sh
+trap '' TERM
+sleep 300 &
+echo "$$ $!" > '${ready}'
+wait
+`,
+			{ mode: 0o755 },
+		);
+		const stop = new AbortController();
+		const work = gitAsync(root, ["fetch"], {
+			trusted: true,
+			signal: stop.signal,
+			killGraceMs: 0,
+			env: { PATH: `${root}:${process.env.PATH}` },
+		});
+		const pids = (await started).trim().split(" ").map(Number);
+		expect(pids.map(alive)).toEqual([true, true]);
+		stop.abort();
+		await expect(work).rejects.toBeInstanceOf(GitInterrupted);
+		// Bun reaps the direct child. PID 1 may still own a zombie grandchild.
+		expect(alive(pids[0]!)).toBe(false);
+		expect(stopped(pids[1]!)).toBe(true);
+		await expect(gitAsync(root, ["push"], { signal: stop.signal })).rejects.toBeInstanceOf(GitInterrupted);
+	},
+);

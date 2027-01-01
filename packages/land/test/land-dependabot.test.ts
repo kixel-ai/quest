@@ -529,6 +529,47 @@ describe("on the own queue", () => {
 		expect(fake.requests.slice(reads)).toEqual(["/repos/upstream/project/pulls"]);
 	});
 
+	test.each(["LandingState", "enablePullRequestAutoMerge"])(
+		"a stop in %s only spends an attempted landing",
+		async (stage) => {
+			fake.open();
+			const stop = new AbortController();
+			fake.before = (request) => {
+				if (request === stage) stop.abort();
+			};
+			await expect(step.pass({ ...fake.deps, signal: stop.signal })).rejects.toMatchObject({ name: "AbortError" });
+			expect(recorded()).toEqual({ 1: stage === "LandingState" ? [] : [A] });
+			fake.before = () => {};
+			restart();
+			await pass();
+			expect(fake.mutations).toEqual(["arm 1 a"]);
+		},
+	);
+
+	test("stopping during a refused mutation's quota wait releases the claim", async () => {
+		fake.open();
+		const stop = new AbortController();
+		const deps = fake.deps;
+		await expect(
+			step.pass({
+				...deps,
+				signal: stop.signal,
+				fetch: (async (input, init) =>
+					String(init?.body).includes("enablePullRequestAutoMerge")
+						? Response.json({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] })
+						: deps.fetch(input, init)) as typeof fetch,
+				sleep: async () => {
+					stop.abort();
+					throw stop.signal.reason;
+				},
+			}),
+		).rejects.toMatchObject({ name: "AbortError" });
+		expect(recorded()).toEqual({ 1: [] });
+		restart();
+		await pass();
+		expect(fake.mutations).toEqual(["arm 1 a"]);
+	});
+
 	test("a crash around the request never repeats it", async () => {
 		fake.open();
 		fake.before = (request) => {

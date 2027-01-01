@@ -13,7 +13,7 @@ const SHOWN = 2_000;
 const ABSOLUTE = /(?:file:\/\/|(?<![\w.…~/-])|(?<=(?<!\S)-[A-Za-z]))\/[^\s/:'"`<>()][^\s:'"`<>()]*/g;
 
 /** The end of `stream`, starting on a whole line, read to its end so its writer never blocks. */
-export async function streamTail(stream: ReadableStream<Uint8Array>): Promise<string> {
+export async function streamTail(stream: AsyncIterable<Uint8Array>): Promise<string> {
 	const decoder = new TextDecoder();
 	let text = "";
 	let cut = false;
