@@ -1,7 +1,7 @@
 // Offline regressions for the release shell installer, run by a real `sh` against a local release.
 
 import { beforeEach, describe, expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -90,6 +90,54 @@ describe.skipIf(process.platform === "win32")("installer", () => {
 		// A shell under Rosetta still gets the Apple silicon binary.
 		installs("aarch64-apple-darwin", { INSTALL_TEST_OS: "Darwin", INSTALL_TEST_ROSETTA: "1" });
 		expect(installs("x86_64-unknown-linux-gnu", { PATH: `${installed}:${env.PATH}` })).not.toContain("to PATH");
+	});
+
+	test("accepts binary-mode and CRLF checksums and a trailing slash on the download URL", () => {
+		const sums = readFileSync(join(release, "SHA256SUMS"), "utf8");
+		for (const altered of [sums.replaceAll("  ", " *"), sums.replaceAll("\n", "\r\n")]) {
+			writeFileSync(join(release, "SHA256SUMS"), altered);
+			installs("x86_64-unknown-linux-gnu");
+		}
+		// Real curl reads `//` in a file path as `/`, so record the URLs it is given.
+		const log = join(work, "curl.log");
+		mock(
+			join(work, "bin"),
+			"curl",
+			`#!/bin/sh\nfor arg; do case $arg in file:*) printf '%s\\n' "$arg" >>"$INSTALL_TEST_LOG" ;; esac; done\nPATH=\${PATH#*:} exec curl "$@"\n`,
+		);
+		installs("x86_64-unknown-linux-gnu", { QUEST_DOWNLOAD_URL: `file://${release}/`, INSTALL_TEST_LOG: log });
+		expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+			`file://${release}/quest-x86_64-unknown-linux-gnu.tar.gz`,
+			`file://${release}/SHA256SUMS`,
+		]);
+	});
+
+	test("concurrent installs each finish whole", async () => {
+		// Hold every install after it copies its binary until all have, so they overlap.
+		const count = 4;
+		mkdirSync(join(work, "copied"));
+		mock(
+			join(work, "bin"),
+			"chmod",
+			`#!/bin/sh\n: >"$INSTALL_TEST_COPIED/$$"\nwhile [ "$(ls "$INSTALL_TEST_COPIED" | wc -l)" -lt ${count} ]; do sleep 0.01; done\nPATH=\${PATH#*:} exec chmod "$@"\n`,
+		);
+		const statuses = await Promise.all(
+			Array.from(
+				{ length: count },
+				() =>
+					new Promise((resolve, reject) => {
+						const child = spawn("sh", [join(release, "quest-installer.sh")], {
+							env: { ...env, INSTALL_TEST_COPIED: join(work, "copied") },
+							stdio: "ignore",
+						});
+						child.on("error", reject);
+						child.on("close", resolve);
+					}),
+			),
+		);
+		expect(statuses).toEqual(Array(count).fill(0));
+		expect(execFileSync(join(installed, "quest"), { encoding: "utf8" })).toBe("quest 0.1.0 x86_64-unknown-linux-gnu\n");
+		expect(readdirSync(installed)).toEqual(["quest"]);
 	});
 
 	test("keeps the earlier install when the new binary does not run here", () => {

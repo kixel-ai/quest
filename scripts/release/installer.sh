@@ -26,6 +26,7 @@ main() {
     esac
     base=${QUEST_DOWNLOAD_URL:-$default_url}
     [ -n "$base" ] || fail 'this is the unreleased template; run quest-installer.sh from a release'
+    base=${base%/}
     os=$(uname -s)
     arch=$(uname -m)
     # A shell under Rosetta reports x86_64 on Apple silicon; install the native build.
@@ -49,14 +50,17 @@ main() {
     archive=quest-$target.tar.gz
     dir=${QUEST_INSTALL_DIR:-${HOME:?}/.local/bin}
 
+    staged=
     work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
+    trap 'rm -rf "$work" ${staged:+"$staged"}' EXIT
+    trap 'exit 1' HUP INT TERM
     for file in "$archive" SHA256SUMS; do
         curl --proto '=https,file' --proto-redir '=https' --tlsv1.2 -fLsS "$base/$file" -o "$work/$file" ||
             fail "could not download $base/$file"
     done
 
-    expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$work/SHA256SUMS")
+    # A mirror's sums may mark binary files with `*` and end lines with CRLF.
+    expected=$(awk -v name="$archive" '{ sub(/\r$/, ""); sub(/^\*/, "", $2) } $2 == name { print $1 }' "$work/SHA256SUMS")
     if command -v sha256sum >/dev/null 2>&1; then
         actual=$(sha256sum "$work/$archive")
     else
@@ -69,10 +73,12 @@ main() {
     # Check the binary runs here before it replaces a working install.
     version=$("$work/quest" --version) || fail "the $target binary does not run on this machine"
     mkdir -p "$dir"
-    # Replace any existing binary in one rename, so a running quest is never half-written.
-    cp "$work/quest" "$dir/.quest.tmp"
-    chmod 755 "$dir/.quest.tmp"
-    mv -f "$dir/.quest.tmp" "$dir/quest"
+    # Replace any existing binary in one rename, so a running quest is never half-written. Each install stages its own
+    # file, so concurrent ones never write over or move each other's.
+    staged=$(mktemp "$dir/.quest.XXXXXX")
+    cp "$work/quest" "$staged"
+    chmod 755 "$staged"
+    mv -f "$staged" "$dir/quest"
 
     printf 'Installed %s (%s)\n' "$dir/quest" "$version"
     case ":$PATH:" in

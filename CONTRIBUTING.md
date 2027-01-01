@@ -121,7 +121,7 @@ published release, and cut the next one when that range changes what ships, so
 a day's merges become one release and a day with none cuts nothing. A push to
 `main` cuts no release; an urgent fix ships early once it merges, with
 `gh workflow run release.yml --ref main`. `scripts/release/release-plan.ts` judges the
-range: everything the binaries and the flake package build from, every file
+range's net change: everything the binaries and the flake package build from, every file
 Release publishes, and the workflows that build and check them. Pull requests
 don't run Release, and a failed run on `main` only emails, as GitHub does by
 default. The next version bumps the greatest `vX.Y.Z` tag's patch, so tools
@@ -140,7 +140,7 @@ lifecycle and archive install checks on each binary's native runner. Only then d
 macOS/Linux tarballs, Windows ZIPs, `SHA256SUMS`, and `quest-installer.sh` to
 a draft release and publish it, which creates the tag. A run that fails or is
 cancelled needs no recovery: the next one sees the same unreleased range and
-replaces the draft. After publishing, it checks that mise and the installer
+replaces its version's draft. After publishing, it checks that mise and the installer
 install the release on every supported platform. A failure there ships its fix
 as the next release.
 
@@ -152,8 +152,9 @@ shell is the version releases use.
 To contain a broken published release, dispatch
 `.github/workflows/rollback-release.yml` with its `bad_tag`. It marks that
 release `[yanked]` with `Rolled-back: true` and, when needed, restores the
-latest pointer to a validated earlier release. Scheduled release runs pause
-until a fixed release is published. Dispatch `release.yml` manually from
-`main` to publish the fix and resume the schedule.
+latest pointer to a validated earlier release. If it fails partway, dispatch it
+again with the same inputs. Scheduled release runs pause until a fixed release
+is published. Dispatch `release.yml` manually from `main` to publish the fix and
+resume the schedule; a run planned before the rollback refuses to publish.
 
 Do not push release tags or publish GitHub releases by hand.

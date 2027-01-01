@@ -49,11 +49,19 @@ function snapshot(rev: string, cwd: string): Map<string, Lock["packages"][string
 	for (const path of roots) {
 		const workspace = workspaces[path];
 		if (workspace === undefined) continue;
-		for (const [name, version] of Object.entries({ ...workspace.dependencies, ...workspace.devDependencies })) {
-			if (version.startsWith("workspace:") && roots.some((root) => workspaces[root]?.name === name)) continue;
+		const required = { ...workspace.dependencies, ...workspace.devDependencies };
+		for (const [name, version] of Object.entries({
+			...workspace.peerDependencies,
+			...workspace.optionalDependencies,
+			...required,
+		})) {
+			// A workspace resolves to its source, which the plan judges by path; the roots' own packages are read here.
+			if (version.startsWith("workspace:")) continue;
 			const key = resolve(packages, path === "" ? "" : workspace.name, name);
-			if (key === null) throw new Error(`cannot resolve ${name} from ${path || "."} in bun.lock at ${rev}`);
-			keys.add(key);
+			if (key !== null) keys.add(key);
+			// The lock may leave out an optional or peer package.
+			else if (Object.hasOwn(required, name))
+				throw new Error(`cannot resolve ${name} from ${path || "."} in bun.lock at ${rev}`);
 		}
 	}
 	const selected = new Map<string, Lock["packages"][string]>();

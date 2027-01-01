@@ -8,7 +8,16 @@ import { fileURLToPath } from "node:url";
 
 import { scratchDir } from "../../packages/test-support/src/state";
 import { mock, run } from "../shell";
-import { type Bump, next, type ReleaseInfo, redSuites, rollback, scheduledReleasePaused, ships } from "./release-plan";
+import {
+	type Bump,
+	next,
+	REQUIRED_ASSETS,
+	type ReleaseInfo,
+	redSuites,
+	rollback,
+	ships,
+	yankedAbove,
+} from "./release-plan";
 
 test("ships what a release builds, checks, or publishes", () => {
 	for (const path of [
@@ -51,18 +60,10 @@ test("ships what a release builds, checks, or publishes", () => {
 	expect(ships(["README.md", "packages/cli/src/main.ts"])).toBe(true);
 });
 
-const assets = [
-	"quest-aarch64-apple-darwin.tar.gz",
-	"quest-aarch64-unknown-linux-gnu.tar.gz",
-	"quest-x86_64-unknown-linux-gnu.tar.gz",
-	"quest-x86_64-pc-windows-msvc.zip",
-	"quest-aarch64-pc-windows-msvc.zip",
-	"quest-installer.sh",
-	"SHA256SUMS",
-].map((name) => ({ name, state: "uploaded" }));
+const assets = REQUIRED_ASSETS.map((name) => ({ name, state: "uploaded" }));
 
 function release(tag_name: string, extra: Partial<ReleaseInfo> = {}): ReleaseInfo {
-	return { tag_name, name: tag_name, body: null, draft: false, prerelease: false, assets, ...extra };
+	return { id: 1, tag_name, name: tag_name, body: null, draft: false, prerelease: false, assets, ...extra };
 }
 
 test("rollback selects the greatest earlier stable release and preserves existing notes", () => {
@@ -90,30 +91,52 @@ test("rejects invalid tags, drafts, yanks, self-promotion, and incomplete upload
 		rollback(bad.tag_name, bad.tag_name, requested, [prior, bad]);
 	for (const tag of ["v2.0.0", "v7.0.0", "--latest", "v1.0.0-rc", "v1.0.0\n"])
 		expect(() => plan(release("v1.0.0"), tag)).toThrow();
-	for (const extra of [{ draft: true }, { name: "[yanked] v1.0.0" }, { body: "Rolled-back: true" }]) {
+	for (const extra of [
+		{ draft: true },
+		{ prerelease: true },
+		{ name: "[yanked] v1.0.0" },
+		{ body: "Rolled-back: true" },
+	]) {
 		expect(() => plan(release("v1.0.0", extra))).toThrow("eligible");
 	}
 	for (const asset of assets) {
 		const incomplete = assets.map((a) => (a === asset ? { ...a, state: "starter" } : a));
 		expect(() => plan(release("v1.0.0", { assets: incomplete }), "")).toThrow(asset.name);
 	}
+	// A rollback never rolls forward, even when asked to.
+	expect(() => rollback("v2.0.0", "v2.0.0", "v2.0.1", [bad, release("v2.0.1")])).toThrow("eligible");
 	expect(() => rollback("v2.0.0", "bad", "", [])).toThrow("vX.Y.Z");
 	expect(() => rollback("v2.0.0", "v2.0.0", "", [bad])).toThrow("eligible");
+});
+
+test("planning a yank again finishes it, and never moves latest once it is done", () => {
+	const bad = release("v2.0.0", { prerelease: true, name: "[yanked] v2.0.0", body: "Rolled-back: true\n" });
+	const releases = [release("v1.0.0"), release("v1.1.0"), bad, release("v2.0.1")];
+	const again = (latest: string, requested = "") => rollback(latest, "v2.0.0", requested, releases).target;
+	expect(again("")).toBe("v1.1.0");
+	expect(again("v1.0.0")).toBe("v1.1.0");
+	expect(again("v1.0.0", "v1.0.0")).toBe("v1.0.0");
+	expect(again("v2.0.1")).toBe("");
+	// An unyanked release that is not latest leaves latest alone, even with none.
+	expect(rollback("", "v2.0.1", "", releases).target).toBe("");
+	expect(() => again("nightly")).toThrow("invalid latest");
 });
 
 test("either marker above latest pauses the schedule until a higher fix ships", () => {
 	for (const marker of [{ name: "[yanked] v1.10.0" }, { body: "Notes\r\nRolled-back: true\r\n" }]) {
 		const releases = [release("v1.10.0", { ...marker, prerelease: true })];
-		for (const tag of ["", "v1.9.99"]) expect(scheduledReleasePaused(tag, releases)).toBe(true);
-		for (const tag of ["v1.10.0", "v1.10.1", "v2.0.0"]) expect(scheduledReleasePaused(tag, releases)).toBe(false);
+		for (const tag of ["", "v1.9.99"]) expect(yankedAbove(tag, releases)).toBe("v1.10.0");
+		for (const tag of ["v1.10.0", "v1.10.1", "v2.0.0"]) expect(yankedAbove(tag, releases)).toBe("");
 	}
 	expect(
-		scheduledReleasePaused("v1.0.0", [
+		yankedAbove("v1.0.0", [
 			release("v2.0.0", { body: "Not Rolled-back: true" }),
 			release("v3.0.0", { draft: true, body: "Rolled-back: true" }),
 		]),
-	).toBe(false);
-	expect(() => scheduledReleasePaused("latest", [])).toThrow();
+	).toBe("");
+	const yanks = ["v1.2.0", "v1.10.0", "v1.9.0"].map((tag) => release(tag, { name: `[yanked] ${tag}` }));
+	expect(yankedAbove("v1.0.0", yanks)).toBe("v1.10.0");
+	expect(() => yankedAbove("latest", [])).toThrow();
 });
 
 test("workflow rechecks after build, skips a paused publish and allows the manual fix", () => {
@@ -136,8 +159,9 @@ test("workflow rechecks after build, skips a paused publish and allows the manua
 case "$*" in
   "api repos/example/project/releases/latest --jq .tag_name") echo "$LATEST" ;;
   "api --paginate --slurp repos/example/project/releases?per_page=100") cat "$RUNNER_TEMP/pages" ;;
-  "api --paginate repos/example/project/releases --jq "*) ;;
-  "release "*) echo "$*" >>"$RUNNER_TEMP/log" ;;
+  "api -X DELETE "*) echo "$*" >>"$RUNNER_TEMP/log" ;;
+  "release edit "*) echo "$*" >>"$RUNNER_TEMP/log"; if [[ $* == *--notes-file* ]]; then cat >"$RUNNER_TEMP/notes"; fi ;;
+  "release create "*) echo "$*" >>"$RUNNER_TEMP/log" ;;
   *) exit 2 ;;
 esac`,
 	);
@@ -164,8 +188,8 @@ esac`,
 	writeFileSync(pages, JSON.stringify([[bad], [good]]));
 	expect(execute(yank)).toMatchObject({ status: 0 });
 	expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
-		`release edit v1.1.0 --prerelease --title [yanked] v1.1.0 --notes-file ${dir}/notes`,
-		"release edit v1.0.0 --prerelease=false --latest",
+		`release edit v1.1.0 --prerelease --title [yanked] v1.1.0 --notes-file -`,
+		"release edit v1.0.0 --latest",
 	]);
 	expect(readFileSync(join(dir, "notes"), "utf8")).toBe("Rolled-back: true\nRelease notes\n");
 	env.LATEST = env.RELEASED;
@@ -177,10 +201,44 @@ esac`,
 	expect(readFileSync(output, "utf8")).not.toContain("published=true");
 	writeFileSync(pages, "invalid");
 	expect(execute(publish).status).not.toBe(0);
+	// The manual fix ships during the pause, replacing only its own version's draft.
+	const drafts = [release(env.TAG, { id: 7, draft: true }), release("v1.3.0", { id: 8, draft: true })];
+	writeFileSync(pages, JSON.stringify([[good, ...drafts], [{ ...bad, prerelease: true, name: "[yanked] v1.1.0" }]]));
 	env.EVENT = "workflow_dispatch";
+	// Unless latest moved since its plan.
+	env.LATEST = "v0.9.0";
+	expect(execute(publish)).toMatchObject({ status: 1, stderr: expect.stringContaining("latest moved") });
+	expect(readFileSync(log, "utf8")).not.toMatch(/DELETE|release create/);
+	env.LATEST = env.RELEASED;
 	expect(execute(publish).status).toBe(0);
-	expect(readFileSync(log, "utf8")).toContain("release create v1.2.0");
+	const published = readFileSync(log, "utf8");
+	expect(published.match(/DELETE .*/g)).toEqual(["DELETE repos/example/project/releases/7"]);
+	expect(published).toContain("release create v1.2.0");
 	expect(readFileSync(output, "utf8")).toContain("published=true");
+	// A fix that only reverts the yanked release matches the restored one, and still ships.
+	const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8" }).trim();
+	git("init", "--quiet");
+	for (const [key, value] of [
+		["user.name", "test"],
+		["user.email", "test@example.com"],
+		["commit.gpgSign", "false"],
+		["tag.gpgSign", "false"],
+	])
+		git("config", key!, value!);
+	const source = "packages/cli/src/a.ts";
+	mkdirSync(dirname(join(dir, source)), { recursive: true });
+	for (const tag of [env.RELEASED, env.BAD_TAG]) {
+		writeFileSync(join(dir, source), tag);
+		git("add", source);
+		git("commit", "--quiet", "-m", tag);
+		git("tag", tag);
+	}
+	git("revert", "--no-edit", "HEAD");
+	writeFileSync(output, "");
+	const main = { GITHUB_REF: "refs/heads/main", GITHUB_SHA: git("rev-parse", "HEAD"), BUMP: "patch" };
+	Object.assign(env, main);
+	expect(execute(step("release", "build", "Plan the release"))).toMatchObject({ status: 0 });
+	expect(readFileSync(output, "utf8")).toBe("build=true\nrelease=true\nreleased=v1.0.0\nversion=1.1.1\n");
 });
 
 describe("next", () => {
@@ -272,6 +330,52 @@ describe("next", () => {
 		expect(plan("v2.0.0", "HEAD")).toBe("2.0.1 true");
 	});
 
+	test("judges the net change, merge edits included", () => {
+		commit("packages/cli/src/a.ts", "feat: ship");
+		commit("README.md", "docs: start");
+		git("tag", "v1.0.0");
+		commit("packages/cli/src/a.ts", "fix: break");
+		expect(plan("v1.0.0", "HEAD")).toBe("1.0.1 true");
+		git("revert", "--no-edit", "HEAD");
+		expect(plan("v1.0.0", "HEAD")).toBe("1.0.1 false");
+		// A merge commit's own edit is in neither parent.
+		const main = git("branch", "--show-current").trim();
+		git("checkout", "--quiet", "-b", "side");
+		commit("docs/side.md", "docs: side");
+		git("checkout", "--quiet", main);
+		commit("docs/main.md", "docs: main");
+		git("merge", "--quiet", "--no-commit", "--no-ff", "side");
+		commit("packages/cli/src/a.ts", "Merge branch side");
+		expect(plan("v1.0.0", "HEAD")).toBe("1.0.1 true");
+	});
+
+	test("reads workspaces' optional and peer packages, and skips other workspaces", () => {
+		const lock = (optional: string, peer: string) => {
+			const packages = {
+				native: [`native@${optional}`, "", {}],
+				host: [`host@${peer}`, "", {}],
+			};
+			const workspaces = {
+				"": { name: "quest", devDependencies: { "@example/tools": "workspace:*" } },
+				"packages/cli": {
+					name: "@example/cli",
+					optionalDependencies: { native: "^1.0.0" },
+					peerDependencies: { host: "^1.0.0", absent: "*" },
+				},
+				"packages/tools": { name: "@example/tools" },
+			};
+			writeFileSync(join(repo, "bun.lock"), JSON.stringify({ lockfileVersion: 2, workspaces, packages }));
+			git("add", "bun.lock");
+			git("commit", "--quiet", "--allow-empty", "-m", "build: lock");
+		};
+		lock("1.0.0", "1.0.0");
+		git("tag", "v1.0.0");
+		lock("1.1.0", "1.0.0");
+		expect(plan("v1.0.0", "HEAD")).toBe("1.0.1 true");
+		lock("1.1.0", "1.1.0");
+		expect(plan("HEAD~1", "HEAD")).toBe("1.0.1 true");
+	});
+
 	test("ships a lockfile change only where the CLI resolves differently", () => {
 		// A published workspace lockfile with a scoped package that resolves a nested dependency.
 		const lock = (cache: string, transitive: string) =>
@@ -343,6 +447,8 @@ describe("next", () => {
 			["next", "v1.4.2", "HEAD", "breaking"],
 			["next", "v1.4.2", "HEAD", "1"],
 			["next", "v1.4.2", "HEAD", "patch", "extra"],
+			["next", "v1.4.2", "HEAD", "patch", "--unknown"],
+			["next", "v1.4.2", "HEAD", "--allow-red-suites", "--skip-red-suite-gate"],
 		])
 			expect([args, cli(...args).status]).toEqual([args, 2]);
 	});

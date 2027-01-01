@@ -142,7 +142,8 @@ to install it.
 Maintainers can run `gh workflow run rollback-release.yml --ref main -f bad_tag=vX.Y.Z`
 with the broken tag. If it is latest, the workflow validates the previous stable
 release before restoring it. For an older tag, latest stays put. To choose the
-release to promote in either case, add `-f target_tag=vA.B.C`.
+earlier release to promote in either case, add `-f target_tag=vA.B.C`. If the
+workflow fails partway, run it again with the same inputs.
 
 Daily cuts pause while a release marked `[yanked]` or `Rolled-back: true` is
 newer than latest. Once the fix merges, run `gh workflow run release.yml --ref main`.

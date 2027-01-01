@@ -1,11 +1,12 @@
-// Plan a release from git, or a pause or rollback from paginated GitHub release metadata.
+// Plan a release from git, or a pause or rollback from GitHub release metadata. github-release.ts applies the latter.
 //
-//   release-plan.ts next <released> <head> [patch|minor|major]
+//   release-plan.ts next <released> <head> [patch|minor|major] [--yanked <tag>]
 //       Print `version=X.Y.Z`, the given bump (patch by default) of the greatest vX.Y.Z tag, and `release=true` or
-//       `release=false`: whether the commits in <released>..<head> change what a release ships. An empty
-//       <released> means nothing is released yet, so every commit up to <head> counts.
+//       `release=false`: whether <head> differs from where it left <released> in what a release ships. An empty
+//       <released> means nothing is released yet, so every file at <head> counts.
+//       Differing from the yanked release that `--yanked` names also counts.
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { parseArgs } from "node:util";
 
 import { lockChanged } from "./release-lock";
 
@@ -33,6 +34,7 @@ export interface Plan {
 }
 
 export interface ReleaseInfo {
+	id: number;
 	tag_name: string;
 	name: string | null;
 	body: string | null;
@@ -61,17 +63,30 @@ function yanked(release: ReleaseInfo): boolean {
 	return release.name?.startsWith("[yanked] ") || marked(release.body);
 }
 
-export function scheduledReleasePaused(latestTag: string, releases: ReleaseInfo[]): boolean {
-	const latest = version(latestTag);
-	if (latestTag && !latest) throw new Error(`invalid latest tag: ${latestTag}`);
-	return releases.some((release) => {
-		if (release.draft || !yanked(release)) return false;
-		const candidate = version(release.tag_name);
-		return candidate !== null && (latest === null || greater(candidate, latest));
-	});
+/** The latest release's version, or null when an empty tag says there is none. */
+function latestVersion(tag: string): Version | null {
+	const latest = version(tag);
+	if (tag && !latest) throw new Error(`invalid latest tag: ${tag}`);
+	return latest;
 }
 
-const REQUIRED_ASSETS = [
+/**
+ * The greatest yanked release above latest, or an empty tag. While there is one, scheduled cuts pause and a manual one
+ * supersedes it.
+ */
+export function yankedAbove(latestTag: string, releases: ReleaseInfo[]): string {
+	let above = latestVersion(latestTag);
+	let tag = "";
+	for (const release of releases) {
+		const candidate = version(release.tag_name);
+		if (release.draft || !yanked(release) || !candidate || (above && !greater(candidate, above))) continue;
+		above = candidate;
+		tag = release.tag_name;
+	}
+	return tag;
+}
+
+export const REQUIRED_ASSETS = [
 	"quest-aarch64-apple-darwin.tar.gz",
 	"quest-aarch64-unknown-linux-gnu.tar.gz",
 	"quest-x86_64-unknown-linux-gnu.tar.gz",
@@ -81,29 +96,41 @@ const REQUIRED_ASSETS = [
 	"SHA256SUMS",
 ];
 
-/** Validate the entire rollback before either edit. An empty target leaves latest alone. */
-export function rollback(latest: string, badTag: string, requested: string, releases: ReleaseInfo[]) {
+/**
+ * Validate the entire rollback before either edit. An empty target leaves latest alone.
+ *
+ * Yanking `badTag` takes latest off it before the target is promoted. A yanked tag with latest still below it may thus
+ * be a rollback that stopped between its edits, so planning it again picks the target again.
+ */
+export function rollback(latestTag: string, badTag: string, requested: string, releases: ReleaseInfo[]) {
 	const limit = version(badTag);
 	if (!limit || (requested && !version(requested))) throw new Error("expected vX.Y.Z release tags");
 	const published = releases.filter((r) => r.draft === false);
 	const bad = published.find((r) => r.tag_name === badTag);
 	if (!bad) throw new Error(`no published release for ${badTag}`);
 	const notes = marked(bad.body) ? bad.body! : `${MARKER}\n${bad.body ?? ""}`;
-	if (!requested && latest !== badTag) return { target: "", notes };
+	const latest = latestVersion(latestTag);
+	const unfinished = yanked(bad) && (latest === null || greater(limit, latest));
+	if (!requested && latestTag !== badTag && !unfinished) return { target: "", notes };
 
+	const eligible = (release: ReleaseInfo): Version | null => {
+		const candidate = version(release.tag_name);
+		return candidate && release.prerelease === false && !yanked(release) && greater(limit, candidate)
+			? candidate
+			: null;
+	};
 	let target = published.find((r) => r.tag_name === requested);
 	if (!requested) {
 		let best: Version | null = null;
 		for (const release of published) {
-			const candidate = version(release.tag_name);
-			if (!candidate || release.prerelease !== false || yanked(release) || !greater(limit, candidate)) continue;
-			if (!best || greater(candidate, best)) {
+			const candidate = eligible(release);
+			if (candidate && (!best || greater(candidate, best))) {
 				best = candidate;
 				target = release;
 			}
 		}
 	}
-	if (!target || target === bad || yanked(target)) throw new Error("no eligible rollback target");
+	if (!target || !eligible(target)) throw new Error("no eligible rollback target");
 	const uploaded = new Set(target.assets.filter((asset) => asset.state === "uploaded").map((asset) => asset.name));
 	for (const asset of REQUIRED_ASSETS) {
 		if (!uploaded.has(asset)) throw new Error(`${target.tag_name} missing ${asset}`);
@@ -124,13 +151,32 @@ function git(cwd: string, ...args: string[]): string[] {
 		.filter((line) => line !== "");
 }
 
-/** The next version and whether `released..head` (all of `head` when `released` is empty) ships, in `cwd`'s repo. */
+/** Whether what `head` changed since `base` (all of it when empty) ships, in `cwd`'s repo. */
+function shipsSince(base: string, head: string, cwd: string): boolean {
+	// The net change, so merge edits count and reverted ones don't. It starts at the merge base, so a head behind `base`
+	// changes nothing.
+	const paths = base
+		? git(cwd, "diff", "--name-only", "--no-renames", `${base}...${head}`)
+		: git(cwd, "ls-tree", "-r", "--name-only", head);
+	const others = paths.filter((path) => path !== "bun.lock");
+	// A range touching only bun.lock ships when it changes what the CLI resolves; with nothing released, it ships.
+	return ships(others) || (others.length < paths.length && (base === "" || lockChanged(base, head, cwd)));
+}
+
+/**
+ * The next version, and whether `head` ships a change since `released` or since the `yanked` release above it, in
+ * `cwd`'s repo.
+ */
 export function next(
 	released: string,
 	head: string,
 	bump: Bump,
 	cwd = process.cwd(),
-	{ allowRedSuites = false, enforceRedSuites = true }: { allowRedSuites?: boolean; enforceRedSuites?: boolean } = {},
+	{
+		allowRedSuites = false,
+		enforceRedSuites = true,
+		yanked = "",
+	}: { allowRedSuites?: boolean; enforceRedSuites?: boolean; yanked?: string } = {},
 ): Plan {
 	// Greater than every tag, even one whose release never published.
 	let greatest: Version = [0n, 0n, 0n];
@@ -143,11 +189,8 @@ export function next(
 	if (bump === "patch") patch++;
 	else if (bump === "minor") [minor, patch] = [minor + 1n, 0n];
 	else [major, minor, patch] = [major + 1n, 0n, 0n];
-	const paths = git(cwd, "log", "--format=", "--name-only", "--no-renames", released ? `${released}..${head}` : head);
-	const others = paths.filter((path) => path !== "bun.lock");
-	// A range touching only bun.lock ships when it changes what the CLI resolves; with nothing released, it ships.
-	const release =
-		ships(others) || (others.length < paths.length && (released === "" || lockChanged(released, head, cwd)));
+	// A fix that only reverts a yanked release matches the one restored, but still has to supersede the yanked one.
+	const release = shipsSince(released, head, cwd) || (yanked !== "" && shipsSince(yanked, head, cwd));
 	const red = redSuites(head, cwd);
 	if (release && enforceRedSuites && red.length > 0 && !allowRedSuites)
 		throw new Error(
@@ -157,40 +200,43 @@ export function next(
 }
 
 if (import.meta.main) {
-	const args = process.argv.slice(2);
-	const [command, latest, badTag, requested, notesFile] = args;
-	if ((command === "pause" && args.length === 2) || (command === "rollback" && args.length === 5)) {
-		// gh api --paginate --slurp returns one array per page, including empty pages.
-		const pages = JSON.parse(readFileSync(0, "utf8")) as ReleaseInfo[][];
-		if (!Array.isArray(pages) || !pages.length || !pages.every(Array.isArray)) throw new Error("invalid release pages");
-		const releases = pages.flat();
-		if (command === "pause") console.log(scheduledReleasePaused(latest!, releases));
-		else {
-			const plan = rollback(latest!, badTag!, requested!, releases);
-			writeFileSync(notesFile!, plan.notes);
-			console.log(plan.target);
+	const usage = (): never => {
+		console.error(
+			"usage: release-plan.ts next <released-tag-or-empty> <head> [patch|minor|major] [--yanked <tag>] [--allow-red-suites|--skip-red-suite-gate]",
+		);
+		process.exit(2);
+	};
+	const parse = () => {
+		try {
+			return parseArgs({
+				allowPositionals: true,
+				options: {
+					yanked: { type: "string", default: "" },
+					"allow-red-suites": { type: "boolean", default: false },
+					"skip-red-suite-gate": { type: "boolean", default: false },
+				},
+			});
+		} catch {
+			return usage();
 		}
-		process.exit(0);
-	}
-	const [, released, head, bump = "patch", ...rest] = args;
-	const allowRedSuites = rest.length === 1 && rest[0] === "--allow-red-suites";
-	const skipRedSuiteGate = rest.length === 1 && rest[0] === "--skip-red-suite-gate";
+	};
+	const { positionals, values } = parse();
+	const [command, released, head, bump = "patch"] = positionals;
+	const allowRedSuites = values["allow-red-suites"];
+	const skipRedSuiteGate = values["skip-red-suite-gate"];
 	if (
 		command !== "next" ||
 		released === undefined ||
 		!head ||
-		(rest.length > 0 && !allowRedSuites && !skipRedSuiteGate) ||
+		positionals.length > 4 ||
 		(allowRedSuites && skipRedSuiteGate) ||
 		!BUMPS.includes(bump as Bump)
-	) {
-		console.error(
-			"usage: release-plan.ts next <released-tag-or-empty> <head> [patch|minor|major] [--allow-red-suites|--skip-red-suite-gate]",
-		);
-		process.exit(2);
-	}
-	const plan = next(released, head, bump as Bump, process.cwd(), {
+	)
+		usage();
+	const plan = next(released!, head!, bump as Bump, process.cwd(), {
 		allowRedSuites,
 		enforceRedSuites: !skipRedSuiteGate,
+		yanked: values.yanked,
 	});
 	console.log(`version=${plan.version}\nrelease=${plan.release}`);
 }

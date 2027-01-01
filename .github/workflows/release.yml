@@ -7,10 +7,11 @@ name: Release
 # nothing. A run builds and checks every binary first, then uploads them to a
 # draft release and publishes it, which creates the tag, so no tag exists
 # without its complete release. A failed or cancelled run needs no recovery:
-# the next run sees the same unreleased range and replaces any draft it left.
+# the next run sees the same unreleased range and replaces its version's draft.
 # Pull requests don't run this, so the daily run is where binaries are first
 # built and checked; manual runs on other branches only build and check.
-# scripts/release/release-plan.ts holds the decision.
+# scripts/release/release-plan.ts holds the decision, and github-release.ts reads
+# and changes the GitHub releases.
 #
 # Every release is a patch bump unless a manual run asks for more with
 # `gh workflow run release.yml --ref main -f bump=minor` (or `major`); commit
@@ -79,14 +80,16 @@ jobs:
           BUMP: ${{ inputs.bump }}
           ALLOW_RED_SUITES: ${{ inputs.allow_red_suites }}
         run: |
-          released=$(bash scripts/release/release-status.sh)
+          released=$(bun --no-env-file scripts/release/github-release.ts status)
           if [[ $released == paused ]]; then
             echo "Scheduled release paused after rollback"
             echo "build=false" >>"$GITHUB_OUTPUT"
             echo "release=false" >>"$GITHUB_OUTPUT"
             exit 0
           fi
-          plan_args=(next "$released" "$GITHUB_SHA" "${BUMP:-patch}")
+          # A manual cut during that pause supersedes the yanked release, even by only reverting it.
+          yanked=$(bun --no-env-file scripts/release/github-release.ts yanked)
+          plan_args=(next "$released" "$GITHUB_SHA" "${BUMP:-patch}" --yanked "$yanked")
           if [[ "$GITHUB_REF" != refs/heads/main ]]; then
             plan_args+=(--skip-red-suite-gate)
           elif [[ "$EVENT" == workflow_dispatch && "$ALLOW_RED_SUITES" == true ]]; then
@@ -350,20 +353,15 @@ jobs:
           TAG: v${{ needs.build.outputs.version }}
           RELEASED: ${{ needs.build.outputs.released }}
         run: |
-          # A run that failed after uploading leaves a draft, which this replaces.
-          gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.draft) | "\(.id) \(.tag_name)"' |
-            while read -r id tag; do
-              if [[ $tag == v[0-9]* ]]; then gh api -X DELETE "repos/$GH_REPO/releases/$id"; fi
-            done
+          # Latest may have moved while this run built. A run that failed after uploading leaves a draft of
+          # this tag, which this replaces.
+          staged=$(bun --no-env-file scripts/release/github-release.ts stage "$RELEASED" "$TAG")
+          if [[ $staged != ready ]]; then
+            echo "Skipping scheduled publish after rollback or a change of latest"
+            exit 0
+          fi
           notes=(--generate-notes)
           if [[ -n $RELEASED ]]; then notes+=(--notes-start-tag "$RELEASED"); fi
-          if [[ $EVENT == schedule ]]; then
-            latest=$(bash scripts/release/release-status.sh)
-            if [[ $latest == paused || $latest != "$RELEASED" ]]; then
-              echo "Skipping scheduled publish after rollback or a change of latest"
-              exit 0
-            fi
-          fi
           cd release
           # With assets, create stages a draft, uploads each with retries, and publishes by the
           # URL the create returned, so no list lookup can miss the draft and the tag appears only

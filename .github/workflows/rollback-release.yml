@@ -41,10 +41,4 @@ jobs:
           BAD_TAG: ${{ inputs.bad_tag }}
           REQUESTED_TARGET: ${{ inputs.target_tag }}
         shell: bash
-        run: |
-          gh api --paginate --slurp "repos/$GH_REPO/releases?per_page=100" >"$RUNNER_TEMP/releases.json"
-          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
-          notes=$RUNNER_TEMP/notes
-          target=$(bun --no-env-file scripts/release/release-plan.ts rollback "$latest" "$BAD_TAG" "$REQUESTED_TARGET" "$notes" <"$RUNNER_TEMP/releases.json")
-          gh release edit "$BAD_TAG" --prerelease --title "[yanked] $BAD_TAG" --notes-file "$notes"
-          if [[ -n $target ]]; then gh release edit "$target" --prerelease=false --latest; fi
+        run: bun --no-env-file scripts/release/github-release.ts rollback "$BAD_TAG" "$REQUESTED_TARGET"
