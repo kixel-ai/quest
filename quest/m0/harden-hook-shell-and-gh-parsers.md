@@ -22,3 +22,4 @@ Amended 2027-01-01 (maintainer, `/quest-plan` after 2027-01-01 PR audit of `#307
 ## Related
 
 - [Replace shell prose rules with mechanical hooks and rewrite chained git push](/quest/m0/chained-pin-push-and-sleep-poll-hook.md) - open PR #3044 also extends `packages/core/src/command.ts` and `packages/cli/src/quest/rules.ts`
+- [Guard quest branch deletion and worktree removal before they lose work](/quest/m0/guard-branch-and-worktree-cleanup.md) - its guards read commands through the scanner this replaces

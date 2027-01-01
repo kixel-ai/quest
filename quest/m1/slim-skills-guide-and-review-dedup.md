@@ -14,8 +14,8 @@ Amended 2026-12-31 (orchestrator, `/quest-import` `#3032`): ✅ fold Alternative
 
 - **Delete mechanically enforced prose from `packages/cli/assets/AGENTS.md`:**
   - `PR hygiene` (`:56`): remove `"Keep Size: in ## Models, and add no Implementer: line."` (already enforced mechanically by `packages/core/src/pr-body.ts:553,618` on every PR body write).
-  - `Execution` (`:44`): remove `"never delete or rename a conflicting one"` for `quest/<path>` branches (enforced mechanically by `RULES.questBranch` from `/quest/m0/chained-pin-push-and-sleep-poll-hook.md`).
-  - `Coordination` (`:64-73`): remove only the local `isolation: "worktree"` prose that `delegationDenied` (`packages/cli/src/quest/hooks/shared.ts:47-63`) enforces unconditionally, worktree-removal cleanliness/push/nested-`.git` prose (`:73`, enforced mechanically by `RULES.worktreeRemove`), and admission/routing mechanics automated by `quest next --apply` (PR #3000). **Keep** the explicit `target.providerInstanceId`, `target.model`, `target.options`, and Codex `spawn_agent` clauses because `delegationDenied` checks `providerInstanceId`/`model` only remotely or from Antigravity and does not enforce `target.options` or `spawn_agent`.
+  - `Execution` (`:44`): remove `"never delete or rename a conflicting one"` for `quest/<path>` branches (enforced mechanically by the branch guard of `/quest/m0/guard-branch-and-worktree-cleanup.md`).
+  - `Coordination` (`:64-73`): remove only the local `isolation: "worktree"` prose that `delegationDenied` (`packages/cli/src/quest/hooks/shared.ts:47-63`) enforces unconditionally, worktree-removal cleanliness/push/nested-`.git` prose (`:73`, enforced mechanically by the worktree guard of `/quest/m0/guard-branch-and-worktree-cleanup.md`), and admission/routing mechanics automated by `quest next --apply` (PR #3000). **Keep** the explicit `target.providerInstanceId`, `target.model`, `target.options`, and Codex `spawn_agent` clauses because `delegationDenied` checks `providerInstanceId`/`model` only remotely or from Antigravity and does not enforce `target.options` or `spawn_agent`.
 - **Name `quest pr edit` in writer instructions:**
   - Update `PR hygiene` (`packages/cli/assets/AGENTS.md:53-58`) and `packages/cli/assets/skills/start.md:8` to explicitly name `quest pr edit` for PR body / `## Validation` updates (eliminating the ~18% `gh pr edit` bounce rate across 3,241 recent sessions), and carry `"read CONTRIBUTING.md before a PR"` in `PR hygiene`.
 - **Decouple `packages/cli/assets/skills/finish.md` from `skills: run`:**
@@ -35,7 +35,8 @@ Amended 2026-12-31 (orchestrator, `/quest-import` `#3032`): ✅ fold Alternative
 
 ## Required
 
-- [Replace shell prose rules with mechanical hooks and rewrite chained git push](/quest/m0/chained-pin-push-and-sleep-poll-hook.md) - `RULES.questBranch` and `RULES.worktreeRemove` must land before deleting their guide prose
+- [Replace shell prose rules with mechanical hooks and rewrite chained git push](/quest/m0/chained-pin-push-and-sleep-poll-hook.md) - adds the hook rules the new guards build on
+- [Guard quest branch deletion and worktree removal before they lose work](/quest/m0/guard-branch-and-worktree-cleanup.md) - its branch and worktree guards must land before deleting their guide prose
 
 ## Closes
 

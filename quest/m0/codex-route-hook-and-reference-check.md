@@ -47,3 +47,4 @@ Decided 2027-01-01 (orchestrator, `/quest-import` triage of [kixel-ai/quest#3068
 
 - [Harden hook shell and gh parsers](/quest/m0/harden-hook-shell-and-gh-parsers.md) - touches `packages/core/src/command.ts`, `packages/core/src/wrappers.ts`, and `packages/cli/src/quest/hooks/claude.ts`
 - [Replace shell prose rules with mechanical hooks and rewrite chained git push](/quest/m0/chained-pin-push-and-sleep-poll-hook.md) - overlaps `packages/cli/src/quest/hooks/dispatch.ts:146-160` (`pinPush` and routing block)
+- [Guard quest branch deletion and worktree removal before they lose work](/quest/m0/guard-branch-and-worktree-cleanup.md) - also edits `packages/cli/src/quest/hooks/dispatch.ts`
