@@ -313,7 +313,7 @@ describe("readTokenResolver", () => {
 	});
 
 	/** A broker serving `tokens` in turn, its last one repeatedly, recording each request's rejected-token digest. */
-	function broker(tokens: string[]) {
+	function broker(tokens: string[], lifetime = 60 * 60_000) {
 		const dir = tempDir();
 		const config = brokerConfig("broker-1");
 		const state = { clock: NOW };
@@ -329,7 +329,7 @@ describe("readTokenResolver", () => {
 					rejected.push(new URL(String(input)).searchParams.get(GITHUB_READ_TOKEN_REJECTED));
 					const token = tokens.length > 1 ? tokens.shift()! : tokens[0]!;
 					if (token === "") return Response.json({ error: "not admitted" }, { status: 404 });
-					const expiresAt = new Date(state.clock + 60 * 60_000).toISOString();
+					const expiresAt = new Date(state.clock + lifetime).toISOString();
 					return Response.json({ token, expiresAt, viewer: "kixelated" });
 				}) as unknown as typeof fetch,
 				now: () => state.clock,
@@ -338,6 +338,15 @@ describe("readTokenResolver", () => {
 		const files = () => readdirSync(join(dir, "quest", "github-read-tokens"));
 		return { state, rejected, warnings, open, files };
 	}
+	test("a broker answer already inside the refresh margin backs off instead of polling on every read", async () => {
+		const { state, rejected, open } = broker(["short"], 5 * 60_000);
+		const resolver = open();
+		for (let i = 0; i < 5; i++) expect(await resolver.resolve(repo)).toBeNull();
+		expect(rejected).toHaveLength(1);
+		state.clock += 60_000;
+		expect(await resolver.resolve(repo)).toBeNull();
+		expect(rejected).toHaveLength(2);
+	});
 	test.each([-15, 15, 120])("a host clock %i minutes off mints once and trusts the token its hour", async (minutes) => {
 		const skew = minutes * 60_000;
 		const dir = tempDir();

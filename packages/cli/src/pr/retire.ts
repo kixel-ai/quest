@@ -112,8 +112,7 @@ async function prepare(
 		});
 		return (await reader.all(`${path}/pulls?${query}`))[0] ?? null;
 	};
-	const found = await open();
-	if (found !== null) {
+	const adopt = async (found: ObjectValue) => {
 		const number = Number(found.number);
 		// The open PR holds the claim only while it still just deletes the quest, whoever pushed to it since.
 		if (!(await deletesOnly(reader, path, trunk, string(object(found.head).sha), quest)))
@@ -133,8 +132,9 @@ async function prepare(
 					return current.body === body ? Response.json(current) : undefined;
 				},
 			});
-		return;
-	}
+	};
+	const found = await open();
+	if (found !== null) return adopt(found);
 	const ref = await reader.request(`${path}/git/ref/heads/${head}`, { allow: [404] });
 	// A branch left by an earlier attempt, or pushed by another one since, is reused only while it just deletes the quest.
 	const reuse = async () => {
@@ -174,11 +174,18 @@ async function prepare(
 			await reuse();
 		}
 	}
-	await github.request(`${path}/pulls`, {
+	const opened = await github.request(`${path}/pulls`, {
+		allow: [422],
 		body: { title: `chore(quest): retire ${quest}`, head, base: trunk, body, draft: false },
 	});
 	// The claim must be visible as an open PR before the claim branch can go.
-	if ((await open()) === null)
+	const listed = await open();
+	if (!opened.ok) {
+		if (listed !== null) return adopt(listed);
+		const { message } = object(await opened.json());
+		throw new Error(`GitHub refused to open the retirement PR from ${head}: ${String(message ?? "HTTP 422")}`);
+	}
+	if (listed === null)
 		throw new Refusal(`${url}: the retirement PR from ${head} is not listed open yet; land it again`);
 }
 

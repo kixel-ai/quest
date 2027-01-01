@@ -240,9 +240,10 @@ describe("taking a PR", () => {
 		expect(pull.writes).toEqual(["add quest:active", "remove quest:active"]);
 		expect(graphqlTokens.every((token) => token === "Bearer app")).toBe(true);
 	});
-	test("rechecks the hold token before a rate-limited REST label resend", async () => {
+	test.each([true, false])("rate-limited release rechecks ownership (replaced: %s)", async (replaced) => {
 		const pull = new FakePull();
 		const token = pull.label("quest:active")!;
+		const claim = pull.comment(holdClaim(`${token}.original`));
 		const base = pull.deps();
 		let limited = true;
 		const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -266,7 +267,7 @@ describe("taking a PR", () => {
 			quota: "wait" as const,
 			sleep: async () => {
 				pull.labels = [];
-				pull.label("quest:active");
+				if (replaced) pull.label("quest:active");
 			},
 		};
 		const app = new GitHubReader({
@@ -279,8 +280,15 @@ describe("taking a PR", () => {
 			viewer: async () => "maintainer",
 			viewerCanLabel: async () => true,
 		});
-		await expect(release(PR, token, deps, async () => app)).rejects.toThrow("was added to");
-		expect(pull.labels).toEqual(["quest:active"]);
+		const released = release(PR, token, deps, async () => app);
+		if (replaced) {
+			await expect(released).rejects.toThrow("was added to");
+			expect(pull.comments).toEqual([claim]);
+			expect(pull.labels).toEqual(["quest:active"]);
+		} else {
+			expect(await released).toEqual({ label: "quest:active", token });
+			expect(pull.comments).toEqual([]);
+		}
 		expect(pull.writes).toEqual([]);
 	});
 

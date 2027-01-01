@@ -720,7 +720,9 @@ export async function land(
 		if (named !== undefined) deps.warn(`${snapshot.url} lands through quest land, which applies its own merge method`);
 		const method = signalMethod(repository, needs.allowedMergeMethods, named, snapshot.url, snapshot.base);
 		await prepare();
-		return picked(await enqueue(labels.github, snapshot.id, snapshot.head, method, labels.reader, !auto));
+		return picked(
+			await enqueue(labels.github, snapshot.id, snapshot.head, method, labels.reader, !auto, labels.repositoryReader),
+		);
 	}
 	// A merge queue is the repository's own gate: it applies its own method and needs no auto-merge setting.
 	if (snapshot.queue) {
@@ -1154,31 +1156,32 @@ class Labels {
 	async remove(snapshot: Awaited<ReturnType<typeof readSnapshot>>, name: keyof LabelIds): Promise<void> {
 		if (snapshot.labelIds[name] === null) throw new Error(`label ${name} missing from repository`);
 		// A lost reply can hide a successful removal followed by a new session taking the same label. The repeat
-		// callback rereads ownership before every resend, including after a rate-limit wait.
+		// callback may then clean up our old claim. A rate-limited DELETE never ran, so only recheck ownership.
 		const token = name === ACTIVE_LABEL ? heldToken(snapshot, name) : undefined;
-		const currentAfterRetry = async () => {
-			const current = await this.read();
-			if (token !== undefined && this.has(current, name)) {
-				const currentToken = heldToken(current, name);
-				if (currentToken !== token) await this.retract(snapshot.url, added(snapshot, token));
-				held(current, token);
-			}
-			return current;
-		};
-		await this.github.request(
-			`${repositoryPath(this.pr)}/issues/${this.pr.number}/labels/${encodeURIComponent(name)}`,
-			{
+		// Abort a resend when the label is already gone. Sending another DELETE could remove a new hold.
+		const removed = new Error("label already removed");
+		await this.github
+			.request(`${repositoryPath(this.pr)}/issues/${this.pr.number}/labels/${encodeURIComponent(name)}`, {
 				method: "DELETE",
 				allow: [404],
 				repeat: async () => {
-					const current = await currentAfterRetry();
-					return this.has(current, name) ? undefined : new Response(null, { status: 204 });
+					const current = await this.read();
+					if (!this.has(current, name)) return new Response(null, { status: 204 });
+					if (token !== undefined && heldToken(current, name) !== token) {
+						await this.retract(snapshot.url, added(snapshot, token));
+						held(current, token);
+					}
+					return undefined;
 				},
 				resend: async () => {
-					await currentAfterRetry();
+					const current = await this.read();
+					if (!this.has(current, name)) throw removed;
+					if (token !== undefined) held(current, token);
 				},
-			},
-		);
+			})
+			.catch((error: unknown) => {
+				if (error !== removed) throw error;
+			});
 	}
 
 	/**

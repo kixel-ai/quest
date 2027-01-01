@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { Refusal } from "@kixel-ai/quest-core/forge";
 import { withoutHandBack } from "@kixel-ai/quest-core/pr-body";
-import type { ObjectValue } from "@kixel-ai/quest-github/client";
+import { GitHub, type ObjectValue } from "@kixel-ai/quest-github/client";
 import { parseMerges } from "@kixel-ai/quest-protocol/ingest/merges";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { main } from "../src/main";
@@ -763,7 +763,13 @@ describe("merge --land", () => {
 		const pull = new FakePull();
 		pull.required = ["test", "quest land"];
 		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: `Quest-Land-Head: ${HEAD}` };
-		await land(PR, { sha: HEAD, auto: false, check: clean }, pull.deps());
+		pull.headRepository = "writer/fork";
+		const read: string[] = [];
+		await land(PR, { sha: HEAD, auto: false, check: clean }, pull.deps(), undefined, async ({ owner, repo }) => {
+			read.push(`${owner}/${repo}`);
+			return new GitHub(pull.deps());
+		});
+		expect(read).toContain("writer/fork");
 		expect(pull.writes).toEqual([
 			"disablePullRequestAutoMerge",
 			`enablePullRequestAutoMerge ${HEAD} SQUASH Quest-Land-Head: ${HEAD}\n<!-- quest land: manual-pick -->`,

@@ -284,15 +284,18 @@ test("quota headroom ranks ready hosts by headroomPerDay, falls back on mixed sn
 	]);
 	expect(shared.names).toEqual(["cloud-b", "home-b", "cloud-a", "home-a"]);
 
-	// If a fresher sibling already reports 0%, a stale host on that account drops behind healthy and unknown hosts.
+	// If a fresher sibling already reports 0%, both hosts must pass over that entry.
 	const siblingOut = fleetOf([
 		probed("cloud-a", { quota: reading(0, { headroomPerDay: 0, account: "acct-a", updatedAt: t4 }) }),
 		probed("home-a", { quota: reading(1, { headroomPerDay: 0.3, account: "acct-a", updatedAt: t1 }) }),
 		probed("unknown"),
 		probed("cloud-b", { quota: reading(60, { headroomPerDay: 18, account: "acct-b", updatedAt: t4 }) }),
 	]);
-	expect(siblingOut.names).toEqual(["cloud-b", "unknown", "home-a"]);
-	expect(siblingOut.excluded).toEqual(["cloud-a: no entry can run: agy limited"]);
+	expect(siblingOut.names).toEqual(["cloud-b", "unknown"]);
+	expect(siblingOut.excluded).toEqual([
+		"cloud-a: no entry can run: agy limited",
+		"home-a: no entry can run: agy limited",
+	]);
 
 	// A fresher sibling's provider total does not override another sibling's model-specific reading.
 	const modelBeatsFallback = fleetOf([
@@ -308,6 +311,24 @@ test("quota headroom ranks ready hosts by headroomPerDay, falls back on mixed sn
 		probed("cloud-b", { quota: reading(60, { headroomPerDay: 18, account: "acct-b", updatedAt: t4 }) }),
 	]);
 	expect(modelBeatsFallback.names).toEqual(["cloud-b", "cloud-a", "home-a"]);
+
+	// A stale positive model reading cannot revive a more recently exhausted account.
+	for (const updatedAt of [t1, t4]) {
+		const total = probed("total", { quota: reading(0, { account: "acct-a", updatedAt: t4 }) });
+		const specific = probed("specific", {
+			quota: {
+				agy: {
+					...reading(80, { account: "acct-a", updatedAt }).agy,
+					models: { [neon!.model]: { remainingPercent: 30 } },
+				},
+			},
+		});
+		for (const pair of [
+			[total, specific],
+			[specific, total],
+		])
+			expect(fleetOf(pair).names).toEqual([]);
+	}
 
 	// Compute readiness and better model entry still outrank quota headroom.
 	spyOn(models, "questWriters").mockReturnValue({
@@ -580,6 +601,55 @@ test("a review dispatch uses the recorded size for both host seats and the deleg
 	});
 	expect(rankWork(JSON.stringify({ hosts: probes, work: review }))).toEqual(ranked!.fleet!);
 	expect(rankFleet([review!], probes, new Set([review!.pr!]))[0]!.fleet!.ranked).toEqual([]);
+});
+
+test("the freshest account quota decides writer fallbacks and reviewer seats independently of host order", () => {
+	const [primary, fallback] = models.WRITERS.S;
+	const [reviewer] = models.ADVICE.S;
+	spyOn(models, "questWriters").mockReturnValue({
+		role: "code",
+		arm: null,
+		cohort: null,
+		models: [primary!, fallback!],
+	});
+	const ladder = { S: { seats: 1, models: [reviewer!] } };
+	for (const writer of [0, 75])
+		for (const review of [0, 75])
+			for (const reverse of [false, true]) {
+				const member = (host: string, current: boolean) => {
+					const shared = (pct: number) => ({
+						remainingPercent: current ? pct : 75 - pct,
+						updatedAt: current ? "2026-12-21T00:00:00Z" : AT,
+						account: "shared",
+					});
+					return probed(host, {
+						reviews: ladder,
+						quota: {
+							[primary!.harness]: shared(writer),
+							[fallback!.harness]: percent(90),
+							[reviewer!.harness]: shared(review),
+						},
+					});
+				};
+				const group = [member("old", false), member("new", true)];
+				if (reverse) group.reverse();
+				const { ranked, excluded } = fleetOf([...group, probed("unknown")]);
+				// A review-only host can report a fresher account balance than the build host.
+				const pools = { hosts: ["old"], reviewHosts: ["new"] };
+				const [build] = rankFleet(starts(tree({ "c.md": "" }, "S")), group, undefined, pools);
+				expect(build!.fleet!.ranked.map(({ host, entry }) => [host, entry])).toEqual(
+					review ? [["old", writer ? 0 : 1]] : [],
+				);
+				const siblings = group.map(({ host }) => [host, writer ? 0 : 1]);
+				const unknown = ["unknown", 0];
+				expect(ranked.map(({ host, entry }) => [host, entry])).toEqual(
+					!review ? [unknown] : writer ? [...siblings, unknown] : [unknown, ...siblings],
+				);
+				expect(excluded).toEqual(
+					review ? [] : group.map(({ host }) => `${host}: too few reviewers can run: ${reviewer!.harness} limited`),
+				);
+				for (const entry of ranked.filter(({ entry }) => entry === 1)) expect(entry.routeCommand).toContain("limited");
+			}
 });
 
 // #3011: the ARM primary crosses the 15% line briefly. The x86 fallback spends

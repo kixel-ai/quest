@@ -53,4 +53,3 @@ Decided 2026-12-31 (orchestrator, `/quest-import` triage of [kixel-ai/quest#3040
 ## Related
 
 - [Close PR policy, landing recovery, and body governance gate bypasses](/quest/m0/close-pr-policy-and-land-recovery-gates.md) - also updates `pr-policy.ts` and `pr-body.ts` governance checks
-- [Fix PR workflow, fleet placement, body rollback, takeover, and next/checks bugs](/quest/m0/fix-pr-flow-fleet-and-takeover-bugs.md) - fixes `patchBody` conflict rollback in `packages/cli/src/pr/body.ts`

@@ -263,7 +263,7 @@ describe("merge --land of a head changing a protected path", () => {
 			});
 		};
 
-		test("takeover continues only a picked, cleared head, in a worktree and a draft that supersedes it", async () => {
+		test.each([false, true])("takeover rechecks holds before opening a draft (deleted author: %s)", async (deleted) => {
 			const bare = upstream();
 			const dir = clone(UPSTREAM, { [UPSTREAM]: bare });
 			const pull = new FakePull();
@@ -308,6 +308,7 @@ describe("merge --land of a head changing a protected path", () => {
 			say("maintainer");
 			expect(await refused(run())).toContain("the security pass on");
 			pull.statuses = cleared;
+			pull.authorDeleted = deleted;
 			// A replacement that cannot open leaves no branch or worktree behind.
 			await expect(run()).rejects.toThrow("GitHub is down");
 			expect([tip(bare, branch), git(dir, "branch", "--list", branch)]).toEqual(["", ""]);
@@ -319,9 +320,20 @@ describe("merge --land of a head changing a protected path", () => {
 			};
 			expect(await refused(run())).toContain("became merged while this checked it");
 			expect([opened, git(dir, "branch", "--list", branch)]).toEqual([[], ""]);
-			pull.onDisarm = undefined;
 			pull.state = "OPEN";
-			const token = pull.label("quest:active")!;
+			// Another session takes the PR after our first check, with or without an existing token.
+			pull.onDisarm = () => {
+				pull.labels = [];
+				pull.label("quest:active");
+			};
+			pull.autoMerge = { enabledAt: "2026-10-21T12:00:00Z" };
+			expect(await refused(run())).toContain("held by quest:active");
+			const lost = pull.events.at(-1)!.id;
+			pull.autoMerge = { enabledAt: "2026-10-21T12:00:00Z" };
+			expect(await refused(run(lost))).toContain("another session holds it");
+			expect([opened, tip(bare, branch), git(dir, "branch", "--list", branch)]).toEqual([[], "", ""]);
+			pull.onDisarm = undefined;
+			const token = pull.events.at(-1)!.id;
 			expect(await refused(run())).toContain("quest:active");
 			pull.autoMerge = { enabledAt: "2026-10-21T12:00:00Z" };
 			const external = tempDir();
@@ -344,7 +356,7 @@ describe("merge --land of a head changing a protected path", () => {
 			expect(tip(bare, branch)).toBe(pull.head);
 			expect(opened).toMatchObject([{ branch, base: "main", draft: true }]);
 			const body = String(opened[0]!.body);
-			expect(body).toContain(`by @stranger at \`${pull.head}\``);
+			expect(body).toContain(`by @${deleted ? "ghost" : "stranger"} at \`${pull.head}\``);
 			expect(body).toContain(`Supersedes: #7 (head ${pull.head})`);
 			expect(body).toContain("Closes #9");
 			expect(body).not.toContain("forged");

@@ -61,7 +61,11 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 				expected: status.checks.expected.map((check) => ({
 					...check,
 					runs: check.required
-						? reporter(check.name, state.workflows, { base: sweep.base!, branch: pull.branch })
+						? reporter(check.name, state.workflows, {
+								base: sweep.base!,
+								branch: pull.branch,
+								fork: pull.head?.toLowerCase() !== facts.repository.toLowerCase(),
+							})
 						: "unknown",
 				})),
 			},

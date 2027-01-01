@@ -169,11 +169,18 @@ available. Starts check reviewer availability at the quest's size and reviews
 at the recorded PR size. Iterates check at M because their own size covers
 only the work left. XS and S need one reviewer and larger sizes need two unless
 [that host's `models.json`](../routing.md#configure-a-hosts-models) says otherwise.
-Contributor PRs always need two. Eligible hosts rank in the following order.
+A PR by a non-writer always needs two, including an in-base bot exempt from the security pass.
+
+Hosts sharing an account use the same quota for both writer and reviewer
+selection. The freshest model-specific reading takes precedence unless the
+provider total is zero and at least as recent. A zero reading rules out
+that entry on every host sharing the account.
+
+Eligible hosts rank in the following order.
 
 1. `ready`, room for an agent now, in memory and CPUs, with no CPU pressure or sustained gate queue ([admission details](../gate.md#admit-agents));
 2. `entry`, the index of the first of the action's `models` that runs there;
-3. quota headroom for that picked model: hosts reporting positive quota rank ahead of hosts with unknown quota, highest `headroomPerDay` first (falling back to `remainingPercent` when any quota-reporting host in that tier omits `headroomPerDay`, then `remainingPercent` on ties). Hosts reporting the same `account` share their freshest reading across the fleet so refresh skew never breaks `--hosts` order (and drop behind unknown hosts if that fresher reading is `0%`). Harnesses without per-host quota readings (such as shared gateways) keep `--hosts` order;
+3. quota headroom for that picked model: hosts reporting positive quota rank ahead of hosts with unknown quota, highest `headroomPerDay` first (falling back to `remainingPercent` when any quota-reporting host in that tier omits `headroomPerDay`, then `remainingPercent` on ties). Harnesses without per-host quota readings (such as shared gateways) keep `--hosts` order;
 4. the order given to `--hosts`.
 
 For spillover, Quest checks which eligible host would rank first if hosts

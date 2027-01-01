@@ -439,7 +439,14 @@ test("a target's push permission is read live, so a revocation cached metadata p
 				await readUpstream(
 					root,
 					remote,
-					{ github: () => deps, reader: async () => new GitHub(deps), warn: () => {} },
+					{
+						github: () => {
+							if (ttl !== undefined) throw new Error("read-only lookup requested a write token");
+							return deps;
+						},
+						reader: async () => new GitHub(deps),
+						warn: () => {},
+					},
 					ttl,
 				)
 			).github?.push;

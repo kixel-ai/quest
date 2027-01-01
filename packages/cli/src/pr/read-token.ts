@@ -337,8 +337,8 @@ export function readTokenResolver(options: {
 			}
 			const offset = clockOffset(response, now()) ?? 0;
 			const minted = onHostClock(parseGitHubReadToken(await response.json()), offset);
-			if (Date.parse(minted.expiresAt) <= now()) {
-				warnOnce(`${target.url} returned an expired GitHub App read token; using personal GitHub token`);
+			if (Date.parse(minted.expiresAt) <= now() + REFRESH_MARGIN) {
+				warnOnce(`${target.url} returned an expired or expiring GitHub App read token; using personal GitHub token`);
 				brokerMemory.set(repoKey, { retryAt: now() + RETRY_BACKOFF });
 				return null;
 			}

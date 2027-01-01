@@ -21,11 +21,21 @@ function filtered(filter: unknown): { filters: Record<string, unknown>; branches
 /** Whether an event with `filter` runs for `branch`; `maybe` when that turns on the paths changed or on what was done. */
 function triggers(filter: unknown, branch: string): "always" | "maybe" | "never" {
 	const { filters, branches } = filtered(filter);
-	if (branches !== undefined && !branches.some((glob) => new Bun.Glob(glob).match(branch))) return "never";
+	if (branches !== undefined) {
+		// GitHub evaluates include, exclude and re-include patterns in order.
+		let included = false;
+		for (const pattern of branches) {
+			const exclude = pattern.startsWith("!");
+			if (new Bun.Glob(exclude ? pattern.slice(1) : pattern).match(branch)) included = !exclude;
+		}
+		if (!included) return "never";
+	}
+	const ignore = filters["branches-ignore"];
+	if (ignore !== undefined && [ignore].flat().some((glob) => new Bun.Glob(String(glob)).match(branch))) return "never";
 	// A push limited to tags runs on no branch.
 	if ("tags" in filters && branches === undefined && !("branches-ignore" in filters)) return "never";
 	const types = filters.types === undefined ? undefined : [filters.types].flat();
-	const conditional = ["paths", "paths-ignore", "branches-ignore"].some((name) => name in filters);
+	const conditional = ["paths", "paths-ignore"].some((name) => name in filters);
 	return conditional || (types !== undefined && !types.includes("synchronize")) ? "maybe" : "always";
 }
 
@@ -54,7 +64,7 @@ function reportsCheck(name: string, called: string, reusable: boolean): boolean 
 export function reporter(
 	check: string,
 	workflows: readonly string[],
-	{ base, branch }: { base: string; branch: string },
+	{ base, branch, fork = false }: { base: string; branch: string; fork?: boolean },
 ): "pull" | "queue" | "unknown" {
 	// A required workflow, named by its repository and path, runs on the PR itself.
 	if (isWorkflowKey(check)) return "pull";
@@ -83,9 +93,9 @@ export function reporter(
 		}
 		// A PR event's branches name its base, and a push's the branch pushed.
 		const runs = Object.entries(on).map(([event, filter]) =>
-			event.startsWith("pull_request")
+			event === "pull_request" || event === "pull_request_target"
 				? triggers(filter, base)
-				: event === "push"
+				: event === "push" && !fork
 					? triggers(filter, branch)
 					: ("never" as const),
 		);
@@ -94,7 +104,7 @@ export function reporter(
 		const { branches } = filtered(on.push);
 		const onQueue =
 			("merge_group" in on && on.merge_group !== false) ||
-			(branches?.every((glob) => glob.startsWith("quest-queue/")) &&
+			(branches?.some((glob) => glob.startsWith("quest-queue/")) &&
 				["candidate", "candidate-b"].some((slot) => triggers(on.push, `quest-queue/${base}/${slot}`) === "always"));
 		if (!onPull && !onQueue) continue;
 		for (const [id, job] of jobs) {

@@ -27,6 +27,7 @@ class Retirements {
 	racer?: string;
 	/** Whether GitHub lists open PRs yet; it may not right after one opens. */
 	listed = true;
+	concurrent = false;
 
 	constructor(private readonly pull: FakePull) {
 		pull.git = (url, init) => this.route(url, init ?? {});
@@ -101,6 +102,7 @@ class Retirements {
 				created_at: "2026-10-21T12:00:00Z",
 			};
 			this.open.push(opened);
+			if (this.concurrent) return Response.json({ message: "Validation Failed" }, { status: 422 });
 			return Response.json(opened, { status: 201 });
 		}
 		return undefined;
@@ -111,6 +113,26 @@ describe("merge --land of a --base claim", () => {
 	const merge = (pull: FakePull) => land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
 	const ARM = `enablePullRequestAutoMerge ${HEAD} MERGE`;
 	const link = `https://github.com/example/project/blob/main/${Retirements.QUEST}`;
+
+	test.each(["valid", "extra change", "not listed"])(
+		"a concurrent retirement PR must be visible and deletion-only (%s)",
+		async (race) => {
+			const pull = new FakePull();
+			pull.baseRef = "release";
+			const github = new Retirements(pull);
+			github.concurrent = true;
+			if (race === "extra change") github.files.push({ filename: "extra.ts", status: "modified" });
+			if (race === "not listed") github.listed = false;
+			if (race === "valid") {
+				await merge(pull);
+				expect(pull.writes.at(-1)).toBe(ARM);
+			} else {
+				await expect(merge(pull)).rejects.toThrow(race === "extra change" ? "changes more" : "Validation Failed");
+				expect(pull.writes).not.toContain(ARM);
+			}
+			expect(github.open).toHaveLength(1);
+		},
+	);
 
 	test("a blocked retirement refuses the backport before writing to GitHub", async () => {
 		const pull = new FakePull();

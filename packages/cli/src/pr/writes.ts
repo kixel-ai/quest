@@ -194,23 +194,22 @@ export class GitHubWrites {
 		if (thread === null) {
 			const reader = await this.#readerFor(pull);
 			const target = object(await (await reader.request(`${repositoryPath(pull)}/pulls/${pull.number}`)).json());
-			const fullName = target.full_name;
+			const fullName = string(object(object(target.base).repo).full_name).toLowerCase();
+			const requested = `${pull.owner}/${pull.repo}`.toLowerCase();
 			if (
-				(typeof target.number === "number" && target.number !== pull.number) ||
-				(typeof fullName === "string" && fullName.toLowerCase() !== `${pull.owner}/${pull.repo}`.toLowerCase())
+				target.number !== pull.number ||
+				(fullName !== requested && fullName !== (await reader.currentName(pull, { live: true })))
 			)
 				throw new Refusal(`${pull.owner}/${pull.repo}#${pull.number} is not the pull request being commented on`);
 			const path = `${repositoryPath(pull)}/issues/${pull.number}/comments`;
-			const anchored = typeof target.number === "number" || typeof target.full_name === "string";
-			const before = anchored
-				? new Set((await reader.all(`${path}?per_page=100`)).map((row) => Number(row.id)))
-				: new Set();
-			const viewer = anchored ? string(object(await (await this.#github.request("/user")).json()).login) : undefined;
+			const before = new Set((await reader.all(`${path}?per_page=100`)).map((row) => Number(row.id)));
 			const data = object(
 				await (
 					await this.#github.request(path, {
 						body: { body },
 						repeat: async (started) => {
+							// The installation token's GraphQL viewer is its bot. REST /user requires a user token.
+							const viewer = await this.#github.viewer();
 							const since = new Date(started - CLOCK_SKEW).toISOString();
 							const rows = await reader.all(`${path}?since=${since}&per_page=100`);
 							const found = rows.find(
@@ -218,7 +217,8 @@ export class GitHubWrites {
 									!before.has(Number(row.id)) &&
 									row.body === body &&
 									Date.parse(String(row.created_at)) >= started - CLOCK_SKEW &&
-									(viewer === undefined || (row.user != null && object(row.user).login === viewer)),
+									row.user != null &&
+									object(row.user).login === viewer,
 							);
 							return found === undefined ? undefined : Response.json(found, { status: 201 });
 						},

@@ -17,7 +17,3 @@ Decided 2026-12-31 (maintainer, `/quest-plan` after codebase bug hunt): ✅ sepa
 - **`packages/github/src/client.ts`:**
   - Separate into `http.ts` (transport, retry, rate-limit, token rotation), `etag-cache.ts` (cache keys, `settled`, `sensitive`/isolation, 304 refresh), `mutations.ts` (idempotent repeat/confirm and `land`), and `requirements.ts` (branch protection and rulesets).
 - **Verification:** `just gate` passes with all existing GitHub/PR tests plus the new `hold-lock` interleaving suite green.
-
-## Required
-
-- [Fix PR workflow, fleet placement, body rollback, takeover, and next/checks bugs](/quest/m0/fix-pr-flow-fleet-and-takeover-bugs.md) - patches `hold.ts` before it is split

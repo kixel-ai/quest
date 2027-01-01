@@ -363,6 +363,53 @@ test("admission reuses the probe's shell, requesting and forwarding a lease only
 	).rejects.toThrow("lease ID");
 });
 
+test("a failed probe is reported once and leaves a busy round deferred", async () => {
+	const ops = operations();
+	ops.admit.mockResolvedValue(false);
+	const report = await apply([start], ops, [local, { host: "lost", probe: null, error: "offline" }]);
+	expect(report.errors).toEqual([{ stage: "probe", host: "lost", code: "failed", message: "offline" }]);
+	expect(report.deferred).toEqual([{ target: start.quest!, reason: "busy" }]);
+	expect(report.remaining).toEqual([]);
+	expect(ops.admit).toHaveBeenCalledTimes(1);
+});
+
+test("a loop transfer between hosts is never attributed to the busy host", async () => {
+	const ops = operations();
+	ops.admit.mockResolvedValue(false);
+	const report: Infer<typeof applyOutput> = { applied: [], dispatches: [], deferred: [], remaining: [], errors: [] };
+	await applyActions(
+		report,
+		[start],
+		[local, probed("next")],
+		() => {
+			if (ops.admit.mock.calls.length) throw new Refusal("lost loop");
+			return new Set();
+		},
+		ops,
+	);
+	expect(report.errors).toEqual([{ stage: "loop", target: start.quest!, code: "refused", message: "lost loop" }]);
+	expect(report.remaining).toEqual([start]);
+});
+
+test("an in-base bot still needs two review seats despite its security pass exemption", async () => {
+	const bot = pull({ author: { login: "dependabot", access: "read" }, securityPassExempt: true, reviewRecord: null });
+	const { probe } = round(HEAD, facts({ pulls: [bot] }));
+	probe.mockResolvedValue([
+		probed("single", { reviews: { M: { seats: 1, models: [local.probe!.reviews!.M!.models[0]!] } } }),
+		probed("local"),
+	]);
+	spyOn(admission, "admit").mockResolvedValue("agent-local");
+	const result = await run("--root", initRepository(), "next", "--apply", "--no-ff");
+	expect(result.code).toBe(0);
+	expect(JSON.parse(result.stdout).dispatches).toMatchObject([
+		{
+			item: { pr: pr(1), fleet: { excluded: [{ host: "single", why: expect.stringContaining("too few reviewers") }] } },
+			host: "local",
+			env: { QUEST_GATE_ADMIT_LEASE: "agent-local" },
+		},
+	]);
+});
+
 const blip = (busyForMs = 0) => probed("arm", { arch: "aarch64", ready: false, reason: "queue", busyForMs });
 const hot = probed("x86", { load: 36 });
 

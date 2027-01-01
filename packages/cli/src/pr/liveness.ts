@@ -8,7 +8,7 @@ import { issueReferences } from "@kixel-ai/quest-core/issues";
 import { type Evidence, evidence, type GitHubFact, type GitHubRef, type Ref } from "@kixel-ai/quest-core/liveness";
 import { type Draft, type WaitingQuest, waiting } from "@kixel-ai/quest-core/unblocked";
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
-import { type GitHub, type GitHubReader, METADATA_TTL } from "@kixel-ai/quest-github/client";
+import { type GitHubReader, METADATA_TTL } from "@kixel-ai/quest-github/client";
 import { type QuestIssue, questIssues } from "@kixel-ai/quest-github/quest-issues";
 import { lookupReferences } from "@kixel-ai/quest-github/references";
 import { lastDeletion } from "../quest/history";
@@ -53,10 +53,10 @@ export async function checkedWaiting(
 	});
 }
 
-/** The waits `waiting` lists from `docs` and `drafts`, each with its evidence as `client` reads it from GitHub. */
+/** The waits `waiting` lists from `docs` and `drafts`, each with its evidence as `reader` reads it from GitHub. */
 export async function checkWaits(
 	root: string,
-	{ client, repository }: { client: GitHub; repository: Repository },
+	{ repository }: { repository: Repository },
 	docs: Doc[],
 	drafts: Draft[],
 	options: CheckOptions & {
@@ -64,7 +64,7 @@ export async function checkWaits(
 		now: number;
 		/** The upstream default branch's fetched tip, read only when a draft names a quest path. */
 		base(): string;
-		reader?: (repository: Repository) => Promise<GitHubReader>;
+		reader: (repository: Repository) => Promise<GitHubReader>;
 		warn(message: string): void;
 	},
 ): Promise<WaitingQuest[]> {
@@ -80,22 +80,16 @@ export async function checkWaits(
 	});
 	const github = wanted.filter((ref): ref is GitHubRef => ref.kind === "github");
 	const facts = new Map<string, GitHubFact>();
-	if (github.length > 0) {
-		if (!reader) {
-			for (const [label, fact] of await lookupReferences(client, github)) facts.set(label, fact);
-		} else {
-			const byRepo = new Map<string, { repo: Repository; refs: GitHubRef[] }>();
-			for (const ref of github) {
-				const key = `${ref.repository.owner}/${ref.repository.repo}`.toLowerCase();
-				const group = byRepo.get(key) ?? { repo: ref.repository, refs: [] };
-				group.refs.push(ref);
-				byRepo.set(key, group);
-			}
-			for (const { repo, refs } of byRepo.values()) {
-				const repoReader = await reader(repo);
-				for (const [label, fact] of await lookupReferences(repoReader, refs)) facts.set(label, fact);
-			}
-		}
+	const byRepo = new Map<string, { repo: Repository; refs: GitHubRef[] }>();
+	for (const ref of github) {
+		const key = `${ref.repository.owner}/${ref.repository.repo}`.toLowerCase();
+		const group = byRepo.get(key) ?? { repo: ref.repository, refs: [] };
+		group.refs.push(ref);
+		byRepo.set(key, group);
+	}
+	for (const { repo, refs } of byRepo.values()) {
+		const repoReader = await reader(repo);
+		for (const [label, fact] of await lookupReferences(repoReader, refs)) facts.set(label, fact);
 	}
 	for (const [label, fact] of facts)
 		if (fact.type === "unreadable") warn(`cannot read ${label} (${fact.reason}), so waits naming it are unverified`);

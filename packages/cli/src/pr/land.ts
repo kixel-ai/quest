@@ -1,5 +1,5 @@
 import type { LandingReceipt, Method } from "@kixel-ai/quest-core/forge";
-import type { GitHub, GitHubReader } from "@kixel-ai/quest-github/client";
+import type { GitHub, GitHubReader, RepositoryReader } from "@kixel-ai/quest-github/client";
 import { pin } from "@kixel-ai/quest-github/land";
 import { git } from "../sys/git";
 
@@ -14,8 +14,9 @@ export function enqueue(
 	method: Method,
 	reader?: GitHubReader,
 	manualPick = false,
+	repositoryReader?: RepositoryReader,
 ): Promise<LandingReceipt> {
-	return github.land({ action: "arm", id, head, method, body: pin(head, manualPick) }, reader);
+	return github.land({ action: "arm", id, head, method, body: pin(head, manualPick) }, reader, repositoryReader);
 }
 
 /** Whether head descends from ancestor. */

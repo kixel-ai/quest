@@ -69,7 +69,7 @@ describe("where a PR lives", () => {
 
 describe("GitHub's writes", () => {
 	/** A GitHub answering `graphql` by the mutation or query it names, recording each request. */
-	function github(node: unknown, lost = false) {
+	function github(node: unknown, lost = false, repository = "example/project", current = "example") {
 		// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
 		const requests: { path: string; body: any }[] = [];
 		const closed = typeof node === "object" && node !== null && "closed" in node && node.closed === true;
@@ -83,12 +83,13 @@ describe("GitHub's writes", () => {
 				const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
 				requests.push({ path: `${init?.method ?? "GET"} ${url.pathname}`, body });
 				const method = init?.method ?? "GET";
+				if (url.pathname === "/repos/example/project")
+					return Response.json({ owner: { login: current }, name: "project" });
 				if (url.pathname === "/user") return Response.json({ login: "maintainer" });
 				if (url.pathname === "/repos/example/project/pulls/3" && method === "GET")
 					return Response.json({
 						number: 3,
-						full_name: "example/project",
-						base: { ref: "main" },
+						base: { ref: "main", repo: { full_name: repository } },
 						head: { ref: "branch", sha: "a".repeat(40) },
 						...pullState,
 					});
@@ -119,6 +120,21 @@ describe("GitHub's writes", () => {
 				}
 				if (url.pathname === "/graphql") {
 					const query = String(body.query);
+					if (query.includes("viewer { login")) return Response.json({ data: { viewer: { login: "maintainer" } } });
+					if (query.includes("BodyTarget"))
+						return Response.json({
+							data: {
+								repository: {
+									pullRequest: {
+										...pullState,
+										baseRefName: "main",
+										headRefName: "branch",
+										headRefOid: "a".repeat(40),
+										userContentEdits: { nodes: [] },
+									},
+								},
+							},
+						});
 					if (query.includes("WriteTarget"))
 						return Response.json({ data: { repository: { pullRequest: { id: "PR" } } } });
 					if (query.includes("comments(last:"))
@@ -171,7 +187,6 @@ describe("GitHub's writes", () => {
 		expect(requests.map(({ path }) => path)).toEqual([
 			"GET /repos/example/project/pulls/3",
 			"GET /repos/example/project/issues/3/comments",
-			"GET /user",
 			"POST /repos/example/project/issues/3/comments",
 			"POST /graphql",
 			"POST /graphql",
@@ -182,6 +197,22 @@ describe("GitHub's writes", () => {
 			"PATCH /repos/example/project/pulls/3",
 		]);
 	});
+	test("refuses a matching pull number in another base repository before posting", async () => {
+		const { writes, requests } = github(onPull, false, "another/project");
+		await expect(writes.comment(pull(), { body: "Hi", thread: null })).rejects.toThrow("is not the pull request");
+		expect(requests.map(({ path }) => path)).toEqual([
+			"GET /repos/example/project/pulls/3",
+			"GET /repos/example/project",
+		]);
+	});
+
+	test("a former repository name is accepted only after live resolution to the PR base", async () => {
+		const { writes, requests } = github(onPull, false, "Renamed/project", "renamed");
+		await writes.comment(pull(), { body: "Hi", thread: null });
+		expect(requests.map(({ path }) => path)).toContain("GET /repos/example/project");
+		expect(requests.at(-1)?.path).toBe("POST /repos/example/project/issues/3/comments");
+	});
+
 	test("confirms dropped comment, edit and close replies without writing twice", async () => {
 		const { writes, requests } = github({ title: "New", body: "", closed: true }, true);
 		expect(await writes.comment(pull(), { body: "Hi", thread: null })).toEndWith("#issuecomment-1");
@@ -201,7 +232,9 @@ describe("GitHub's writes", () => {
 			const key = `${method} ${url.pathname}`;
 			calls.push(`${String(new Headers(init?.headers).get("Authorization"))} ${key}`);
 			const body = init?.body === undefined ? {} : (JSON.parse(String(init.body)) as Record<string, unknown>);
-			if (key === "GET /repos/example/project/pulls/3") return Response.json(pullState);
+			if (key === "GET /repos/example/project/pulls/3")
+				return Response.json({ ...pullState, number: 3, base: { repo: { full_name: "example/project" } } });
+			if (key === "POST /graphql") return Response.json({ data: { viewer: { login: "maintainer" } } });
 			if (key === "GET /repos/example/project/issues/3/comments") return Response.json(comments);
 			if (key === "PATCH /repos/example/project/pulls/3") {
 				Object.assign(pullState, body);
@@ -212,6 +245,7 @@ describe("GitHub's writes", () => {
 				const comment = {
 					id: comments.length + 1,
 					body: body.body,
+					user: { login: "maintainer" },
 					created_at: new Date(now).toISOString(),
 					html_url: "https://github.com/example/project/pull/3#issuecomment-1",
 				};
@@ -254,7 +288,9 @@ describe("GitHub's writes", () => {
 			"Bearer personal PATCH /repos/example/project/pulls/3",
 			"Bearer app GET /repos/example/project/pulls/3",
 			"Bearer app GET /repos/example/project/pulls/3",
+			"Bearer app GET /repos/example/project/issues/3/comments",
 			"Bearer personal POST /repos/example/project/issues/3/comments",
+			"Bearer personal POST /graphql",
 			"Bearer app GET /repos/example/project/issues/3/comments",
 		]);
 	});
@@ -321,7 +357,13 @@ describe("quest pr decide and caused-by", () => {
 			const method = init?.method ?? "GET";
 			const request = init?.body === undefined ? {} : JSON.parse(String(init.body));
 			if (url.pathname === "/repos/example/project/pulls/3" && method === "GET")
-				return Response.json({ number: 3, full_name: "example/project", body, title: "title", state: "open" });
+				return Response.json({
+					number: 3,
+					base: { repo: { full_name: "example/project" } },
+					body,
+					title: "title",
+					state: "open",
+				});
 			if (url.pathname === "/repos/example/project/pulls/3" && method === "PATCH") {
 				writes++;
 				const race = races.shift();
@@ -350,14 +392,16 @@ describe("quest pr decide and caused-by", () => {
 			if (url.pathname !== "/graphql")
 				return Response.json({ message: `unexpected ${method} ${url.pathname}` }, { status: 404 });
 			const { query, variables } = request as { query: string; variables: Record<string, unknown> };
-			if (query.includes("BodyEdits"))
+			if (query.includes("viewer { login")) return Response.json({ data: { viewer: { login: "maintainer" } } });
+			if (query.includes("userContentEdits"))
 				return Response.json({
 					data: {
 						repository: {
 							pullRequest: {
+								body,
 								userContentEdits: {
 									pageInfo: { hasNextPage: false },
-									nodes: edits.map((diff) => ({ diff, deletedAt: null })),
+									nodes: edits.map((diff, index) => ({ id: String(edits.length - index), diff, deletedAt: null })),
 								},
 							},
 						},

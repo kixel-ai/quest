@@ -350,7 +350,7 @@ export class FakeGitHub {
 		if (match && method === "GET") {
 			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
 			return pull
-				? json(200, { ...pull, base: { ref: pull.into ?? "main" }, mergeable: true })
+				? json(200, { ...pull, base: { ref: pull.into ?? "main", repo: { full_name: pull.base } }, mergeable: true })
 				: json(404, { message: "Not Found" });
 		}
 		if (url.pathname === "/graphql" && String(body.query).includes("HoldOwnership")) {

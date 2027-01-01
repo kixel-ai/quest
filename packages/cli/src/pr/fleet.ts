@@ -156,12 +156,11 @@ export async function admitHost(
 	if (at.probe === null) throw new Error(at.error);
 	const printLease = at.probe.printLease === true;
 	if (at.host === LOCAL) {
-		const id = await admission.admit(
+		return admission.admit(
 			processAdmission(env, () => {}),
 			new AbortController().signal,
 			{ tryOnly: true },
 		);
-		return id === false || printLease ? id : null;
 	}
 	const command = printLease ? "quest admit --try --print-lease" : "quest admit --try";
 	const ran = await remote(at.host, at.login ? loginShell(command) : command, env, PROBE_TIMEOUT_MS);
@@ -282,14 +281,8 @@ function quotaReading(probe: HostProbe, entry: Model): QuotaReading | null {
 	};
 }
 
-/** The remaining percentage `probe` reports for `entry`'s model, or null when unknown. */
-function remaining(probe: HostProbe, entry: Model): number | null {
-	return quotaReading(probe, entry)?.remainingPercent ?? null;
-}
-
-/** Whether `next` replaces `current` for a shared account: model-specific beats provider total, then fresher, then tighter. */
+/** Compare readings of the same scope by freshness, then by the tighter quota. */
 function fresherReading(next: QuotaReading, current: QuotaReading): boolean {
-	if (next.modelSpecific !== current.modelSpecific) return next.modelSpecific;
 	if (next.updatedAtMs !== current.updatedAtMs) return next.updatedAtMs > current.updatedAtMs;
 	if (next.remainingPercent !== current.remainingPercent) return next.remainingPercent < current.remainingPercent;
 	return (next.headroomPerDay ?? Infinity) < (current.headroomPerDay ?? Infinity);
@@ -299,34 +292,37 @@ function fresherReading(next: QuotaReading, current: QuotaReading): boolean {
  * The freshest quota reading per `(harness, model, account)` across all probed hosts, so hosts sharing an account
  * receive one score and preserve `--hosts` order instead of flipping on refresh skew.
  */
-function sharedAccountReadings(probes: readonly Candidate[], models: readonly Model[]): Map<string, QuotaReading> {
-	const best = new Map<string, QuotaReading>();
-	for (const entry of models) {
-		const id = canonicalModel(entry.model);
-		for (const { probe } of probes) {
-			if (probe === null) continue;
-			const reading = quotaReading(probe, entry);
-			if (reading === null || reading.account === null) continue;
-			const key = `${entry.harness}\0${id}\0${reading.account}`;
-			const prev = best.get(key);
-			if (prev === undefined || fresherReading(reading, prev)) best.set(key, reading);
+function sharedAccountReadings(probes: readonly Candidate[]) {
+	// Review seats can use models outside the writer ladder. Resolve each model once, on first use.
+	type Account = { model?: QuotaReading; total?: QuotaReading };
+	const models = new Map<string, Map<string, Account>>();
+	return (probe: HostProbe, entry: Model): QuotaReading | null => {
+		const local = quotaReading(probe, entry);
+		if (local?.account == null) return local;
+		const key = `${entry.harness}\0${canonicalModel(entry.model)}`;
+		let best = models.get(key);
+		if (!best) {
+			best = new Map();
+			for (const sibling of probes) {
+				if (sibling.probe === null) continue;
+				const reading = quotaReading(sibling.probe, entry);
+				if (reading?.account == null) continue;
+				const account = best.get(reading.account) ?? {};
+				const scope = reading.modelSpecific ? "model" : "total";
+				const prev = account[scope];
+				if (!prev || fresherReading(reading, prev)) account[scope] = reading;
+				best.set(reading.account, account);
+			}
+			models.set(key, best);
 		}
-	}
-	return best;
+		// Prefer specific readings, but never revive an exhausted account with an older model sample.
+		const { model, total } = best.get(local.account)!;
+		if (total?.remainingPercent === 0 && (!model || total.updatedAtMs >= model.updatedAtMs)) return total;
+		return model ?? total!;
+	};
 }
 
-/** The quota reading used to rank `at` for `picked`, unifying hosts that share an `account`. */
-function resolvedQuota(
-	at: Candidate,
-	picked: Model | null,
-	shared: ReadonlyMap<string, QuotaReading>,
-): QuotaReading | null {
-	if (at.probe === null || picked === null) return null;
-	const reading = quotaReading(at.probe, picked);
-	if (reading === null) return null;
-	if (reading.account === null) return reading;
-	return shared.get(`${picked.harness}\0${canonicalModel(picked.model)}\0${reading.account}`) ?? reading;
-}
+type Quota = ReturnType<typeof sharedAccountReadings>;
 
 /**
  * What stops `entry`'s CLI on `host`, or undefined when it runs or nobody can tell. SSH cannot unlock the macOS
@@ -343,7 +339,12 @@ function obstacle({ host, probe }: { host: string; probe: HostProbe }, { harness
 }
 
 /** Why `host` cannot finish work that ends in `quest review` at `level`, or null. A `contributor`'s PR seats two there. */
-function unreviewable(at: { host: string; probe: HostProbe }, level: Size, contributor: boolean): string | null {
+function unreviewable(
+	at: { host: string; probe: HostProbe },
+	level: Size,
+	contributor: boolean,
+	quota: Quota,
+): string | null {
 	// The review runs there, on that host's own ladder; an older quest reports none and runs the built-in one.
 	const { seats: own, models } = at.probe.reviews?.[level] ?? REVIEWS[level];
 	const seats = contributor ? 2 : own;
@@ -353,18 +354,18 @@ function unreviewable(at: { host: string; probe: HostProbe }, level: Size, contr
 		if (found?.state === "unsupported") return `${entry.harness} cannot review there: ${found.error}`;
 	}
 	const out = models.flatMap((entry) => {
-		const state = remaining(at.probe, entry) === 0 ? "limited" : obstacle(at, entry)?.state;
+		const state = quota(at.probe, entry)?.remainingPercent === 0 ? "limited" : obstacle(at, entry)?.state;
 		return state === undefined ? [] : [`${entry.harness} ${state}`];
 	});
 	return models.length - out.length < seats ? `too few reviewers can run: ${out.join(", ")}` : null;
 }
 
 /** Why `entry` cannot write on `host`, as `quest records route --passed` names it, or null. */
-function passedOver(at: { host: string; probe: HostProbe }, entry: Model): PassedReason | null {
+function passedOver(at: { host: string; probe: HostProbe }, entry: Model, quota: Quota): PassedReason | null {
 	const state = obstacle(at, entry)?.state;
 	// Any other state is the review's, which a writer does not share.
 	if (state === "missing" || state === "logged-out") return state;
-	return remaining(at.probe, entry) === 0 ? "limited" : null;
+	return quota(at.probe, entry)?.remainingPercent === 0 ? "limited" : null;
 }
 
 /** The CPUs running, queued, and pending work holds on a host. */
@@ -381,7 +382,8 @@ function place(
 	{ host, probe, error }: Candidate,
 	contributor: boolean,
 	review: { builds: boolean } | null,
-): { ranked: RankedHost; picked: Model | null } | string {
+	quota: Quota,
+): { ranked: RankedHost; quota: QuotaReading | null } | string {
 	const { os = [], arch = [], nix = false } = item.hosts ?? {};
 	if (!item.models.length) return "no model entries to run";
 	const pinned = os.length > 0 || arch.length > 0 || nix;
@@ -391,16 +393,16 @@ function place(
 	if (probe === null) {
 		if (pinned && review === null) return `unknown whether it meets the quest's hosts: ${error}`;
 		const routeCommand = item.models[0]!.routeCommand;
-		return { ranked: { host, ready: null, load: null, entry: 0, routeCommand, error, ...readOnly }, picked: null };
+		return { ranked: { host, ready: null, load: null, entry: 0, routeCommand, error, ...readOnly }, quota: null };
 	}
 	if (unmet !== null && review === null) return unmet;
 	// An iterate's size is the work left, while its review covers the whole PR.
 	const level = item.action === "dispatch_iterate" ? DEFAULT_SIZE : item.size;
-	const broken = unreviewable({ host, probe }, level, contributor);
+	const broken = unreviewable({ host, probe }, level, contributor, quota);
 	if (broken !== null) return broken;
 	const passed: Routing["passed"] = [];
 	for (const { harness, model, effort } of item.models) {
-		const reason = passedOver({ host, probe }, { harness, model, effort });
+		const reason = passedOver({ host, probe }, { harness, model, effort }, quota);
 		if (reason === null) break;
 		passed.push({ harness, model, effort, reason });
 	}
@@ -419,7 +421,7 @@ function place(
 			error: null,
 			...readOnly,
 		},
-		picked,
+		quota: quota(probe, picked),
 	};
 }
 
@@ -481,15 +483,14 @@ function order(candidates: Placement[], recovering: boolean) {
 	// supplies it; mixing %/day against raw % during a rolling upgrade would invert the order.
 	const rateReady = new Map<string, boolean>();
 	for (const { at, ranked, quota } of candidates) {
-		if (at.probe === null || quota === null || quota.remainingPercent <= 0) continue;
+		if (at.probe === null || quota === null) continue;
 		const key = `${recovering || ranked.ready}:${ranked.entry}`;
 		rateReady.set(key, (rateReady.get(key) ?? true) && quota.headroomPerDay !== null);
 	}
 	const fits = candidates.map((entry) => {
 		const { at, ranked, quota } = entry;
-		// Tier 0: known positive quota (highest first); Tier 1: unknown quota; Tier 2: exhausted via fresher sibling.
+		// Tier 0: known positive quota (highest first); Tier 1: unknown quota.
 		if (at.probe === null || quota === null) return { ...entry, tier: 1, primary: 0, secondary: 0 };
-		if (quota.remainingPercent <= 0) return { ...entry, tier: 2, primary: 0, secondary: 0 };
 		const useRate = rateReady.get(`${recovering || ranked.ready}:${ranked.entry}`) ?? false;
 		return {
 			...entry,
@@ -521,6 +522,7 @@ export function placements(
 	pools: Pools | null = null,
 ) {
 	const state = probes.map((each): Candidate => ({ ...each }));
+	const shared = sharedAccountReadings(state);
 	const among = (hosts: readonly string[]) =>
 		hosts.map((host) => {
 			const at = state.find((each) => each.host === host);
@@ -535,12 +537,11 @@ export function placements(
 		const candidates = pools === null ? state : among(reviewing ? pools.reviewHosts : pools.hosts);
 		const contributor = item.pr != null && contributors.has(item.pr);
 		const excluded: Fleet["excluded"] = [];
-		const shared = sharedAccountReadings(state, item.models);
 		const placed = candidates.flatMap((at) => {
 			const review = reviewing ? { builds: pools.hosts.includes(at.host) } : null;
-			const found = place(item, at, contributor, review);
+			const found = place(item, at, contributor, review, shared);
 			if (typeof found !== "string") {
-				return [{ at, ranked: found.ranked, quota: resolvedQuota(at, found.picked, shared) }];
+				return [{ at, ...found }];
 			}
 			excluded.push({ host: at.host, why: found });
 			return [];

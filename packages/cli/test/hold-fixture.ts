@@ -53,6 +53,7 @@ export class FakePull {
 	manifestText: string | null = null;
 	/** The PR's author as GitHub's REST API shows it. */
 	author = { login: "maintainer", association: "OWNER" };
+	authorDeleted = false;
 	fork = false;
 	/** The head's fork was deleted; GitHub then shows no head repository. */
 	headDeleted = false;
@@ -397,9 +398,11 @@ export class FakePull {
 				number: 7,
 				title: this.title,
 				body: this.body,
-				user: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
+				user: this.authorDeleted
+					? null
+					: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
 				author_association: this.author.association,
-				base: { ref: this.baseRef, repo: { id: 1, default_branch: "main" } },
+				base: { ref: this.baseRef, repo: { id: 1, full_name: "example/project", default_branch: "main" } },
 				head: { ref: this.branch, sha: this.head, repo: this.headDeleted ? null : { id: this.fork ? 2 : 1 } },
 			});
 		return json(404, { message: `no route for ${method} ${url.pathname}` });
@@ -473,14 +476,16 @@ export class FakePull {
 							body: this.body,
 							userContentEdits: {
 								pageInfo: { hasNextPage: false },
-								nodes: this.edits.map((diff) => ({ diff, deletedAt: null })),
+								nodes: this.edits.map((diff, index) => ({
+									id: String(this.edits.length - index),
+									diff,
+									deletedAt: null,
+								})),
 							},
 						},
 					},
 				},
 			};
-		if (query.includes("query BodyTarget"))
-			return { data: { repository: { pullRequest: { id: "PR_7", body: this.body } } } };
 		if (query.includes("query Backport") || query.includes("query LandingComments")) {
 			expect(variables.number).toBe(this.backport.number);
 			const comments = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };

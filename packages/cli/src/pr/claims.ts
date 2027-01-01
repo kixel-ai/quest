@@ -61,13 +61,12 @@ export interface Upstream {
 	/** The URL the remote pushes to, where a claim branch is pushed. Read from git on first use. */
 	readonly push: string;
 	/**
-	 * Where PRs open and claims are checked, with the GitHub client, the repository the remote fetches from, as
+	 * Where PRs open and claims are checked, with the repository the remote fetches from, as
 	 * GitHub names it now, and whether the token can push to the upstream or head repository (null when omitted);
 	 * null off GitHub, where the claim branch is pushed without a PR.
 	 */
 	github:
 		| (Hosting & {
-				client: GitHub;
 				fetched: Repository;
 				/** The GitHub IDs of the upstream and head repositories. */
 				repositoryId: number;
@@ -222,12 +221,12 @@ async function originUpstream(root: string, reader: ReaderOf): Promise<Repositor
 export async function upstream(root: string, remote: Remote, deps: ClaimDependencies, ttl?: number): Promise<Upstream> {
 	// Read repository data with its scoped App token. The person's REST metadata lookup only supplies push permission.
 	let client: GitHub | undefined;
-	const own = async () => (client ??= new GitHub(deps.github()));
+	const own = () => (client ??= new GitHub(deps.github()));
 	const source = restSource(deps.reader, ttl, async (repository, read) => {
 		if (ttl !== undefined) return undefined;
-		if (typeof read.deps.readToken === "string" && read.deps.readToken === deps.github().token) return undefined;
+		if (typeof read.deps.readToken === "string" && read.deps.readToken === own().deps.readToken) return undefined;
 		try {
-			const row = object(await (await (await own()).request(repositoryPath(repository))).json());
+			const row = object(await (await own().request(repositoryPath(repository))).json());
 			const permissions = row.permissions;
 			const push = permissions != null && typeof permissions === "object" ? object(permissions).push : undefined;
 			return typeof push === "boolean" ? push : null;
@@ -264,7 +263,6 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 			return remote.used().push;
 		},
 		github: {
-			client: await own(),
 			fetched: fetched.repository,
 			repository: up.repository,
 			repositoryId: up.id,
@@ -439,12 +437,9 @@ export async function held(
 				.map((branch) => ({ branch, url: null, pull: null, contributor: null })),
 			landed: new Map(),
 		};
-	const { client, repository, head } = up.github;
-	if (same(head, repository))
-		return heldOn(await deps.reader(repository), { upstream: { repository, tips, pulls } }, branches, deps.reader);
-	// A read token covers one repository, so two are read with the person's own.
-	const fork = { repository: head, tips: remoteBranches(root, up.push) };
-	return heldOn(client, { upstream: { repository, tips, pulls }, fork }, branches, deps.reader);
+	const { repository, head } = up.github;
+	const fork = same(head, repository) ? undefined : { repository: head, tips: remoteBranches(root, up.push) };
+	return heldOn(await deps.reader(repository), { upstream: { repository, tips, pulls }, fork }, branches, deps.reader);
 }
 
 /**

@@ -35,10 +35,16 @@ test("a draft sees a side branch's deletion, but not a reused path that was late
 	];
 	const waits = await checkWaits(
 		tree.path,
-		{ client: new GitHub(new FakeGitHub().deps()), repository: { owner: "example", repo: "project" } },
+		{ repository: { owner: "example", repo: "project" } },
 		load(tree.path),
 		drafts,
-		{ today: "2026-12-26", now: 0, base: () => "HEAD", warn: () => {} },
+		{
+			reader: async () => new GitHub(new FakeGitHub().deps()),
+			today: "2026-12-26",
+			now: 0,
+			base: () => "HEAD",
+			warn: () => {},
+		},
 	);
 	expect(waits[0].waits[0].evidence).toEqual([
 		{ kind: "quest-done", ref: `/${gone}`, detail: "deleted from the upstream default branch" },

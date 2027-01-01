@@ -73,13 +73,15 @@ export async function takeover(
 	const snapshot = await readSnapshot(read, pr);
 	const { url, head, base } = snapshot;
 	if (snapshot.state !== "OPEN") throw new Refusal(`${url} is ${snapshot.state.toLowerCase()}`);
-	if (token !== null) keep(snapshot, token, deps.now());
-	// The maintainer's comment below picks the takeover, so only another session's label refuses it.
-	else {
-		unheld(snapshot, undefined, deps.now(), true);
-		// Taking a hold already asked this.
-		await untested(read, pr, snapshot);
-	}
+	const checkHold = async (current: typeof snapshot) => {
+		if (token !== null) keep(current, token, deps.now());
+		else {
+			// The maintainer picked takeover, so only another session's label refuses it.
+			unheld(current, undefined, deps.now(), true);
+			await untested(read, pr, current);
+		}
+	};
+	await checkHold(snapshot);
 	if (!(await tookOver(read, pr, pr.number)))
 		throw new Refusal(`${url} has no writer's \`Maintainer decision: takeover\` comment, so ask the maintainer first`);
 	const clearance = await contributorClearance(read, { ...pr, base }, head);
@@ -88,7 +90,7 @@ export async function takeover(
 		throw new Refusal(`${url} head ${uncleared}; run quest --root <clean-base> review ${url} first`);
 
 	const row = object(await (await read.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
-	const author = string(object(row.user).login);
+	const author = row.user === null ? "ghost" : string(object(row.user).login);
 	const original = clearance.trusted ? snapshot.body : clearance.body;
 	const body = takeoverBody(pr, author, head, original);
 
@@ -112,7 +114,7 @@ export async function takeover(
 		throw new Refusal(
 			`${url} ${now.state === "OPEN" ? `moved to ${now.head}` : `became ${now.state.toLowerCase()}`} while this checked it`,
 		);
-	if (token === null) await untested(read, pr, now);
+	await checkHold(now);
 	if (location.insideMain) exclude(main, dirname(path));
 	git(main, ["worktree", "add", "--quiet", "-b", branch, path, head]);
 	let pushed = false;

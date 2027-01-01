@@ -1,7 +1,7 @@
 // Editing part of a PR's body while other sessions edit the rest of it.
 import { type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
 import { type EditableSection, validatePrBodyWrite } from "@kixel-ai/quest-core/pr-body";
-import { type GitHub, GitHubReader, object } from "@kixel-ai/quest-github/client";
+import { type GitHub, GitHubReader, object, string } from "@kixel-ai/quest-github/client";
 
 import { envSessions } from "../sys/session";
 
@@ -18,9 +18,18 @@ export function checkBodyWrite(
 	if (reasons.length) throw new Refusal(reasons.join("\n"));
 }
 
+const BODY_TARGET = `query BodyTarget($owner: String!, $repo: String!, $number: Int!) {
+	repository(owner: $owner, name: $repo) {
+		pullRequest(number: $number) {
+			body state baseRefName headRefName headRefOid
+			userContentEdits(first: 1) { nodes { id } }
+		}
+	}
+}`;
+
 const BODY_EDITS = `query BodyEdits($owner: String!, $repo: String!, $number: Int!) {
 	repository(owner: $owner, name: $repo) {
-		pullRequest(number: $number) { userContentEdits(first: 20) { pageInfo { hasNextPage } nodes { diff deletedAt } } }
+		pullRequest(number: $number) { userContentEdits(first: 20) { pageInfo { hasNextPage } nodes { id diff deletedAt } } }
 	}
 }`;
 
@@ -39,21 +48,27 @@ export interface PatchMeta {
  * `deletedAt`, and the revision a PR opened with, when its body was empty, as null. That is only ever the oldest, so
  * any other null is a text it withholds.
  */
-function revisions(edits: unknown): Revision[] {
+function revisions(edits: unknown): { id: string; text: Revision }[] {
 	if (edits === null || edits === undefined) return [];
 	const { nodes, pageInfo } = object(edits, "userContentEdits");
 	if (!Array.isArray(nodes)) return [];
 	const whole = object(pageInfo, "userContentEdits.pageInfo").hasNextPage === false;
-	return nodes.map((value, index): Revision => {
-		const { diff, deletedAt } = object(value, "userContentEdits.nodes");
-		if (deletedAt !== null) return UNREADABLE;
-		if (typeof diff === "string") return diff;
-		return whole && index === nodes.length - 1 ? "" : UNREADABLE;
+	return nodes.map((value, index) => {
+		const { id, diff, deletedAt } = object(value, "userContentEdits.nodes");
+		const text: Revision =
+			deletedAt !== null
+				? UNREADABLE
+				: typeof diff === "string"
+					? diff
+					: whole && index === nodes.length - 1
+						? ""
+						: UNREADABLE;
+		return { id: string(id), text };
 	});
 }
 
 /**
- * Write `body` over the PR's, last read as `before`, and return the body it replaced and the one live now. A replaced
+ * Write `body` over the PR's, last read as `before`, and return its ID, what it replaced and whether it is still live. A replaced
  * revision that has since been deleted counts as `before`, since its text can neither be kept nor told apart.
  */
 async function restBodyUpdate(
@@ -62,7 +77,8 @@ async function restBodyUpdate(
 	pull: PullRequest,
 	before: string,
 	body: string,
-): Promise<{ replaced: string; live: Revision }> {
+	previous: string | null,
+): Promise<{ replaced: string; live: boolean; id: string }> {
 	const path = `/repos/${encodeURIComponent(pull.owner)}/${encodeURIComponent(pull.repo)}/pulls/${pull.number}`;
 	await github.request(path, {
 		method: "PATCH",
@@ -72,21 +88,23 @@ async function restBodyUpdate(
 			return (row.body === null ? "" : row.body) === body ? Response.json(row) : undefined;
 		},
 	});
-	const readEdits = async (): Promise<Revision[]> => {
+	// A rollback can have exactly the same text as an older edit. Only search above the revision we read.
+	const published = async () => {
 		const data = await reader.graphql(BODY_EDITS, { owner: pull.owner, repo: pull.repo, number: pull.number });
 		const row = object(object(data.repository, "repository").pullRequest, "pullRequest");
-		return revisions(row.userContentEdits);
+		const edits = revisions(row.userContentEdits);
+		const boundary = previous === null ? edits.length : edits.findIndex(({ id }) => id === previous);
+		const ours = edits.findIndex(({ text }, index) => index < boundary && text === body);
+		if (ours < 0) return null;
+		const replaced = edits[ours + 1]?.text;
+		if (replaced === undefined) return null;
+		return { replaced: replaced === UNREADABLE ? before : replaced, live: ours === 0, id: edits[ours]!.id };
 	};
-	let values = await readEdits();
-	// GitHub can publish the REST body before its edit history. Reread once to distinguish that short window from a
-	// permission or retention gap, then fail loudly instead of treating an unverifiable write as safe.
-	if (!values.includes(body)) values = await readEdits();
-	const ours = values.indexOf(body);
-	const live = values[0];
-	const replaced = values[ours + 1];
-	if (ours < 0 || live === undefined || replaced === undefined)
+	// GitHub can publish the REST body one read before its edit history.
+	const written = (await published()) ?? (await published());
+	if (!written)
 		throw new Error(`GitHub did not publish the submitted body edit for ${pull.owner}/${pull.repo}#${pull.number}`);
-	return { replaced: replaced === UNREADABLE ? before : replaced, live };
+	return written;
 }
 
 /**
@@ -103,46 +121,42 @@ export async function patchBody(
 	beforeWrite?: (edited: string, before: string, meta: PatchMeta) => void | Promise<void>,
 ): Promise<string> {
 	const read = reader === github ? new GitHubReader(github.deps) : reader;
-	const path = `/repos/${encodeURIComponent(pull.owner)}/${encodeURIComponent(pull.repo)}/pulls/${pull.number}`;
-	const target = object(await (await read.request(path)).json());
+	const data = await read.graphql(BODY_TARGET, { owner: pull.owner, repo: pull.repo, number: pull.number });
+	const target = object(object(data.repository, "repository").pullRequest, "pullRequest");
+	const { nodes } = object(target.userContentEdits);
+	if (!Array.isArray(nodes)) throw new Error("GitHub returned no PR edit history");
+	const previous = nodes.length ? string(object(nodes[0]).id) : null;
 	const value = target.body;
 	const meta: PatchMeta = {
-		state: typeof target.state === "string" ? target.state : undefined,
-		base:
-			target.base === undefined
-				? undefined
-				: { ref: typeof object(target.base).ref === "string" ? String(object(target.base).ref) : undefined },
-		head:
-			target.head === undefined
-				? undefined
-				: {
-						ref: typeof object(target.head).ref === "string" ? String(object(target.head).ref) : undefined,
-						sha: typeof object(target.head).sha === "string" ? String(object(target.head).sha) : undefined,
-					},
+		state: typeof target.state === "string" ? target.state.toLowerCase() : undefined,
+		base: { ref: typeof target.baseRefName === "string" ? target.baseRefName : undefined },
+		head: {
+			ref: typeof target.headRefName === "string" ? target.headRefName : undefined,
+			sha: typeof target.headRefOid === "string" ? target.headRefOid : undefined,
+		},
 	};
 	const body = value === null ? "" : value;
 	if (typeof body !== "string") throw new Error("GitHub returned a pull request without a body");
 	const edited = edit(body, body);
 	if (edited === body) return body;
 	await beforeWrite?.(edited, body, meta);
-	const write = (before: string, next: string) => restBodyUpdate(github, read, pull, before, next);
-	const written = await write(body, edited);
+	const written = await restBodyUpdate(github, read, pull, body, edited, previous);
 	if (written.replaced === body) return edited;
 	const overlapped = new Error(
 		`several sessions edited the body of ${pull.owner}/${pull.repo}#${pull.number} at once, so one of their edits may be missing; compare it with the PR's edit history and add back what is gone`,
 	);
-	if (written.live !== edited) throw overlapped;
+	if (!written.live) throw overlapped;
 	let both: string;
 	try {
 		both = edit(written.replaced, body);
 	} catch (error) {
 		// It no longer applies, as when the other session settled the same decision, so put that body back.
-		const restored = await write(edited, written.replaced);
+		const restored = await restBodyUpdate(github, read, pull, edited, written.replaced, written.id);
 		if (restored.replaced !== edited) throw overlapped;
 		throw error;
 	}
 	if (both === edited) return both;
-	const rewritten = await write(edited, both);
+	const rewritten = await restBodyUpdate(github, read, pull, edited, both, written.id);
 	if (rewritten.replaced !== edited) throw overlapped;
 	return both;
 }

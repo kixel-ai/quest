@@ -224,12 +224,11 @@ export async function applyActions(
 				}
 				const { ranked } = item.fleet!;
 				for (const placement of ranked) {
+					const at = hosts.get(placement.host)!;
+					if (at.probe === null) continue;
 					if (host !== undefined) guard();
 					host = placement.host;
 					stage = "admit";
-					const at = hosts.get(host)!;
-					if (held && at.probe === null) continue; // Already reported at the probe stage.
-					if (at.probe === null) throw new Error(at.error);
 					const lease = await ops.admit(at);
 					if (lease === false) {
 						stage = "loop";
@@ -252,7 +251,8 @@ export async function applyActions(
 					continue next;
 				}
 				if (held) report.deferred.push({ target, reason: "spillover_wait", fleet: item.fleet! });
-				else report.deferred.push({ target, reason: ranked.length ? "busy" : "no_eligible_host" });
+				else if (host === undefined && ranked.length) report.remaining.push(item);
+				else report.deferred.push({ target, reason: host === undefined ? "no_eligible_host" : "busy" });
 			} else report.remaining.push(item);
 		} catch (error) {
 			if (
@@ -269,7 +269,7 @@ export async function applyActions(
 				report.errors.push({
 					stage,
 					target,
-					host,
+					...(stage === "admit" && { host }),
 					code: error instanceof Refusal ? "refused" : "failed",
 					message: message(error),
 				});

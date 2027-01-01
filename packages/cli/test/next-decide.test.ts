@@ -617,3 +617,30 @@ test("no combination of facts makes a merge candidate past a mechanical gate", (
 	expect(states.every(({ sweep }) => actions.has(sweep.url))).toBe(true);
 	expect(landable.filter(Boolean).length).toBeGreaterThan(0);
 });
+
+test.each([
+	["pull_request", "", true, "pull"],
+	["pull_request_target", "", true, "pull"],
+	["pull_request_review", "", false, "unknown"],
+	["pull_request_review_comment", "", false, "unknown"],
+	["pull_request", "branches: ['**', '!main']", false, "unknown"],
+	["pull_request", "branches: ['**', '!main', main]", false, "pull"],
+	["pull_request", "branches-ignore: [main]", false, "unknown"],
+	["push", "", true, "unknown"],
+	["push", "branches: ['feat/**']", true, "unknown"],
+	["push", "branches: ['feat/**']", false, "pull"],
+	["push", "branches: [main, 'quest-queue/**']", false, "queue"],
+	["push", "branches: [main, 'quest-queue/**', '!quest-queue/main/**']", false, "unknown"],
+	["push", "branches: ['feat/**', 'quest-queue/**']", true, "queue"],
+	["push", "branches: ['feat/**', 'quest-queue/**']", false, "pull"],
+] as const)("workflow %s %s (fork %s) reports on %s", (event, filter, fork, expected) => {
+	const workflow = `on:\n  ${event}:\n    ${filter}\njobs:\n  lint:\n    runs-on: linux`;
+	expect(reporter("lint", [workflow], { base: "main", branch: "feat/x", fork })).toBe(expected);
+});
+
+test("a push to a fork cannot report a base workflow's missing check", () => {
+	const workflows = ["on: push\njobs:\n  lint:\n    runs-on: linux"];
+	const checks = { expected: [check("lint", true, "expected")] };
+	expect(decide({ workflows, checks, from: "fork/r" })).toBe("merge_candidate: gates_passed [queue_only_checks]");
+	expect(decide({ workflows, checks, from: "O/R" })).toBe("wait: checks_unreported");
+});
