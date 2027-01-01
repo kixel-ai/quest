@@ -9,6 +9,7 @@ import {
 	staleWaits,
 	type TriageFacts,
 	type TriageVerdict,
+	titlePolicy,
 } from "@kixel-ai/quest-core/pr-policy";
 import { onMaintainer } from "@kixel-ai/quest-core/waiting";
 import { PARKING, supersededDraft } from "../routine";
@@ -45,6 +46,11 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			branch: pull.branch,
 			body: pull.body,
 			title: pull.title,
+			titlePolicy: titlePolicy(state.conventionalTitles ?? null, {
+				branch: pull.branch,
+				inBase: pull.head?.toLowerCase() === facts.repository.toLowerCase(),
+				bot: status.securityPassExempt,
+			}),
 			landPick: state.landPick,
 			exempt: state.exempt,
 			files: state.renamedFrom?.length ? [...sweep.files, ...state.renamedFrom] : sweep.files,

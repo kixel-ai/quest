@@ -14,6 +14,8 @@ import {
 	questDropReason,
 	REVIEW_CONTEXT,
 	type TriageFacts,
+	titlePolicy,
+	titleRefused,
 } from "../src/pr-policy";
 
 const HEAD = "a".repeat(40);
@@ -62,7 +64,15 @@ type Changes = Partial<
 	Omit<TriageFacts, "files"> &
 		Pick<
 			LandFacts,
-			"unreviewed" | "uncleared" | "trusted" | "state" | "exempt" | "title" | "landPick" | "destructiveMigration"
+			| "unreviewed"
+			| "uncleared"
+			| "trusted"
+			| "state"
+			| "exempt"
+			| "title"
+			| "titlePolicy"
+			| "landPick"
+			| "destructiveMigration"
 		>
 >;
 
@@ -160,6 +170,79 @@ test("triage and automatic landing agree on breaking titles, review gates and re
 	expect(triage({ title, orchestratorDecisions: true }).action).toBe("merge_candidate");
 	expect(codes(triage({ title, landPick: true, awaitingPick: true }))).toEqual(["awaiting_pick"]);
 	expect(codes(triage({ title, landPick: true, reviewRecord: null }))).toEqual(["missing_review"]);
+});
+
+test("a base that requires conventional titles refuses any other in every landing mode, a pick included", () => {
+	const given = { title: "Add a thing", titlePolicy: "release-plz.toml" };
+	const verdicts = [
+		triage(given),
+		enqueue(given, undefined, given.title),
+		land("manual_land", { ...given, landPick: true }),
+		land("auto_land", given),
+	];
+	for (const verdict of verdicts) {
+		expect(codes(verdict)).toEqual(["conventional_title"]);
+		expect(verdict.blockers[0]!.detail).toContain("release-plz.toml");
+		expect(verdict.blockers[0]!.detail).toContain('quest pr edit <pr> --title "<type>(<scope>): <summary>"');
+	}
+	expect(verdicts[0]!.action).toBe("dispatch_iterate");
+	const body = "## Caused by\n\n- [o/r#3](https://github.com/o/r/pull/3) - broke it\n";
+	expect(codes(triage({ ...given, body }))).toEqual(["caused_by", "conventional_title"]);
+	expect(codes(triage({ ...given, reviewRecord: null }))).toEqual(["missing_review"]);
+	// The queue judges a pick that already passed, and a base without the policy takes any title.
+	expect(land("queue_tick", given).action).toBe("land");
+	for (const fine of [
+		{ ...given, titlePolicy: null },
+		{ ...given, title: "feat(a): thing" },
+	]) {
+		expect(triage(fine).action).toBe("merge_candidate");
+		expect(enqueue(fine, undefined, fine.title).action).toBe("land");
+		expect(land("manual_land", fine).action).toBe("land");
+	}
+});
+
+test.each<[string, boolean]>([
+	...["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"].map(
+		(type): [string, boolean] => [`${type}: x`, true],
+	),
+	["feat!: x", true],
+	["feat(api)!: x", true],
+	["fix(@scope/pkg.name_1-a): x", true],
+	["chore(land): file the red suite unit", true],
+	[`chore(land): file the kuic regression landing ${"b".repeat(12)}`, true],
+	[`revert: ${"b".repeat(12)} for unit:packages/core`, true],
+	["docs(quest): park m0/a", true],
+	["chore(quest): retire quest/m0/a.md", true],
+	["Add a thing", false],
+	["quest land: file the red suite unit", false],
+	["Feat: x", false],
+	["feature: x", false],
+	["feat x", false],
+	["feat:x", false],
+	["feat: ", false],
+	["feat:  x", false],
+	["feat(): x", false],
+	["feat(API): x", false],
+	["feat!(api): x", false],
+	[" feat: x", false],
+	["[S] feat: x", false],
+])("the title %j is conventional: %p", (title, conventional) => {
+	expect(titleRefused({ title, titlePolicy: "quest.toml" }) === null).toBe(conventional);
+	expect(titleRefused({ title, titlePolicy: null })).toBeNull();
+});
+
+test("syncs, releases, and bots keep their titles, but only from the base repository itself", () => {
+	const source = "release-plz.toml";
+	const exempt = ["quest-sync/main-to-stable", "quest-sync/stable-to-main", "release-plz-2026", "release-plz/main"];
+	for (const branch of exempt) {
+		expect(titlePolicy(source, { branch, inBase: true, bot: false })).toBeNull();
+		expect(titlePolicy(source, { branch, inBase: false, bot: false })).toBe(source);
+	}
+	expect(titlePolicy(source, { branch: "dependabot/npm/x", inBase: true, bot: true })).toBeNull();
+	expect(titlePolicy(source, { branch: "dependabot/npm/x", inBase: false, bot: true })).toBe(source);
+	for (const branch of ["quest/m0/a", "my-release-plz-1", "release-plzz"])
+		expect(titlePolicy(source, { branch, inBase: true, bot: false })).toBe(source);
+	expect(titlePolicy(null, { branch: "quest/m0/a", inBase: true, bot: false })).toBeNull();
 });
 
 test("only a new pick clears a manual dequeue, even after repairs and a fresh review", () => {

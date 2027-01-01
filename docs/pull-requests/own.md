@@ -52,6 +52,17 @@ delete or edit its quest if it existed at the merge base. Local edits do not
 count. It also refuses a PR whose `## Caused by` section names a culprit
 without an allowed finder. Landing repeats the checks.
 
+On a base whose root holds `release-plz.toml` or `.release-plz.toml`, or whose
+`quest.toml` sets `[repo] conventional_titles = true`, `quest pr ready` and
+`quest pr land` (even with `--pick`) also refuse a title that is not a
+[Conventional Commit](https://www.conventionalcommits.org/en/v1.0.0/), such as
+`feat(api): add x`. The scope is lowercase. `conventional_titles = false` opts
+out, and a value nothing can read counts as `true`. Only the live base decides,
+never the PR. Branch syncs, release-plz releases, and bots' PRs, each from the
+base repository itself, are exempt. Rename a PR with
+`quest pr edit <pr> --title "<type>(<scope>): <summary>"`. `quest start` takes any
+quest heading and only hints at the rename.
+
 It refuses while an item under `## Waiting` still asks something of the
 maintainer: a `Maintainer:` item, or one naming no party, not checked off as
 `- [x]`. A PR with a settled `## Waiting` section is first marked ready, then labeled

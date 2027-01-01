@@ -46,6 +46,8 @@ import {
 	QUEUE_CHECK,
 	questDropReason,
 	REVIEW_CONTEXT,
+	titlePolicy,
+	titleRefused,
 	UNATTESTED,
 } from "@kixel-ai/quest-core/pr-policy";
 import { formatFinding } from "@kixel-ai/quest-core/rules";
@@ -80,7 +82,7 @@ import { patchBody } from "./body";
 import { gitHubWriteToken } from "./github";
 import { enqueue } from "./land";
 import type { LandingCheck, LandingHead } from "./landed";
-import { baseDecisions, readGates } from "./landing-gates";
+import { baseDecisions, baseTitles, readGates } from "./landing-gates";
 import { retire } from "./retire";
 import type { SessionHold, SessionRecord } from "./session-holds";
 
@@ -363,6 +365,7 @@ export async function finish(
 	let cleared = false;
 	const ready = async () => {
 		validCausedBy(snapshot);
+		await validTitle(labels.reader, pr, snapshot);
 		settled(snapshot.body);
 		const head = landingHead(pr, snapshot, await gitHubWriteToken(deps));
 		const findings = await check(head);
@@ -373,6 +376,7 @@ export async function finish(
 		const fresh = await labels.read();
 		ownership(fresh);
 		validCausedBy(fresh);
+		await validTitle(labels.reader, pr, fresh);
 		settled(fresh.body);
 		if (
 			fresh.head !== head.sha ||
@@ -538,6 +542,7 @@ export async function land(
 	};
 	const snapshot = await labels.read();
 	permit(snapshot);
+	permit(snapshot, { titlePolicy: await titlesOf(labels.reader, pr, snapshot) });
 	const head = { ...landingHead(pr, snapshot, await gitHubWriteToken(deps)), sha };
 	const sameClosingInput = (fresh: Snapshot) => {
 		if (changedClosures(head, fresh) || (head.closing.size > 0 && fresh.baseSha !== snapshot.baseSha)) {
@@ -558,6 +563,8 @@ export async function land(
 		if (fresh.queue !== snapshot.queue) {
 			throw new Refusal(`${snapshot.url} merge queue settings changed on ${fresh.base}; land it again`);
 		}
+		// The base may have started to require conventional titles while the checks ran.
+		permit(fresh, { titlePolicy: await titlesOf(labels.reader, pr, fresh) });
 		sameClosingInput(fresh);
 		if (cleared !== undefined && fresh.body !== cleared)
 			throw new Refusal(
@@ -831,6 +838,8 @@ function refusal(
 			return mine ? new Refusal(`${url} is still a draft; run quest pr ready ${url}, then land it`) : starter(snapshot);
 		case "caused_by":
 			return miscaused(snapshot, detail!);
+		case "conventional_title":
+			return untitled(snapshot, detail!);
 		case "awaiting_pick":
 			return new Refusal(
 				`${url} is labeled ${AWAITING_PICK_LABEL} since quest pr ready dropped its ## Waiting section, so a person picks it with quest pr land --pick, or removes the label`,
@@ -1022,6 +1031,23 @@ const miscaused = ({ url }: Snapshot, problem: string) =>
 	new Refusal(
 		`${url}: ${problem}. Write each culprit as "- [owner/repo#N](https://github.com/owner/repo/pull/N) - what it got wrong (found by check; severity medium)" with quest pr edit, then rerun this command`,
 	);
+
+/** What makes the live base of `snapshot` require a Conventional Commits title of it, or null. */
+const titlesOf = async (github: GitHubReader, pr: PullRequest, snapshot: Snapshot) =>
+	titlePolicy(await baseTitles(github, pr, snapshot.base), {
+		branch: snapshot.branch,
+		inBase: !snapshot.crossRepository,
+		bot: snapshot.bot,
+	});
+
+/** Refuse a PR whose title its base's policy does not take, as landing would. */
+async function validTitle(github: GitHubReader, pr: PullRequest, snapshot: Snapshot): Promise<void> {
+	const problem = titleRefused({ title: snapshot.title, titlePolicy: await titlesOf(github, pr, snapshot) });
+	if (problem !== null) throw untitled(snapshot, problem);
+}
+
+const untitled = ({ url }: Snapshot, problem: string) =>
+	new Refusal(`${url}: ${problem.replace("<pr>", () => url)}, then rerun this command`);
 
 /**
  * Refuse while another session holds the PR: a hold label other than `mine`,

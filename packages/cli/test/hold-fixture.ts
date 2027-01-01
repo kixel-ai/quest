@@ -51,8 +51,10 @@ export class FakePull {
 	questText = "# [S] Example\n\n## Goal\n\nShip.\n";
 	/** The base branch's `quest.toml`, or null when the repository has none. */
 	manifestText: string | null = null;
+	/** The base branch's release-plz config, by file name, when it has one. */
+	releasePlz: string | null = null;
 	/** The PR's author as GitHub's REST API shows it. */
-	author = { login: "maintainer", association: "OWNER" };
+	author: { login: string; association: string; type?: "User" | "Bot" } = { login: "maintainer", association: "OWNER" };
 	authorDeleted = false;
 	fork = false;
 	/** The head's fork was deleted; GitHub then shows no head repository. */
@@ -329,7 +331,14 @@ export class FakePull {
 				for (const [key, value] of Object.entries(vars)) {
 					if (!/^f\d+$/.test(key)) continue;
 					const path = value.slice(value.indexOf(":") + 1);
-					const text = path === "quest.toml" ? this.manifestText : this.questText;
+					const text =
+						path === "quest.toml"
+							? this.manifestText
+							: path.endsWith("release-plz.toml")
+								? path === this.releasePlz
+									? ""
+									: null
+								: this.questText;
 					repository[key] = text === null ? null : { text, isTruncated: false };
 				}
 				return json(200, { data: { repository } });
@@ -586,7 +595,7 @@ export class FakePull {
 					pullRequest: {
 						id: "PR_7",
 						number: 7,
-						author: { __typename: "User", login: this.author.login },
+						author: { __typename: this.author.type ?? "User", login: this.author.login },
 						baseRepository: { databaseId: 123 },
 						claim: { nodes: [{ commit: { oid: this.claim } }] },
 						url: URL_,

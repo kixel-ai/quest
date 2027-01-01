@@ -82,6 +82,8 @@ export interface Snapshot {
 	autoMerge: boolean;
 	/** Whether its head branch is in another repository, such as a fork. */
 	crossRepository: boolean;
+	/** Whether a bot, such as an installed App, opened it. */
+	bot: boolean;
 	/** The `owner/repo` that holds its head branch, or null once deleted. */
 	headRepository: string | null;
 	/** The hold labels on the PR. */
@@ -237,6 +239,7 @@ function snapshotOf(row: ObjectValue): Snapshot {
 		queueState: row.mergeQueueEntry == null ? null : string(object(row.mergeQueueEntry).state),
 		autoMerge: row.autoMergeRequest != null,
 		crossRepository: row.isCrossRepository === true,
+		bot: row.author != null && object(row.author).__typename === "Bot",
 		headRepository: row.headRepository == null ? null : string(object(row.headRepository).nameWithOwner),
 		labels: labels.filter(isHoldLabel),
 		awaitingPick: labels.includes(AWAITING_PICK_LABEL),

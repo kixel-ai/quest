@@ -8,7 +8,9 @@ import { dirname, join, relative } from "node:path";
 import { promisify } from "node:util";
 import { questBranch, type Size, size as sizeOf } from "@kixel-ai/quest-core/doc";
 import { type Claim, type OpenPull, Refusal } from "@kixel-ai/quest-core/forge";
+import { commitReader, conventionalTitles } from "@kixel-ai/quest-core/manifest";
 import { type Parked, parkedAt } from "@kixel-ai/quest-core/parked";
+import { titleRefused } from "@kixel-ai/quest-core/pr-policy";
 import { mergedPull, mergedPulls, openPullRequests, pullsFrom, reaches } from "@kixel-ai/quest-github/claims";
 import type { GitHubReader } from "@kixel-ai/quest-github/client";
 import { ago } from "@kixel-ai/quest-github/hold";
@@ -149,7 +151,12 @@ export async function startQuest(
 	if (up.github === null) {
 		deps.warn(`${remote} is not on GitHub, so the claim branch was pushed without a PR`);
 	} else {
-		url = await openDraft(root, up.github, remote, path, title, sizeOf(doc), branch, sha, into, parked, deps);
+		// A quest's heading is plain English, so its claim only says early what `quest pr ready` will ask for.
+		const name = title.replace(/^\[(XS|S|M|L|XL)\] /, "");
+		url = await openDraft(root, up.github, remote, path, name, sizeOf(doc), branch, sha, into, parked, deps);
+		const policy = conventionalTitles(commitReader((args) => git(root, args), onto?.tip ?? base));
+		const problem = titleRefused({ title: name, titlePolicy: policy });
+		if (problem !== null) deps.warn(`${url}: ${problem.replace("<pr>", () => url!)}, before quest pr ready`);
 	}
 	const standing = { branch, sha, first, url, repositoryId: up.github?.repositoryId ?? null };
 	await claimed(standing);
@@ -536,7 +543,7 @@ async function openDraft(
 			head,
 			branch,
 			base: into ?? defaultBranch,
-			title: title.replace(/^\[(XS|S|M|L|XL)\] /, ""),
+			title,
 			body,
 			draft: true,
 		});

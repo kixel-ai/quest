@@ -211,6 +211,11 @@ interface ManifestRepo {
 	autoMerge: boolean;
 	/** Who decides open quest and PR choices (`maintainer` by default, or `orchestrator`). The base's own manifest decides. */
 	decisions: DecisionOwner;
+	/**
+	 * Whether PR titles must be Conventional Commits, or null to follow whether the root holds a release-plz config. The
+	 * base's own manifest decides, as {@link conventionalTitles} reads it.
+	 */
+	conventionalTitles: boolean | null;
 	/** What a task that names no platform targets, less Windows for one that runs in Nix. */
 	platforms: Platform[];
 	/** The platform the portable gate runs on. */
@@ -345,6 +350,7 @@ const REPO_KEYS = [
 	"ci",
 	"auto_merge",
 	"decisions",
+	"conventional_titles",
 	"os",
 	"arch",
 	"platforms",
@@ -709,6 +715,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		ci: true,
 		autoMerge: true,
 		decisions: "maintainer",
+		conventionalTitles: null,
 		platforms: [...DEFAULT_PLATFORMS],
 		primary: "linux/aarch64",
 		include: [],
@@ -740,6 +747,8 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 		if (value !== undefined) repo.decisions = value;
 		else read.problem("[repo] decisions", 'expected "maintainer" or "orchestrator"');
 	}
+	if (table.conventional_titles !== undefined)
+		repo.conventionalTitles = read.boolean("[repo] conventional_titles", table.conventional_titles) ?? null;
 	repo.toolchain = readToolchain(read, "[repo]", table, repo.toolchain);
 	if (table.include !== undefined) {
 		const validate = (path: string) =>
@@ -776,6 +785,37 @@ export function autoMergeOptOut(readFile: ReadFile): string | null {
 }
 
 export { orchestratorDecisions } from "./manifest-decisions";
+
+/** The configs release-plz reads at a repository's root, whose changelogs and bumps come from conventional titles. */
+const RELEASE_PLZ_FILES = ["release-plz.toml", ".release-plz.toml"];
+/** The root files {@link conventionalTitles} reads, for a caller that fetches them first. */
+export const TITLE_POLICY_FILES: readonly string[] = [MANIFEST_FILE, ...RELEASE_PLZ_FILES];
+
+/**
+ * What makes the base whose tree `readFile` reads require Conventional Commits PR titles, or null when nothing does:
+ * `[repo] conventional_titles` when set, else a release-plz config. A setting nothing can read may be an opt-in, so it
+ * counts as one. Other mistakes in the manifest decide nothing here.
+ */
+export function conventionalTitles(readFile: ReadFile): string | null {
+	const source = readFile(MANIFEST_FILE);
+	if (source !== null) {
+		const invalid = `the invalid [repo] conventional_titles in ${MANIFEST_FILE}`;
+		if (source.kind === "link") return invalid;
+		let repo: unknown;
+		try {
+			repo = parseToml(source.text).repo;
+		} catch (error) {
+			if (error instanceof TomlError) return invalid;
+			throw error;
+		}
+		if (repo !== undefined && !isTable(repo)) return invalid;
+		const value = repo?.conventional_titles;
+		if (value === false) return null;
+		if (value === true) return `[repo] conventional_titles in ${MANIFEST_FILE}`;
+		if (value !== undefined) return invalid;
+	}
+	return RELEASE_PLZ_FILES.find((path) => readFile(path) !== null) ?? null;
+}
 
 /** The branch PRs merge into, and the one it promotes into. */
 export interface RepoBranches {

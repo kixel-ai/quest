@@ -14,6 +14,7 @@ import {
 	autoMergeOptOut,
 	BACK_SYNC,
 	commitReader,
+	conventionalTitles,
 	MANIFEST_FILE,
 	orchestratorDecisions,
 	PROMOTION,
@@ -73,6 +74,8 @@ export interface PullState {
 	workflows: readonly string[];
 	/** Why its base lands nothing without a maintainer's pick, or null when it does. */
 	optOut: string | null;
+	/** What makes its base require Conventional Commits PR titles, or null. */
+	conventionalTitles?: string | null;
 	/** Whether its base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
 	orchestratorDecisions?: boolean;
 	/** Whether it is a planning PR that needs no pick of its own. */
@@ -228,7 +231,15 @@ export async function gather(
 				const orchestrator = orchestratorDecisions(read);
 				return [
 					branch,
-					{ resolvesThreads, workflows: workflowsAt(root, tip), optOut, orchestrator, parkable, tip },
+					{
+						resolvesThreads,
+						workflows: workflowsAt(root, tip),
+						optOut,
+						titles: conventionalTitles(read),
+						orchestrator,
+						parkable,
+						tip,
+					},
 				] as const;
 			}),
 		),
@@ -343,6 +354,7 @@ export async function gather(
 				resolvesThreads: at?.resolvesThreads ?? false,
 				workflows: at?.workflows ?? [],
 				optOut: at?.optOut ?? null,
+				conventionalTitles: at?.titles ?? null,
 				orchestratorDecisions: at?.orchestrator ?? false,
 				parkable: at?.parkable ?? false,
 				routine: routines.get(sweep.number) ?? null,

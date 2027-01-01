@@ -282,5 +282,5 @@ jobs:
             fi
           fi
           gh pr create --draft --base "$BASE_REF" --head "$branch" \
-            --title "quest land: revert ${CULPRIT:0:12} for $SUITE" \
+            --title "revert: ${CULPRIT:0:12} for $SUITE" \
             --body "A native bisect isolated \`$CULPRIT\` as the culprit for \`$SUITE\`. See \`$RED_QUEST\` and [$RUN_URL]($RUN_URL)."

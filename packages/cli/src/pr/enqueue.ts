@@ -3,8 +3,15 @@
 
 import { branchQuest } from "@kixel-ai/quest-core/doc";
 import { type LandingReceipt, type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
-import { autoMergeOptOut, MANIFEST_FILE, manifestIncludes, orchestratorDecisions } from "@kixel-ai/quest-core/manifest";
-import { destructiveMigrationReason, type EnqueueFacts, evaluatePr } from "@kixel-ai/quest-core/pr-policy";
+import {
+	autoMergeOptOut,
+	conventionalTitles,
+	MANIFEST_FILE,
+	manifestIncludes,
+	orchestratorDecisions,
+	TITLE_POLICY_FILES,
+} from "@kixel-ai/quest-core/manifest";
+import { destructiveMigrationReason, type EnqueueFacts, evaluatePr, titlePolicy } from "@kixel-ai/quest-core/pr-policy";
 import {
 	ALLOWS,
 	GitHub,
@@ -88,14 +95,14 @@ async function enqueueFacts(
 	const queue = needs.mergeQueue;
 	const landed = needs.landApps.length > 0;
 	const methods = Object.values(ALLOWS);
-	const read = await fileTexts(reader, pr, target, [MANIFEST_FILE, quest]);
+	const read = await fileTexts(reader, pr, target, [...TITLE_POLICY_FILES, quest]);
 	const root = read.get(MANIFEST_FILE) ?? null;
 	const manifests = new Map([
 		[MANIFEST_FILE, root],
 		...(await fileTexts(reader, pr, target, root === null ? [] : manifestIncludes(root))),
 	]);
 	const readManifest = (path: string) => {
-		const text = manifests.get(path) ?? null;
+		const text = manifests.get(path) ?? read.get(path) ?? null;
 		return text === null ? null : { kind: "file" as const, text };
 	};
 	const orchestrator = orchestratorDecisions(readManifest);
@@ -105,6 +112,7 @@ async function enqueueFacts(
 	return {
 		...status,
 		title: string(pull.title),
+		titlePolicy: titlePolicy(conventionalTitles(readManifest), { branch, inBase, bot: status.securityPassExempt }),
 		body,
 		branch,
 		inBase,

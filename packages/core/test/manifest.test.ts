@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import {
 	autoMergeOptOut,
 	chosenTasks,
+	conventionalTitles,
 	handedOver,
 	loadQuestManifest,
 	type Manifest,
@@ -80,6 +81,7 @@ nix = false
 		ci: true,
 		autoMerge: true,
 		decisions: "maintainer",
+		conventionalTitles: null,
 		toolchain: "nix",
 	});
 	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
@@ -532,6 +534,7 @@ test("an empty manifest has the default repo and no tasks", () => {
 			ci: true,
 			autoMerge: true,
 			decisions: "maintainer",
+			conventionalTitles: null,
 			toolchain: "nix",
 		},
 		tasks: [],
@@ -1493,6 +1496,39 @@ test("[repo] auto_merge = false opts a base out of landing without a pick, as do
 	expect(optOut("[repo]\nauto_merge = false\n")).toContain("auto_merge = false");
 	expect(optOut("[repo\n")).not.toBeNull();
 	expect(problems('[repo]\nauto_merge = "no"\n')).toHaveLength(1);
+});
+
+test("conventional titles follow the base's release-plz config unless quest.toml says, failing closed on what it cannot read", () => {
+	const policy = (files: Record<string, string | null>) =>
+		conventionalTitles((path) => {
+			const text = files[path];
+			return text === undefined ? null : text === null ? { kind: "link" } : { kind: "file", text };
+		});
+	const on = "[repo]\nconventional_titles = true\n";
+	const off = "[repo]\nconventional_titles = false\n";
+	expect(policy({})).toBeNull();
+	expect(policy({ "quest.toml": '[repo]\nmerge = "main"\n' })).toBeNull();
+	expect(policy({ "quest.toml": "" })).toBeNull();
+	expect(policy({ "quest.toml": on })).toBe("[repo] conventional_titles in quest.toml");
+	for (const config of ["release-plz.toml", ".release-plz.toml"]) {
+		expect(policy({ [config]: "" })).toBe(config);
+		expect(policy({ [config]: "", "quest.toml": '[tests.a]\ntier = "pr"\n' })).toBe(config);
+		expect(policy({ [config]: "", "quest.toml": on })).toContain("quest.toml");
+		expect(policy({ [config]: "", "quest.toml": off })).toBeNull();
+	}
+	expect(policy({ "crates/a/release-plz.toml": "" })).toBeNull();
+	for (const invalid of [
+		'[repo]\nconventional_titles = "no"\n',
+		"[repo]\nconventional_titles = 0\n",
+		"[repo\n",
+		"repo = 1\n",
+		null,
+	])
+		expect(policy({ "quest.toml": invalid })).toBe("the invalid [repo] conventional_titles in quest.toml");
+	expect(manifest(on).repo.conventionalTitles).toBe(true);
+	expect(manifest(off).repo.conventionalTitles).toBe(false);
+	expect(manifest("").repo.conventionalTitles).toBeNull();
+	expect(problems('[repo]\nconventional_titles = "no"\n')).toHaveLength(1);
 });
 
 test('[repo] decisions = "orchestrator" opts a base into orchestrator decisions, failing closed on missing or invalid manifests', () => {

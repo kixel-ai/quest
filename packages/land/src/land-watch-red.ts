@@ -745,7 +745,7 @@ async function automate(
 						body: {
 							head: source,
 							base: base.ref,
-							title: `quest land: revert ${culprit.slice(0, 12)} for ${suite}`,
+							title: `revert: ${culprit.slice(0, 12)} for ${suite}`,
 							body: `A verified nightly run found \`${suite}\` red after \`${culprit}\`. This draft reverts the single suspect commit. See [the red suite quest](https://github.com/${repository}/blob/${base.ref}/${milestone}/red/${suiteName(suite)}.md) and [the failed run](${runUrl}).\n\n(written by quest-land)`,
 							draft: true,
 						},

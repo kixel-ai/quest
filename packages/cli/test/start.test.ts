@@ -397,6 +397,19 @@ describe("start on GitHub", () => {
 		expect(git(elsewhere, "rev-parse", "HEAD")).toBe(started.sha);
 	});
 
+	test("a base that requires conventional titles still takes a plain heading, with a hint to rename the PR", async () => {
+		const bare = upstream();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		writeFileSync(join(work, "release-plz.toml"), "");
+		git(work, "add", "release-plz.toml");
+		git(work, "commit", "-q", "-m", "release");
+		git(work, "push", "-q", "origin", "HEAD:main");
+		const warnings: string[] = [];
+		const started = await start(work, new FakeGitHub(), warnings);
+		expect(warnings).toEqual([expect.stringContaining(`quest pr edit ${started.url} --title`)]);
+		expect(warnings[0]).toContain("release-plz.toml");
+	});
+
 	test("a restart that would overwrite a local edit leaves the branch at its tip", async () => {
 		const bare = upstream();
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });

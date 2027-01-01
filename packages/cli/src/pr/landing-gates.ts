@@ -4,11 +4,13 @@
 import type { PullRequest, Repository } from "@kixel-ai/quest-core/forge";
 import {
 	BACK_SYNC,
+	conventionalTitles,
 	MANIFEST_FILE,
 	manifestIncludes,
 	orchestratorDecisions,
 	PROMOTION,
 	repoBranches,
+	TITLE_POLICY_FILES,
 } from "@kixel-ai/quest-core/manifest";
 import { protectedReason } from "@kixel-ai/quest-core/paths";
 import { destructiveMigrationReason, type LandFacts, MIGRATION } from "@kixel-ai/quest-core/pr-policy";
@@ -75,6 +77,15 @@ export async function baseDecisions(
 		return text === null ? null : { kind: "file", text };
 	});
 	return { root, orchestrator };
+}
+
+/** What makes the base at `ref` require Conventional Commits PR titles, as {@link conventionalTitles} decides, or null. */
+export async function baseTitles(github: GitHubReader, repository: Repository, ref: string): Promise<string | null> {
+	const files = await fileTexts(github, repository, ref, TITLE_POLICY_FILES);
+	return conventionalTitles((path) => {
+		const text = files.get(path) ?? null;
+		return text === null ? null : { kind: "file", text };
+	});
 }
 
 /** Read what decides whether landing `head` of `pr` takes a person's pick, but for whether it has one. */

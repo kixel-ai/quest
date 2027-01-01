@@ -49,6 +49,23 @@ test("a newer body with invalid Review content supersedes a clear status in ques
 	expect(item!.reasons[0]?.detail).toContain("## Validation");
 });
 
+test("a title the base does not take goes back to its writer, unless the PR is exempt", () => {
+	const action = (set: Partial<PullState["pull"]>, status: Given = {}) => {
+		const state = pull(status);
+		Object.assign(state.pull, { title: "Add x" }, set);
+		state.conventionalTitles = "release-plz.toml";
+		const [item] = plan(facts({ pulls: [state] }));
+		return `${item!.action}: ${item!.reasons.map(({ code }) => code).join(" ")}`;
+	};
+	const refused = "dispatch_iterate: conventional_title";
+	expect(action({})).toBe(refused);
+	expect(action({ title: "feat: add x" })).toBe("merge_candidate: gates_passed");
+	expect(action({ branch: "quest-sync/main-to-stable" })).toBe("merge_candidate: gates_passed");
+	expect(action({ branch: "quest-sync/main-to-stable", head: "fork/r" })).toBe(refused);
+	expect(action({ branch: "release-plz/main" })).toBe("ask_human: release");
+	expect(action({ branch: "dependabot/npm/x" }, bot)).not.toContain("conventional_title");
+});
+
 const cases: [string, Given, string][] = [
 	// Waits
 	["queued", { mergeQueue: { state: "queued", position: 1, enqueuedAt: AT } }, "wait: queued"],

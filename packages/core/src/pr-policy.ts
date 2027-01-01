@@ -8,6 +8,7 @@ import { branchQuest, isQuest, retirement } from "./doc";
 import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
 import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
+import { BACK_SYNC, PROMOTION } from "./manifest";
 import { changesCodeowners, instructionHits, instructionReason, protectedReason } from "./paths";
 import {
 	decisionCitations,
@@ -56,6 +57,7 @@ export const TRIAGE_BLOCKERS = [
 	"cleared_wait",
 	"conflict",
 	"contributor_pick",
+	"conventional_title",
 	"decisions_pending",
 	"destructive_migration",
 	"failed_checks",
@@ -173,6 +175,8 @@ export interface LandFacts extends IdleFacts {
 	/** No review judges a PR of its kind, such as one that only parks a quest, so the gates a review decides pass. */
 	exempt?: boolean;
 	title?: string;
+	/** What makes its base require a Conventional Commits title of it, as {@link titlePolicy} decides, or null. */
+	titlePolicy?: string | null;
 	/** A writer's `Maintainer decision: land <sha>` comment picks this head, which clears {@link PICK_CLEARS}. */
 	landPick?: boolean;
 	/** Why changing agent instructions, skills, or context needs a person's pick, or null. */
@@ -277,7 +281,7 @@ export interface TriageVerdict extends PrVerdict<TriageAction, TriageCode> {
 export const PLANNING = /^quest-(?:plan|import)\//;
 /** Documentation no quest needs to plan, unlike instructions agents load. */
 const DOCUMENT = /^(?:docs\/.+|README)\.md$/;
-const RELEASE_BRANCH = /^release-plz-/;
+const RELEASE_BRANCH = /^release-plz[-/]/;
 /** Landing stops a person made, which end the merge pick. */
 const MANUAL = ["manual", "manually_disabled"];
 /** The gates a recorded `Maintainer decision: land <sha>` clears: what a person decides by picking the head. */
@@ -296,6 +300,19 @@ const LIVE_STOPS = [
 ];
 /** A title that marks a breaking change, as `feat!:` or `feat(api)!:` does. */
 const BREAKING = /^[^:]*!(?:\([^)]*\))?:/;
+/** A Conventional Commits 1.0.0 title, whose types and scope characters are the ones release-plz repositories use. */
+const CONVENTIONAL = /^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(?:\([a-z0-9._/@-]+\))?!?: \S.*$/;
+
+/**
+ * `source`, what makes a base require conventional titles, unless the PR is exempt: a sync, a release-plz release, or a
+ * bot's, each from the base repository itself, since anyone can name a fork's branch.
+ */
+export const titlePolicy = (
+	source: string | null,
+	{ branch, inBase, bot }: { branch: string; inBase: boolean; bot: boolean },
+): string | null =>
+	inBase && (bot || branch === PROMOTION || branch === BACK_SYNC || RELEASE_BRANCH.test(branch)) ? null : source;
+
 export const MIGRATION = /\.sql$|(?:^|\/)migrations?\//i;
 const GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|--[^\n]*\n)+`;
 const DESTRUCTIVE = new RegExp(String.raw`\bDROP${GAP}(?:TABLE|COLUMN)\b|\bTRUNCATE\b`, "i");
@@ -482,6 +499,13 @@ const LAND_GATES = {
 		const why = body === undefined ? null : causedByRefused(body);
 		return why === null ? null : blocker("caused_by", why);
 	},
+	conventional_title: ({ title, titlePolicy: source = null }) =>
+		source === null || title === undefined || CONVENTIONAL.test(title)
+			? null
+			: blocker(
+					"conventional_title",
+					`its title is no Conventional Commit, which its base requires by ${source}; run quest pr edit <pr> --title "<type>(<scope>): <summary>"`,
+				),
 	afk_unsure: ({ afkUnsure = 0 }) => (afkUnsure > 0 ? blocker("afk_unsure", String(afkUnsure)) : null),
 	failed_checks: ({ checks }) => {
 		const failed = checks === undefined ? [] : failing(checks);
@@ -533,12 +557,17 @@ const LAND_GATES = {
 export const pickNeeded = (facts: Partial<LandFacts>): PrBlocker[] =>
 	PICK_CLEARS.flatMap((gate) => LAND_GATES[gate](facts) ?? []);
 
+/** Why the title of a PR its base requires a conventional one of blocks it, and how to fix it, or null. */
+export const titleRefused = (facts: Pick<LandFacts, "title" | "titlePolicy">): string | null =>
+	LAND_GATES.conventional_title(facts)?.detail ?? null;
+
 const PICK_GATES = [
 	"not_open",
 	"head_moved",
 	"maintainer_wait",
 	"held",
 	"caused_by",
+	"conventional_title",
 	"afk_unsure",
 	"failed_checks",
 	"signal",
@@ -705,6 +734,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 			facts.threads.length > 0 &&
 			blocker("unresolved_threads", "it has unresolved review threads"),
 		caused ?? false,
+		LAND_GATES.conventional_title(facts) ?? false,
 		!orchestrator && BREAKING.test(facts.title) && blocker("breaking", "its title marks a breaking change"),
 		files === null && blocker("unlisted_files", "it changes more files than GitHub lists"),
 		rules !== null && blocker("agent_rules", rules),
@@ -885,8 +915,10 @@ function triage(facts: TriageFacts): Triage {
 	}
 	if (planning && hasUnpickedDecision(body, { orchestrator, reviewOrch: listed && reviewOrch }))
 		return orchestrator ? decide(blocker("unsettled_choices")) : ask(blocker("unsettled_choices"));
-	const caused = LAND_GATES.caused_by(facts);
-	if (caused !== null) return iterate(caused);
+	const miswritten = [LAND_GATES.caused_by(facts), LAND_GATES.conventional_title(facts)].filter(
+		(gate) => gate !== null,
+	);
+	if (miswritten.length > 0) return iterate(...miswritten);
 	if (RELEASE_BRANCH.test(facts.branch)) return ask(blocker("release"));
 
 	// A manual exit ends the pick. Resolve independent waits, repairs and reviews before asking for a new one.

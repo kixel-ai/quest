@@ -712,7 +712,7 @@ async function advanceFiled(
 				const name = suiteName(filing.suite);
 				return {
 					name,
-					title: `quest land: file the red suite ${name}`,
+					title: `chore(land): file the red suite ${name}`,
 					body: `A scheduled run on \`${filing.base.ref}\` failed the release-gating suite \`${name}\`. See \`${filing.quest}\` for the failing units, tests and runs. quest-land updates this PR when a later run finds a new failure.\n\n(written by quest-land)`,
 				};
 			},
@@ -734,7 +734,7 @@ async function advanceFiled(
 				const outcome = filing.outcome === "regression" ? "regressed" : "could not be measured";
 				return {
 					name,
-					title: `quest land: file the ${filing.check} ${filing.outcome} landing ${filing.sha.slice(0, 12)}`,
+					title: `chore(land): file the ${filing.check} ${filing.outcome} landing ${filing.sha.slice(0, 12)}`,
 					body: `The push landing check \`${filing.check}\` found that landing \`${filing.sha}\` on \`${filing.base.ref}\` ${outcome} in ${filing.run.url}. See \`${filing.quest}\` for its evidence.\n\n(written by quest-land)`,
 				};
 			},

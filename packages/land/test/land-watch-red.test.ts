@@ -327,6 +327,7 @@ test("a verified one-commit range opens a clean draft revert and deduplicates an
 	);
 	const branch = `quest-land/revert-${culprit.slice(0, 12)}`;
 	expect(first).toContain(`red auto-revert unit 2`);
+	expect(github.pulls[1]!.title).toBe(`revert: ${culprit.slice(0, 12)} for unit`);
 	expect(git(repo.origin, "show", `refs/heads/${branch}:code.txt`)).toBe("good");
 	expect(readRed(state).automations).toMatchObject([
 		{ suite: "unit", lastGreenSha: green, redSha: culprit, kind: "revert", status: "open", branch },
@@ -700,7 +701,7 @@ describe("the watcher's red suites", () => {
 		expect(quest).toContain(
 			`- [Nightly run 10 attempt 1](https://github.com/upstream/project/actions/runs/10) at \`${base}\`: [windows / x64](https://github.com/upstream/project/actions/runs/10/job/100), [windows / arm64](https://github.com/upstream/project/actions/runs/10/job/101)`,
 		);
-		expect(pull.title).toBe("quest land: file the red suite unit");
+		expect(pull.title).toBe("chore(land): file the red suite unit");
 		expect(github.mutations).toEqual([`enqueuePullRequest 2 ${head}`]);
 		// The filing adds no `quest check` finding.
 		expect(findings(repo.origin, head)).toEqual(findings(repo.origin, base));
@@ -1006,7 +1007,7 @@ Landing evidence:
 		expect(remeasure).toContain("stays eligible for batch counting");
 		expect(remeasure).toContain("- Pull request: none\n");
 		expect(remeasure).toEndWith("- Outcome: `measurement_failure`");
-		expect(regression.title).toBe(`quest land: file the kuic regression landing ${"b".repeat(12)}`);
+		expect(regression.title).toBe(`chore(land): file the kuic regression landing ${"b".repeat(12)}`);
 		expect(github.mutations).toEqual([`enqueuePullRequest 2 ${head}`, `enqueuePullRequest 3 ${measured}`]);
 		// The filings add no `quest check` finding.
 		expect(findings(repo.origin, head)).toEqual(findings(repo.origin, base));

@@ -160,3 +160,74 @@ describe("AFK (unsure) decisions in merge --land", () => {
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
 });
+
+describe("conventional titles in ready and land", () => {
+	const titled = (title: string, set: Partial<FakePull> = {}) =>
+		Object.assign(new FakePull(), { title, releasePlz: "release-plz.toml" }, set);
+	const ready = (pull: FakePull) => finish(PR, null, pull.deps(), clean);
+	const pick = (pull: FakePull, auto: boolean) => land(PR, { sha: pull.head, auto, check: clean }, pull.deps());
+
+	test.each([
+		["release-plz.toml", { releasePlz: "release-plz.toml" }],
+		[".release-plz.toml", { releasePlz: ".release-plz.toml" }],
+		["quest.toml", { releasePlz: null, manifestText: "[repo]\nconventional_titles = true\n" }],
+		["invalid", { releasePlz: null, manifestText: '[repo]\nconventional_titles = "no"\n' }],
+	])("refuse another title by %s, naming the repair, and write nothing", async (source, set) => {
+		for (const act of [ready, (pull: FakePull) => pick(pull, true), (pull: FakePull) => pick(pull, false)]) {
+			const pull = titled("Add x", set);
+			const message = await refused(act(pull));
+			expect(message).toContain(source);
+			expect(message).toContain("quest pr edit https://github.com/example/project/pull/");
+			expect(message).toContain('--title "<type>(<scope>): <summary>"');
+			expect(pull.writes).toEqual([]);
+		}
+	});
+
+	test("ready takes a conventional title, an opted-out base, and exempt PRs", async () => {
+		const bot = { login: "dependabot", association: "NONE", type: "Bot" as const };
+		for (const pull of [
+			titled("feat(api)!: x"),
+			titled("Add x", { releasePlz: null }),
+			titled("Add x", { manifestText: "[repo]\nconventional_titles = false\n" }),
+			titled("Promote main to stable", { branch: "quest-sync/main-to-stable" }),
+			titled("Release", { branch: "release-plz-2026" }),
+			titled("Bump x", { author: bot }),
+		])
+			expect(await ready(pull)).toEqual({ hold: null, cleared: false });
+		for (const set of [{ branch: "release-plz-2026" }, { author: bot }])
+			expect(await refused(ready(titled("Release", { ...set, fork: true })))).toContain("no Conventional Commit");
+	});
+
+	test("the base's live config decides, and a title edited during quest check is judged again", async () => {
+		const pull = titled("Add x", { releasePlz: null });
+		await ready(pull);
+		pull.releasePlz = "release-plz.toml";
+		expect(await refused(pick(pull, true))).toContain("release-plz.toml");
+		const edited = titled("fix: x", { draft: true });
+		const check = async () => {
+			edited.title = "Add x";
+			return [];
+		};
+		expect(await refused(finish(PR, null, edited.deps(), check))).toContain("no Conventional Commit");
+		expect(edited.draft).toBe(true);
+		const landing = titled("fix: x");
+		const during = async () => {
+			landing.title = "Add x";
+			return [];
+		};
+		expect(await refused(land(PR, { sha: landing.head, check: during }, landing.deps()))).toContain(
+			"no Conventional Commit",
+		);
+		expect(landing.writes).toEqual([]);
+		// The base may adopt the policy meanwhile, too.
+		const adopting = titled("Add x", { releasePlz: null });
+		const adopt = async () => {
+			adopting.releasePlz = "release-plz.toml";
+			return [];
+		};
+		expect(await refused(land(PR, { sha: adopting.head, check: adopt }, adopting.deps()))).toContain(
+			"no Conventional Commit",
+		);
+		expect(adopting.writes).toEqual([]);
+	});
+});

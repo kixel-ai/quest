@@ -219,6 +219,7 @@ async function landing({
 	push = true,
 	own = false,
 	manifest = null as string | null,
+	title = "feat: x",
 	asks = "none",
 	files = ["src/a.ts"],
 	findings = [] as { path: string; line: number; message: string }[],
@@ -251,7 +252,7 @@ async function landing({
 		if (url.pathname === "/repos/example/project/pulls/1")
 			return Response.json({
 				number: 1,
-				title: "feat: x",
+				title,
 				body: "Summary.",
 				user: { login: "maintainer", type: "User" },
 				author_association: "OWNER",
@@ -326,6 +327,11 @@ test.each([
 	["a base that includes a manifest it lacks", { manifest: '[repo]\ninclude = ["gone/quest.toml"]\n' }, "no such file"],
 	["a reader", { push: false }, "cannot push"],
 	["the PR's own build", { own: true }, "installed quest"],
+	[
+		"an unconventional title its base refuses",
+		{ title: "Add x", manifest: "[repo]\nconventional_titles = true\n" },
+		"no Conventional Commit",
+	],
 	["a base that opts out", { manifest: "[repo]\nauto_merge = false\n" }, "auto_merge = false"],
 	["a guarded path the PR's own list lags behind", { files: ["CODEOWNERS"] }, "CODEOWNERS"],
 	["a shipped skill edit", { files: ["packages/cli/assets/skills/plan.md"] }, "steers agents"],

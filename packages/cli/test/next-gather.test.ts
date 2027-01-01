@@ -260,6 +260,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		".github/workflows/notes.md": "not a workflow",
 		"quest.toml": '[repo]\nauto_merge = false\ninclude = ["ci/quest.toml"]\n',
 		"ci/quest.toml": '[tests.a]\ntier = "pr"\nrun = "a"\n',
+		".release-plz.toml": "",
 	});
 	// An uncommitted workflow never decides.
 	repo.write(".github/workflows/pull.yml", PULL_WORKFLOW);
@@ -381,6 +382,7 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 		resolvesThreads: true,
 		workflows: [QUEUE_WORKFLOW.trim()],
 		optOut: "the base's quest.toml sets [repo] auto_merge = false",
+		conventionalTitles: ".release-plz.toml",
 		routine: null,
 	});
 	expect(found.pulls[3]!.waits).toMatchObject([{ party: "o/r", evidence: [{ kind: "pr-merged", ref: "o/r#9" }] }]);

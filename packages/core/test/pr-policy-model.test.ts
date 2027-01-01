@@ -61,6 +61,8 @@ type GeneratedFacts = {
 	decisions: LandFacts["decisions"];
 	askFirst: LandFacts["askFirst"];
 	breaking: boolean;
+	untitled: boolean;
+	titlePolicy: string | null;
 	agentRules: boolean;
 	questDrop: boolean;
 	destructiveMigration: boolean;
@@ -99,6 +101,8 @@ const factsArbitrary: fc.Arbitrary<GeneratedFacts> = fc.record({
 	decisions: fc.constantFrom<LandFacts["decisions"]>("clear", "pending"),
 	askFirst: fc.constantFrom<LandFacts["askFirst"]>([], ["pivot"], ["trust_boundary"], ["irreversible"], null),
 	breaking: fc.boolean(),
+	untitled: fc.boolean(),
+	titlePolicy: fc.constantFrom(null, "release-plz.toml"),
 	agentRules: fc.boolean(),
 	questDrop: fc.boolean(),
 	destructiveMigration: fc.boolean(),
@@ -124,7 +128,7 @@ function makeFacts(given: GeneratedFacts): LandFacts {
 		unreviewed: given.unreviewed ? "review needed" : null,
 		uncleared: given.uncleared ? "security pass missing" : null,
 		mergeQueue: given.mergeQueue ? {} : null,
-		title: given.breaking ? "feat!: x" : "fix: x",
+		title: given.untitled ? "Add x" : given.breaking ? "feat!: x" : "fix: x",
 		agentRules: given.agentRules ? "it changes agent instructions" : null,
 		questDrop: given.questDrop ? "it drops a quest" : null,
 		destructiveMigration: given.destructiveMigration ? "it drops stored data" : null,
@@ -158,6 +162,7 @@ const compatibleFacts = (given: GeneratedFacts): GeneratedFacts => ({
 	decisions: "clear",
 	askFirst: [],
 	breaking: false,
+	untitled: false,
 	agentRules: false,
 	questDrop: false,
 	destructiveMigration: false,
@@ -180,6 +185,7 @@ const blockerArbitrary = fc.uniqueArray(
 		"signal",
 		"changesRequested",
 		"afkUnsure",
+		"untitled",
 	),
 	{ maxLength: 2 },
 );
@@ -223,6 +229,9 @@ function addBlockers(given: GeneratedFacts, blockers: readonly string[]): Genera
 				break;
 			case "afkUnsure":
 				result.afkUnsure = 1;
+				break;
+			case "untitled":
+				result.untitled = true;
 				break;
 			case "awaitingPick":
 				result.awaitingPick = true;
