@@ -17,7 +17,6 @@ Decided 2026-12-30 (maintainer, `/quest-plan` after 24h PR audit showing `review
 
 ## Required
 
-- [Add stateful RoundRecord + stall model checks and unify reviewer sandbox confinement](/quest/m1/review-reducer-and-sandbox-proofs.md) - PR #3103 unifies stall detection and per-run sandbox directories
 - [Revert pre-#2996 review log resume shim](/quest/m1/slim-quest/revert-pre-2996-review-log-shim.md) - deletes `legacy.ts` and updates `reducer.ts`/`state.ts` first
 
 ## Related

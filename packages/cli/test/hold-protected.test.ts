@@ -634,7 +634,7 @@ describe("merge --land of a head changing a protected path", () => {
 		pull.statuses[OLD] = { ...pull.statuses[OLD]!, state: "FAILURE", description: "Review: findings open" };
 		pull.unrenderable.add(HEAD);
 		expect(await refused(land_(pull))).toContain(
-			`the quest review status on ${HEAD}, success: Review: passed, may be outweighed by a newer status on a diff GitHub cannot compare`,
+			`the quest review status on ${HEAD}, success: Review: passed, may be outweighed by a newer status whose diff or author GitHub cannot show`,
 		);
 		expect(pull.writes).toEqual([]);
 	});

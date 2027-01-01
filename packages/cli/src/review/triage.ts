@@ -2,7 +2,7 @@
 // data plus the clean checkout's base instructions.
 
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { InputError } from "@kixel-ai/quest-core/errors";
 import type { Repository } from "@kixel-ai/quest-core/forge";
@@ -15,9 +15,9 @@ import type { Context } from "./harnesses/types";
 import { baseInstructions } from "./instructions";
 import { ladders } from "./models";
 import type { Transport } from "./process";
-import { workspace } from "./process";
 import { prepare, type Cli as ReviewerCli, saveSchema, turn } from "./runner";
-import { isolatedSnapshot, reapAbandoned } from "./worktree";
+import { reapAbandoned } from "./scratch";
+import { isolatedSnapshot, reapRefs } from "./worktree";
 
 const ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/([1-9]\d*)\/?(?:[?#].*)?$/;
 
@@ -152,9 +152,10 @@ export async function runTriage(
 	const context = resolveGitContext(root);
 	const checkout = context.root;
 	const prompt = triagePrompt(issues);
-	reapAbandoned(checkout, env);
+	reapAbandoned(env);
+	reapRefs(checkout);
 	const base = await fetchBase(context, undefined, signal);
-	const candidate = ladders().reviews.M.models.find((model) => model.harness === "claude");
+	const candidate = ladders(env).reviews.M.models.find((model) => model.harness === "claude");
 	if (candidate === undefined)
 		throw new ReviewerUnavailableError("claude", "not supported", "no confined triage reviewer is configured");
 	return isolatedSnapshot(
@@ -162,55 +163,51 @@ export async function runTriage(
 		base.sha,
 		base.sha,
 		env,
-		async ({ root: reviewRoot, parent }, isolated) => {
+		async ({ root: reviewRoot, parent, scratch }, isolated) => {
 			const reviewer: ReviewerCli = await prepare(candidate.harness, reviewRoot, isolated, {
 				signal,
 				transport,
 				contributor: true,
 				parent,
 			});
-			const rootDir = workspace({ "schema-placeholder": "" }, env, "claude");
-			try {
-				const schema = toJsonSchema(triageModelOutput);
-				const schemaFile = saveSchema(rootDir, schema);
-				const context: Context = {
-					mergeBase: base.sha,
-					root: reviewRoot,
-					parent,
-					instructions: triageInstructions(baseInstructions(reviewRoot, base.sha, [])),
-					model: candidate.model,
-					effort: candidate.effort,
-					schema,
-					schemaFile,
-					env: reviewer.env,
-					sandboxEnv: isolated,
-					trusted: false,
+			const schema = toJsonSchema(triageModelOutput);
+			const schemaFile = saveSchema(scratch, schema);
+			const context: Context = {
+				mergeBase: base.sha,
+				root: reviewRoot,
+				parent,
+				scratch,
+				instructions: triageInstructions(baseInstructions(reviewRoot, base.sha, [])),
+				model: candidate.model,
+				effort: candidate.effort,
+				schema,
+				schemaFile,
+				env: reviewer.env,
+				sandboxEnv: isolated,
+				trusted: false,
+			};
+			const reply = await turn(
+				reviewer,
+				reviewer.reviewer.ask(context, randomUUID(), prompt),
+				reviewRoot,
+				candidate.model,
+				"triage",
+			);
+			const parsed = parseReply(reply);
+			const byUrl = checkRecommendations(parsed.results, issues, reviewRoot);
+			return issues.map((issue) => {
+				const recommendation = byUrl.get(issue.url)!;
+				return {
+					...recommendation,
+					author: issue.author,
+					authorAccess: issue.authorAccess ?? "unknown",
+					untrustedContent:
+						issue.authorAccess !== "write" || issue.comments.some((comment) => comment.authorAccess !== "write"),
+					contentTruncated: issue.commentsTruncated,
+					sandboxed: true,
 				};
-				const reply = await turn(
-					reviewer,
-					reviewer.reviewer.ask(context, randomUUID(), prompt),
-					reviewRoot,
-					candidate.model,
-					"triage",
-				);
-				const parsed = parseReply(reply);
-				const byUrl = checkRecommendations(parsed.results, issues, reviewRoot);
-				return issues.map((issue) => {
-					const recommendation = byUrl.get(issue.url)!;
-					return {
-						...recommendation,
-						author: issue.author,
-						authorAccess: issue.authorAccess ?? "unknown",
-						untrustedContent:
-							issue.authorAccess !== "write" || issue.comments.some((comment) => comment.authorAccess !== "write"),
-						contentTruncated: issue.commentsTruncated,
-						sandboxed: true,
-					};
-				});
-			} finally {
-				rmSync(rootDir, { recursive: true, force: true });
-			}
+			});
 		},
-		signal,
+		{ signal },
 	);
 }

@@ -8,7 +8,8 @@ import { assertConfinable, confinable, confinementDeniedRead, confinementPaths, 
 import { ReviewerUnavailableError } from "../errors";
 import { LOGINS } from "../harness";
 import { AGY_LIMIT, agyReset, agyRetry } from "../limit";
-import { printed, type Transport, workspace } from "../process";
+import { printed, type Transport } from "../process";
+import { workspace } from "../scratch";
 import { count, json, names, record, text } from "../values";
 import type { Context, Reply, Reviewer, Turn } from "./types";
 
@@ -116,16 +117,12 @@ const tracked = (root: string) =>
  */
 export function agyTurn(context: Context, prompt: string, session?: string): Turn {
 	const settings = agySettings(context);
-	const dir = workspace(
-		{
-			[`.agents/agents/${AGENT}.md`]: agent(context.instructions),
-			[SETTINGS]: settings,
-			[SCHEMA]: JSON.stringify(context.schema),
-			[FILES]: tracked(context.root),
-		},
-		context.env,
-		"agy",
-	);
+	const dir = workspace(context.scratch, {
+		[`.agents/agents/${AGENT}.md`]: agent(context.instructions),
+		[SETTINGS]: settings,
+		[SCHEMA]: JSON.stringify(context.schema),
+		[FILES]: tracked(context.root),
+	});
 	const files = join(dir, FILES);
 	const opening =
 		`You have no shell and no search tool, so run no command: read files by absolute path. The checkout is ` +

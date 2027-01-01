@@ -24,8 +24,9 @@ import { codexRoute } from "../codex-route";
 import { ReviewerUnavailableError } from "../errors";
 import { codexEnvironment, LOGINS } from "../harness";
 import { CAPACITY, codexReset, LIMIT, RATE_LIMITED, RETRIED_429, retryAfter } from "../limit";
-import { type Transport, workspace } from "../process";
+import type { Transport } from "../process";
 import { gitNull, gitSettings, keptEnvironmentNames } from "../sandbox-env";
+import { fill, withScratch } from "../scratch";
 import type { Usage } from "../types";
 import { count, json, record, text } from "../values";
 import type { Context, Reply, Reviewer } from "./types";
@@ -272,18 +273,26 @@ export async function codexSandbox(
 	executable: string,
 	signal?: AbortSignal,
 ): Promise<void> {
-	const dir = workspace(
-		{
-			"home/checkout/allowed": "allowed",
-			"home/private": "private",
-			"home/.codex/auth.json": "{}",
-			"home/.codex/sessions/private": "private",
-			"runtime/private": "private",
-			"diff/change.patch": "readable",
-		},
-		userEnv,
-		"codex",
-	);
+	await withScratch(userEnv, (dir) => probeSandbox(dir, transport, userEnv, executable, signal), {
+		harness: "codex",
+	});
+}
+
+async function probeSandbox(
+	dir: string,
+	transport: Transport,
+	userEnv: NodeJS.ProcessEnv,
+	executable: string,
+	signal?: AbortSignal,
+): Promise<void> {
+	fill(dir, {
+		"home/checkout/allowed": "allowed",
+		"home/private": "private",
+		"home/.codex/auth.json": "{}",
+		"home/.codex/sessions/private": "private",
+		"runtime/private": "private",
+		"diff/change.patch": "readable",
+	});
 	const home = join(dir, "home");
 	const checkout = join(home, "checkout");
 	const codexHome = join(home, ".codex");
@@ -391,7 +400,6 @@ export async function codexSandbox(
 		if (safetyCheck.code === 12) throw unavailable("passed a non-allowlisted environment variable to a tool");
 		if (safetyCheck.code !== 42) throw unavailable(`did not complete its safety checks (exit ${safetyCheck.code})`);
 	} finally {
-		rmSync(dir, { recursive: true, force: true });
 		if (temporary) rmSync(temporary, { recursive: true, force: true });
 	}
 }

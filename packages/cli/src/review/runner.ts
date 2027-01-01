@@ -1,6 +1,5 @@
 // Preparing a reviewer's CLI, with its login, route, and environment, and running one turn of it.
 
-import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { save } from "../sys/state-io";
 import { withoutHooks } from "./base";
@@ -21,6 +20,7 @@ import { REVIEWERS } from "./harnesses";
 import { codexSandbox } from "./harnesses/codex";
 import type { Asker, Reply, Turn } from "./harnesses/types";
 import { ended, installed, run, type Transport } from "./process";
+import { discard } from "./scratch";
 import type { Usage } from "./types";
 import { digest, names, set } from "./values";
 
@@ -247,7 +247,7 @@ export async function turn(cli: Cli, call: Turn, cwd: string, model: string, pha
 		}
 		return reply;
 	} finally {
-		if (call.workspace) rmSync(call.workspace.dir, { recursive: true, force: true });
+		if (call.workspace) discard(call.workspace.dir);
 	}
 }
 

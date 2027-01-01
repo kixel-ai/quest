@@ -81,7 +81,7 @@ export interface ReviewStore {
 	readonly saved: ReducedState | undefined;
 	/** Whether `--new` skipped a saved state file this quest cannot read. */
 	readonly unreadable: boolean;
-	/** The prefix of this target's own files, such as its seats' diff directories. */
+	/** The path every file this target saves starts with. */
 	readonly prefix: string;
 	readonly checkpoints: Checkpoints;
 	/**
@@ -122,18 +122,6 @@ async function lockAll(
 	}
 }
 
-/** Lock a directory of a review's scratch files that no branch or PR names, by the `key` its contents depend on. */
-export async function lockScratch(
-	common: string,
-	key: string,
-	options: { signal?: AbortSignal; warn?(text: string): void },
-): Promise<{ prefix: string; release(): void }> {
-	const dir = join(common, "quest", "review");
-	mkdirSync(dir, { recursive: true });
-	const prefix = join(dir, digest(key));
-	return { prefix, release: await lockAll([prefix], "this review", options) };
-}
-
 /**
  * Lock and read a branch's or PR's saved reviews. Direct PR reviews never consult or claim the local branch. A checkout
  * can also continue a previous PR's work, subject to the ancestry and merge checks in holds and landedFor.
@@ -159,11 +147,19 @@ export async function openStore(
 	};
 	try {
 		const last = isolated ? local : sessionFile(common, branch, own);
+		const read = () => loadState(path, fresh, path !== local || !existsSync(`${local}.last`));
+		// With no PR, the lock just taken covers the state to read. It may still name one, whose file the run is saved to.
+		const branchLoaded = path === local ? read() : undefined;
+		const named = branchLoaded?.state?.floor.pull;
+		const owner = named && sessionPath(common, pullKey(named), own);
 		// Between a PR's closing and its replacement's opening, a checkout's rounds still belong to the closed one, and the
 		// replacement continues them. Every process takes its branch first and then the PRs in one order, so no two wait on
 		// each other.
-		if (!isolated) locks.push(await lockAll([path, last].filter((each) => each !== local).sort(), resource, waits));
-		const exactLoaded = loadState(path, fresh, path !== local || !existsSync(`${local}.last`));
+		const others = [...(isolated ? [] : [path, last]), ...(owner ? [owner] : [])];
+		locks.push(await lockAll(others.filter((each) => each !== local).sort(), resource, waits));
+		// That PR's own file is the later of the two, since this one is only ever read, as an earlier release left it.
+		const ownerLoaded = owner ? loadState(owner, fresh) : undefined;
+		const exactLoaded = ownerLoaded?.state || ownerLoaded?.unreadable ? ownerLoaded : (branchLoaded ?? read());
 		const exact = exactLoaded.state;
 		let unreadable = exactLoaded.unreadable;
 		let saved = exact;
@@ -269,6 +265,10 @@ export function parseState(value: unknown): ReducedState {
 	}
 }
 
+/** A saved state of any release: a log, or the mutable object that came before it. */
+export const parseSaved = (value: unknown): ReducedState =>
+	parseState(Array.isArray(value) ? value : [importLegacy(value)]);
+
 /**
  * A branch's saved state, or undefined when it has none. `--new` drops the sessions but continues their tallies,
  * less the findings it drops unsettled, so it reads them too, starting them over only when the state is one this quest cannot read, which is what
@@ -285,8 +285,7 @@ function loadState(
 		if (!legacyFallback) return { state: undefined, unreadable: false };
 		const old = load(oldSessionPath(path));
 		if (old === undefined) return { state: undefined, unreadable: false };
-		if (Array.isArray(old)) return { state: parseState(old), unreadable: false };
-		return { state: parseState([importLegacy(old)]), unreadable: false };
+		return { state: parseSaved(old), unreadable: false };
 	} catch (error) {
 		if (fresh && error instanceof ReviewInputError) return { state: undefined, unreadable: true };
 		throw error;

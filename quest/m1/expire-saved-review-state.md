@@ -30,7 +30,6 @@ Decided 2027-01-01 (maintainer, `/quest-plan` backlog audit of [#3106](https://g
 
 ## Required
 
-- [Add stateful RoundRecord + stall model checks and unify reviewer sandbox confinement](/quest/m1/review-reducer-and-sandbox-proofs.md) - PR #3103 introduces `refs/quest/reviewed/` pruning and edits `state.ts`/`base.ts`
 - [Revert pre-#2996 review log resume shim](/quest/m1/slim-quest/revert-pre-2996-review-log-shim.md) - bumps saved review state filename to `.v3.json` and removes legacy fallbacks in `state.ts`
 
 ## Closes

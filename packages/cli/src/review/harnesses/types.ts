@@ -16,6 +16,8 @@ export interface Context {
 	root: string;
 	/** Checkout and Git common directory hidden from this snapshot. */
 	parent?: string[];
+	/** The seat's private directory outside the checkout, where each turn keeps its workspace. */
+	scratch: string;
 	/** The review rules and the base's agent instructions, given in place of the checkout's. */
 	instructions: string;
 	model: string;

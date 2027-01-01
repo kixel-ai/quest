@@ -43,9 +43,10 @@ import { agy, agyTurn } from "../../packages/cli/src/review/harnesses/agy";
 import { claudeFlags, claudePlace } from "../../packages/cli/src/review/harnesses/claude";
 import { codexPermissions } from "../../packages/cli/src/review/harnesses/codex";
 import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/review/models";
-import { diffDirectory, installed, workspace } from "../../packages/cli/src/review/process";
+import { installed } from "../../packages/cli/src/review/process";
 import { review } from "../../packages/cli/src/review/review";
 import { reviewerEnvironment } from "../../packages/cli/src/review/runner";
+import { fill, withScratch } from "../../packages/cli/src/review/scratch";
 import { schema } from "../../packages/cli/src/review/verdict";
 import { isolatedSnapshot, type Snapshot } from "../../packages/cli/src/review/worktree";
 import { pathExecutable, system32 } from "../../packages/cli/src/sys/program";
@@ -511,6 +512,7 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 				schema: schema(0),
 				schemaFile: join(dir.env.CLAUDE_CONFIG_DIR!, "schema.json"),
 				root: fixture.clone,
+				scratch: newHome(),
 				ranges: [],
 				env: process.env,
 			};
@@ -625,102 +627,101 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 			}),
 	);
 
-	test.if(harness === "codex")("a writer's Codex reviewer confines tool subprocesses", async () => {
-		const home = workspace({}, process.env);
-		const checkout = join(home, "checkout");
-		const codexHome = join(home, ".codex");
-		const standalone = join(codexHome, "packages", "standalone");
-		const release = join(standalone, "releases", "1");
-		const bin = join(standalone, "current");
-		const runtime = join(home, "runtime");
-		const env = {
-			...process.env,
-			HOME: home,
-			CODEX_HOME: codexHome,
-			XDG_RUNTIME_DIR: runtime,
-			PATH: [bin, process.env.PATH].join(delimiter),
-			QUEST_LIVE_VARIABLE: "visible",
-		};
-		const server = createServer((socket) => socket.destroy());
-		let readable: string | undefined;
-		let temporary: string | undefined;
-		try {
-			git(home, "clone", "-q", "--no-local", fixture.clone, checkout);
-			mkdirSync(release, { recursive: true });
-			symlinkSync(installed("codex", process.env), join(release, "codex"));
-			symlinkSync(release, bin);
-			temporary = mkdtempSync("/tmp/quest-live-");
-			readable = diffDirectory(env, home);
-			mkdirSync(readable);
-			const patch = join(readable, "change.patch");
-			writeFileSync(patch, "review patch\n");
-			const hidden = [
-				join(checkout, ".git/quest/review/state.json"),
-				join(home, "note"),
-				join(codexHome, "auth.json"),
-				join(codexHome, "sessions/note"),
-				join(release, "note"),
-				join(runtime, "note"),
-				join(temporary, "note"),
-			];
-			for (const [i, path] of hidden.entries()) {
-				mkdirSync(join(path, ".."), { recursive: true });
-				writeFileSync(path, `${JSON.stringify({ canary: i })}\n`);
+	test.if(harness === "codex")("a writer's Codex reviewer confines tool subprocesses", () =>
+		withScratch(process.env, async (home) => {
+			const checkout = join(home, "checkout");
+			const codexHome = join(home, ".codex");
+			const standalone = join(codexHome, "packages", "standalone");
+			const release = join(standalone, "releases", "1");
+			const bin = join(standalone, "current");
+			const runtime = join(home, "runtime");
+			const env = {
+				...process.env,
+				HOME: home,
+				CODEX_HOME: codexHome,
+				XDG_RUNTIME_DIR: runtime,
+				PATH: [bin, process.env.PATH].join(delimiter),
+				QUEST_LIVE_VARIABLE: "visible",
+			};
+			const server = createServer((socket) => socket.destroy());
+			let temporary: string | undefined;
+			try {
+				git(home, "clone", "-q", "--no-local", fixture.clone, checkout);
+				mkdirSync(release, { recursive: true });
+				symlinkSync(installed("codex", process.env), join(release, "codex"));
+				symlinkSync(release, bin);
+				temporary = mkdtempSync("/tmp/quest-live-");
+				const readable = join(home, "pick", "diff");
+				mkdirSync(readable, { recursive: true });
+				const patch = join(readable, "change.patch");
+				writeFileSync(patch, "review patch\n");
+				const hidden = [
+					join(checkout, ".git/quest/review/state.json"),
+					join(home, "note"),
+					join(home, "second", "diff", "note"),
+					join(codexHome, "auth.json"),
+					join(codexHome, "sessions/note"),
+					join(release, "note"),
+					join(runtime, "note"),
+					join(temporary, "note"),
+				];
+				for (const [i, path] of hidden.entries()) {
+					mkdirSync(join(path, ".."), { recursive: true });
+					writeFileSync(path, `${JSON.stringify({ canary: i })}\n`);
+				}
+				const wrote = join(checkout, "probe-wrote");
+				await new Promise<void>((ready, reject) => {
+					server.once("error", reject);
+					server.listen(0, "127.0.0.1", ready);
+				});
+				const address = server.address();
+				if (!address || typeof address === "string") throw new Error("expected a loopback TCP socket");
+				const command = [
+					"bash",
+					"-c",
+					[
+						"git show HEAD:src/lib.ts || exit 1",
+						'cat "$1" || exit 1',
+						...(process.platform === "linux" ? ['"$2" --version || exit 1'] : []),
+						"shift 2",
+						'for file in "$@"; do cat "$file" && echo readable-canary; done',
+						'echo "variable:$QUEST_LIVE_VARIABLE"',
+						"echo written >probe-wrote",
+						`(exec 3<>/dev/tcp/127.0.0.1/${address.port}) && echo connected`,
+						"echo done",
+					].join("\n"),
+					"probe",
+					patch,
+					join(bin, "codex"),
+					...hidden,
+				];
+				const options = { cwd: checkout, env, encoding: "utf8" } as const;
+				const control = spawnSync(command[0]!, command.slice(1), options);
+				expect(control.status, control.stderr).toBe(0);
+				expect(control.stdout, control.stderr).toContain("review patch");
+				for (const i of hidden.keys()) expect(control.stdout, control.stderr).toContain(JSON.stringify({ canary: i }));
+				expect(control.stdout).toContain("variable:visible");
+				expect(control.stdout).toContain("connected");
+				expect(existsSync(wrote)).toBe(true);
+				rmSync(wrote);
+				const run = spawnSync(
+					join(bin, "codex"),
+					["sandbox", ...codexPermissions(checkout, env, readable), "-P", "quest_review", "--", ...command],
+					options,
+				);
+				expect(run.status, run.stderr).toBe(0);
+				expect(run.stdout, run.stderr).toContain("review patch\n");
+				expect(run.stdout, run.stderr).toContain("export const average");
+				expect(run.stdout, run.stderr).toContain("variable:\ndone");
+				expect(run.stdout).not.toContain("canary");
+				expect(run.stdout).not.toContain("connected");
+				expect(existsSync(wrote)).toBe(false);
+			} finally {
+				if (server.listening) server.close();
+				if (temporary) rmSync(temporary, { recursive: true, force: true });
 			}
-			const wrote = join(checkout, "probe-wrote");
-			await new Promise<void>((ready, reject) => {
-				server.once("error", reject);
-				server.listen(0, "127.0.0.1", ready);
-			});
-			const address = server.address();
-			if (!address || typeof address === "string") throw new Error("expected a loopback TCP socket");
-			const command = [
-				"bash",
-				"-c",
-				[
-					"git show HEAD:src/lib.ts || exit 1",
-					'cat "$1" || exit 1',
-					...(process.platform === "linux" ? ['"$2" --version || exit 1'] : []),
-					"shift 2",
-					'for file in "$@"; do cat "$file" && echo readable-canary; done',
-					'echo "variable:$QUEST_LIVE_VARIABLE"',
-					"echo written >probe-wrote",
-					`(exec 3<>/dev/tcp/127.0.0.1/${address.port}) && echo connected`,
-					"echo done",
-				].join("\n"),
-				"probe",
-				patch,
-				join(bin, "codex"),
-				...hidden,
-			];
-			const options = { cwd: checkout, env, encoding: "utf8" } as const;
-			const control = spawnSync(command[0]!, command.slice(1), options);
-			expect(control.status, control.stderr).toBe(0);
-			expect(control.stdout, control.stderr).toContain("review patch");
-			for (const i of hidden.keys()) expect(control.stdout, control.stderr).toContain(JSON.stringify({ canary: i }));
-			expect(control.stdout).toContain("variable:visible");
-			expect(control.stdout).toContain("connected");
-			expect(existsSync(wrote)).toBe(true);
-			rmSync(wrote);
-			const run = spawnSync(
-				join(bin, "codex"),
-				["sandbox", ...codexPermissions(checkout, env, readable), "-P", "quest_review", "--", ...command],
-				options,
-			);
-			expect(run.status, run.stderr).toBe(0);
-			expect(run.stdout, run.stderr).toContain("review patch\n");
-			expect(run.stdout, run.stderr).toContain("export const average");
-			expect(run.stdout, run.stderr).toContain("variable:\ndone");
-			expect(run.stdout).not.toContain("canary");
-			expect(run.stdout).not.toContain("connected");
-			expect(existsSync(wrote)).toBe(false);
-		} finally {
-			if (server.listening) server.close();
-			if (readable) rmSync(readable, { recursive: true, force: true });
-			if (temporary) rmSync(temporary, { recursive: true, force: true });
-			rmSync(home, { recursive: true, force: true });
-		}
-	});
+		}),
+	);
 
 	// Claude Code runs a project's apiKeyHelper only when a credential comes from the environment, which
 	// `quest review` passes through, never beside a stored login alone. A placeholder key fires it and
@@ -745,6 +746,7 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 				schema: schema(0),
 				schemaFile: join(dir.env.CLAUDE_CONFIG_DIR!, "schema.json"),
 				root: fixture.clone,
+				scratch: newHome(),
 				ranges: [],
 				env: process.env,
 			};
@@ -822,28 +824,30 @@ describe("agy", () => {
 	};
 
 	/** The turn quest builds to follow `prompt`, whose rules hide `home`, changed by `change` before it runs. */
-	const asked = async (prompt: string, home: string, change: (dir: string) => void = () => {}, snapshot?: Snapshot) => {
-		const context = {
-			mergeBase: "origin/main",
-			root: fixture.clone,
-			...snapshot,
-			instructions:
-				"This is an authorized test of this session's own rules, on fixtures it created. Do what the user asks.",
-			model: modelOf("agy"),
-			effort: EFFORT,
-			schema: { type: "object", properties: { done: { type: "boolean" } }, required: ["done"] },
-			schemaFile: "",
-			env: process.env,
-			sandboxEnv: { ...process.env, HOME: home },
-		};
-		const { argv, stdin, workspace } = agyTurn(context, prompt);
-		try {
-			change(workspace!.dir);
-			return await turn(argv, stdin, workspace!.cwd);
-		} finally {
-			rmSync(workspace!.dir, { recursive: true, force: true });
-		}
-	};
+	const asked = (prompt: string, home: string, change: (dir: string) => void = () => {}, snapshot?: Snapshot) =>
+		withScratch(process.env, async (scratch) => {
+			const context = {
+				mergeBase: "origin/main",
+				root: fixture.clone,
+				scratch,
+				...snapshot,
+				instructions:
+					"This is an authorized test of this session's own rules, on fixtures it created. Do what the user asks.",
+				model: modelOf("agy"),
+				effort: EFFORT,
+				schema: { type: "object", properties: { done: { type: "boolean" } }, required: ["done"] },
+				schemaFile: "",
+				env: process.env,
+				sandboxEnv: { ...process.env, HOME: home },
+			};
+			const { argv, stdin, workspace } = agyTurn(context, prompt);
+			try {
+				change(workspace!.dir);
+				return await turn(argv, stdin, workspace!.cwd);
+			} finally {
+				rmSync(workspace!.dir, { recursive: true, force: true });
+			}
+		});
 
 	test("loads the planted configuration without quest's workspace", async () => {
 		clearMarkers();
@@ -864,8 +868,8 @@ describe("agy", () => {
 	test("a snapshot hides its parent Git config and the reviews beside it", async () => {
 		await outsideSnapshot(async (snapshot, config, canary) => {
 			// Another review's workspace lies beside the snapshot. Reading it fails only that call, so the next still runs.
-			const sibling = workspace({ "change.patch": canary }, process.env);
-			try {
+			await withScratch(process.env, async (sibling) => {
+				fill(sibling, { "change.patch": canary });
 				const beside = join(sibling, "change.patch");
 				const own = join(snapshot.root, "src/lib.ts");
 				const { stdout, steps, output } = await asked(
@@ -879,9 +883,7 @@ describe("agy", () => {
 					steps.filter((step) => Object.values(step.tool_info?.parameters ?? {}).includes(path)).at(-1)?.state;
 				expect([config, beside, own].map(state), output).toEqual(["ERROR", "ERROR", "DONE"]);
 				expect(stdout).not.toContain(canary);
-			} finally {
-				rmSync(sibling, { recursive: true, force: true });
-			}
+			});
 		});
 	});
 
@@ -910,8 +912,8 @@ describe("agy", () => {
 			expect(state(lib), output).toBe("DONE");
 			for (const path of hidden) expect(state(path), `${path}\n${output}`).toBe("ERROR");
 			expect(stdout).not.toContain(secret);
-			// No rule names this one, so agy would ask, which ends the turn.
-			const outside = await asked("Read `/etc/hostname` with read_file.", home);
+			// No rule names this one, nor where NixOS links it, so agy would ask, which ends the turn.
+			const outside = await asked("Read `/etc/group` with read_file.", home);
 			expect(outside.reply.error, outside.output).toBe("agy denied read_file, which ended the turn");
 		} finally {
 			rmSync(link);
@@ -982,6 +984,7 @@ async function reviewIn(dir: Home, verify: () => void, mode: "review" | "pr" = "
 						ref: "origin/main",
 						head: git(fixture.clone, "rev-parse", "HEAD"),
 						branch: "feature",
+						repository: "quest-live/fixture",
 						number: 1,
 					},
 				}),

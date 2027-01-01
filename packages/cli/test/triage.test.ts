@@ -92,6 +92,7 @@ test("untrusted triage turns require the native sandbox and refuse commands", ()
 	const context = {
 		mergeBase: "HEAD",
 		root: process.cwd(),
+		scratch: tempDir(),
 		instructions: "rules",
 		model: "claude-opus-5-6",
 		effort: "high",

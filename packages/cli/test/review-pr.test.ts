@@ -444,7 +444,7 @@ fakes("a named PR keeps forge lookups and seat records in the caller's checkout"
 	const { repo, head } = fixture();
 	const sessions: Started[] = [];
 	await review(
-		{ root: repo, selected: { ref: "upstream/main", branch: "main", head, number: 7 } },
+		{ root: repo, selected: { ref: "upstream/main", branch: "main", head, repository: "upstream/widget", number: 7 } },
 		{
 			env: process.env,
 			author: async ({ root, remoteNames }) => {
@@ -493,4 +493,54 @@ fakes("a checkout round between PRs survives a reopening and a replacement", asy
 	pulls[0]!.number = 8;
 	const fourth = await quest(...args, ...responses);
 	expect(fourth.code, fourth.stderr).toBe(0);
+});
+
+fakes("a closed PR keeps only the head its next round diffs against, and continues from it once reopened", async () => {
+	const { repo, args, pull } = fixture();
+	const pulls = [pull];
+	onGitHub(repo, pulls, true);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+	const fork = git(repo, "remote", "get-url", "upstream");
+	// Each head amends the one before, which then only its pin keeps.
+	const amend = (number: number, text: string) => {
+		git(repo, "checkout", "-q", "--detach", "origin/main");
+		write(repo, "src/lib.ts", text);
+		git(repo, "commit", "-qam", text.trim());
+		const sha = git(repo, "rev-parse", "HEAD");
+		git(repo, "push", "-qf", fork, `HEAD:refs/pull/${number}/head`);
+		git(repo, "checkout", "-q", "main");
+		return sha;
+	};
+	const reviewed = async (number: number) => {
+		const run = await quest(...args, String(number), "--json");
+		expect(run.code, run.stderr).toBe(0);
+		return JSON.parse(run.stdout).rounds[0];
+	};
+	const pins = () =>
+		git(repo, "for-each-ref", "--format=%(refname)", "refs/quest/reviewed", "refs/quest/pr")
+			.split("\n")
+			.map((ref) => ref.replace("refs/quest/", ""))
+			.sort();
+	const seven = (sha: string) => `reviewed/upstream+widget+7/${sha}`;
+	const first = amend(7, "export const x = 2;\n");
+	pull.sha = first;
+	await reviewed(7);
+	const second = amend(7, "export const x = 3;\n");
+	pull.sha = second;
+	await reviewed(7);
+	expect(pins()).toEqual(["pr/7", ...[first, second].map(seven).sort()]);
+
+	// Another PR's review finds it closed.
+	pulls.pop();
+	const other = { ...pull, number: 8, sha: amend(8, "export const x = 4;\n") };
+	pulls.push(other);
+	await reviewed(8);
+	expect(pins()).toEqual(["pr/7", "pr/8", seven(second), `reviewed/upstream+widget+8/${other.sha}`]);
+
+	git(repo, "reflog", "expire", "--expire=now", "--all");
+	git(repo, "gc", "-q", "--prune=now");
+	expect(() => git(repo, "cat-file", "-e", first)).toThrow();
+	pull.sha = amend(7, "export const x = 5;\n");
+	pulls.push(pull);
+	expect(await reviewed(7)).toMatchObject({ round: 3, head: pull.sha });
 });

@@ -1,16 +1,14 @@
 // A reviewer borrows Git objects from the caller, never its repository configuration or working files.
 
-import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../sys/git";
 import { nativeRealpath } from "../sys/path";
-import { alive as running } from "../sys/program";
-import { parseOwner, save } from "../sys/state-io";
-import { alive, currentOwner } from "../sys/supervise";
+import { alive } from "../sys/program";
 import { remoteGit, worktreeEnvironment } from "./base";
 import { ReviewRefusal } from "./errors";
 import { emptyTree } from "./history";
-import { reviewDirectory, workspace } from "./process";
+import { withScratch } from "./scratch";
 
 /** The remotes a partial clone fetches its missing objects from. */
 const promisors = (root: string) =>
@@ -82,6 +80,8 @@ export interface Snapshot {
 	root: string;
 	/** The real checkout and Git common directory to hide, even outside HOME. */
 	parent: [checkout: string, common: string];
+	/** The run's private tree, which holds `root` and whatever else the run writes. */
+	scratch: string;
 }
 
 /** Populate a private, remote-free repository without applying attributes from the reviewed tree. */
@@ -91,7 +91,7 @@ export async function isolatedSnapshot<T>(
 	base: string,
 	env: NodeJS.ProcessEnv,
 	run: (snapshot: Snapshot, env: NodeJS.ProcessEnv) => Promise<T>,
-	signal?: AbortSignal,
+	{ signal, warn }: { signal?: AbortSignal; warn?(text: string): void } = {},
 ): Promise<T> {
 	await requireObjects(checkout, head, base, signal);
 	const common = nativeRealpath(git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
@@ -99,45 +99,30 @@ export async function isolatedSnapshot<T>(
 	if (/[\r\n]/.test(objects)) throw new ReviewRefusal("Git object directory cannot contain a newline");
 	const format = git(checkout, ["rev-parse", "--show-object-format"]);
 	const isolated = worktreeEnvironment(env);
-	const root = workspace({}, env);
-	const local = (...args: string[]) => git(root, args, { base: isolated });
-	try {
-		save(`${root}.owner`, currentOwner());
-		local("init", "--template=", `--object-format=${format}`);
-		const store = join(root, ".git");
-		writeFileSync(join(store, "objects/info/alternates"), `${objects}\n`);
-		const shallow = join(common, "shallow");
-		if (existsSync(shallow)) copyFileSync(shallow, join(store, "shallow"));
-		local("update-ref", "--no-deref", "HEAD", head);
-		local(`--attr-source=${emptyTree(root)}`, "reset", "--hard", head);
-		return await run({ root, parent: [nativeRealpath(checkout), common] }, isolated);
-	} finally {
-		remove(root);
-	}
+	return withScratch(
+		env,
+		async (scratch) => {
+			const root = join(scratch, "checkout");
+			mkdirSync(root, { mode: 0o700 });
+			const local = (...args: string[]) => git(root, args, { base: isolated });
+			local("init", "--template=", `--object-format=${format}`);
+			const store = join(root, ".git");
+			writeFileSync(join(store, "objects/info/alternates"), `${objects}\n`);
+			const shallow = join(common, "shallow");
+			if (existsSync(shallow)) copyFileSync(shallow, join(store, "shallow"));
+			local("update-ref", "--no-deref", "HEAD", head);
+			local(`--attr-source=${emptyTree(root)}`, "reset", "--hard", head);
+			return await run({ root, parent: [nativeRealpath(checkout), common], scratch }, isolated);
+		},
+		{ warn },
+	);
 }
 
-function remove(root: string) {
-	rmSync(root, { recursive: true, force: true });
-	rmSync(`${root}.owner`, { force: true });
-}
-
-/** Reap dead owners' snapshots in the private review directory and private refs in this clone. */
-export function reapAbandoned(root: string, env: NodeJS.ProcessEnv): void {
-	const dir = reviewDirectory(env);
-	for (const name of readdirSync(dir)) {
-		if (!/^review-[a-zA-Z0-9]+\.owner$/.test(name)) continue;
-		const file = join(dir, name);
-		try {
-			const owner = parseOwner(readFileSync(file, "utf8"));
-			if (owner && !alive(owner)) remove(file.slice(0, -".owner".length));
-		} catch (error) {
-			// Another review may have finished or reaped it since the directory listing.
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-	}
+/** Delete the private refs that killed fetches left in this clone. */
+export function reapRefs(root: string): void {
 	const refs = git(root, ["for-each-ref", "--format=%(refname)", "refs/quest/base", "refs/quest/fetch"]);
 	for (const ref of refs.split("\n")) {
 		const pid = Number(/^refs\/quest\/(?:base|fetch)\/(\d+)(?:-|$)/.exec(ref)?.[1]);
-		if (pid && !running(pid)) git(root, ["update-ref", "-d", ref], { hooks: false });
+		if (pid && !alive(pid)) git(root, ["update-ref", "-d", ref], { hooks: false });
 	}
 }

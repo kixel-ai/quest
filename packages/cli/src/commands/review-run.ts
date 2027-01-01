@@ -13,6 +13,7 @@ import { skip } from "../review/errors";
 import type { ReviewHarness } from "../review/harness";
 import { queueReview } from "../review/queue";
 import {
+	closedPulls,
 	commitReview,
 	pullMerged,
 	pullModels,
@@ -212,6 +213,7 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 					: (context, base, branch, baseSha) => requirePosting(context, base, branch, baseSha, github),
 				// Keep checkout-only runs possible without a forge login.
 				merged: own ? undefined : (pull) => pullMerged(pull, github),
+				closed: (pulls) => closedPulls(pulls, github),
 				// Only a named PR requires a forge lookup for a checkout's own build.
 				author: own && !selected ? undefined : (context, base, branch) => reviewAuthor(context, base, branch, github),
 				identify: own ? (context, base, branch) => pullOn(context, base, branch, github).catch(() => null) : undefined,

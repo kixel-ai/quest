@@ -4,7 +4,7 @@ import type { Size } from "@kixel-ai/quest-core/doc";
 import { sameModel } from "../telemetry/models-record";
 import { ReviewInputError } from "./errors";
 import type { ReviewHarness } from "./harness";
-import { type Ladder, ladders, type ReviewModel, reviewLadder } from "./models";
+import { type Ladder, type Ladders, type ReviewModel, reviewLadder } from "./models";
 
 /** What picks a round's reviewer from its size's list. */
 interface Choice {
@@ -18,8 +18,12 @@ interface Choice {
  * for: the ladder's first entry, or `--harness`'s first, with `--model` and `--effort` overriding its model and effort.
  * A `--model` the ladder names runs on its own entry's harness and effort; one it does not runs at that first entry's.
  */
-export function pickReviewer(level: Size, choice: Choice): { picked: ReviewModel; at: number } {
-	const list = ladders().reviews[level].models;
+export function pickReviewer(
+	reviews: Ladders["reviews"],
+	level: Size,
+	choice: Choice,
+): { picked: ReviewModel; at: number } {
+	const list = reviews[level].models;
 	const ours = list.filter((e) => choice.harness === undefined || e.harness === choice.harness);
 	const named = choice.model === undefined ? undefined : ours.find((e) => sameModel(e.model, choice.model!));
 	const entry = named ?? ours[0];
@@ -46,6 +50,7 @@ interface Lineup {
  * in `owed` hold findings only they settle, so they rank within the seats, a backup among them.
  */
 export function seating(
+	reviews: Ladders["reviews"],
 	level: Size,
 	choice: Choice,
 	guarded: boolean,
@@ -53,9 +58,9 @@ export function seating(
 	owed: ReadonlySet<ReviewHarness> = new Set(),
 	opusXhigh = false,
 ): Lineup {
-	const ladder = reviewLadder(level, guarded, docsOnly, opusXhigh);
+	const ladder = reviewLadder(reviews, level, guarded, docsOnly, opusXhigh);
 	if (choice.harness !== undefined) {
-		const { picked } = pickReviewer(level, choice);
+		const { picked } = pickReviewer(reviews, level, choice);
 		return { ladder: { seats: 1, models: [picked] }, named: picked };
 	}
 	if (ladder.models.length < ladder.seats)
@@ -69,7 +74,7 @@ export function seating(
 		return { seats: ladder.seats, models: [...models.filter((each) => first.includes(each)), ...rest] };
 	};
 	if (choice.model === undefined && choice.effort === undefined) return { ladder: ranked(ladder.models) };
-	const { picked, at } = pickReviewer(level, choice);
+	const { picked, at } = pickReviewer(reviews, level, choice);
 	const rest = ladder.models.filter((_, i) => i !== at);
 	return { ladder: ranked([picked, ...rest], picked), named: picked };
 }

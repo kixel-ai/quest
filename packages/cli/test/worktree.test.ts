@@ -1,13 +1,11 @@
 import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { hostname } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { claudeSandbox } from "../src/review/claude-sandbox";
-import { isolatedSnapshot, reapAbandoned } from "../src/review/worktree";
+import { reapAbandoned } from "../src/review/scratch";
+import { isolatedSnapshot } from "../src/review/worktree";
 import { nativeRealpath } from "../src/sys/path";
-import { save } from "../src/sys/state-io";
 import { tempDir } from "./fixture";
 import { git, write } from "./review-fakes";
 
@@ -38,7 +36,7 @@ test.each(["sha1", "sha256"])("a %s snapshot borrows only objects and ignores ch
 	const env = { ...process.env, HOME: tempDir() };
 	const dir = await isolatedSnapshot(checkout, head, base, env, async (snapshot) => {
 		const { root } = snapshot;
-		reapAbandoned(checkout, env);
+		reapAbandoned(env);
 		expect(git(root, "rev-parse", "--show-object-format")).toBe(format);
 		expect(git(root, "rev-parse", "HEAD")).toBe(head);
 		expect(git(root, "merge-base", base, "HEAD")).toBe(base);
@@ -72,30 +70,6 @@ test("a snapshot stops at the caller's shallow boundary even when older objects 
 		expect(git(root, "rev-list", "HEAD")).toBe(head);
 		expect(git(root, "show", `${base}:file`)).toBe("before");
 	});
-});
-
-test("a review reaps dead snapshots of any repository, but only in its own review directory", async () => {
-	const [mine, other] = [history("sha1"), history("sha1")];
-	const shared: NodeJS.ProcessEnv = { ...process.env, QUEST_REVIEW_DIR: undefined };
-	const isolated = { ...shared, QUEST_REVIEW_DIR: tempDir() };
-	const dead = { host: hostname(), pid: spawnSync(process.execPath, ["-e", ""]).pid, start: "0" };
-	for (const env of [isolated, shared])
-		await isolatedSnapshot(other.repo, other.head, other.base, env, async ({ root }) => {
-			save(`${root}.owner`, dead);
-			if (env === isolated) {
-				reapAbandoned(mine.repo, shared);
-				expect(existsSync(root)).toBe(true);
-			}
-			// Another review on this host may reap the shared one first.
-			reapAbandoned(mine.repo, env);
-			expect(existsSync(root)).toBe(false);
-			expect(existsSync(`${root}.owner`)).toBe(false);
-		});
-});
-
-test.each(["", " ", "reviews", "./reviews"])("QUEST_REVIEW_DIR=%j is refused as not absolute", (dir) => {
-	const env = { ...process.env, QUEST_REVIEW_DIR: dir };
-	expect(() => reapAbandoned(tempDir(), env)).toThrow("QUEST_REVIEW_DIR must be an absolute path");
 });
 
 /** A clone with every commit of `repo` but only the blobs of `checkout`, or not even the trees of the rest. */

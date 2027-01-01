@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
-import { attemptStall } from "../src/review/stall";
+import { recordedStall } from "../src/review/stall";
 
 /** The pick's turn in a run, `id` as `session:round`, with one finding, open unless `carriedTo` a later turn. */
 function run(
@@ -32,7 +32,7 @@ test("recorded attempts stall at 3 open rounds in one session or a finding carri
 		["carried twice", [run("a:1", { carriedTo: "b:1" }), run("b:1", { carriedTo: "c:1" }), run("c:1")], CARRIED],
 		["carried once", [run("a:1"), run("b:1", { carriedTo: "c:1" }), run("c:1")], ROUNDS],
 	];
-	expect(cases.map(([name, attempts]) => [name, attemptStall(attempts)])).toEqual(
+	expect(cases.map(([name, attempts]) => [name, recordedStall(attempts)])).toEqual(
 		cases.map(([name, , stall]) => [name, stall]),
 	);
 });
@@ -40,33 +40,33 @@ test("recorded attempts stall at 3 open rounds in one session or a finding carri
 test("an acceptance, which sorts last, is no round", () => {
 	const accepted = run("c:3");
 	accepted.seats[0]!.open = false;
-	expect(attemptStall([run("a:1"), run("b:2"), run("c:3"), accepted])).toBe(ROUNDS);
-	expect(attemptStall([run("a:1"), run("b:2"), accepted])).toBeNull();
+	expect(recordedStall([run("a:1"), run("b:2"), run("c:3"), accepted])).toBe(ROUNDS);
+	expect(recordedStall([run("a:1"), run("b:2"), accepted])).toBeNull();
 });
 
 test("only the latest attempts count, though a finding raised before them may be carried through both", () => {
 	const three = [run("a:1"), run("b:2"), run("c:3")];
-	expect([0, 2, 3, 9].map((latest) => attemptStall(three, latest))).toEqual([null, null, ROUNDS, ROUNDS]);
+	expect([0, 2, 3, 9].map((latest) => recordedStall(three, latest))).toEqual([null, null, ROUNDS, ROUNDS]);
 	const carried = [run("a:1", { carriedTo: "b:1" }), run("b:1", { carriedTo: "c:1" }), run("c:1")];
-	expect([0, 1, 2].map((latest) => attemptStall(carried, latest))).toEqual([null, null, CARRIED]);
+	expect([0, 1, 2].map((latest) => recordedStall(carried, latest))).toEqual([null, null, CARRIED]);
 });
 
 test("unordered replay passes and duplicate uploads do not reset or add failing attempts", () => {
 	const replay = { ...run("replay:1", { open: false }), ordered: false };
 	const duplicate = run("b:2");
-	expect(attemptStall([run("a:1"), replay, duplicate, duplicate, run("c:3")])).toBe(ROUNDS);
+	expect(recordedStall([run("a:1"), replay, duplicate, duplicate, run("c:3")])).toBe(ROUNDS);
 });
 
 test("alternating open seats count as one PR-level failing streak", () => {
 	expect(
-		attemptStall([run("a:1", { seat: "pick" }), run("b:1", { seat: "second" }), run("c:1", { seat: "pick" })]),
+		recordedStall([run("a:1", { seat: "pick" }), run("b:1", { seat: "second" }), run("c:1", { seat: "pick" })]),
 	).toBe(ROUNDS);
 });
 
 test("an attested passing acceptance resets the failing streak", () => {
 	const accepted = { ...run("c:3"), ordered: true };
 	accepted.seats[0]!.open = false;
-	expect(attemptStall([run("a:1"), run("b:2"), accepted, run("d:4")])).toBeNull();
+	expect(recordedStall([run("a:1"), run("b:2"), accepted, run("d:4")])).toBeNull();
 });
 
 test("an acceptance of the round before it resets the streak and the findings carried to it", () => {
@@ -76,10 +76,10 @@ test("an acceptance of the round before it resets the streak and the findings ca
 		return attempt;
 	};
 	const three = [run("a:1"), run("b:2"), run("c:3")];
-	expect(attemptStall([...three, accepted("c:3")])).toBeNull();
-	expect(attemptStall([...three, accepted("c:3"), run("d:4"), run("e:5")])).toBeNull();
-	expect(attemptStall([...three, accepted("c:3"), run("d:4"), run("e:5"), run("f:6")])).toBe(ROUNDS);
+	expect(recordedStall([...three, accepted("c:3")])).toBeNull();
+	expect(recordedStall([...three, accepted("c:3"), run("d:4"), run("e:5")])).toBeNull();
+	expect(recordedStall([...three, accepted("c:3"), run("d:4"), run("e:5"), run("f:6")])).toBe(ROUNDS);
 	const carried = [run("a:1", { carriedTo: "b:1" }), run("b:1", { carriedTo: "c:1" }), run("c:1")];
-	expect(attemptStall(carried)).toBe(CARRIED);
-	expect(attemptStall([...carried, accepted("c:1")])).toBeNull();
+	expect(recordedStall(carried)).toBe(CARRIED);
+	expect(recordedStall([...carried, accepted("c:1")])).toBeNull();
 });

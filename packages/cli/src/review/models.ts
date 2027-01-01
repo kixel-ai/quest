@@ -5,7 +5,8 @@
 import { type Doc, type QuestRole, questRole, SIZES, type Size, size } from "@kixel-ai/quest-core/doc";
 import { drawExperiment, type Experiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
-import { ingestTarget } from "../telemetry/tokens";
+import { ingestPath, ingestTarget } from "../telemetry/tokens";
+import { INGEST_TOKEN, INGEST_URL } from "../telemetry/variables";
 import type { ReviewHarness } from "./harness";
 import { type ModelsConfig, modelsFile, readModelsConfig } from "./models-config";
 import type { Model } from "./roles";
@@ -93,14 +94,13 @@ export interface Ladders {
 
 /**
  * The built-in ladders with each size `config` names replaced. A surface with any ladder of its own draws no built-in
- * A/B at any size. Otherwise the host opts in or out explicitly, defaulting to whether it reports telemetry.
+ * A/B at any size. Otherwise the host opts in or out explicitly, defaulting to whether `env` reports telemetry.
  */
-export function resolveLadders({
-	writers = {},
-	advice = {},
-	reviews = {},
-	experiments = ingestTarget(process.env) !== null,
-}: ModelsConfig): Ladders {
+function resolveLadders(
+	{ writers = {}, advice = {}, reviews = {}, experiments }: ModelsConfig,
+	env: NodeJS.ProcessEnv,
+): Ladders {
+	experiments ??= ingestTarget(env) !== null;
 	const draws = (own: object) => experiments && Object.keys(own).length === 0;
 	return {
 		writers: { ...WRITERS, ...writers },
@@ -113,25 +113,33 @@ export function resolveLadders({
 const resolved = new Map<string, Ladders>();
 
 /**
- * Resolve this host's models.json and telemetry default once per process so all rounds of a review agree.
+ * The ladders `env` names, by its models.json and telemetry target. Each environment's files are read once per process, so
+ * all rounds of a review agree.
  */
-export function ladders(): Ladders {
-	const file = modelsFile(process.env);
-	const held = resolved.get(file.path);
+export function ladders(env: NodeJS.ProcessEnv = process.env): Ladders {
+	const file = modelsFile(env);
+	const key = JSON.stringify([file.path, file.named, ingestPath(env), env[INGEST_URL], env[INGEST_TOKEN]]);
+	const held = resolved.get(key);
 	if (held) return held;
-	const read = resolveLadders(readModelsConfig(file));
-	resolved.set(file.path, read);
+	const read = resolveLadders(readModelsConfig(file), env);
+	resolved.set(key, read);
 	return read;
 }
 
 /**
- * `level`'s ladder, seating two when `guarded`: a contributor's PR, a change to a protected path or the code owners, or any PR
+ * `level`'s ladder among `reviews`, seating two when `guarded`: a contributor's PR, a change to a protected path or the code owners, or any PR
  * into a base whose `quest.toml` sets `[repo] review = "guarded"`.
  * Any other of documents alone (`docsOnly`) seats one, at the level's effort. `opusXhigh` raises Claude's `high`
  * effort to `xhigh` for the reviewer effort pilot on unguarded M–XL writer PRs.
  */
-export function reviewLadder(level: Size, guarded: boolean, docsOnly: boolean, opusXhigh = false): Ladder<ReviewModel> {
-	const base = ladders().reviews[level];
+export function reviewLadder(
+	reviews: Ladders["reviews"],
+	level: Size,
+	guarded: boolean,
+	docsOnly: boolean,
+	opusXhigh = false,
+): Ladder<ReviewModel> {
+	const base = reviews[level];
 	const models = opusXhigh
 		? base.models.map((each) =>
 				each.harness === "claude" && each.effort === "high" ? { ...each, effort: "xhigh" } : each,

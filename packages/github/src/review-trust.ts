@@ -288,9 +288,9 @@ function uncoveredBy(
 	}
 	const on = `the ${REVIEW_CONTEXT} status on ${counted.oid}`;
 	const verdict = `${String(counted.status.state).toLowerCase()}: ${String(counted.status.description)}`;
-	// Which status is newest on the head's diff is unresolved, so the message claims none is.
+	// Which writer's status is newest on the head's diff is unresolved, so the message claims none is.
 	if (counted.state !== "current" && counted.state !== "diff-identical")
-		return `${on}, ${verdict}, may be outweighed by a newer status on a diff GitHub cannot compare${also}`;
+		return `${on}, ${verdict}, may be outweighed by a newer status whose diff or author GitHub cannot show${also}`;
 	if (!counted.passed) return `${on}, the newest on its diff, is ${verdict}${also}`;
 	return null;
 }
@@ -299,7 +299,7 @@ function uncoveredBy(
 interface Counted {
 	/** The commit the status is on. */
 	oid: string;
-	/** `current` on the head, `diff-identical` on another commit with the head's diff, `stale` on one with another diff, `unknown` when GitHub cannot compare them. */
+	/** `current` on the head, `diff-identical` on another commit with the head's diff, `stale` on one with another diff, `unknown` when GitHub cannot compare them, or will not show whether whoever set a newer status on the head's diff can push. */
 	state: ReviewRecord["state"];
 	/** Whether the status attests a recorded success: a newer round on the head's diff outweighs an earlier pass. */
 	passed: boolean;
@@ -367,6 +367,8 @@ export async function countedReview(
 		}
 	};
 	let diff: Promise<string | null> | undefined;
+	// Whether a newer status on the head's diff may be a writer's, for all GitHub shows of who set it.
+	let unreadable = false;
 	for (const each of statuses) {
 		if (each.oid !== head && merged) {
 			rest.push({ each, known: false });
@@ -388,16 +390,18 @@ export async function countedReview(
 		}
 		// Only a writer's status, bound to the diff it reviewed, says anything about the head.
 		const bound = await boundStatus(github, pr, each.oid, each.status, { bind: !merged, report });
-		if (typeof bound === "string") {
-			skipped.push(bound);
+		if ("why" in bound) {
+			skipped.push(bound.why);
+			unreadable ||= bound.unreadable;
 			continue;
 		}
 		// A newer status whose diff cannot be compared may supersede this one, so it is not known to cover the head, unless
 		// its creator is known not to be a writer. A permission that cannot be read leaves it doubted.
-		let doubted = false;
+		let doubted = unreadable;
 		for (const other of rest) {
+			if (doubted) break;
 			if (other.known) continue;
-			let fault: Awaited<ReturnType<typeof writerFault>> | undefined;
+			let fault: Fault | null | undefined;
 			try {
 				fault = await writerFault(github, pr, other.each.oid, other.each.status);
 			} catch (error) {
@@ -408,7 +412,6 @@ export async function countedReview(
 			if (fault === undefined || fault === null || fault.unreadable) {
 				if (fault?.unreadable) skipped.push(fault.why);
 				doubted = true;
-				break;
 			}
 		}
 		const state = doubted ? "unknown" : each.oid === head ? "current" : "diff-identical";
@@ -428,7 +431,7 @@ export async function countedReview(
 		for (const { each, known } of rest) {
 			if (each.status.state !== "SUCCESS") continue;
 			const bound = await boundStatus(github, pr, each.oid, each.status, { bind: !merged, report });
-			if (typeof bound === "string") skipped.push(bound);
+			if ("why" in bound) skipped.push(bound.why);
 			else
 				return {
 					counted: {
@@ -484,7 +487,7 @@ export async function reviewAttestation(
 	for (const { oid, status } of statuses) {
 		if (status.state !== "SUCCESS") continue;
 		const bound = await boundStatus(github, pr, oid, status, { bind: true, report: false });
-		if (typeof bound !== "string") return { ...read(bound), askFirst: null };
+		if (!("why" in bound)) return { ...read(bound), askFirst: null };
 	}
 	return null;
 }
@@ -590,18 +593,21 @@ interface Attested {
 	security?: Security;
 }
 
-/**
- * Why the user who set a `quest review` status on `sha` cannot count, or null when they have write access. `unreadable`
- * marks a permission GitHub refused to show, which says nothing of whether they can write.
- */
+/** Why a status counts for nothing. `unreadable` marks a permission GitHub refused to show, so a writer may have set it. */
+interface Fault {
+	why: string;
+	unreadable: boolean;
+}
+
+/** Why the user who set a `quest review` status on `sha` cannot count, or null when they have write access. */
 async function writerFault(
 	github: GitHubReader,
 	pr: PullRequest,
 	sha: string,
 	status: ObjectValue,
-): Promise<{ why: string; unreadable: boolean } | null> {
+): Promise<Fault | null> {
 	const { creator } = status;
-	const fault = (why: string, unreadable = false) => ({ why, unreadable });
+	const fault = (why: string, unreadable = false): Fault => ({ why, unreadable });
 	if (creator == null) return fault(`the account that set the ${REVIEW_CONTEXT} status on ${sha} is gone`);
 	const { __typename: kind, login } = object(creator);
 	const name = String(login);
@@ -633,7 +639,7 @@ async function bindingFault(
 	if (!compared.ok) return `GitHub cannot compare ${sha} with ${pr.base} (HTTP ${compared.status})`;
 	const from = string(object(object(await compared.json()).merge_base_commit).sha);
 	// The status lives in this repository, so its target's diff binds it, whatever name the reader's remote gives it.
-	if (!String(targetUrl).toLowerCase().endsWith(`/compare/${from}...${sha}`))
+	if (!String(targetUrl).toLowerCase().endsWith(`/compare/${from}...${sha}`.toLowerCase()))
 		return `the ${REVIEW_CONTEXT} status on ${sha} attests another diff than ${pr.base}'s, from ${from}: ${String(targetUrl)}`;
 	return null;
 }
@@ -648,10 +654,11 @@ async function boundStatus(
 	sha: string,
 	status: ObjectValue,
 	{ bind, report }: { bind: boolean; report: boolean },
-): Promise<Attested | string> {
+): Promise<Attested | Fault> {
 	const { description, targetUrl } = status;
 	const fault = await writerFault(github, pr, sha, status);
-	if (fault !== null) return fault.why;
+	if (fault !== null) return fault;
+	const unbinding = (why: string): Fault => ({ why, unreadable: false });
 	// A merged PR has no diff to compare: its merge base moved with the landing, so only its writer binds a status.
 	if (bind) {
 		let unbound: string | null;
@@ -661,15 +668,15 @@ async function boundStatus(
 			// A deadline is the caller's to handle, as is an outage for the gate, which would take it for a missing review;
 			// any other failure leaves the status unverified, not the PR unread.
 			if (error instanceof GitHubDeadline || (!report && unanswered(error)) || !(error instanceof Error)) throw error;
-			return `GitHub cannot compare ${sha} with ${pr.base}: ${error.message}`;
+			return unbinding(`GitHub cannot compare ${sha} with ${pr.base}: ${error.message}`);
 		}
-		if (unbound !== null) return unbound;
+		if (unbound !== null) return unbinding(unbound);
 	}
 	const attested = ATTESTED.exec(typeof description === "string" ? description : "");
 	// A writer's failure holds whatever its text, so wording this quest predates never revives an earlier pass.
 	if (attested === null && status.state === "FAILURE") return { askFirst: null };
 	if (attested === null)
-		return `the ${REVIEW_CONTEXT} status on ${sha} attests no review quest reads: ${String(description)}`;
+		return unbinding(`the ${REVIEW_CONTEXT} status on ${sha} attests no review quest reads: ${String(description)}`);
 	return {
 		askFirst: attestedGates(attested[4]),
 		...(attested[3] !== undefined && { decisions: true as const }),

@@ -1,6 +1,7 @@
 // `quest review range`: one reviewer's reading of a commit range, which no branch, PR, or record holds.
 
-import { dirname } from "node:path";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../sys/git";
@@ -8,11 +9,11 @@ import { ReviewInputError, ReviewRefusal } from "./errors";
 import { DIFF_FLAGS, emptyTree, requireAttrSource } from "./history";
 import { baseRules } from "./instructions";
 import { DEFAULT_SIZE, type ReviewModel } from "./models";
+import { reapAbandoned } from "./scratch";
 import { runSeats, SeatFailure } from "./seats";
-import { lockScratch } from "./state";
 import { decision, type ReviewDependencies, round } from "./types";
 import { digest } from "./values";
-import { isolatedSnapshot, reapAbandoned } from "./worktree";
+import { isolatedSnapshot, reapRefs } from "./worktree";
 
 const { reviewer, model, effort, session, usage, score, rationale, recommendation, findings, notes } = round.shape;
 
@@ -59,7 +60,8 @@ export async function auditRange(
 ): Promise<Audit> {
 	const checkout = git(at, ["rev-parse", "--show-toplevel"]);
 	requireAttrSource();
-	reapAbandoned(checkout, env);
+	reapAbandoned(env, warn);
+	reapRefs(checkout);
 	const commit = (flag: string, value: string) => {
 		const found = git(checkout, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${value}^{commit}`], {
 			allowFailure: true,
@@ -76,19 +78,21 @@ export async function auditRange(
 	if (shared.status !== 0) throw new ReviewRefusal(`${head} shares no history with ${base}`);
 	const mergeBase = shared.stdout.trim();
 	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	const scratch = await lockScratch(common, JSON.stringify(["range", base, head, seat]), { signal, warn });
+	const dir = join(common, "quest", "review");
+	mkdirSync(dir, { recursive: true });
 	try {
 		return await isolatedSnapshot(
 			checkout,
 			head,
 			base,
 			env,
-			async ({ root, parent }, isolated) => {
+			async ({ root, parent, scratch: tree }, isolated) => {
 				const { files, rules } = baseRules(root, base, mergeBase, head);
 				const [done] = await runSeats(
 					{
 						root,
 						parent,
+						scratch: tree,
 						// No branch can take a commit's name, so no PR is ever credited with the session.
 						branch: head,
 						level: DEFAULT_SIZE,
@@ -106,8 +110,7 @@ export async function auditRange(
 						decided: [],
 						quest: null,
 						writers: [],
-						dir: dirname(scratch.prefix),
-						diffs: scratch.prefix,
+						dir,
 						env: isolated,
 						transport,
 						queued: (spent) => queue({ ...spent, branch: head, cwd: checkout }),
@@ -140,11 +143,9 @@ export async function auditRange(
 					askFirst,
 				};
 			},
-			signal,
+			{ signal, warn },
 		);
 	} catch (error) {
 		throw error instanceof SeatFailure ? error.failure : error;
-	} finally {
-		scratch.release();
 	}
 }

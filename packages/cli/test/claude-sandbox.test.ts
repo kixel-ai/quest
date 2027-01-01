@@ -10,8 +10,8 @@ import { agySettings } from "../src/review/harnesses/agy";
 import { claude, claudeFlags } from "../src/review/harnesses/claude";
 import { codexPermissions } from "../src/review/harnesses/codex";
 import { cachedReadiness } from "../src/review/host";
-import { diffDirectory, workspace } from "../src/review/process";
 import { gitSettings } from "../src/review/sandbox-env";
+import { reviewDirectory, withScratch } from "../src/review/scratch";
 import { onTestEnd, tempDir } from "./fixture";
 import { fakes, git, inProcess, quest, setup } from "./review-fakes";
 
@@ -125,6 +125,7 @@ function flags(root: string, home: string, extra: { trusted?: boolean; tools?: s
 	const argv = claudeFlags({
 		mergeBase: "",
 		root,
+		scratch: join(home, "scratch"),
 		instructions: "i",
 		model: "m",
 		effort: "low",
@@ -265,7 +266,7 @@ test.skipIf(process.platform === "win32")("QUEST_REVIEW_DIR is hidden beside the
 	mkdirSync(bin);
 	writeFileSync(join(bin, "rg"), "", { mode: 0o755 });
 	const env = { HOME: home, QUEST_REVIEW_DIR: reviews, PATH: [bin, process.env.PATH].join(delimiter) };
-	expect(dirname(diffDirectory(env, "seat"))).toBe(reviews);
+	expect(reviewDirectory(env)).toBe(reviews);
 	const { filesystem, credentials } = confine(root, env).sandbox;
 	expect(filesystem.denyRead).toContain(reviews);
 	expect(filesystem.allowRead).not.toContain(bin);
@@ -290,18 +291,22 @@ test.skipIf(process.platform !== "linux")("nested denied temporary paths collaps
 	expect(profile).not.toContain(`${JSON.stringify(nested)}="deny"`);
 });
 
-test.skipIf(process.platform !== "linux")("hides sibling review workspaces from Claude", () => {
+test.skipIf(process.platform !== "linux")("hides the rest of its run's tree and every other run's from Claude", () => {
 	const { root, home } = layout();
-	const sibling = workspace({ "change.patch": "private" }, {});
-	onTestEnd(async () => rmSync(sibling, { recursive: true, force: true }));
-	const readable = diffDirectory({}, sibling);
-	mkdirSync(readable);
-	onTestEnd(async () => rmSync(readable, { recursive: true, force: true }));
-	writeFileSync(join(sibling, "rg"), "", { mode: 0o755 });
-	const { denyRead, allowRead } = confine(root, { HOME: home, PATH: sibling }, true, readable).sandbox.filesystem;
-	expect(denyRead).toContain(dirname(sibling));
-	expect(allowRead).toContain(readable);
-	expect(allowRead.some((dir) => inside(sibling, dir))).toBe(false);
+	return withScratch({}, (sibling) =>
+		withScratch({}, async (scratch) => {
+			const readable = join(scratch, "pick", "diff");
+			const second = join(scratch, "second", "diff");
+			for (const dir of [readable, second]) mkdirSync(dir, { recursive: true });
+			for (const dir of [sibling, second]) writeFileSync(join(dir, "rg"), "", { mode: 0o755 });
+			const env = { HOME: home, PATH: [sibling, second].join(delimiter) };
+			const { denyRead, allowRead } = confine(root, env, true, readable).sandbox.filesystem;
+			expect(denyRead).toContain(dirname(sibling));
+			expect(allowRead).toContain(readable);
+			for (const hidden of [sibling, second, join(scratch, "pick", "claude")])
+				expect(allowRead.some((dir) => inside(hidden, dir))).toBe(false);
+		}),
+	);
 });
 
 test.skipIf(process.platform !== "linux")("keeps the Codex executable when its install is under CODEX_HOME", () => {
@@ -316,7 +321,7 @@ test.skipIf(process.platform !== "linux")("keeps the Codex executable when its i
 	const runtime = join(home, "runtime");
 	mkdirSync(runtime);
 	const settings = { ...env, XDG_RUNTIME_DIR: runtime };
-	const readable = diffDirectory(settings, "nested");
+	const readable = join(reviewDirectory(settings), "review-nested", "pick", "diff");
 	const filesystem = codexPermissions(root, settings, readable);
 	const profile = filesystem.find((arg) => arg.startsWith("permissions.quest_review.filesystem="));
 	for (const path of [join(install, "codex"), readable, root])
@@ -387,7 +392,7 @@ test.skipIf(process.platform !== "darwin")("keeps CODEX_HOME denied around its c
 		XDG_RUNTIME_DIR: runtime,
 		PATH: [bin, process.env.PATH].join(delimiter),
 	};
-	const readable = diffDirectory(env, "nested");
+	const readable = join(reviewDirectory(env), "review-nested", "pick", "diff");
 	const profile = codexPermissions(root, env, readable).find((arg) =>
 		arg.startsWith("permissions.quest_review.filesystem="),
 	);
@@ -408,7 +413,8 @@ test("no reviewer runs on a clone inside a directory its rules let it read", () 
 	const clone = join(cargo, "git", "clone");
 	mkdirSync(clone, { recursive: true });
 	const env = { HOME: home, CARGO_HOME: cargo, PATH: process.env.PATH };
-	const context = { mergeBase: "", root, instructions: "", model: "", effort: "", schema: {}, schemaFile: "", env };
+	const unused = { mergeBase: "", instructions: "", model: "", effort: "", schema: {}, schemaFile: "", scratch: "" };
+	const context = { ...unused, root, env };
 	for (const run of [
 		(parent: string[]) => claudeSandbox({ root, parent, env, temporary: "/turn", credentials: [], trusted: true }),
 		(parent: string[]) => codexPermissions(root, env, undefined, parent),

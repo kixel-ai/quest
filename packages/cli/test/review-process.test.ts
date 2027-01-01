@@ -31,9 +31,10 @@ fakes("a review reads the same from child processes as from the in-process fakes
 				.replaceAll(home, "HOME")
 				.replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "SESSION")
 				.replace(/thread-[0-9a-f]{8}/g, "thread-later")
-				.replace(/quest-claude-[0-9a-f]{16}/g, "quest-claude-TEMPORARY")
-				.replace(/diff-[0-9a-f]{16}/g, "diff-SEAT")
-				.replace(/review-[A-Za-z0-9]{6}/g, "review-WORKSPACE");
+				.replace(/\/tmp\/review-[A-Za-z0-9]{6}/g, "/tmp/review-CANARY")
+				.replace(/review-[0-9a-f]{8}/g, "review-TREE")
+				.replace(/(review-TREE\/(?:pick|second))-[A-Za-z0-9]{6}/g, "$1-ATTEMPT")
+				.replace(/turn-[A-Za-z0-9]{6}/g, "turn-WORKSPACE");
 		const first = await quest("--root", s.repo, "review");
 		write(s.repo, "src/lib.ts", "export const x = 4;\n");
 		git(s.repo, "commit", "-qam", "fix", "--date", "2026-10-01T00:00:00Z");

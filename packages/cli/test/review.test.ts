@@ -5,7 +5,7 @@ import { parseReviews, type ReviewUpload } from "@kixel-ai/quest-core/reviews";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { ReviewOutageError } from "../src/review/errors";
 import { pickReviewer } from "../src/review/lineup";
-import { fill, higher, type Model, REVIEWS, reviewLadder } from "../src/review/models";
+import { fill, higher, ladders, type Model, REVIEWS, reviewLadder } from "../src/review/models";
 import {
 	CLAUDE_LOGGED_OUT,
 	CODEX_LOGGED_OUT,
@@ -35,7 +35,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	const rank = (e: Model) => EFFORTS.indexOf(e.effort);
 	for (const [i, level] of SIZES.entries()) {
 		// A guarded change seats two of different families at every size.
-		const { seats, models } = reviewLadder(level, true, false);
+		const { seats, models } = reviewLadder(ladders().reviews, level, true, false);
 		expect(seats).toBe(2);
 		expect(REVIEWS[level].seats).toBe(level === "XS" || level === "S" ? 1 : 2);
 		expect(new Set(models.map((e) => e.harness)).size).toBe(models.length);
@@ -51,7 +51,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 		(e: Model) =>
 			!harnesses.includes(e.harness);
 	const seated = (level: Size, runs: (e: Model) => boolean, guarded = true, docsOnly = false) =>
-		named(fill(reviewLadder(level, guarded, docsOnly), runs)).map((each) => each.split(" ")[1]);
+		named(fill(reviewLadder(ladders().reviews, level, guarded, docsOnly), runs)).map((each) => each.split(" ")[1]);
 	for (const level of SIZES) {
 		expect(seated(level, () => true)).toEqual(["claude-opus-5-6", "gpt-6.3-astra"]);
 		expect(seated(level, withoutHarness("codex"))).toEqual(["claude-opus-5-6", "gemini-4-neon"]);
@@ -61,7 +61,9 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	// Documents alone seat one, with the other families as its backups, unless guarded.
 	for (const level of ["M", "L", "XL"] as const) {
 		expect(seated(level, () => true, false)).toEqual(["claude-opus-5-6", "gpt-6.3-astra"]);
-		expect(named(fill(reviewLadder(level, false, true), () => true))).toEqual(["claude claude-opus-5-6 high"]);
+		expect(named(fill(reviewLadder(ladders().reviews, level, false, true), () => true))).toEqual([
+			"claude claude-opus-5-6 high",
+		]);
 		expect(seated(level, withoutHarness("claude"), false, true)).toEqual(["gpt-6.3-astra"]);
 		expect(seated(level, () => true, true, true)).toHaveLength(2);
 	}
@@ -72,7 +74,7 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	}
 
 	const at = (level: Size) => {
-		const { harness, model, effort } = pickReviewer(level, {}).picked;
+		const { harness, model, effort } = pickReviewer(ladders().reviews, level, {}).picked;
 		return `${harness} ${model} ${effort}`;
 	};
 	expect(at("XS")).toBe("claude claude-opus-5-6 medium");
@@ -82,23 +84,23 @@ test("review levels order by size, and their ladders fill seats left to right fr
 	expect(at("XL")).toBe("claude claude-opus-5-6 high");
 
 	// A qualified --model keeps its spelling yet matches its entry.
-	expect(pickReviewer("L", { harness: "codex", model: "openai/gpt-6.3-astra" })).toEqual({
+	expect(pickReviewer(ladders().reviews, "L", { harness: "codex", model: "openai/gpt-6.3-astra" })).toEqual({
 		picked: { harness: "codex", model: "openai/gpt-6.3-astra", effort: "medium" },
 		at: 1,
 	});
 	// A listed --model runs on its own entry's harness and effort, standing in for that entry; an unlisted one at
 	// --harness's first entry.
-	expect(pickReviewer("S", { model: "claude-opus-5-6" })).toEqual({
+	expect(pickReviewer(ladders().reviews, "S", { model: "claude-opus-5-6" })).toEqual({
 		picked: { harness: "claude", model: "claude-opus-5-6", effort: "high" },
 		at: 0,
 	});
-	expect(pickReviewer("M", { harness: "claude", model: "claude-fable-5-2" }).picked).toEqual({
+	expect(pickReviewer(ladders().reviews, "M", { harness: "claude", model: "claude-fable-5-2" }).picked).toEqual({
 		harness: "claude",
 		model: "claude-fable-5-2",
 		effort: "high",
 	});
 	// --model and --effort override the picked entry.
-	expect(pickReviewer("XS", { effort: "high" }).picked).toEqual({
+	expect(pickReviewer(ladders().reviews, "XS", { effort: "high" }).picked).toEqual({
 		harness: "claude",
 		model: "claude-opus-5-6",
 		effort: "high",

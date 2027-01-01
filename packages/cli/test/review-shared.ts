@@ -193,6 +193,11 @@ export function onGitHub(
 				return result({ object: variables.file === "HEAD:quest/README.md" ? { oid: baseTip } : null });
 			if (query.includes("query ReviewBase("))
 				return result({ ref: { target: { oid: writes.liveForkTip ?? writes.forkBaseTip ?? baseTip } } });
+			if (query.includes("query PullStates(")) {
+				const asked = [...query.matchAll(/(p(\d+)): pullRequest/g)];
+				const open = (number: string) => listed().some((p) => p.number === Number(number));
+				return result(Object.fromEntries(asked.map(([, p, n]) => [p, { state: open(n) ? "OPEN" : "CLOSED" }])));
+			}
 			if (query.includes("query ReviewPull(")) {
 				const pr = pulls.find((p) => p.number === number);
 				return result({

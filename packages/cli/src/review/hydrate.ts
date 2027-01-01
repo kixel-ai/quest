@@ -5,9 +5,8 @@ import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import type { PullProgress, ReviewAttempt, ReviewedFinding, ReviewedSeat } from "@kixel-ai/quest-protocol/pr-state";
 import { ReviewInputError } from "./errors";
 import { REVIEW_HARNESSES } from "./harness";
-import type { Copy } from "./outcomes";
 import type { Open } from "./seats";
-import { acceptance } from "./stall";
+import { acceptance, findingId } from "./stall";
 import { located, type PostedOn, type SeatId, samePull, sameSeat, seatKey, type Tally } from "./types";
 import { digest } from "./values";
 
@@ -43,10 +42,6 @@ function raiser(found: ReviewedFinding, holder: SeatId, attempts: readonly Revie
 		}
 	return raised;
 }
-
-/** A posted copy's turn, as Kixel Quest names it. */
-export const turnOf = ({ harness, session, round }: Pick<Copy, "harness" | "session" | "round">) =>
-	`${harness}:${session}:${round}`;
 
 /** The turns of every run recorded on a PR. */
 export const recordedTurns = (progress: PullProgress | null) =>
@@ -94,7 +89,7 @@ export function openHydrated(
 ): Merged & { unreadable: string | undefined } {
 	let unreadable: string | undefined;
 	const attempts = progress?.attempts ?? [];
-	const outcomes = new Map(
+	const outcomes = new Map<string, ReviewedFinding["outcome"]>(
 		attempts.flatMap(({ seats }) =>
 			seats.flatMap(({ findings }) =>
 				findings.map(({ turn, finding, outcome }) => [`${turn}#${finding}`, outcome] as const),
@@ -105,7 +100,7 @@ export function openHydrated(
 		outcome != null && !(contributor && securityFinding(title));
 	const settled = local.filter(
 		({ finding, copy }) =>
-			copy !== null && samePull(copy, pull) && closed(finding.title, outcomes.get(`${turnOf(copy)}#${copy.finding}`)),
+			copy !== null && samePull(copy, pull) && closed(finding.title, outcomes.get(findingId(copy))),
 	);
 	const left = openSeats(attempts).filter(({ id }) => !known.has(id));
 	// Two runs can record one turn, as when a status is set only on a retry.
@@ -133,6 +128,7 @@ export function openHydrated(
 			return [
 				{
 					number: 0,
+					id: `${seat.id}#${finding}`,
 					finding: { file, line, severity, title, body, ...(!sameSeat(raised, holder) && { raised }) },
 					holder,
 					copy: { ...pull, harness: holder.reviewer, session, round, finding },

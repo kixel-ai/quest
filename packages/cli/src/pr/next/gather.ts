@@ -37,7 +37,7 @@ import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-
 import { landPicked } from "@kixel-ai/quest-github/signals";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
-import { attemptStall } from "../../review/stall";
+import { recordedStall } from "../../review/stall";
 import { git } from "../../sys/git";
 import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../../telemetry/pr-state";
 import { type ClaimDependencies, held, same, type Upstream, upstreamTip } from "../claims";
@@ -297,7 +297,7 @@ export async function gather(
 			unsettled.map(async ({ number }, index) => {
 				const attempts = recorded[index]?.progress.attempts ?? [];
 				const failing = status.get(number)!.checks.failing.some((check) => check.name === REVIEW_CONTEXT);
-				if (!failing || attemptStall(attempts) === null) return [number, null] as const;
+				if (!failing || recordedStall(attempts) === null) return [number, null] as const;
 				return [number, await stallSince(reader, { ...repository, number }, attempts)] as const;
 			}),
 		),
@@ -459,8 +459,8 @@ async function stallSince(
 		.filter(({ context }) => context === REVIEW_CONTEXT)
 		.map(({ state, created_at }) => ({ state, at: Date.parse(String(created_at)) }));
 	const answered = Math.max(told, ...set.filter(({ state }) => state === "success").map(({ at }) => at));
-	if (answered === -Infinity) return attemptStall(attempts);
-	return attemptStall(attempts, set.filter(({ state, at }) => state === "failure" && at > answered).length);
+	if (answered === -Infinity) return recordedStall(attempts);
+	return recordedStall(attempts, set.filter(({ state, at }) => state === "failure" && at > answered).length);
 }
 
 /** The text of each workflow file at `commit`. */

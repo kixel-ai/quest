@@ -4,6 +4,7 @@
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { changesCodeowners } from "@kixel-ai/quest-core/paths";
 import type { ReviewedRun, ReviewUpload } from "@kixel-ai/quest-core/reviews";
+import { eachPull } from "@kixel-ai/quest-github/batch";
 import { landedHeads, openPullRequests, pullsFrom } from "@kixel-ai/quest-github/claims";
 import {
 	CLOCK_SKEW,
@@ -16,6 +17,7 @@ import {
 	object,
 	repositoryPath,
 	string,
+	unanswered,
 } from "@kixel-ai/quest-github/client";
 import {
 	attestation,
@@ -489,6 +491,30 @@ export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promi
 	const repository = { owner, repo };
 	const reader = await deps.reader(repository);
 	return landed(reader, repository, pull.number);
+}
+
+/**
+ * Which of `pulls`, as Kixel Quest names them, closed, merged or not. A repository GitHub cannot show, such as a deleted
+ * one, only warns, as none of its PRs is known to have closed; an outage throws.
+ */
+export async function closedPulls(pulls: PostedOn[], deps: ClaimDependencies): Promise<PostedOn[]> {
+	const closed: PostedOn[] = [];
+	for (const repository of new Set(pulls.map((pull) => pull.repository))) {
+		const [owner, repo] = repository.split("/") as [string, string];
+		const asked = pulls.filter((pull) => pull.repository === repository);
+		try {
+			const states = await eachPull(
+				await deps.reader({ owner, repo }),
+				asked.map(({ number }) => ({ owner, repo, number })),
+				{ operation: "PullStates", select: () => "{ state }" },
+			);
+			closed.push(...asked.filter((_, i) => ["CLOSED", "MERGED"].includes(string(states[i]!.state))));
+		} catch (error) {
+			if (unanswered(error)) throw error;
+			deps.warn(`kept the reviewed heads of ${repository}'s PRs: ${(error as Error).message}`);
+		}
+	}
+	return closed;
 }
 
 async function landed(github: GitHubReader, repository: Repository, number: number): Promise<boolean> {

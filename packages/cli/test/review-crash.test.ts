@@ -2,7 +2,7 @@
 
 import { afterEach, expect } from "bun:test";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { chmodSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
@@ -119,6 +119,33 @@ fakes("a checkpoint counts only for the head it read, and never under --new", as
 	expect(await claude("--new")).toEqual([0, 1]);
 });
 
+fakes.skipIf(process.getuid?.() === 0)(
+	"a run that cannot remove its own tree still saves and records its round",
+	async () => {
+		const s = spawned(setup());
+		const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
+		stubEnv("FAKE_REPLY", PASS);
+		const reviews = tempDir();
+		stubEnv("QUEST_REVIEW_DIR", reviews);
+		// Nothing can leave the directory once Codex's turn starts, after the last tree that a run makes there.
+		const restore = intercept(s, "codex", `chmod 500 "${reviews}"`);
+		try {
+			const run = await quest("--root", s.repo, "review");
+			expect(run.code, run.stderr).toBe(0);
+			expect(run.stderr).toContain(`cannot remove ${join(reviews, "review-")}`);
+			expect(writes.posts[0]!.runs[0]!.rounds).toHaveLength(2);
+		} finally {
+			chmodSync(reviews, 0o700);
+		}
+		restore();
+		const calls = s.calls().length;
+		const again = await quest("--root", s.repo, "review", "--json");
+		expect(again.code, again.stderr).toBe(0);
+		expect(JSON.parse(again.stdout).rounds).toMatchObject([{ unchanged: true }, { unchanged: true }]);
+		for (const harness of ["claude", "codex"] as const) expect(reviewed(s.calls().slice(calls), harness)).toEqual([]);
+	},
+);
+
 fakes("reviews of one PR take turns, the later repeating the round it waited for", async () => {
 	const s = spawned(setup());
 	const writes = onGitHub(s.repo, [{ number: 11, body: "" }]);
@@ -172,7 +199,7 @@ fakes("a review refuses changes made while it waited its turn, before any review
 	expect(s.calls()).toEqual([]);
 });
 
-/** Start an audit whose Codex hangs, resolving once its turn runs, with the CLI's process and Codex's PID. */
+/** Start an audit whose Codex hangs, resolving once its turn runs, with the CLI's process, its private tree, and Codex's PID. */
 async function hanging(s: Setup) {
 	// Any other review on this host may reap a dead snapshot in the shared directory. Outside HOME, which the sandbox hides.
 	const reviews = tempDir();
@@ -206,7 +233,7 @@ async function hanging(s: Setup) {
 	const codex = await new Promise<number>((resolve) => {
 		createReadStream(fifo, "utf8").once("data", (text) => resolve(Number(text)));
 	});
-	const dir = readFileSync(`${pid}.cwd`, "utf8").trim();
+	const dir = dirname(readFileSync(`${pid}.cwd`, "utf8").trim());
 	expect(dirname(dir)).toBe(reviews);
 	return { cli, codex, dir, exited: exited.finally(restore) };
 }
@@ -218,7 +245,7 @@ const worktrees = (repo: string) =>
 		.slice(1)
 		.map((line) => line.slice("worktree ".length));
 
-fakes("SIGTERM stops the reviewer and removes the private checkout before the command exits", async () => {
+fakes("SIGTERM stops the reviewer and removes its private tree before the command exits", async () => {
 	const s = spawned(setup());
 	const { cli, codex, dir, exited } = await hanging(s);
 	expect(worktrees(s.repo)).toEqual([]);
@@ -229,11 +256,11 @@ fakes("SIGTERM stops the reviewer and removes the private checkout before the co
 	expect(stderr).toContain("review stopped by SIGTERM");
 	expect(alive(codex)).toBe(false);
 	expect(worktrees(s.repo)).toEqual([]);
-	expect(existsSync(dir)).toBe(false);
+	expect(readdirSync(dirname(dir))).toEqual([]);
 	expect(readdirSync(store(s)).filter((name) => name.includes(".lock"))).toEqual([]);
 });
 
-fakes("a killed review's checkout, refs, and lock are reaped by the next one, and a live one's are not", async () => {
+fakes("a killed review's tree, refs, and lock are reaped by the next one, and a live one's are not", async () => {
 	const s = spawned(setup());
 	const { repo } = s;
 	const { cli, codex, dir, exited } = await hanging(s);
@@ -253,7 +280,7 @@ fakes("a killed review's checkout, refs, and lock are reaped by the next one, an
 	const audit = ["review", "range", "--base", "main", "--head", "feature", "--seat", "codex/gpt-6.3-astra/low"];
 	const next = await quest("--root", repo, ...audit);
 	expect(next.code, next.stderr).toBe(0);
-	expect(existsSync(dir)).toBe(false);
+	expect(readdirSync(dirname(dir))).toEqual([]);
 	expect(worktrees(repo)).toEqual([own]);
 	expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/quest").split("\n")).toEqual([
 		`refs/quest/base/${process.pid}-1`,

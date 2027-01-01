@@ -13,7 +13,9 @@ branch, index and files alone, even with uncommitted changes. A number uses the
 upstream of `origin` or of the remote in `--base <remote>/<branch>`. The PR's
 base repository must have a matching fetch remote, and an explicit base must
 match its branch too. Quest pins the verified head at `refs/quest/pr/<number>`
-and removes the snapshot after review. Use Git object reads such as
+and removes the snapshot after review. It also pins each head it reviewed under `refs/quest/reviewed/`, so a later round
+can diff against one the author has since amended away. Once GitHub says the PR closed, a later named review deletes both, but for the heads the PR's next round would diff
+against if it reopened: the last that each of its review sessions read, and the last reviewed at all. Use Git object reads such as
 `git show <sha>:<path>` for feedback. On takeover, check out only the SHA that
 live `quest pr status <pr>` shows as `security-pass clear` or
 `exempt`. A new head or body needs a fresh check. Open a writer-owned replacement

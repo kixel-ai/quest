@@ -1,6 +1,6 @@
 // Which of the reviewers `quest` ships this host can run.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
@@ -9,8 +9,9 @@ import { logDirectory } from "../pr/waits";
 import { save } from "../sys/state-io";
 import { ReviewerUnavailableError, ReviewLimitError } from "./errors";
 import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
-import { type Transport, workspace } from "./process";
+import type { Transport } from "./process";
 import { prepare } from "./runner";
+import { withScratch } from "./scratch";
 
 const harness = s.enum(REVIEW_HARNESSES);
 const BROKEN = ["missing", "logged-out", "unsupported", "unavailable"] as const;
@@ -58,16 +59,12 @@ async function check(
 	env: NodeJS.ProcessEnv,
 	options: { signal?: AbortSignal; transport?: Transport } = {},
 ): Promise<Readiness> {
-	let dir: string | undefined;
 	try {
-		dir = workspace({}, env, harness);
-		await prepare(harness, dir, env, options);
+		await withScratch(env, (dir) => prepare(harness, dir, env, options), { harness });
 		return { harness, state: "ready" };
 	} catch (error) {
 		if (error instanceof ReviewerUnavailableError) return unavailable(error);
 		throw error;
-	} finally {
-		if (dir !== undefined) rmSync(dir, { recursive: true, force: true });
 	}
 }
 

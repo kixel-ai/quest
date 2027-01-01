@@ -174,6 +174,8 @@ export type ReviewOptions = BaseOptions & {
 		ref: string;
 		head: string;
 		branch: string;
+		/** Its base repository, as lowercase `owner/repo`. */
+		repository: string;
 		number: number;
 		/** Throw once the PR no longer has this head and base, or `body` when given. */
 		verify?(body: string | undefined): Promise<void>;
@@ -239,6 +241,8 @@ export interface ReviewDependencies {
 	 * forge, no PR counts as merged.
 	 */
 	merged?: (pull: PostedOn) => Promise<boolean>;
+	/** Which of `pulls` closed, merged or not. It throws where the forge cannot say. */
+	closed?: (pulls: PostedOn[]) => Promise<PostedOn[]>;
 	/**
 	 * One snapshot of the PR body and the author's write access, or null without an open PR, with the PR's comments,
 	 * review bodies, and inline review comments by accounts with write access, verified before any reviewer runs, since

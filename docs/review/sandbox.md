@@ -15,9 +15,8 @@ Codex uses a native permission profile with read-only access to selected paths,
 execpolicy rules. Before each review, the sandbox must read a checkout under
 `HOME` and its separate patch, block a write, strip a test variable and hide
 files in the home, login, runtime and temporary directories. On Linux it must
-also run Codex from inside the login directory. Quest stages detached Linux
-checkouts and patches under a private directory in `/var/tmp` so the sandbox
-can keep `/tmp` and the runtime directory masked. `QUEST_REVIEW_DIR`
+also run Codex from inside the login directory. On Linux, Quest keeps each run under a
+private directory in `/var/tmp`, so the sandbox can keep `/tmp` and the runtime directory masked. `QUEST_REVIEW_DIR`
 replaces that directory, as Quest's own tests do, and the sandbox hides both. It must be
 an absolute path to a directory only Quest uses, since Quest makes it private to you, and on
 Linux it must lie outside `/tmp` and the runtime directory for the real sandboxes to work. If any check fails, Codex
@@ -64,6 +63,18 @@ change cannot instruct its own reviewer. Claude Code attaches no file that a pro
 `@AGENTS.md` import, which would bring in the checkout's copy. Quest's shared review rules always come first and set the default adversarial
 stance; the base's `REVIEW.md` is optional, adds repo-specific rules, and takes
 precedence where they conflict.
+
+### Each run's directory
+
+A run keeps all it writes outside the clone in one tree, `review-<id>`, that only you can enter: the checkout, and for each
+seat its patches, Claude Code's temporary directory, and the directory each Antigravity turn runs in. A seat
+reads only the checkout, its own patches, and its own temporary directory, never another seat's or run's.
+
+The run removes its tree however it ends, short of being killed. `review-<id>.owner`, written before the tree, names the
+run's process, and a later review removes the trees of those that exited. It leaves a tree whose process still runs, or
+that it cannot prove abandoned: one from another host or PID namespace, one whose owner file is missing or unreadable, or
+one an older Quest made, as its owner file names no namespace. A tree that cannot be removed, such as one holding a file a
+command made immutable, costs no review its result: each review warns of it and tries again until you remove it.
 
 ### Claude Code's sandbox
 

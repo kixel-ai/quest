@@ -21,7 +21,8 @@ import { commitReader, orchestratorDecisions } from "@kixel-ai/quest-core/manife
 import { instructionReason } from "@kixel-ai/quest-core/paths";
 import { questDropReason } from "@kixel-ai/quest-core/pr-policy";
 import type { Routing } from "@kixel-ai/quest-core/record";
-import { securityFinding } from "@kixel-ai/quest-github/review-trust";
+import { securityFinding, type WriterComment } from "@kixel-ai/quest-github/review-trust";
+import type { PullProgress } from "@kixel-ai/quest-protocol/pr-state";
 import { mergeConflicts } from "../pr/base-merge";
 import { type GitContext, resolveGitContext } from "../pr/github";
 import { REVIEW } from "../quest/context";
@@ -47,11 +48,14 @@ import { baseRules, changedFiles, changedPaths, questOf } from "./instructions";
 import { seating } from "./lineup";
 import { fill, higher, ladders, type ReviewModel, reviewLadder } from "./models";
 import { copyOf, findingRef, mergeOutcomes } from "./outcomes";
+import { pinOf, prunePins } from "./pins";
 import { BODY_LIMIT, contributorPrompt } from "./prompt";
 import { localOpens, type ReducedState, type RoundRecord, reduceRounds, type Session } from "./reducer";
+import { reapAbandoned } from "./scratch";
 import {
 	continues,
 	matchesSeat,
+	type Open,
 	repeats,
 	runSeats,
 	type Seat,
@@ -63,7 +67,7 @@ import {
 	sparable,
 } from "./seats";
 import { floorPlanned, postedLevel, reviewSize, type Sized } from "./size";
-import { attemptStall, linkCarried, localAttempt, reducedStall } from "./stall";
+import { extend, findingId, recordedAttempts, reviewed, type Streak, stalled, turnOf } from "./stall";
 import { type Checkpoints, continued, holds, landedFor, openStore, type ReviewStore } from "./state";
 import {
 	type Change,
@@ -80,10 +84,12 @@ import {
 	unread,
 } from "./types";
 import { digest } from "./values";
-import { isolatedSnapshot, partialClone, reapAbandoned, type Snapshot } from "./worktree";
+import { isolatedSnapshot, partialClone, reapRefs, type Snapshot } from "./worktree";
 
 /** What a run reviews and where its state lives, resolved before its engine starts. */
-export interface ReviewTarget extends Snapshot {
+export interface ReviewTarget extends Omit<Snapshot, "scratch"> {
+	/** The run's private tree; absent for an acceptance, which runs no reviewer. */
+	scratch?: string;
 	/** The caller's repository, for forge lookups and session records. */
 	context: GitContext;
 	branch: string;
@@ -142,7 +148,16 @@ export async function review(
 
 	// A moved acceptance checks the Git version below, once the reviewed head is known.
 	if (accept === undefined) requireAttrSource();
-	reapAbandoned(checkout, deps.env);
+	reapAbandoned(deps.env, deps.warn);
+	reapRefs(checkout);
+
+	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	// Only a named PR pins its head. Cleaning up after others never costs this one its review.
+	if (selected && deps.closed && accept === undefined)
+		await prunePins(checkout, common, deps.closed).catch((error: Error) => {
+			if (signal?.aborted) throw error;
+			deps.warn?.(`kept the heads of closed PRs: ${error.message}`);
+		});
 
 	// The reviewer's sandbox has no network, so the base is fetched first, and the size is read from it.
 	// A fetched base's commit is the one the fetch returned; a caller's own fetch left only the tracking ref.
@@ -154,7 +169,6 @@ export async function review(
 	const { branch: baseBranch } = parseBase(context, base.ref);
 	const branch = selected?.branch ?? sessionBranch(checkout, options.branch, baseBranch);
 	const pull = (await (deps.posting ?? deps.identify)?.(context, base.ref, branch, base.sha)) ?? undefined;
-	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const checkoutHead = selected ? undefined : git(checkout, ["rev-parse", "HEAD"]);
 	if (checkoutHead !== undefined && accept === undefined) {
 		const conflicts = localConflicts(checkout, checkoutHead, base.sha);
@@ -184,7 +198,7 @@ export async function review(
 			);
 		if (accept === undefined) await selected?.verify?.(undefined);
 		const { saved, prefix, checkpoints } = store;
-		const run = (snapshot: Snapshot, env = deps.env) =>
+		const run = (snapshot: Omit<Snapshot, "scratch"> & Partial<Snapshot>, env = deps.env) =>
 			runReviewEngine(
 				{
 					...options,
@@ -203,9 +217,15 @@ export async function review(
 			);
 		const result =
 			accept === undefined
-				? await isolatedSnapshot(checkout, selected?.head ?? checkoutHead!, base.sha, deps.env, run, signal)
+				? await isolatedSnapshot(checkout, selected?.head ?? checkoutHead!, base.sha, deps.env, run, {
+						signal,
+						warn: deps.warn,
+					})
 				: await run({ root: checkout, parent: [checkout, common] });
 		store.savePending(result);
+		// The PR may have closed meanwhile, and another review dropped the pin before any saved one named it.
+		if (selected && accept === undefined)
+			git(checkout, ["update-ref", pinOf(selected, selected.head), selected.head], { hooks: false });
 		return await commit(result, store);
 	} finally {
 		store.release();
@@ -242,6 +262,7 @@ export async function runReviewEngine(
 	// Read once, before any reviewer spends a round.
 	const author = await deps.author?.(context, baseRef, branch);
 	const writerPR = pull !== undefined && author?.writer === true;
+	const { reviews, draws } = ladders(deps.env);
 	const contributor = author && !author.writer ? { login: author.login, body: author.body } : null;
 	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
 	// and before an acceptance, whose rounds read an earlier body, could publish a status for it.
@@ -336,7 +357,7 @@ export async function runReviewEngine(
 			auto &&
 			options.model === undefined &&
 			options.effort === undefined &&
-			ladders().draws.reviewer;
+			draws.reviewer;
 		return enrolled ? drawExperiment(REVIEW_OPUS_XHIGH, drawKey) : EXCLUDED;
 	};
 	const arm = drawn(level);
@@ -356,7 +377,7 @@ export async function runReviewEngine(
 		// Foreign rounds have no head. Check the whole host ladder, even for --harness.
 		// An unreadable finding blocks --responses, leaving an authorized reset as the only recovery.
 		if (contributor && !hydratedUnreadable) {
-			const { models } = reviewLadder(level, both, docsOnly, opusXhigh);
+			const { models } = reviewLadder(reviews, level, both, docsOnly, opusXhigh);
 			for (const open of discarding) {
 				if (open.head !== undefined && open.head !== head) continue;
 				const reviewer = soleSettler(open);
@@ -378,7 +399,7 @@ export async function runReviewEngine(
 	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
 	// checked before any reviewer starts.
 	if (options.accept === undefined)
-		plan(fill(seating(level, options, both, docsOnly, owed, opusXhigh).ladder, () => true));
+		plan(fill(seating(reviews, level, options, both, docsOnly, owed, opusXhigh).ladder, () => true));
 
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
@@ -424,7 +445,6 @@ export async function runReviewEngine(
 		trusted: author?.writer === true,
 		requireAttestation: options.ifNeeded === true && writerPR,
 		dir: dirname(prefix),
-		diffs: prefix,
 		env: deps.env,
 		transport: deps.transport,
 		queued,
@@ -501,7 +521,7 @@ export async function runReviewEngine(
 			(max, each) => (SIZES.indexOf(each.size) > SIZES.indexOf(max.size) ? each : max),
 		);
 		level = levelAt(acceptSized.size);
-		const required = reviewLadder(level, both, docsOnly).seats;
+		const required = reviewLadder(reviews, level, both, docsOnly).seats;
 		requireAcceptanceSeats(accepting, level, required, unneeded, retry);
 		const outstanding = accepting.flatMap((session) =>
 			session.last.findings.map((finding, index) => ({
@@ -555,8 +575,8 @@ export async function runReviewEngine(
 		};
 	}
 
-	const lineup = seating(level, options, both, docsOnly, owed, opusXhigh);
-	const required = reviewLadder(level, both, docsOnly, opusXhigh).seats;
+	const lineup = seating(reviews, level, options, both, docsOnly, owed, opusXhigh);
+	const required = reviewLadder(reviews, level, both, docsOnly, opusXhigh).seats;
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: ReviewModel) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -657,7 +677,7 @@ export async function runReviewEngine(
 	} else {
 		try {
 			done = await runSeats(
-				{ ...shared, level, routing },
+				{ ...shared, scratch: options.target.scratch!, level, routing },
 				running,
 				options.responses,
 				options.signal,
@@ -730,37 +750,9 @@ export async function runReviewEngine(
 	const state = reduceRounds(records);
 	const { tallies, decisions, runSeat } = state;
 	const rounds = done.map(({ round }) => round);
-	// Review attempts on the forge are the cross-host source of truth. Link this run's carried findings before counting,
-	// while the append-only reducer remains the source of local state and recovery.
-	const currentFailed = rounds.some(({ findings }) => findings.length > 0);
-	const currentAttempt = localAttempt(done);
-	const knownTurns = new Set(recordedTurns(progress));
-	const localAttempts = currentAttempt.seats.some(({ id }) => !knownTurns.has(id)) ? [currentAttempt] : [];
-	const allAttempts = linkCarried([...(progress?.attempts ?? []), ...localAttempts], done, opens);
-	let remoteFailures: number | null = null;
-	if (
-		checked !== undefined &&
-		deps.stallSince !== undefined &&
-		currentFailed &&
-		progress !== null &&
-		attemptStall(allAttempts) !== null
-	) {
-		try {
-			remoteFailures = await deps.stallSince(checked);
-		} catch {
-			remoteFailures = null;
-		}
-	}
-	const answered = Math.max(state.acceptedAt ?? -Infinity, ...shared.writers.map(({ at }) => Date.parse(at)));
-	const latest =
-		remoteFailures === null
-			? answered === -Infinity
-				? allAttempts.length
-				: Math.max(1, state.failedAt.filter((at) => at > answered).length)
-			: remoteFailures + (currentFailed ? 1 : 0);
-	const recordedReason = progress !== null && progress.attempts.length > 0 ? attemptStall(allAttempts, latest) : null;
-	const localReason = progress === null || progress.attempts.length === 0 ? reducedStall(state, answered) : null;
-	const stallReason = recordedReason ?? localReason;
+	const stallReason = rounds.some(({ findings }) => findings.length > 0)
+		? await stallOf(state, { rounds, opens, progress, writers: shared.writers, pull: checked }, deps)
+		: null;
 	return {
 		rounds,
 		...(unneeded ? { unneeded } : rounds.length < required && { partial: true }),
@@ -783,6 +775,42 @@ export async function runReviewEngine(
 		outcomes: mergeOutcomes(state.pending, state.superseded),
 		state,
 	};
+}
+
+/**
+ * Why the review stalled with this run's `rounds`, which left findings open, or null. The attempts on the forge are the
+ * cross-host source of truth; the clone's own log stands in where none can be read.
+ */
+async function stallOf(
+	state: ReducedState,
+	run: {
+		rounds: readonly Round[];
+		opens: readonly Open[];
+		progress: PullProgress | null;
+		writers: readonly WriterComment[];
+		pull: IdentifiedPull | undefined;
+	},
+	deps: EngineDependencies,
+): Promise<string | null> {
+	const told = Math.max(...run.writers.map(({ at }) => Date.parse(at)), -Infinity);
+	const local = (since: number) => state.streak.filter(({ at }) => at! > since).length;
+	if (run.progress === null || run.progress.attempts.length === 0) return stalled(state.streak, local(told));
+	const known = new Set(recordedTurns(run.progress));
+	// The forge holds no copy of a round this clone never posted, so a carry names the posted copy it stands for.
+	const posted = ({ copy }: Open) => (copy === null ? undefined : findingId(copy));
+	const streak = [
+		...recordedAttempts(run.progress.attempts),
+		...(run.rounds.every((round) => known.has(turnOf({ harness: round.reviewer, ...round })))
+			? []
+			: [reviewed(run.rounds, run.opens, posted)]),
+	].reduce(extend, [] as Streak);
+	if (run.pull !== undefined && deps.stallSince !== undefined && stalled(streak) !== null) {
+		// GitHub refusing its statuses leaves this clone's own count.
+		const failures = await deps.stallSince(run.pull).catch(() => null);
+		if (failures !== null) return stalled(streak, failures + 1);
+	}
+	const answered = Math.max(state.acceptedAt ?? -Infinity, told);
+	return stalled(streak, answered === -Infinity ? undefined : Math.max(1, local(answered)));
 }
 
 /** A resized or lone review cannot supply an absent seat, even if another track still holds its old round. */

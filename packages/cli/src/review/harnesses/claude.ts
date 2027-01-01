@@ -1,6 +1,6 @@
 // Claude Code as a reviewer.
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { which } from "../../sys/program";
 import { privateDirectory, saveText } from "../../sys/state-io";
@@ -217,8 +217,7 @@ async function startsSandbox(
  * Claude Code's temporary directory for one turn: its commands' output passes through files there, which they must
  * read under Seatbelt, and its usual place also holds other sessions'. Its path is the same on every turn, as flags are.
  */
-const temporary = (context: Context) =>
-	join(realpathSync("/tmp"), `quest-claude-${digest(`${context.root}\0${context.readable ?? ""}`)}`);
+const temporary = (context: Context) => join(context.scratch, "claude");
 
 /**
  * What a turn runs with beside its flags: in the checkout, with a temporary directory removed once it ends. Claude Code

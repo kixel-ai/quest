@@ -5,11 +5,22 @@ import { type AskFirst, type FindingOutcome, findingOutcomes, postedCopy } from 
 import { securityFinding } from "@kixel-ai/quest-github/review-trust";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { ReviewInputError } from "./errors";
-import { recounted, turnOf } from "./hydrate";
+import { recounted } from "./hydrate";
 import { currentSession, legacyRecord } from "./legacy";
 import { higher } from "./models";
-import { type Copy, copyOf, mergeOutcomes, remembered, same, settledOutcomes, storedOn, tallied } from "./outcomes";
+import {
+	type Copy,
+	copyOf,
+	findingRef,
+	mergeOutcomes,
+	remembered,
+	same,
+	settledOutcomes,
+	storedOn,
+	tallied,
+} from "./outcomes";
 import type { Open } from "./seats";
+import { type Attempt, extend, findingId, reviewed, type Streak, turnOf } from "./stall";
 import {
 	type ExtraSeat,
 	type Finding,
@@ -106,10 +117,8 @@ export interface ReducedState {
 	decisions: Flagged[];
 	askFirst: AskFirst[];
 	acceptedAt?: number;
-	/** One timestamp per completed run that left findings open, retained across resets and reviewer changes. */
-	failedAt: number[];
-	/** Latest local round carrying a finding the current run carried again. */
-	carriedAt?: number;
+	/** The completed runs in a row that left findings open, retained across resets and reviewer changes. */
+	streak: Streak;
 }
 
 /** The last report's numbering, before other hosts' outcomes are applied. */
@@ -120,7 +129,15 @@ export function localOpens(sessions: readonly Session[]): Open[] {
 		const { reviewer, seat, at, last } = session;
 		const holder = { reviewer, ...(seat && { seat }) };
 		for (const [index, finding] of last.findings.entries())
-			opens.push({ number: opens.length + 1, finding, holder, copy: copyOf(session, index), head: last.head, at });
+			opens.push({
+				number: opens.length + 1,
+				id: findingId(findingRef(last, index + 1)),
+				finding,
+				holder,
+				copy: copyOf(session, index),
+				head: last.head,
+				at,
+			});
 	}
 	return opens;
 }
@@ -174,8 +191,10 @@ export function reduceRounds(records: readonly RoundRecord[]): ReducedState {
 	let decisions: Flagged[] = [];
 	let askFirst: AskFirst[] = [];
 	let acceptedAt: number | undefined;
-	let failedAt: number[] = [];
-	let carriedAt: number | undefined;
+	let streak: Streak = [];
+	const attempt = (next: Attempt) => {
+		streak = extend(streak, next);
+	};
 	let runSeat: ExtraSeat | undefined;
 	const turns = new Set<string>();
 	let start = 0;
@@ -204,7 +223,9 @@ export function reduceRounds(records: readonly RoundRecord[]): ReducedState {
 			decisions = legacy.decisions ?? [];
 			askFirst = legacy.askFirst ?? [];
 			acceptedAt = legacy.acceptedAt;
-			failedAt = legacy.failedAt ?? [];
+			// The old object kept only when each run finished, which still counts toward the rounds in a row.
+			for (const at of legacy.failedAt ?? [])
+				if (at > (acceptedAt ?? -Infinity)) attempt({ kind: "review", at, open: true, findings: [] });
 			start = 1;
 			opens = localOpens(sessions);
 			continue;
@@ -238,14 +259,15 @@ export function reduceRounds(records: readonly RoundRecord[]): ReducedState {
 		if (record.kind === "externalSettled") {
 			const local = localOpens(sessions);
 			const settled = record.settled.map((i) => local[i - 1] ?? invalid("unknown external settlement"));
-			const added = record.added.map((each) => ({ ...each, number: 0 }));
+			const added = record.added.map((each) => ({ ...each, number: 0, id: findingId(each.copy) }));
 			for (const { copy } of added) turns.add(turnOf(copy));
 			opens = [...local.filter((each) => !settled.includes(each)), ...added].map((each, i) => ({
 				...each,
 				number: i + 1,
 			}));
 			tallies = recounted(tallies, { settled, added, opens });
-			if (opens.length === 0) failedAt = [];
+			// Another host's run left nothing open.
+			if (opens.length === 0) attempt({ kind: "review", at: record.at, open: false, findings: [] });
 			// A lone reviewer can leave another seat in place after a remote settlement.
 			sessions = sessions.map((session) =>
 				settled.some(({ holder }) => sameSeat(holder, session)) &&
@@ -266,6 +288,7 @@ export function reduceRounds(records: readonly RoundRecord[]): ReducedState {
 		if (record.kind === "accept") {
 			if (!sessions.length || start !== index) return invalid("no completed run to accept");
 			acceptedAt = record.at;
+			attempt({ kind: "accept" });
 			const accepted = localOpens(sessions.filter((each) => record.seats.some((seat) => sameSeat(seat, each))));
 			for (const { finding } of accepted)
 				if (!securityFinding(finding.title) && !history.some(same(finding)))
@@ -297,22 +320,17 @@ export function reduceRounds(records: readonly RoundRecord[]): ReducedState {
 		);
 		const rounds = done.map(({ last }, i) => (run[i]!.kind === "stamp" ? { ...last, unchanged: true } : last));
 		const fresh = rounds.filter((each) => !each.unchanged);
-		const runAt = Math.max(...run.map(({ at }) => at));
-		failedAt = rounds.some(({ findings }) => findings.length > 0) ? [...failedAt, runAt] : [];
 		const answers = fresh.flatMap((each) => each.earlier?.findings ?? []);
 		const answered = new Set(answers.map(({ number }) => number));
 		if (answers.length !== opens.length || opens.some(({ number }) => !answered.has(number)))
 			return invalid("the run does not settle each open finding once");
 		if (fresh.length) runSeat = fresh[0]!.seat;
-		carriedAt = undefined;
-		for (const each of fresh) {
-			turns.add(turnOf({ harness: each.reviewer, session: each.session, round: each.round }));
-			for (const { carries } of each.findings) {
-				if (carries === undefined) continue;
-				const { at, finding } = opens[carries - 1]!;
-				if (finding.carries !== undefined && at !== undefined) carriedAt = Math.max(carriedAt ?? -Infinity, at);
-			}
-		}
+		for (const each of fresh) turns.add(turnOf({ harness: each.reviewer, session: each.session, round: each.round }));
+		attempt(
+			fresh.length === 0
+				? { kind: "replay" }
+				: reviewed(fresh, opens, ({ id }) => id, Math.max(...run.map(({ at }) => at))),
+		);
 		tallies = tallied(tallies, rounds);
 		history = remembered(history, answers);
 		const outcomes = fresh.map((each) => settledOutcomes(opens, each));
@@ -345,8 +363,7 @@ export function reduceRounds(records: readonly RoundRecord[]): ReducedState {
 		decisions,
 		askFirst,
 		acceptedAt,
-		failedAt,
-		carriedAt,
+		streak,
 	};
 }
 

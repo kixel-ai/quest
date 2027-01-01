@@ -5,6 +5,7 @@ import type { GitContext } from "../pr/github";
 import { discoveryEnv, git } from "../sys/git";
 import { signalProcess, spawnPiped } from "../sys/program";
 import { ReviewFailure, ReviewInputError } from "./errors";
+import { pinOf } from "./pins";
 import { ABORT_GRACE_MS } from "./process";
 import { gitNull } from "./sandbox-env";
 import type { ReviewOptions } from "./types";
@@ -154,8 +155,7 @@ export async function fetchPull(
 				"head changed, rerun",
 				`PR ${pull.number} moved: GitHub named ${pull.head}, fetched ${head}; review it again`,
 			);
-		// An amended head may be unreachable by the time another round needs its incremental diff.
-		local("update-ref", `refs/quest/reviewed/${head}`, head);
+		local("update-ref", pinOf(pull, head), head);
 		local("update-ref", `refs/quest/pr/${pull.number}`, head);
 		return { ref: pull.ref, sha };
 	} finally {

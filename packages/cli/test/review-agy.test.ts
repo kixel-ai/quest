@@ -30,6 +30,7 @@ function context(): Context & { home: string; readable: string } {
 		root,
 		home,
 		readable,
+		scratch: realpathSync(tempDir()),
 		instructions: "BASE rule",
 		model: "gemini-4-neon",
 		effort: "medium",

@@ -117,18 +117,20 @@ test("a contributor's PR seats two whatever a config's seats, and says when the 
 		reviews: { S: { seats: 1, models: [fable] }, M: { seats: 1, models: [fable, { ...sol, effort: "high" }] } },
 	});
 	expect(ladders().draws).toEqual({ writer: true, reviewer: false });
-	expect(reviewLadder("M", false, false).seats).toBe(1);
-	expect(fill(seating("M", {}, true, true).ladder, () => true)).toHaveLength(2);
-	expect(pickReviewer("M", {}).picked).toEqual(fable);
-	expect(reviewLadder("S", true, false).seats).toBe(2);
-	expect(() => seating("S", {}, true, false)).toThrow("needs 2 reviewers, and this host's models.json lists 1");
-	expect(() => seating("S", { effort: "low" }, true, false)).toThrow("reviews.S");
-	expect(seating("S", {}, false, false).ladder).toEqual({ seats: 1, models: [fable] });
-	expect(seating("S", { harness: "claude" }, true, false).ladder.seats).toBe(1);
+	expect(reviewLadder(ladders().reviews, "M", false, false).seats).toBe(1);
+	expect(fill(seating(ladders().reviews, "M", {}, true, true).ladder, () => true)).toHaveLength(2);
+	expect(pickReviewer(ladders().reviews, "M", {}).picked).toEqual(fable);
+	expect(reviewLadder(ladders().reviews, "S", true, false).seats).toBe(2);
+	expect(() => seating(ladders().reviews, "S", {}, true, false)).toThrow(
+		"needs 2 reviewers, and this host's models.json lists 1",
+	);
+	expect(() => seating(ladders().reviews, "S", { effort: "low" }, true, false)).toThrow("reviews.S");
+	expect(seating(ladders().reviews, "S", {}, false, false).ladder).toEqual({ seats: 1, models: [fable] });
+	expect(seating(ladders().reviews, "S", { harness: "claude" }, true, false).ladder.seats).toBe(1);
 	// Two configured seats hold for a writer's PR, unless it changes documents alone.
 	configure({ reviews: { M: { seats: 2, models: [fable, sol] } } });
-	expect(seating("M", {}, false, false).ladder.seats).toBe(2);
-	expect(seating("M", {}, false, true).ladder.seats).toBe(1);
+	expect(seating(ladders().reviews, "M", {}, false, false).ladder.seats).toBe(2);
+	expect(seating(ladders().reviews, "M", {}, false, true).ladder.seats).toBe(1);
 });
 
 test("a config quest cannot read or accept fails, naming the file and field", async () => {
@@ -166,4 +168,21 @@ test("a config quest cannot read or accept fails, naming the file and field", as
 	const missing = await run("models", "S");
 	expect(missing.code).toBe(1);
 	expect(missing.stderr).toContain("cannot read QUEST_MODELS_FILE: ENOENT");
+});
+
+test("each environment resolves its own ladders and draws, whatever this process's own read first", () => {
+	configure({ reviews: { S: { seats: 1, models: [fable] } } });
+	expect(ladders().reviews.S.models).toEqual([fable]);
+	const [plain, other] = [tempDir(), tempDir()];
+	const env = (home: string, more: NodeJS.ProcessEnv = {}) => ({ HOME: home, XDG_CONFIG_HOME: home, ...more });
+	mkdirSync(join(other, "quest"), { recursive: true });
+	writeFileSync(join(other, "quest", "models.json"), JSON.stringify({ reviews: { S: { seats: 1, models: [sol] } } }));
+	expect(ladders(env(other)).reviews.S.models).toEqual([sol]);
+	expect(ladders(env(plain)).reviews.S).toEqual(REVIEWS.S);
+	// One models.json, or none, draws by where its environment reports.
+	const reporting = { QUEST_INGEST_URL: "https://kixel.example", QUEST_INGEST_TOKEN: "secret" };
+	expect(ladders(env(plain)).draws).toEqual({ writer: false, reviewer: false });
+	expect(ladders(env(plain, reporting)).draws).toEqual({ writer: true, reviewer: true });
+	expect(ladders(env(plain)).draws).toEqual({ writer: false, reviewer: false });
+	expect(ladders().reviews.S.models).toEqual([fable]);
 });

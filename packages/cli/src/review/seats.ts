@@ -1,6 +1,7 @@
 // The reviewers seated for a run, and their rounds.
 
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync } from "node:fs";
+import { join } from "node:path";
 import type { Size } from "@kixel-ai/quest-core/doc";
 import type { Routing } from "@kixel-ai/quest-core/record";
 import { securityFinding, type WriterComment } from "@kixel-ai/quest-github/review-trust";
@@ -21,11 +22,12 @@ import { covers, present, roundDiff } from "./history";
 import { changedPaths } from "./instructions";
 import type { ReviewModel } from "./models";
 import { type Copy, remembered } from "./outcomes";
-import { diffDirectory, type Transport } from "./process";
+import type { Transport } from "./process";
 import { laterPrompt, systemPrompt } from "./prompt";
 import type { Session } from "./reducer";
 import { type Fresh, freshRound, type Opening, type RetryBudget } from "./round";
 import { prepare, saveSchema } from "./runner";
+import { discard } from "./scratch";
 import type { Checkpoints } from "./state";
 import {
 	type Change,
@@ -51,6 +53,8 @@ import type { Snapshot } from "./worktree";
 /** An open finding the last run left, by the number its report gave it. */
 export interface Open {
 	number: number;
+	/** The name of the round's finding it is; see `findingId`. Its posted copy may be an earlier round's. */
+	id: string;
 	finding: Finding;
 	/** The seat whose last round holds it. */
 	holder: SeatId;
@@ -294,8 +298,6 @@ interface Shared extends Snapshot {
 	writers: WriterComment[];
 	/** The directory holding the branch's sessions and the reply schemas. */
 	dir: string;
-	/** The branch's own prefix for its seats' diff directories, since other branches' reviews share `dir`. */
-	diffs: string;
 	env: NodeJS.ProcessEnv;
 	/** Runs the reviewers' CLIs, as child processes by default. */
 	transport?: Transport;
@@ -445,13 +447,15 @@ async function reviewWith(
 
 	const replySchema = schema(earlier.length, shared.contributor !== null);
 	const schemaFile = saveSchema(shared.dir, replySchema);
-	// Each branch and seat has its own, so concurrent reviews never share one. Claude Code names it only after the prompt,
-	// so it costs the cached system prompt nothing.
-	const readable = diffDirectory(shared.env, `${shared.diffs}-${harness}${role ? `-${role}` : ""}`);
+	// The attempt's own, so seats running at once share nothing and another attempt starts clean.
+	const scratch = mkdtempSync(join(shared.scratch, `${role ?? "pick"}-`));
+	// Claude Code names it only after the prompt, so it costs the cached system prompt nothing.
+	const readable = join(scratch, "diff");
 	const context: Context = {
 		mergeBase: change.mergeBase,
 		root,
 		parent: shared.parent,
+		scratch,
 		instructions: systemPrompt(files, shared.rules),
 		model: picked.model,
 		effort: picked.effort,
@@ -470,8 +474,7 @@ async function reviewWith(
 	const started = Date.now();
 	let ran: Fresh;
 	try {
-		rmSync(readable, { recursive: true, force: true });
-		mkdirSync(readable, { recursive: true });
+		mkdirSync(readable, { recursive: true, mode: 0o700 });
 		const whole = `${change.mergeBase}..${change.head}`;
 		const diff = roundDiff(context, change.empty, "change.patch", whole);
 		const full = {
@@ -529,7 +532,7 @@ async function reviewWith(
 			retryBudget,
 		});
 	} finally {
-		rmSync(readable, { recursive: true, force: true });
+		discard(scratch);
 	}
 	const { checked, session: sessionId, usage } = ran;
 	const {

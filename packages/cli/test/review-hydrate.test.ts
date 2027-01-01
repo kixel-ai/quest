@@ -11,14 +11,23 @@ import * as fc from "fast-check";
 import { leavesFindings, type Merged, merged, openHydrated } from "../src/review/hydrate";
 import { type Open, soleSettler } from "../src/review/seats";
 import { postedLevel } from "../src/review/size";
-import { sessionFile } from "../src/review/state";
-import { FINDING, fakes, git, quest, reviewed, setup, write } from "./review-fakes";
+import { recordedStall, stalled } from "../src/review/stall";
+import { parseState, sessionFile } from "../src/review/state";
+import { accept, FINDING, fakes, git, quest, reviewed, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 
 afterEach(() => {
 	unstubAllEnvs();
 	unstubAllGlobals();
 });
+
+/** What the forge records of `posts`, oldest first, in a PR only this clone reviewed. */
+const log = (posts: ReviewUpload[]) =>
+	posts.map((post, i) => {
+		const attempt = { ...recorded(post, posts[i + 1]), ordered: true };
+		if (post.runs[0]!.outcome !== "findings accepted") return attempt;
+		return { ...attempt, seats: attempt.seats.map((seat) => ({ ...seat, open: false })) };
+	});
 
 const PASSING = JSON.stringify({ score: 10, rationale: "Ready.", findings: [] });
 const PULL = { repository: "acme/widget", number: 11 };
@@ -210,6 +219,7 @@ function attempt(id: string, fields: Partial<ReviewedFinding> = {}, seat: "pick"
 /** This clone's open finding, posted as finding 1 of claude's `session`. */
 const local = (session: string, title = "t"): Open => ({
 	number: 1,
+	id: `claude:${session}:1#1`,
 	finding: { file: "a.ts", line: 1, severity: "medium", title, body: "b" },
 	holder: { reviewer: "claude" },
 	copy: { ...PULL, harness: "claude", session, round: 1, finding: 1 },
@@ -379,4 +389,42 @@ test("foreign security findings retain their sole settler and the highest record
 			},
 		),
 	);
+});
+
+fakes("what each run posts stalls the PR on the forge exactly when its own log does", async () => {
+	const s = setup();
+	const { posts } = onGitHub(s.repo, [{ number: 11, body: "" }]);
+	write(s.repo, ".tmp/responses.md", "1. Not yet.\n2. Not yet.\n");
+	const answer = ["--responses", join(s.repo, ".tmp", "responses.md")];
+	const both = () => {
+		const { records, streak } = parseState(
+			JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")),
+		);
+		expect(records.at(-1)!.kind).toBe("posted");
+		const here = stalled(streak);
+		expect(recordedStall(log(posts))).toBe(here);
+		return here;
+	};
+	const run = async (round: number, ...args: string[]) => {
+		// Each round reads another head, or it would only repeat the last.
+		write(s.repo, "src/lib.ts", `export const x = ${round + 10};\n`);
+		git(s.repo, "commit", "-qam", `round ${round}`);
+		const result = await quest("--root", s.repo, "review", ...args);
+		expect(result.code, result.stderr).toBe(0);
+		return both();
+	};
+	stubEnv("FAKE_DISPOSITION", "open");
+	expect(await run(1)).toBeNull();
+	expect(await run(2, ...answer)).toBeNull();
+	expect(await run(3, ...answer)).toBe("a finding stayed open through 2 more rounds");
+	const accepted = await accept(s.repo, "Ship it.");
+	expect(accepted.code, accepted.stderr).toBe(0);
+	expect(both()).toBeNull();
+	// The carries the acceptance answered count no more, until two rounds after it carry one again.
+	expect(await run(4, ...answer)).toBeNull();
+	expect(await run(5, ...answer)).toBeNull();
+	expect(await run(6, ...answer)).toBe("a finding stayed open through 2 more rounds");
+	stubEnv("FAKE_DISPOSITION", "fixed");
+	stubEnv("FAKE_REPLY", PASSING);
+	expect(await run(7, ...answer)).toBeNull();
 });

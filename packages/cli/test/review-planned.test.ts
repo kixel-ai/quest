@@ -1,9 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
+import { permanent, SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import { unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
+import * as fc from "fast-check";
 import { emptyTree } from "../src/review/history";
-import { floorPlanned, plannedSize } from "../src/review/size";
+import { DEFAULT_SIZE } from "../src/review/models";
+import { floorPlanned, plannedSize, reviewSize } from "../src/review/size";
 import { initRepository } from "./fixture";
 import { accept, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
@@ -120,6 +124,111 @@ test("a planned floor lifts an inferred size and refuses smaller explicit sizes"
 	expect(change.floor("M", "XL")).toEqual({ size: "XL", from: "--size" });
 	const small = planned({}, { "quest/m0/a.md": questText("S") });
 	expect(small.floor("M")).toEqual({ size: "M", from: "default" });
+});
+
+interface Slot {
+	before: Size | null | "absent";
+	after: Size | null | "absent";
+	/** What else the change does to a quest both sides hold. */
+	edit: "none" | "goal" | "plan" | "other";
+	moved: boolean;
+}
+
+const SLOTS = [
+	"quest/README.md",
+	"quest/m0/README.md",
+	"quest/m0/a.md",
+	"quest/m0/epic/README.md",
+	"quest/m0/epic/b.md",
+] as const;
+
+/** A quest whose text no other slot's resembles, so Git pairs a moved one only with itself. */
+const planText = (slot: number, size: Size | null, edit: Slot["edit"] = "none") => {
+	const own = Array.from({ length: 30 }, (_, i) => `Fact ${slot * 100 + i} of ${SLOTS[slot]!}.`).join("\n");
+	const [goal, plan, other] = ["goal", "plan", "other"].map((each) => (edit === each ? `\n\nNew ${each}.` : ""));
+	const sections = [`## Goal\n\nDo ${slot}.${goal}`, `## Plan\n\nSteps.${plan}`, `## Role\n\ncode${other}`];
+	return `# ${size === null ? "" : `[${size}] `}Title ${slot}\n\n${sections.join("\n\n")}\n\n## Related\n\n${own}\n`;
+};
+
+test("no change that plans or claims a quest is reviewed below that quest's size", () => {
+	const repo = initRepository();
+	const size = fc.constantFrom(...SIZES);
+	const maybe = fc.option(size, { freq: 2 });
+	const side = fc.oneof(size, size, fc.constantFrom(null, "absent" as const));
+	const slot = fc.record<Slot>({
+		before: side,
+		after: side,
+		edit: fc.constantFrom("none", "goal", "plan", "other"),
+		moved: fc.boolean(),
+	});
+	const rank = (each: Size | null) => (each === null ? -1 : SIZES.indexOf(each));
+	const most = (...sizes: (Size | null)[]) => sizes.reduce((a, b) => (rank(b) > rank(a) ? b : a), null);
+	let runs = 0;
+	fc.assert(
+		fc.property(
+			fc.tuple(slot, slot, slot, slot, slot),
+			fc.constantFrom("work", "quest/m0/a", "quest/m0/epic/README", "quest/m0/gone"),
+			fc.record({ recorded: maybe, given: maybe, prior: size }),
+			(slots, branch, { recorded, given, prior }) => {
+				const place = (i: number, { moved, before }: Slot) =>
+					moved && before !== "absent" && !SLOTS[i]!.endsWith("README.md") ? `quest/m9/${i}.md` : SLOTS[i]!;
+				const files = (of: (slot: Slot, i: number) => [path: string, text: string] | null) =>
+					slots.flatMap((each, i) => {
+						const file = of(each, i);
+						return file === null
+							? []
+							: [`M 100644 inline ${file[0]}\ndata ${Buffer.byteLength(file[1])}\n${file[1]}\n`];
+					});
+				const commit = (ref: string, from: string, list: string[]) =>
+					`commit ${ref}\ncommitter t <t@localhost> 0 +0000\ndata 1\nx\n${from}deleteall\n${list.join("")}\n`;
+				const [base, head] = [`refs/heads/base-${++runs}`, `refs/heads/head-${runs}`];
+				const edited = ({ before, edit }: Slot) => (before === "absent" ? "none" : edit);
+				execFileSync("git", ["-C", repo, "fast-import", "--quiet"], {
+					input:
+						commit(
+							base,
+							"",
+							files(({ before }, i) => (before === "absent" ? null : [SLOTS[i]!, planText(i, before)])),
+						) +
+						commit(
+							head,
+							`from ${base}\n`,
+							files((each, i) =>
+								each.after === "absent" ? null : [place(i, each), planText(i, each.after, edited(each))],
+							),
+						),
+				});
+				const change = {
+					mergeBase: git(repo, "rev-parse", base),
+					head: git(repo, "rev-parse", head),
+					empty: emptyTree(repo),
+				};
+
+				// Deleted quests, permanent READMEs, and edits outside the title, goal, and plan count for nothing.
+				const planned = most(
+					...slots.map(({ before, after, edit }, i) => {
+						if (after === "absent" || permanent(SLOTS[i]!)) return null;
+						if (before === "absent") return after;
+						return before !== after || edit === "goal" || edit === "plan" ? most(before, after) : null;
+					}),
+				);
+				const claims = slots[SLOTS.indexOf(`${branch}.md` as (typeof SLOTS)[number])]?.before ?? null;
+				const explicit = most(claims === "absent" ? null : claims, recorded);
+				expect(plannedSize(repo, change)?.size ?? null).toBe(planned);
+
+				const sized = reviewSize(repo, change.mergeBase, branch, {
+					sizes: recorded === null ? [] : [recorded],
+					implementers: [],
+				});
+				expect(floorPlanned(repo, sized, change).size).toBe(most(explicit ?? DEFAULT_SIZE, planned)!);
+				if (given === null) return;
+				const floored = () => floorPlanned(repo, sized, change, given, prior);
+				if (rank(given) < rank(most(explicit, planned, prior))) expect(floored).toThrow("below the review floor");
+				else expect(floored()).toEqual({ size: given, from: "--size" });
+			},
+		),
+		{ numRuns: 60 },
+	);
 });
 
 /** The fakes' feature branch, at the default size M, with an L follow-up quest added. */
