@@ -82,18 +82,38 @@ const STAMPS: Record<string, RegExp> = {
 	agy: /"created_at"\s*:\s*"([^"]+)"/,
 };
 
-/** The first instant a `harness` transcript records, epoch ms, or null when it records none. */
+/** A stopped session's transcript does not exist. It reads as the `ENOENT` it wraps. */
+export class TranscriptNotFoundError extends Error {
+	readonly code = "ENOENT";
+	constructor(
+		readonly path: string,
+		cause: Error,
+	) {
+		super(cause.message, { cause });
+		this.name = "TranscriptNotFoundError";
+	}
+}
+
+/**
+ * The first instant a `harness` transcript records, epoch ms, or null when it records none. Throws
+ * `TranscriptNotFoundError` when there is no file at `path`.
+ */
 export function transcriptStart(harness: string, path: string): number | null {
 	const stamp = STAMPS[harness];
 	if (stamp === undefined) throw new Error(`quest cannot read a ${harness} transcript`);
 	let found: number | null = null;
-	eachLine(path, (line) => {
-		const at = stamp.exec(line)?.[1];
-		const ms = at === undefined ? NaN : Date.parse(at);
-		if (Number.isNaN(ms)) return true;
-		found = ms;
-		return false;
-	});
+	try {
+		eachLine(path, (line) => {
+			const at = stamp.exec(line)?.[1];
+			const ms = at === undefined ? NaN : Date.parse(at);
+			if (Number.isNaN(ms)) return true;
+			found = ms;
+			return false;
+		});
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+		throw new TranscriptNotFoundError(path, error as Error);
+	}
 	return found;
 }
 

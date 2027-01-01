@@ -1,14 +1,15 @@
 // `quest hook` for Claude Code and Codex: one case per event.
 
+import { readStarted } from "../../review/routing";
 import { version } from "../../sys/version";
 import { isCachedRunawaySession } from "../../telemetry/health";
-import { queue } from "../../telemetry/queue";
+import { queue, TranscriptNotFoundError } from "../../telemetry/queue";
 import { cachedStale } from "../../telemetry/release";
 import { languageContext, repositoryContext } from "../context";
 import { attended, broken, callSyntax, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
-import { CLAUDE_DELEGATE, CLAUDE_TOOL_CALL, claudeRoute, routeCalls } from "./claude";
+import { CLAUDE_DELEGATE, CLAUDE_TOOL_CALL, claudeRoute, isClaudeMcp, routeCalls } from "./claude";
 import {
 	CODEX_DELEGATE,
 	CODEX_POLL_RULE,
@@ -257,6 +258,14 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 		notices = queued.notices;
 		if (queued.queued) deps.flush?.();
 	} catch (error) {
+		if (
+			quiet &&
+			harness === "claude" &&
+			error instanceof TranscriptNotFoundError &&
+			readStarted(deps.env, harness, session) === null &&
+			isClaudeMcp(deps)
+		)
+			return "";
 		if (quiet) throw error;
 		notices = [`quest: cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`];
 	}

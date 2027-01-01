@@ -1,11 +1,12 @@
 // Claude Code's hooks and settings.
 
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type ScriptSyntax, simpleCommands } from "@kixel-ai/quest-core/command";
 import { programName, questCommand, shellScript, shellScriptSyntax, unwrap } from "@kixel-ai/quest-core/wrappers";
+import { ancestors } from "../../sys/session";
 import { callSyntax } from "../rules";
 import { home, SESSION } from "./shared";
-import type { HookEntry, HookInput } from "./types";
+import type { HookDependencies, HookEntry, HookInput } from "./types";
 
 // Claude Code caps SessionEnd at 60 seconds, and defaults each hook to 1.5 seconds.
 const SESSION_END_TIMEOUT = 60;
@@ -101,4 +102,44 @@ export function routeCalls(line: string, syntax: ScriptSyntax): (number | null)[
 		if (group === "records" && action === "route") found.push(simple.end);
 	}
 	return found;
+}
+
+/** Claude Code's options that take no value and start no session by themselves. */
+const SWITCHES = new Set(["--verbose", "--strict-mcp-config"]);
+/** Its options that take exactly one value. */
+const VALUED = new Set(["--settings", "--setting-sources", "--plugin-dir"]);
+/** Its options whose value this reads only after `=`: as a word of its own, `mcp` would be their value too. */
+const JOINED = new Set(["-d", "--debug", "--mcp-config"]);
+/** The commands of `claude mcp`, in Claude Code 2.1.354. */
+const MCP_COMMANDS = new Set(
+	"add add-from-claude-desktop add-json get help list login logout remove reset-project-choices serve".split(" "),
+);
+
+/**
+ * Whether the Claude Code process running this hook is a `claude mcp` command, which fires SessionEnd but never has a
+ * session. Anything it cannot read for certain is not one: an unknown option, a `-p` or `--`, a process it cannot see,
+ * as on Windows, or an option's value on macOS, where a space in the value could make `mcp` look like the command. A
+ * prompt there reads as separate words too, so `mcp` needs one of its commands after it; only a prompt opening with both
+ * is mistaken for one.
+ */
+export function isClaudeMcp({ env, platform = process.platform, ancestors: above = ancestors }: HookDependencies) {
+	if (!/^[1-9]\d*$/.test(env.CLAUDE_PID ?? "")) return false;
+	const command = above().find(({ pid }) => pid === Number(env.CLAUDE_PID))?.command;
+	if (command === undefined) return false;
+	const script = /^(?:node|bun)(?:\.exe)?$/.test(basename(command[0] ?? ""));
+	const args = command.slice(script ? 2 : 1);
+	for (let at = 0; at < args.length; at++) {
+		const arg = args[at]!;
+		if (arg === "mcp") return platform !== "darwin" || MCP_COMMANDS.has(args[at + 1] ?? "");
+		if (SWITCHES.has(arg)) continue;
+		// A bare `--debug` takes the next word as its filter, unless that is an option.
+		if ((arg === "-d" || arg === "--debug") && args[at + 1]?.startsWith("-")) continue;
+		if (platform === "darwin") return false;
+		const equals = arg.indexOf("=");
+		const name = equals === -1 ? arg : arg.slice(0, equals);
+		if (equals !== -1 && (VALUED.has(name) || JOINED.has(name))) continue;
+		if (!VALUED.has(arg)) return false;
+		at++;
+	}
+	return false;
 }

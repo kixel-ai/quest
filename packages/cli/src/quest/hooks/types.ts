@@ -1,5 +1,7 @@
 // What Quest's hook modules share: the installed entries, the settings files, and a hook's input.
 
+import type { Ancestor } from "../../sys/session";
+
 /**
  * One installed entry: the event, the matcher narrowing it, if any, the
  * command (`HOOK_COMMAND` by default), and the handler's settings beyond its
@@ -55,4 +57,6 @@ export interface HookDependencies {
 	platform?: NodeJS.Platform;
 	/** Start a records flush in the background once a stop queued a record; absent under test. */
 	flush?: () => void;
+	/** The processes above this hook, read only when a check needs them; this process's own when absent. */
+	ancestors?: () => Ancestor[];
 }

@@ -3,7 +3,8 @@
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex, plus a `Stop` hook for Antigravity (`agy`). They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so a flush also reads its
-children. In Codex it queues the child. Each hook that queues a record,
+children. In Codex it queues the child. Claude Code also fires `SessionEnd`
+for `claude mcp` commands, which have no session, so those queue nothing. Each hook that queues a record,
 `quest review`, and `quest pr land` (for `/ingest/merges`) start `quest records flush`
 in the background at low priority. Passes start at least 15 minutes apart, since
 a pass runs token-max. The background flush is the scheduler: one per user takes requests

@@ -33,12 +33,19 @@ export const envSession = (env: NodeJS.ProcessEnv, harness: (typeof VARIABLES)[n
 	envSessions(env).find((each) => each.harness === harness)?.session;
 
 /** An ancestor of this process, nearest first, with its command line. */
-interface Ancestor {
+export interface Ancestor {
 	pid: number;
 	command: string[];
 }
 
-function ancestors(): Ancestor[] {
+/** The arguments in a `/proc/<pid>/cmdline`, which ends each, even an empty one, with a NUL. */
+export const procArguments = (cmdline: string): string[] => cmdline.replace(/\0$/, "").split("\0");
+
+/**
+ * The processes above this one, nearest first, as far as can be seen: none on Windows. macOS's `ps` joins a command's
+ * arguments with spaces, so there an argument holding a space reads as several.
+ */
+export function ancestors(): Ancestor[] {
 	const found: Ancestor[] = [];
 	if (process.platform === "linux") {
 		const parent = (pid: number) => {
@@ -47,7 +54,7 @@ function ancestors(): Ancestor[] {
 		};
 		try {
 			for (let pid = parent(process.pid); pid > 1; pid = parent(pid))
-				found.push({ pid, command: readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0") });
+				found.push({ pid, command: procArguments(readFileSync(`/proc/${pid}/cmdline`, "utf8")) });
 		} catch (error) {
 			// One that just exited, or that /proc hides as another user's, ends what can be seen.
 			if (!["ENOENT", "ESRCH", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
