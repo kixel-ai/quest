@@ -64,7 +64,7 @@ import { authenticatedRead, Maintenance, pushTokens } from "./land-git";
 import { pruneLogs, pruneRecords, reapTransient } from "./land-prune";
 import { COLLECTION_ATTEMPTS, carriedOf, post, quoted } from "./land-publish";
 import { type ActiveBuild, activeBuildChanged, leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
-import { unlistedProgress, unsaidProgress } from "./land-queue-kernel";
+import { type RecoveryProgress, unlistedProgress, unsaidProgress } from "./land-queue-kernel";
 import {
 	advanceRemovals,
 	announceDrop,
@@ -162,7 +162,7 @@ export interface Removal {
 	taken?: "queued" | "armed" | "merged" | "handback" | "ended";
 	/** Saved with the outcome so retrying a comment cannot repeat the action. */
 	announcement?: { text: string; reason?: Reason };
-	failed?: { attempts: number; at: number };
+	failed?: RecoveryProgress;
 	notice?: { text: string; blocks: string[] };
 	repair?: Repair;
 	requeuing?: boolean;
@@ -396,7 +396,7 @@ async function enqueueArmed(
 			carried ? new Map([[number, carried]]) : undefined,
 		);
 		const late = lateRead.get(number);
-		if (pickEnds(now, late?.head === head ? late.signals : [])) continue;
+		if (endingBlocker(now, late?.head === head ? late.signals : [])) continue;
 		try {
 			await github.graphql(
 				`mutation($id: ID!, $sha: GitObjectID!) {
@@ -429,8 +429,6 @@ const endingBlocker = (pull: ObjectValue, signals: Signal[]): EndingBlocker | un
 	);
 	return blocker as EndingBlocker | undefined;
 };
-
-export const pickEnds = (pull: ObjectValue, signals: Signal[]): boolean => endingBlocker(pull, signals) !== undefined;
 
 /** Cached clean signal check for one deep queued PR in GitHub's merge queue. */
 interface CleanSignalEntry {
@@ -618,14 +616,14 @@ async function dequeueSignaled(
 		const head = string(pull.headRefOid);
 		const found = read.get(number);
 		const signals = found !== undefined && found.head === head ? found.signals : [];
-		if (!pickEnds(pull, signals)) continue;
+		if (!endingBlocker(pull, signals)) continue;
 		const now = await readPull(github, string(pull.id));
 		if (now.state !== "OPEN" || string(now.baseRefName) !== base || string(now.headRefOid) !== head) continue;
 		// A description settled since the list was read no longer holds it.
-		if (!pickEnds(now, signals)) continue;
+		const blocker = endingBlocker(now, signals);
+		if (!blocker) continue;
 		const pick = pickedAt(now);
 		if (pick === null) continue;
-		const blocker = endingBlocker(now, signals)!;
 		const why =
 			blocker.code === "signal"
 				? `its head ${head} is held by ${describe(signals)}. Push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again.`

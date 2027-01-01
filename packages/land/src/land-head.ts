@@ -6,7 +6,7 @@ import type { GitHub } from "@kixel-ai/quest-github/client";
 import { authenticatedPush, git, gitFailure, type PushToken } from "./land-git";
 
 /** What `push` sends where, and the credential it sends it with. */
-export interface Push {
+interface Push {
 	remote: string;
 	/** The commit `to` builds on, for whether the push changes workflows. */
 	from: string;

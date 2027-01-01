@@ -32,7 +32,6 @@ import {
 	ACTIVITY_GRACE_MS,
 	BOT,
 	baseRemote,
-	type CandidateCheck,
 	carriedFrom,
 	causedByRefusal,
 	type Ejection,
@@ -44,6 +43,7 @@ import {
 	MergeWorktree,
 	type Plan,
 	pickBlockers,
+	type QueueOptions,
 	readPull,
 	requiredChecks,
 	resolveQueue,
@@ -65,6 +65,7 @@ import {
 	nextPicks,
 	type PickKey,
 	type QueueMachineEvent,
+	type QueueMachineHead,
 	type QueueMachineState,
 	singletons,
 	timedOutBeforeStart,
@@ -167,7 +168,7 @@ const activityWaitingDetail = (entry: Pick<Entry, "enabledAt">) =>
 export const RESTORE_ATTEMPTS = 3;
 
 /** What the own queue needs beyond the API: the daemon's private repository, its pushes, and its reads. */
-export interface OwnQueue extends Recovery {
+export interface OwnQueue extends Recovery, Pick<QueueOptions, "candidateChecks" | "agentRules"> {
 	report?: import("./land-events").QueueReporter;
 	/** Where outages only a person or an agent can clear are posted, when configured. */
 	alerts?: Alerts;
@@ -180,8 +181,6 @@ export interface OwnQueue extends Recovery {
 
 	/** Eject picks whose head is outside the repository before their build is pushed, for a private queue runner. */
 	refuseForks?: boolean;
-	/** Required check contexts on the watched base explicitly classified as candidate-only for pick admission. */
-	candidateChecks?: readonly CandidateCheck[];
 	/** Whether this process has pruned the queue branches an earlier one left behind. */
 	pruned?: boolean;
 	/** Each unbuilt pick's `arming head base` this process last checked, so it checks and logs once for each. */
@@ -195,18 +194,6 @@ export interface OwnQueue extends Recovery {
 	gates?: Map<number, { key: string; gates: HeadGates }>;
 	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
 	warnedChecks?: Set<string>;
-	/** File-gate checks cached for each exact queued head and base. */
-	agentRules?: Record<
-		string,
-		{
-			key: string;
-			reason: string | null;
-			protectedPath?: string | null;
-			questDrop: string | null;
-			repoDecisions?: string | null;
-			destructiveMigration?: string | null;
-		}
-	>;
 }
 
 type DropReason = "failed_checks" | "checks_timed_out" | "merge_conflict";
@@ -270,11 +257,7 @@ interface Landing {
 }
 
 /** A PR's head branch the landing moves from the tested head to its landed commit. */
-interface Head {
-	number: number;
-	ref: string;
-	from: string;
-	to: string;
+interface Head extends QueueMachineHead {
 	/** GitHub's refusals of putting it back by a rule or permission, never an outage, and when the last counted was. */
 	refused?: { count: number; at: number };
 }
@@ -552,10 +535,6 @@ class Queue {
 		this.ended.clear();
 		for (const number of result.state.ended ?? []) this.ended.add(number);
 		if (active && result.state.active) {
-			// Keep the persisted candidate member until ownPass observes `ended`, so it takes the normal rebuild path
-			// for the remaining members instead of treating a moved base as a fresh landing.
-			if (event.type !== "restore_refused")
-				active.members = active.members.filter(({ entry }) => result.state.active!.members.includes(entry.number));
 			active.infraRetried = result.state.active.retried ? true : undefined;
 			if (
 				result.state.active.lostPushes !== undefined &&
@@ -1200,9 +1179,8 @@ class Queue {
 		if (effect?.type === "retry") {
 			await this.clear(candidateBranch(this.base));
 			this.lines.push(`retrying ${numbers(active.members)}`);
-			return this.publish({ ...this.recommit(active), infraRetried: true, lost: undefined });
+			return this.publish({ ...this.recommit(active), lost: undefined });
 		}
-		this.data.suspects = active.members.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt }));
 		await this.abandon();
 		this.lines.push(`bisecting ${numbers(active.members)}`);
 	}
@@ -1540,7 +1518,6 @@ class Queue {
 			event: "restore_refused",
 			candidate_sha: to,
 		});
-		this.ended.add(number);
 		this.persistedEnded.push({ number, enabledAt: entry.enabledAt });
 		this.transition({ type: "restore_refused", number });
 		this.save();
@@ -1981,7 +1958,7 @@ export async function ownPass(
 		throw new Error(
 			`${own.name}'s ${base} requires no check besides ${LAND_CHECK}, so the queue has no build result to wait for`,
 		);
-	for (const wait of plan.waiting ?? []) {
+	for (const wait of plan.waiting) {
 		queue.stop?.throwIfAborted();
 		if (!wait.activityUnlisted || activityGrace(wait.entry)) continue;
 		await own.refuse(
@@ -1992,7 +1969,7 @@ export async function ownPass(
 				.join("; "),
 		);
 	}
-	for (const wait of plan.waiting ?? [])
+	for (const wait of plan.waiting)
 		if (wait.activityUnlisted && activityGrace(wait.entry)) activityWaiting.add(wait.entry.number);
 	for (const item of plan.eject) {
 		queue.stop?.throwIfAborted();
@@ -2154,7 +2131,7 @@ export async function ownPass(
 					await own.clear(branch);
 					own.lines.push(`repushing ${numbers(active.members)} ${pushes + 1}`);
 					own.transition({ type: "lost_push", pushes: pushes + 1 });
-					await own.publish({ ...own.recommit(active), lost: { pushes: pushes + 1, stalled: false } });
+					await own.publish(own.recommit(active));
 					probeDigest = undefined;
 				} else if (lost === "stall") {
 					// No run to time out, so nothing for the watcher: hold the candidate and say why.
@@ -2190,11 +2167,9 @@ export async function ownPass(
 
 	// After a landing, the next candidate waits for the next pass, which reads the base it moved to.
 	queue.stop?.throwIfAborted();
+	const eligible = ({ number }: Entry) => !held.has(number) && !own.ended.has(number) && !activityWaiting.has(number);
 	if (!own.data.active && !own.settled) {
-		const eligible = plan.queue.filter(
-			(entry) => !held.has(entry.number) && !own.ended.has(entry.number) && !activityWaiting.has(entry.number),
-		);
-		const next = nextPicks(eligible, own.data.suspects);
+		const next = nextPicks(plan.queue.filter(eligible), own.data.suspects);
 		own.data.suspects = next.suspects.map(({ number, enabledAt }) => ({ number, enabledAt }));
 		own.save();
 		const picks = singletons(next.picks, (entry) => isRelease(entry) || own.syncs.has(entry.number));
@@ -2208,36 +2183,26 @@ export async function ownPass(
 	// A landing moved the base, so the next pass checks the rest against the one it reads.
 	if (!own.settled) {
 		const building = new Set(own.data.active?.members.map(({ entry }) => entry.number));
-		const unbuilt = plan.queue.filter(
-			({ number }) =>
-				!building.has(number) && !held.has(number) && !own.ended.has(number) && !activityWaiting.has(number),
-		);
+		const unbuilt = plan.queue.filter((entry) => !building.has(entry.number) && eligible(entry));
 		await own.preflight(plan, [
 			...unbuilt.map((entry) => ({ entry, pending: [], approval: false })),
-			...(plan.waiting ?? []).filter(({ entry }) => !activityWaiting.has(entry.number)),
+			...plan.waiting.filter(({ entry }) => !activityWaiting.has(entry.number)),
 		]);
 	}
 
 	const open = new Set<number>();
 	const current = own.data.active;
 	const members = new Set(current?.members.map(({ entry }) => entry.number));
+	const picks = plan.queue.filter(eligible);
 	queue.report?.snapshot(
-		plan.queue
-			.filter((entry) => !held.has(entry.number) && !own.ended.has(entry.number) && !activityWaiting.has(entry.number))
-			.map(({ number, enabledAt }) => ({
-				number,
-				pick: enabledAt,
-				testing: members.has(number),
-				started: members.has(number) ? current?.started : undefined,
-			})),
+		picks.map(({ number, enabledAt }) => ({
+			number,
+			pick: enabledAt,
+			testing: members.has(number),
+			started: members.has(number) ? current?.started : undefined,
+		})),
 	);
-	const waiting = plan.queue.filter(
-		(entry) =>
-			!held.has(entry.number) &&
-			!own.ended.has(entry.number) &&
-			!members.has(entry.number) &&
-			!activityWaiting.has(entry.number),
-	);
+	const waiting = picks.filter(({ number }) => !members.has(number));
 	for (const entry of plan.queue) {
 		queue.stop?.throwIfAborted();
 		if (own.ended.has(entry.number)) continue;
@@ -2289,7 +2254,7 @@ export async function ownPass(
 		);
 	}
 	// A pick waiting on its own required checks or an approval shows what, so the wait is never silent.
-	for (const { entry, pending, approval } of plan.waiting ?? []) {
+	for (const { entry, pending, approval } of plan.waiting) {
 		queue.stop?.throwIfAborted();
 		if (own.ended.has(entry.number)) continue;
 		open.add(entry.number);

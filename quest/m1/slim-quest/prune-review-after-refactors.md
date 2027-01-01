@@ -14,7 +14,3 @@ Decided 2026-12-30 (maintainer, `/quest-plan` after 24h PR audit showing `review
   - Audit `review.ts` (`809` LOC), `record.ts` (`778` LOC), `seats.ts` (`604` LOC), `state.ts` (`294` LOC), and sandbox/worktree helpers after `#2996`, `#2994`, `#3103`, and `#3017`'s revert to delete obsolete mutable-state glue, retired credential-scan/worktree fallback code, unused exports, and duplicate formatting/helper layers.
 - **Verification:**
   - Keep all reducer, stall, sandbox, and review tests green under `just gate`, and report exact before/after `packages/cli/src/review/` production LOC in `## Validation`.
-
-## Related
-
-- [Prune superseded land layers after the state-machine refactor](/quest/m1/slim-quest/prune-land-after-refactors.md) - sibling deletion pass for `packages/land/src/`

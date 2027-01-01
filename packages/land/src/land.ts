@@ -197,7 +197,7 @@ export interface Plan {
 	 * Queued PRs whose required checks have not finished or that still need a required approval: they stay
 	 * queued, unbuilt, until both are in.
 	 */
-	waiting?: Waiting[];
+	waiting: Waiting[];
 }
 
 /** A queued PR waiting on required checks that have not reported, or on an approving review. */
@@ -393,7 +393,7 @@ export function admissionChecks(
 }
 
 /** How `resolveQueue` reads its picks beyond what GitHub says. */
-interface QueueOptions {
+export interface QueueOptions {
 	/** Original writer for this exact request re-armed by the watcher, from its own recovery record. */
 	rearmed?(number: number, head: string, enabledAt: string, bot: string): string | undefined;
 	/** What PR `number`'s `head` carries from a pick the watcher replaced. */
@@ -527,8 +527,8 @@ export async function resolveQueue(
 	for (const node of landing) {
 		const request = object(node.autoMergeRequest);
 		const head = string(node.headRefOid);
-		const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
 		const body = typeof request.commitBody === "string" ? request.commitBody : "";
+		const approved = pinned(body);
 		let picker: string | undefined;
 		if (approved === head && manualPicked(body)) {
 			const actor = request.enabledBy == null ? null : object(request.enabledBy);
@@ -631,7 +631,7 @@ export async function resolveQueue(
 			);
 		} else if (blocked("quest_drop")) {
 			if (activity === "unlisted")
-				plan.waiting!.push({
+				plan.waiting.push({
 					entry,
 					pending: [],
 					approval: false,
@@ -670,7 +670,7 @@ export async function resolveQueue(
 				eject("failed_checks", `required checks or workflows failed on its head: ${unmet.failing.join(", ")}`);
 			} else if (unmet.pending.length > 0 || approval) {
 				// It keeps its auto-merge and its place, and is built once its checks pass and it is approved.
-				plan.waiting!.push({ entry, pending: unmet.pending, approval });
+				plan.waiting.push({ entry, pending: unmet.pending, approval });
 			} else {
 				plan.queue.push(entry);
 			}
@@ -718,7 +718,7 @@ function checks(
 	latest: ObjectValue[],
 	required: Needs,
 	runs: WorkflowRun[] = [],
-	all: ObjectValue[] = latest,
+	all: ObjectValue[],
 	strict = false,
 ): { failing: string[]; pending: string[] } {
 	const failing: string[] = [];

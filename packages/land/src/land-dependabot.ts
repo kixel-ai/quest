@@ -71,7 +71,7 @@ async function readPicks(github: GitHub, id: string, head: string, base?: string
 /** An account's login, without the `[bot]` GraphQL gives a bot only as a user. */
 const login = (value: unknown) => (value == null ? "" : string(object(value).login).replace(/\[bot\]$/, ""));
 
-export interface DependabotOptions {
+interface DependabotOptions {
 	repository: Repository;
 	base: string;
 	/** The daemon's state directory. */

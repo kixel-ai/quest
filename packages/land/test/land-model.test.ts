@@ -297,12 +297,7 @@ function steps(state: State): Step[] {
 				infrastructure: cause !== "checks",
 				suspects: active.members.map((number) => ({ number, enabledAt: state.prs[number]!.enabledAt })),
 			});
-			if (effect?.type === "retry") {
-				return;
-			}
 			if (effect?.type === "drop") drop(next, active.members[0]!, cause);
-			else if (effect?.type === "bisect")
-				next.suspects = active.members.map((number) => ({ number, enabledAt: state.prs[number]!.enabledAt }));
 		};
 		if (active.members.every((number) => state.prs[number]!.truth === "pass"))
 			step("pass", true, (next) => {
@@ -463,6 +458,15 @@ function verify(graph: Graph, seen: Set<string>): void {
 		const paused = health.paused !== undefined && Date.parse(health.paused.until) > now;
 		for (const { name, to } of graph.edges[id]!) {
 			seen.add(name.replace(/ \d+$/, ""));
+			// The queue keeps the same members in order until the whole candidate leaves.
+			const next = graph.states[to]!.active;
+			if (
+				active &&
+				next &&
+				(active.members.length !== next.members.length ||
+					active.members.some((number, i) => number !== next.members[i]))
+			)
+				refuse(to, "a transition changed the active candidate's members");
 			if (!paused) continue;
 			if (active?.landing && name === "land") seen.add("land while paused");
 			for (const [number, { removal }] of graph.states[to]!.prs.entries())

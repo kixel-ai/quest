@@ -167,7 +167,7 @@ export const HELD =
  * Whether the PR is in the merge queue, or armed since `since` to join it once its required checks
  * pass. An older request is not a pick of the head the queue dropped.
  */
-export const queued = (pull: ObjectValue, since = "") =>
+const queued = (pull: ObjectValue, since = "") =>
 	pull.mergeQueueEntry != null ||
 	(pull.autoMergeRequest != null && string(object(pull.autoMergeRequest).enabledAt) > since);
 /** The retired fixer left removal-*.json behind even after handing back a pick. */
@@ -300,6 +300,16 @@ async function repair(
 	throw new Handback(conflict ? "the base merge still conflicts" : "the build failed without a deterministic repair");
 }
 
+/** Record a failed publication and report whether the watcher has run out of attempts. */
+function recoveryExhausted(removal: Removal, outage: boolean, now: number): boolean {
+	const { state, effects } = transitionQueue(
+		{ suspects: [], recovery: removal.failed },
+		{ type: "recovery_failure", outage, now, maxAttempts: COLLECTION_ATTEMPTS },
+	);
+	removal.failed = state.recovery;
+	return effects.some((effect) => effect.type === "recovery_handback");
+}
+
 /** A refused drop notice waits with its removal, never in the queue's shared progress. */
 export async function announceDrop(
 	github: GitHub,
@@ -324,12 +334,7 @@ export async function announceDrop(
 		);
 	} catch (error) {
 		github.deps.signal?.throwIfAborted();
-		const reduced = transitionQueue(
-			{ suspects: [], recovery: removal.failed },
-			{ type: "recovery_failure", outage: transient(error), now, maxAttempts: COLLECTION_ATTEMPTS },
-		);
-		removal.failed = reduced.state.recovery;
-		const exhausted = reduced.effects.some((effect) => effect.type === "recovery_handback");
+		const exhausted = recoveryExhausted(removal, transient(error), now);
 		if (state && removal.failure && !exhausted) {
 			save(removalPath(state, number), removal);
 			warn(`quest-land: will retry drop comment on PR ${number}: ${String(error)}`);
@@ -409,13 +414,8 @@ export async function advanceRemovals(
 			github.deps.signal?.throwIfAborted();
 			// An outage is no evidence against this pull request, so only GitHub's refusals run out its attempts.
 			const outage = transient(error);
-			const reduced = transitionQueue(
-				{ suspects: [], recovery: removal.failed },
-				{ type: "recovery_failure", outage, now: deps.now(), maxAttempts: COLLECTION_ATTEMPTS },
-			);
-			removal.failed = reduced.state.recovery;
+			const exhausted = recoveryExhausted(removal, outage, deps.now());
 			const attempts = removal.failed?.attempts ?? 0;
-			const exhausted = reduced.effects.some((effect) => effect.type === "recovery_handback");
 			if (exhausted && !removal.taken) {
 				// Recovery itself kept failing: hand back, giving the comment attempts of its own.
 				endPick(state, number, entry.enabledAt);

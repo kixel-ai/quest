@@ -8,7 +8,7 @@ import { redactTokens } from "./land-checks";
 import { IDLE_DELAY, interrupted, save } from "./land-daemon";
 
 /** The variable holding the bearer token `--alert-url` takes. */
-export const ALERT_TOKEN = "QUEST_ALERT_TOKEN";
+const ALERT_TOKEN = "QUEST_ALERT_TOKEN";
 
 /** An alert's `POST /alerts` body, the contract the receiver shares with CI's own alerts. */
 export interface Alert {

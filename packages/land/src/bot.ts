@@ -20,7 +20,7 @@ import { YAML } from "bun";
 export const DEPENDABOT = "dependabot[bot]";
 
 /** What to do with a bot's PR: request its landing on the base it was judged for, or leave it to a maintainer and why. */
-export type BotAction = { action: "request_landing"; base: string } | { action: "writer_handoff"; reason: string };
+type BotAction = { action: "request_landing"; base: string } | { action: "writer_handoff"; reason: string };
 
 /** What the operator of a `quest-land` lets land unattended, beyond the defaults, and holds back from them. */
 export interface BotRules {

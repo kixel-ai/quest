@@ -85,14 +85,14 @@ export interface RedFiling extends Filing {
 }
 
 /** The platform of the failed job that ran a suite, forwarded to a native bisect runner. */
-export interface BisectPlatform {
+interface BisectPlatform {
 	os: "linux" | "windows" | "macos";
 	arch: "arm64" | "x64";
 	runner: string;
 }
 
 /** A release-gating suite's one streak of red runs, keyed by the last verified green SHA. */
-export interface RedAutomation {
+interface RedAutomation {
 	suite: string;
 	lastGreenSha: string;
 	redSha: string;
@@ -236,7 +236,7 @@ const FAILING = "Failing units and tests:";
 const SEEN_IN = "Failed scheduled runs:";
 const SUSPECTS = "Suspect range:";
 
-export interface SuspectRange {
+interface SuspectRange {
 	lastGreenSha: string;
 	redSha: string;
 	commits: { sha: string; subject: string }[];
@@ -278,7 +278,7 @@ export function verifiedSuitePass(log: string, suite: string): boolean {
 }
 
 /** The first-parent commits in `(lastGreenSha..redSha]`, with subjects for the red quest. */
-export function suspectRange(root: string, lastGreenSha: string, redSha: string): SuspectRange | null {
+function suspectRange(root: string, lastGreenSha: string, redSha: string): SuspectRange | null {
 	const listed = tryGit(root, ["rev-list", "--first-parent", "--reverse", `${lastGreenSha}..${redSha}`]);
 	if (listed.status !== 0) return null;
 	const commits = listed.stdout

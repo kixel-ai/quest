@@ -22,11 +22,7 @@ export interface RecoveryProgress {
 }
 
 /** What a failed candidate costs: a lone pick is the culprit, and a batch gets one intact retry before it is bisected. */
-export function candidateFailure(
-	members: number,
-	infrastructure: boolean,
-	retried: boolean,
-): "drop" | "retry" | "bisect" {
+function candidateFailure(members: number, infrastructure: boolean, retried: boolean): "drop" | "retry" | "bisect" {
 	if (members === 1) return "drop";
 	return infrastructure && !retried ? "retry" : "bisect";
 }
@@ -69,7 +65,7 @@ export type QueueMachineEvent =
 	| { type: "recovery_wait"; now: number; cooldown: number }
 	| { type: "recovery_clear" };
 
-export interface QueueMachineEffect {
+interface QueueMachineEffect {
 	type:
 		| "retry"
 		| "drop"
@@ -246,7 +242,7 @@ export function emptiedSplits(
 	return emptied.some((readme) => paths.some((path) => holds(readme, path)));
 }
 
-export type RemovalRecoveryDecision = "wait" | "retry" | "repair" | "handback";
+type RemovalRecoveryDecision = "wait" | "retry" | "repair" | "handback";
 
 /** Decide the deterministic first branch of dropped-pick recovery before any repair I/O. */
 export function removalRecoveryDecision(
@@ -264,14 +260,14 @@ export function removalRecoveryDecision(
 }
 
 /** Job conclusions that say a timed-out workflow never reached a runner. */
-export const NOT_STARTED = ["queued", "waiting", "pending", "requested"] as const;
+const NOT_STARTED = ["queued", "waiting", "pending", "requested"] as const;
 
 /** Whether every reported job was still waiting for a runner when the checks timed out. */
 export function timedOutBeforeStart(jobs: readonly { conclusion: string }[]): boolean {
 	return jobs.length > 0 && jobs.every((job) => NOT_STARTED.includes(job.conclusion as (typeof NOT_STARTED)[number]));
 }
 
-export type LostPushDecision = "wait" | "retry" | "stall";
+type LostPushDecision = "wait" | "retry" | "stall";
 
 /** Decide whether a silent candidate waits, gets another push, or is held as stalled. */
 export function lostPushDecision(
