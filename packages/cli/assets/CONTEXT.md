@@ -5,7 +5,7 @@ Repo instructions add to these and win on conflict. Topic packs: `quest context 
 ## Engineering
 
 - Prioritize the best long-term direction above all else: pick clean architecture over patches, shims, or pruning for its own sake.
-- Before editing, read every `AGENTS.md` on the file's path; read `CONTRIBUTING.md` before a PR and `VISION.md` when weighing direction.
+- Before editing, read every `AGENTS.md` on the file's path; read `CONTRIBUTING.md` before a PR, `quest vision` when weighing direction.
 - Fix root causes, never symptoms or flakes (no retries, sleeps, timeouts, or looser assertions); after two alike failures, test their shared premise.
 - Fail loud: error on invalid/unsupported input, fail whole on partial failure, pick the path at setup rather than falling back at runtime.
 - Treat network and non-writer PR input as hostile; bound peer resources by design, not constants. Never execute uncleared non-writer PR code.

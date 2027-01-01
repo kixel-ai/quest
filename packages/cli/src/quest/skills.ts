@@ -26,6 +26,7 @@ import review from "../../assets/skills/review.md";
 import run from "../../assets/skills/run.md";
 import start from "../../assets/skills/start.md";
 import yolo from "../../assets/skills/yolo.md";
+import vision from "../../assets/VISION.md";
 import { checkoutRoot } from "../sys/path";
 
 /** The quest contract: the format, workflow, and rules every skill builds on. */
@@ -33,6 +34,9 @@ export const GUIDE: string = guide;
 
 /** The engineering rules every task follows, shared across repositories so each keeps only its own. */
 export const CONTEXT: string = context;
+
+/** The shared engineering direction planning skills load before a repository's optional root `VISION.md`. */
+export const VISION: string = vision;
 
 /** Where an agent without the CLI learns to install it. */
 const SETUP = "https://github.com/kixel-ai/quest/blob/main/SETUP.md";
@@ -79,7 +83,7 @@ class Skill {
 	readonly guide: readonly string[];
 	/** The other skills it builds on, by name, in the order they follow it. */
 	readonly skills: readonly string[];
-	/** Whether this skill loads the repository's optional root `VISION.md`. */
+	/** Whether this skill loads the shared vision and the repository's optional root `VISION.md`. */
 	readonly vision: boolean;
 	/** Its own instructions, without what it builds on. */
 	readonly body: string;
@@ -145,15 +149,23 @@ class Skill {
 		return compose([this]);
 	}
 
-	/** Whether this skill, or any skill it builds on, loads the repository's `VISION.md`. */
+	/** Whether this skill, or any skill it builds on, loads vision (shared + optional repository `VISION.md`). */
 	get loadsVision(): boolean {
 		return flatten([this]).some((s) => s.vision);
 	}
 
-	/** What `quest skill <name>` prints for the checkout at `root`, including `VISION.md` when this skill loads it. */
+	/** What `quest skill <name>` prints for the checkout at `root`, including shared and repository vision when loaded. */
 	render(root: string): string {
-		return compose([this], this.loadsVision ? readVision(root) : null);
+		return compose([this], this.loadsVision ? renderVision(root) : null);
 	}
+}
+
+/**
+ * The shared engineering vision, followed by the checkout's optional root `VISION.md` when present.
+ */
+export function renderVision(root: string): string {
+	const repo = readVision(root);
+	return repo === null ? `${VISION.trim()}\n` : `${VISION.trim()}\n\n# Repository vision (VISION.md)\n\n${repo}\n`;
 }
 
 /**
@@ -199,15 +211,15 @@ function flatten(skills: readonly Skill[]): Skill[] {
 /**
  * The first skill's own instructions, first since compaction keeps only the
  * start of a long skill, then each other skill and every skill they build on,
- * depth first and once, then the repository's `VISION.md` when loaded, then
- * the guide sections any of them use.
+ * depth first and once, then the loaded vision (shared + optional repository
+ * `VISION.md`), then the guide sections any of them use.
  */
 function compose(skills: readonly Skill[], vision: string | null = null): string {
 	const order = flatten(skills);
 	const parts = [order[0]!.body.trim()];
 	for (const s of order.slice(1))
 		parts.push(`# ${INTERNAL.includes(s) ? `The ${s.name} skill` : `/${s.installed}`}\n\n${s.body.trim()}`);
-	if (vision !== null) parts.push(`# Repository vision (VISION.md)\n\n${vision}`);
+	if (vision !== null) parts.push(vision.trim());
 	const sections = [...new Set(order.flatMap((s) => s.guide).map(sectionHeading))];
 	if (sections.length > 0) parts.push(`# Quest guide\n\n${guideSections(sections)}`);
 	return `${parts.join("\n\n")}\n`;

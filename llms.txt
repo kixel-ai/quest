@@ -27,7 +27,7 @@ Quest has two parts, and most repositories need only the first:
 - Change the tree: `quest mv`, `quest rm`, `quest resolve` (the Git merge driver)
 - Work on a pull request: `quest start`, `quest pr hold`, `quest pr ready`, `quest pr release`, `quest takeover`, `quest pr status`, `quest wait`, `quest pr`
 - Review and land: `quest review`, `quest pr land`
-- Instructions for agents: `quest guide`, `quest context`, `quest skill`, `quest schema`, `quest help`
+- Instructions for agents: `quest guide`, `quest context`, `quest vision`, `quest skill`, `quest schema`, `quest help`
 - Route and coordinate agents: `quest models`, `quest loop`, `quest gate`, `quest admit`
 - Optional CI: `quest test`, `quest changed`, `quest fmt`, `quest cache`, `quest ci`
 - Optional telemetry: `quest records`, `quest query`
@@ -58,6 +58,7 @@ Quest has two parts, and most repositories need only the first:
 - [Routing](https://github.com/kixel-ai/quest/blob/main/docs/routing.md): which model writes and reviews each size
 - [Gate](https://github.com/kixel-ai/quest/blob/main/docs/gate.md): sharing a host's CPU and memory between agents
 - [Context](https://github.com/kixel-ai/quest/blob/main/docs/context.md): the engineering rules agents follow
+- [Vision](https://github.com/kixel-ai/quest/blob/main/docs/vision.md): the shared engineering direction agents load when planning
 - [Windows](https://github.com/kixel-ai/quest/blob/main/docs/windows.md): native installation and removal
 
 ## Optional

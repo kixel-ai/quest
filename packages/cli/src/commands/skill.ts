@@ -9,9 +9,9 @@ export function registerSkill(cli: Cli): void {
 		.command("skill")
 		.summary("Print a skill's instructions, or list the skills with no name")
 		.description(
-			"Print a skill's instructions, with every skill and guide section it builds on (plus the checkout's " +
-				"optional root VISION.md for planning skills), or list the skills with no name. The stubs quest init " +
-				"writes run this, so the installed binary decides what an agent follows.\n\n" +
+			"Print a skill's instructions, with every skill and guide section it builds on (plus the shared vision " +
+				"and the checkout's optional root VISION.md for planning skills), or list the skills with no name. " +
+				"The stubs quest init writes run this, so the installed binary decides what an agent follows.\n\n" +
 				`${DOCS}/agents.md`,
 		)
 		.argument("[name]", "Skill to print")

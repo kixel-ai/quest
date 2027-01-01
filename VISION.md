@@ -14,10 +14,9 @@ Turn software development into an autonomous, closed-loop factory where a tiny t
 
 ## Bets to favor
 
-- **Prove as much as possible**: crush `## Caused by` escapes with formal proofs, exhaustive state-machine model checks, property tests, fuzzers, simulations, and differential oracles. Spend tokens and compute aggressively whenever more verification or parallel exploration cuts escapes or wall-clock time—never pinch tokens at the cost of quality or speed.
-- **Make mistakes cheap to reverse**: pair fast `main` landings with `stable`/canary promotion gates, fail-closed contracts, and automated bisect/revert so agents can be unleashed without fear.
-- **Mechanical gates over prose**: turn recurring mistakes into CLI checks, hooks, types, or lint rules; delete prose rules that fail to cut escapes across two weekly audits.
-- **Ruthless pruning and bold rewrites**: coding time is abundant; architectural drag is not. Delete weak layers, shrink CLI/server surface continuously, and prove 10× bets with throwaway spikes instead of bolting onto legacy code.
+- **Crush `## Caused by` escapes mechanically**: back Quest's core invariants with proofs, model checks, simulations, and CLI checks/hooks; delete prose rules that fail to cut escapes across two weekly audits.
+- **Fast `main`, isolated releases**: pair fast `main` landings with `stable`/canary promotion gates and automated bisect/revert so autonomous agents ship with tiny blast radius.
+- **Shrink CLI and server surface**: continuously prune weak layers and unconsumed flags or endpoints rather than expanding Quest's footprint.
 
 ## Anti-goals
 

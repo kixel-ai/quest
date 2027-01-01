@@ -141,6 +141,7 @@ export const INSTRUCTIONS: readonly string[] = [
 	"packages/cli/src/quest/rules.ts",
 	"packages/cli/src/quest/hooks/",
 	"docs/context.md",
+	"docs/vision.md",
 ];
 
 const INSTRUCTION_RE = new RegExp(`^(?:${INSTRUCTIONS.map(patternSource).join("|")})(?:/.*)?$`, "s");

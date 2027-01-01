@@ -1,8 +1,9 @@
-// `quest skill` and `quest guide`: what each prints.
+// `quest skill`, `quest vision`, and `quest guide`: what each prints.
 
 import { expect, test } from "bun:test";
 import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { VISION } from "../src/quest/skills";
 import { initRepository, run, tempDir } from "./fixture";
 
 test("skill lists every skill", async () => {
@@ -19,7 +20,7 @@ test("skill prints what the skill builds on", async () => {
 	expect(out.stdout).toContain("\n# Quest guide\n\n## Model\n");
 });
 
-test("planning skills include the checkout root's VISION.md while other skills omit it", async () => {
+test("planning skills include the shared vision and checkout root's VISION.md while other skills omit both", async () => {
 	const repo = initRepository();
 	const sub = join(repo, "packages", "app");
 	mkdirSync(sub, { recursive: true });
@@ -28,31 +29,42 @@ test("planning skills include the checkout root's VISION.md while other skills o
 	for (const name of ["plan", "brainstorm", "import"]) {
 		const out = await run("--root", sub, "skill", name);
 		expect(out.code, name).toBe(0);
-		const visionAt = out.stdout.indexOf(
+		const baseAt = out.stdout.indexOf(`\n${VISION.trim()}\n`);
+		const repoAt = out.stdout.indexOf(
 			"\n# Repository vision (VISION.md)\n\n# Vision\n\nReplace HTTP with live subscriptions.\n",
 		);
 		const guideAt = out.stdout.indexOf("\n# Quest guide\n");
-		expect(visionAt, name).toBeGreaterThan(0);
-		expect(guideAt, name).toBeGreaterThan(visionAt);
+		expect(baseAt, name).toBeGreaterThan(0);
+		expect(repoAt, name).toBeGreaterThan(baseAt);
+		expect(guideAt, name).toBeGreaterThan(repoAt);
 	}
 
 	const start = await run("--root", repo, "skill", "start");
 	expect(start.code).toBe(0);
+	expect(start.stdout).not.toContain(VISION.trim());
 	expect(start.stdout).not.toContain("Repository vision (VISION.md)");
 	expect(start.stdout).not.toContain("Replace HTTP");
 });
 
-test("planning skills omit absent, blank, non-file, or escaping VISION.md and follow intra-repo symlinks", async () => {
+test("planning skills and quest vision always include shared vision, omit absent/blank/non-file/escaping VISION.md, and follow intra-repo symlinks", async () => {
 	const absent = initRepository();
-	expect((await run("--root", absent, "skill", "plan")).stdout).not.toContain("Repository vision (VISION.md)");
+	const absentPlan = await run("--root", absent, "skill", "plan");
+	expect(absentPlan.code).toBe(0);
+	expect(absentPlan.stdout).toContain(`\n${VISION.trim()}\n`);
+	expect(absentPlan.stdout).not.toContain("Repository vision (VISION.md)");
+	const absentVision = await run("--root", absent, "vision");
+	expect(absentVision.code).toBe(0);
+	expect(absentVision.stdout).toBe(`${VISION.trim()}\n`);
 
 	const blank = initRepository();
 	writeFileSync(join(blank, "VISION.md"), "   \n\t\n");
 	expect((await run("--root", blank, "skill", "plan")).stdout).not.toContain("Repository vision (VISION.md)");
+	expect((await run("--root", blank, "vision")).stdout).toBe(`${VISION.trim()}\n`);
 
 	const directory = initRepository();
 	mkdirSync(join(directory, "VISION.md"));
 	expect((await run("--root", directory, "skill", "plan")).stdout).not.toContain("Repository vision (VISION.md)");
+	expect((await run("--root", directory, "vision")).stdout).toBe(`${VISION.trim()}\n`);
 
 	if (process.platform !== "win32") {
 		const outside = tempDir();
@@ -61,8 +73,10 @@ test("planning skills omit absent, blank, non-file, or escaping VISION.md and fo
 		symlinkSync(join(outside, "secret.md"), join(escaping, "VISION.md"));
 		const escaped = await run("--root", escaping, "skill", "plan");
 		expect(escaped.code).toBe(0);
+		expect(escaped.stdout).toContain(`\n${VISION.trim()}\n`);
 		expect(escaped.stdout).not.toContain("SECRET");
 		expect(escaped.stdout).not.toContain("Repository vision (VISION.md)");
+		expect((await run("--root", escaping, "vision")).stdout).toBe(`${VISION.trim()}\n`);
 
 		const inside = initRepository();
 		mkdirSync(join(inside, "docs"));
@@ -70,7 +84,10 @@ test("planning skills omit absent, blank, non-file, or escaping VISION.md and fo
 		symlinkSync("docs/VISION.md", join(inside, "VISION.md"));
 		const linked = await run("--root", inside, "skill", "plan");
 		expect(linked.code).toBe(0);
-		expect(linked.stdout).toContain("# Repository vision (VISION.md)\n\nBold bet.\n");
+		expect(linked.stdout).toContain(`\n${VISION.trim()}\n\n# Repository vision (VISION.md)\n\nBold bet.\n`);
+		const linkedVision = await run("--root", inside, "vision");
+		expect(linkedVision.code).toBe(0);
+		expect(linkedVision.stdout).toBe(`${VISION.trim()}\n\n# Repository vision (VISION.md)\n\nBold bet.\n`);
 	}
 });
 

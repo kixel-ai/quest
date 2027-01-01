@@ -35,13 +35,14 @@ The [getting started guide](getting-started.md) covers what happens next.
 
 `quest context` prints the rules agents follow in every task with the checkout's
 primary language packs, `quest context <pack...>`
-prints on-demand topic packs (`--list` lists them), and `quest guide`
+prints on-demand topic packs (`--list` lists them), `quest vision` prints the shared
+engineering direction followed by the repository's optional root `VISION.md`, and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
 `quest guide prompting` prints one section.
 
-A repository's optional root `VISION.md` holds long-term vision and strategic context not worth loading into every
-session. `quest skill` appends it automatically for `plan`, `brainstorm`, and `import`, and `quest context` points
-agents to it when weighing direction.
+Quest ships a shared [base vision](vision.md) for long-term engineering direction, and a repository's optional root
+`VISION.md` adds to it and wins on conflict. `quest skill` appends both automatically for `plan`, `brainstorm`, and
+`import`, and `quest context` points agents to `quest vision` when weighing direction.
 
 ## Configure your agent
 

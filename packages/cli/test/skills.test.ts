@@ -8,7 +8,7 @@ import { ACTIONS } from "../src/pr/next/action";
 import { CONTEXT_PACKS, contextPack, contextPacks } from "../src/quest/context";
 import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
 import { CHECKED_CONTEXT } from "../src/quest/rules";
-import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill } from "../src/quest/skills";
+import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill, VISION } from "../src/quest/skills";
 
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s frontmatter is complete", (_, skill) => {
 	expect(skill.description).not.toBe("");
@@ -88,7 +88,7 @@ test("a skill that builds on nothing prints only its own instructions and guide 
 	expect(start.instructions).toBe(`${start.body.trim()}\n\n# Quest guide\n\n${guideSections(start.guide)}\n`);
 });
 
-test("only planning skills load the repository's VISION.md", () => {
+test("only planning skills load the shared and repository vision", () => {
 	const loading = SKILLS.filter((s) => s.loadsVision).map((s) => s.name);
 	expect(loading).toEqual(["brainstorm", "import", "plan"]);
 });
@@ -97,6 +97,7 @@ test("only planning skills load the repository's VISION.md", () => {
 test("no shipped text names the retired advisor", () => {
 	const shipped = [
 		["CONTEXT.md", CONTEXT],
+		["VISION.md", VISION],
 		["the guide", guideSections(GUIDE_SECTIONS)],
 		...CONTEXT_PACKS.map((pack) => [pack.name, pack.body] as const),
 		...SKILLS.map((skill) => [skill.name, skill.instructions] as const),
@@ -167,4 +168,17 @@ test("always-loaded context and all primary language packs stay under budget and
 
 	const docs = readFileSync(join(import.meta.dirname, "../../../docs/context.md"), "utf8");
 	expect(docs).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+});
+
+/** The shared base vision stays short so planning skills leave room for a repository's VISION.md under INLINE_LIMIT. */
+test("shared base vision stays under budget, fits in planning skills, and syncs docs/vision.md", () => {
+	expect(VISION.trim()).not.toBe("");
+	expect(VISION.length).toBeLessThanOrEqual(2_200);
+	for (const s of SKILLS.filter((each) => each.loadsVision)) {
+		const echoed = /; echo "([^"]*)"`/.exec(s.stubs[".claude/skills"])![1]!;
+		const total = s.instructions.length + 2 + VISION.trim().length + echoed.length + 1;
+		expect(total, s.name).toBeLessThanOrEqual(INLINE_LIMIT - 10_000);
+	}
+	const docs = readFileSync(join(import.meta.dirname, "../../../docs/vision.md"), "utf8");
+	expect(docs).toBe(VISION);
 });

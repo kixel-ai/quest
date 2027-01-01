@@ -35,6 +35,7 @@ import { registerTriage } from "./commands/triage";
 import { registerUnblocked } from "./commands/unblocked";
 import { registerUninstall } from "./commands/uninstall";
 import { registerUpgrade } from "./commands/upgrade";
+import { registerVision } from "./commands/vision";
 import { registerWait } from "./commands/wait";
 import { registerWaiting } from "./commands/waiting";
 import { closeSqliteCaches } from "./sys/sqlite-caches";
@@ -55,7 +56,7 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 	],
 	"Pull requests & review:": [registerReview, registerWait, registerTakeover, registerPr, registerModels],
 	"CI & gate:": [registerAdmit, registerGate, registerTest, registerChanged, registerFmt],
-	"Reference:": [registerGuide, registerContext, registerSkill, registerSchema],
+	"Reference:": [registerGuide, registerContext, registerVision, registerSkill, registerSchema],
 	"Telemetry & plumbing:": [
 		registerQuery,
 		registerRecords,
