@@ -21,9 +21,10 @@ Check these first, and tell the user what is missing:
   two of them.
 - On Linux, `bwrap` and `socat` are on `PATH`, for the sandbox of Claude Code
   reviews.
-- The GitHub repository allows auto-merge and the merge method the user wants
-  (Settings → General → Pull Requests), or its default branch has GitHub's own
-  merge queue. `quest-land` needs auto-merge allowed too. Elsewhere, without either, `quest pr land` lands only with `--direct`, which merges at once
+- The GitHub repository allows auto-merge and only the merge method the user
+  wants (Settings → General → Pull Requests), or its default branch has GitHub's
+  own merge queue. With several methods allowed, `/quest-run` leaves landing to
+  the user. `quest-land` needs auto-merge allowed too. Elsewhere, without either, `quest pr land` lands only with `--direct`, which merges at once
   without waiting for pending checks. Change settings only if the user agrees.
 
 Nix and token-max are optional.

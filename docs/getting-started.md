@@ -27,8 +27,9 @@ auto-merge allowed):
 - Turn on **Allow auto-merge**, which `quest pr land` uses to land a pull request
   once its checks pass. Without it, `quest pr land --direct` merges at once, so
   wait for the checks yourself.
-- Choose a merge method. `quest pr land` uses the only one allowed, or a merge
-  commit when several are; `--squash` or `--rebase` picks another.
+- Allow only one merge method, which `quest pr land` then uses. When several are
+  allowed, it makes a merge commit unless you pass `--squash` or `--rebase`, and
+  `/quest-run` leaves landing to you.
 
 Nix, `quest.toml`, a Kixel Quest server, and token-max are optional.
 Only `quest records flush` needs token-max.

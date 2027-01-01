@@ -177,7 +177,7 @@ export class FakeGitHub {
 	}
 
 	/** Follow the branches as GitHub does: a push moves an open PR's head, and a deleted branch closes it. */
-	private follow(bare: string): void {
+	protected follow(bare: string): void {
 		for (const pull of this.open_("example/project")) {
 			const sha = tip(bare, pull.head.ref);
 			if (sha === "") pull.state = "closed";
@@ -185,7 +185,7 @@ export class FakeGitHub {
 		}
 	}
 
-	private handle(url: URL, init: RequestInit): Response {
+	protected handle(url: URL, init: RequestInit): Response {
 		if (this.bare !== undefined) this.follow(this.bare);
 		const method = init.method ?? "GET";
 		const body = init.body ? (JSON.parse(String(init.body)) as ObjectValue) : {};
