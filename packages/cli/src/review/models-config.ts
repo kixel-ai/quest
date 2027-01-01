@@ -28,6 +28,18 @@ const ranked = s.array(entry(HARNESSES), {
 	unique: ({ harness, model, effort }) => `${harness}/${model}/${effort}`,
 });
 
+/** The writers a size's quests start on, and the share of quests each leads. */
+const starting = s.refine(
+	s.array(s.object({ ...entry(HARNESSES).shape, percent: s.integer({ min: 1, max: 100 }) }), {
+		min: 1,
+		unique: ({ harness, model, effort }) => `${harness}/${model}/${effort}`,
+	}),
+	(split, at) => {
+		const total = split.reduce((sum, { percent }) => sum + percent, 0);
+		if (total !== 100) at.fail(`holds percents that total ${total}, not 100`);
+	},
+);
+
 const seated = s.refine(
 	s.object({
 		seats: s.integer({ min: 1, max: 2 }),
@@ -51,6 +63,8 @@ export const reviewLadders: Schema<Partial<Record<Size, Ladder<ReviewModel>>>> =
 const modelsConfig = s.object({
 	/** The models that write code, best first. */
 	writers: s.optional(bySize(ranked)),
+	/** How a size's quests split between starting writers. Iterates and fallbacks still follow `writers`. */
+	writerStarts: s.optional(bySize(starting)),
 	/** The models that run advice quests and second opinions, best first. */
 	advice: s.optional(bySize(ranked)),
 	/** The reviewers, in the order they fill the seats. */

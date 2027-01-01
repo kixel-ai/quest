@@ -140,10 +140,7 @@ export function plan(facts: NextFacts): NextAction[] {
 		const doc = byPath.get(path)!;
 		const sized = size(doc)!;
 		// A cleared start stays out of any writer A/B, whose cohorts enroll quests ready on their own.
-		const role = questRole(doc);
-		const writers = cleared.length
-			? { role, arm: null, cohort: null, models: ladders()[role === "advice" ? "advice" : "writers"][sized] }
-			: questWriters(doc);
+		const writers = questWriters(doc, cleared.length === 0);
 		const overlaps = facts.pulls
 			.filter(({ sweep }) => sweep.files.includes(facts.prefix + path))
 			.map(({ sweep }) => sweep.url);

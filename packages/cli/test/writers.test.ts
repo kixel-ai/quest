@@ -1,18 +1,24 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { PrStateResponse, PullProgress, PullWriterState } from "@kixel-ai/quest-protocol/pr-state";
 
 import { iterateWriters } from "../src/pr/writers";
+import * as models from "../src/review/models";
 import { ADVICE, WRITERS } from "../src/review/models";
 import { postedLevel } from "../src/review/size";
 import { reviewedPull } from "../src/telemetry/pr-state";
 import { enableExperiments, Tree } from "./fixture";
 
+afterEach(() => {
+	mock.restore();
+});
+
 const none: PullWriterState = { models: [], arm: null, cohort: null };
 
 test("an iterate uses the size ladder while keeping a running cohort's arm for attribution", () => {
 	enableExperiments();
+	spyOn(models, "armEntry").mockReturnValue(WRITERS.L[1]!);
 	for (const arm of ["A", "B"] as const) {
-		const armed = { arm, cohort: "l-astra-high-opus-high" } as const;
+		const armed = { arm, cohort: "l-try" } as const;
 		expect(iterateWriters("XS", armed)).toEqual({ ...armed, models: WRITERS.XS });
 	}
 });
@@ -53,6 +59,10 @@ test("an iterate returns to the size ladder for ended or absent arms", () => {
 		"m-opus-xhigh",
 		"l-opus-xhigh",
 		"xl-opus-xhigh",
+		"s-astra-high-opus-high",
+		"m-astra-high-opus-high",
+		"l-astra-high-opus-high",
+		"xl-astra-high-opus-high",
 	])
 		for (const arm of ["A", "B"] as const) {
 			expect(iterateWriters("XS", { arm, cohort })).toEqual({ arm: null, cohort: null, models: WRITERS.XS });

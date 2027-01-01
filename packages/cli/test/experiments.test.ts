@@ -1,6 +1,7 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { parse, SIZES } from "@kixel-ai/quest-core/doc";
+import { parse, SIZES, type Size } from "@kixel-ai/quest-core/doc";
+import * as experiments from "@kixel-ai/quest-core/experiments";
 import {
 	drawExperiment,
 	ENDED_EXPERIMENTS,
@@ -12,8 +13,12 @@ import {
 } from "@kixel-ai/quest-core/experiments";
 import { parseRouting } from "@kixel-ai/quest-core/record";
 import { HARNESSES } from "../src/review/harness";
-import { questWriters, WRITER_MODELS, WRITERS } from "../src/review/models";
+import { type Model, questWriters, sameEntry, WRITER_MODELS, WRITERS } from "../src/review/models";
 import { enableExperiments } from "./fixture";
+
+afterEach(() => {
+	mock.restore();
+});
 
 test("routing accepts independent assignments and rejects malformed maps", () => {
 	const routing = {
@@ -98,33 +103,85 @@ test("registry partitions each byte exactly once and every writer arm resolves t
 	expect(Object.keys(WRITER_MODELS).sort()).toEqual(WRITER_EXPERIMENTS.map((e) => e.id).sort());
 });
 
-test("astra-high-opus-high enrolls S-XL in a 75/25 Astra high / Opus high split and leaves XS and advice out", () => {
-	enableExperiments();
-	expect(WRITER_EXPERIMENTS.map(({ id }) => id)).toEqual([
-		"s-astra-high-opus-high",
-		"m-astra-high-opus-high",
-		"l-astra-high-opus-high",
-		"xl-astra-high-opus-high",
-	]);
-	expect(questWriters(parse("quest/m1/xs.md", "# [XS] Test\n"))).toMatchObject({ arm: null, cohort: null });
-	expect(questWriters(parse("quest/m1/adv.md", "# [M] Test\n\n## Role\n\n- advice\n"))).toMatchObject({
-		role: "advice",
-		arm: null,
-		cohort: null,
+/** What is wrong with each writer cohort's arms: A must be its size's first built-in writer, and B another entry. */
+const misarmed = (cohorts: readonly Experiment[], arms: Readonly<Record<string, Record<"A" | "B", Model>>>): string[] =>
+	cohorts.flatMap(({ id, sizes, control }) => {
+		const { A, B } = arms[id]!;
+		return [
+			...(control === "A" ? [] : [`${id} controls on ${control}`]),
+			...sizes.filter((size) => !sameEntry(A, WRITERS[size][0]!)).map((size) => `${id} arm A is not ${size}'s first`),
+			...(sameEntry(A, B) ? [`${id} arms match`] : []),
+		];
 	});
-	// Find one path for each arm at M and verify its leading writer and fallback order.
-	let seenA = false;
-	let seenB = false;
-	for (let i = 0; !(seenA && seenB); i++) {
-		const drawn = questWriters(parse(`quest/m1/m-${i}.md`, "# [M] Test\n"));
-		expect(drawn.cohort).toBe("m-astra-high-opus-high");
-		if (drawn.arm === "A") {
-			seenA = true;
-			expect(drawn.models).toEqual([WRITERS.M[1]!, WRITERS.M[0]!]);
-		} else {
-			seenB = true;
-			expect(drawn.models).toEqual(WRITERS.M);
+
+// A split that leads with another model to spend a quota belongs in a host's `writerStarts`.
+test("every running writer experiment controls on its size's first built-in writer", () => {
+	expect(misarmed(WRITER_EXPERIMENTS, WRITER_MODELS)).toEqual([]);
+	// The inverted arms #3041 shipped, which this must refuse however few experiments run now.
+	const inverted = ENDED_EXPERIMENTS.filter(({ question }) => question === "astra-high-opus-high");
+	expect(inverted).toHaveLength(4);
+	const arms = (pick: (size: Size) => Record<"A" | "B", Model>) =>
+		Object.fromEntries(inverted.map(({ id, sizes }) => [id, pick(sizes[0]!)]));
+	const shipped = arms((size) => ({ A: WRITERS[size][1]!, B: WRITERS[size][0]! }));
+	expect(misarmed(inverted, shipped)).toEqual(
+		inverted.map(({ id, sizes }) => `${id} arm A is not ${sizes[0]}'s first`),
+	);
+	const same = arms((size) => ({ A: WRITERS[size][0]!, B: WRITERS[size][0]! }));
+	expect(misarmed(inverted, same)).toEqual(inverted.map(({ id }) => `${id} arms match`));
+	const righted = arms((size) => ({ A: WRITERS[size][0]!, B: WRITERS[size][1]! }));
+	expect(misarmed(inverted, righted)).toEqual([]);
+});
+
+test("with no writer experiment running, every size starts on its built-in ladder", () => {
+	enableExperiments();
+	expect(WRITER_EXPERIMENTS).toEqual([]);
+	for (const size of SIZES)
+		for (let i = 0; i < 32; i++)
+			expect(questWriters(parse(`quest/m1/q-${i}.md`, `# [${size}] Test\n`))).toEqual({
+				role: "code",
+				arm: null,
+				cohort: null,
+				models: WRITERS[size],
+			});
+});
+
+test("a running writer cohort leads each start with its drawn arm, leaving out other sizes, advice, and cleared starts", () => {
+	enableExperiments();
+	const cohort: Experiment<"A" | "B"> = {
+		id: "m-try",
+		question: "try",
+		surface: "writer",
+		sizes: ["M"],
+		control: "A",
+		hashPrefix: "m-try",
+		start: "2027-01-01",
+		arms: [
+			{ arm: "B", share: 64, label: "Astra" },
+			{ arm: "A", share: 192, label: "Opus" },
+		],
+	};
+	spyOn(experiments, "writerCohort").mockImplementation((size) => (size === "M" ? cohort : undefined));
+	const registered = WRITER_MODELS as Record<string, Record<"A" | "B", Model>>;
+	registered[cohort.id] = { A: WRITERS.M[0]!, B: WRITERS.M[1]! };
+	try {
+		const seen = new Set<string>();
+		for (let i = 0; i < 64; i++) {
+			const doc = parse(`quest/m1/m-${i}.md`, "# [M] Test\n");
+			const arm = drawExperiment(cohort, doc.path);
+			seen.add(arm);
+			const models = arm === "A" ? WRITERS.M : [...WRITERS.M].reverse();
+			expect(questWriters(doc)).toEqual({ role: "code", arm, cohort: "m-try", models });
+			expect(questWriters(doc, false)).toEqual({ role: "code", arm: null, cohort: null, models: WRITERS.M });
 		}
+		expect(seen).toEqual(new Set(["A", "B"]));
+		const none = { arm: null, cohort: null };
+		expect(questWriters(parse("quest/m1/s.md", "# [S] Test\n"))).toMatchObject(none);
+		expect(questWriters(parse("quest/m1/adv.md", "# [M] Test\n\n## Role\n\n- advice\n"))).toMatchObject({
+			role: "advice",
+			...none,
+		});
+	} finally {
+		delete registered[cohort.id];
 	}
 });
 
@@ -149,6 +206,10 @@ test("each surface asks at most one question at a time", () => {
 		"m-opus-xhigh",
 		"l-opus-xhigh",
 		"xl-opus-xhigh",
+		"s-astra-high-opus-high",
+		"m-astra-high-opus-high",
+		"l-astra-high-opus-high",
+		"xl-astra-high-opus-high",
 	])
 		expect(ENDED_EXPERIMENTS.find((e) => e.id === id)).toMatchObject({ end: "2027-01-01" });
 	expect(EXPERIMENTS.find(({ id }) => id === "review-opus-xhigh")).toEqual(REVIEW_OPUS_XHIGH);

@@ -41,7 +41,8 @@ export function registerModels(cli: Cli): void {
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
 				"names others: the built-in ladders, less each one this host's models.json replaces " +
 				"(~/.config/quest/models.json, or the file QUEST_MODELS_FILE names). A code quest runs on the first code " +
-				"entry that can run, and an advice quest runs on the first advice entry (built in, Neon then Opus, never " +
+				"entry that can run, unless the host's writerStarts starts it on another, which quest next --json and quest " +
+				"unblocked --json show, and an advice quest runs on the first advice entry (built in, Neon then Opus, never " +
 				"Codex/Astra). Review entries fill the " +
 				"seats of a PR in order; `quest review --help` says how many it has. --arm with --cohort prints a writer A/B arm's entry at the " +
 				"size its cohort enrolls, and refuses an ended cohort.\n\n" +
@@ -103,13 +104,16 @@ export function registerModels(cli: Cli): void {
 				const rank = (entry: Routing["picked"]) => ranked.findIndex((each) => sameEntry(each, entry));
 				// An arm's entry leads the list of the size its cohort enrolls, whether or not the size ranks it.
 				const arms = options.role === "code" ? Object.values(WRITER_MODELS).flatMap((each) => Object.values(each)) : [];
+				// So does a start split's, on starts alone: one skipped came before every entry left.
+				const split = options.role === "code" && options.pr === undefined ? (starts[size] ?? []) : [];
+				const place = (entry: Routing["picked"]) => (on(split, entry) ? -1 : rank(entry));
 				for (const entry of passed)
-					if (!on([...ranked, ...arms], entry))
+					if (!on([...ranked, ...arms, ...split], entry))
 						throw new UsageError(
 							`${entry.harness}/${entry.model}/${entry.effort} is not on the ${options.role} list at ${size}`,
 						);
 				const above = (entry: Model) =>
-					passed.filter((each) => rank(each) < rank(entry)).sort((a, b) => rank(a) - rank(b));
+					passed.filter((each) => place(each) < rank(entry)).sort((a, b) => place(a) - place(b));
 				const entries = ranked
 					.filter((entry) => !on(passed, entry))
 					.map((entry) => {
@@ -129,7 +133,7 @@ export function registerModels(cli: Cli): void {
 				for (const { harness, model, effort, arm, cohort, routeCommand } of entries as Infer<typeof modelsOutput>)
 					print(routeCommand ?? [harness, model, effort, ...(arm && cohort ? [arm, cohort] : [])].join("\t"));
 			};
-			const { writers, advice, reviews } = ladders();
+			const { writers, advice, reviews, starts } = ladders();
 			if (options.pr !== undefined) {
 				if (options.role === "advice") return show(advice[size], null);
 				return settle(iterating(options.pr, size), ({ arm, cohort, models }) =>

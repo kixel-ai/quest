@@ -1,16 +1,24 @@
 // This host's models.json: what it replaces, which A/B draws it stops, and what it refuses.
 
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse, SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
+import * as claims from "../src/pr/claims";
 import { iterateWriters } from "../src/pr/writers";
 import { pickReviewer, seating } from "../src/review/lineup";
+import * as models from "../src/review/models";
 import { ADVICE, fill, ladders, questWriters, REVIEWS, reviewLadder, WRITERS } from "../src/review/models";
+import * as prState from "../src/telemetry/pr-state";
+import { cli } from "./claim-fakes";
 import { run, tempDir } from "./fixture";
+import { facts, listed, plan, tree } from "./next-fixture";
 
-afterEach(unstubAllEnvs);
+afterEach(() => {
+	mock.restore();
+	unstubAllEnvs();
+});
 
 const fable = { harness: "claude", model: "claude-fable-5-2", effort: "high" } as const;
 const sol = { harness: "codex", model: "openai/gpt-6.2-sol", effort: "low" } as const;
@@ -47,11 +55,11 @@ test("with ingest configured, the built-in ladders draw both A/Bs unless disable
 		writers: WRITERS,
 		advice: ADVICE,
 		reviews: REVIEWS,
+		starts: {},
 		draws: { writer: true, reviewer: true },
 	});
-	const arms = new Set(Array.from({ length: 64 }, (_, i) => quest("M", i).arm));
-	expect(arms).toEqual(new Set(["A", "B"]));
-	expect(iterateWriters("M", { arm: "B", cohort: "m-astra-high-opus-high" }).arm).toBe("B");
+	spyOn(models, "armEntry").mockReturnValue(WRITERS.M[1]!);
+	expect(iterateWriters("M", { arm: "B", cohort: "m-try" }).arm).toBe("B");
 	configure({ experiments: false });
 	expect(ladders().draws).toEqual({ writer: false, reviewer: false });
 	// Codex/Astra never runs advice unless a host's own config names it.
@@ -76,17 +84,101 @@ test("a config replaces each size it names, and its writers stop the writer A/Bs
 		writers: { ...WRITERS, M: [fable, sol] },
 		advice: ADVICE,
 		reviews: REVIEWS,
+		starts: {},
 		draws: { writer: false, reviewer: true },
 	});
 	for (const size of SIZES)
 		for (let i = 0; i < 8; i++)
 			expect(quest(size, i)).toEqual({ role: "code", arm: null, cohort: null, models: ladders().writers[size] });
 	// Nor does an iterate on a PR another host drew into an arm carry that arm when this host opts out.
-	expect(iterateWriters("M", { arm: "B", cohort: "m-astra-high-opus-high" })).toEqual({
+	spyOn(models, "armEntry").mockReturnValue(WRITERS.M[1]!);
+	expect(iterateWriters("M", { arm: "B", cohort: "m-try" })).toEqual({
 		arm: null,
 		cohort: null,
 		models: [fable, sol],
 	});
+});
+
+/** #3041's 75/25 Codex/Claude split, as a host holds it. */
+const split = [
+	{ ...WRITERS.M[1]!, percent: 75 },
+	{ ...WRITERS.M[0]!, percent: 25 },
+];
+
+test("writerStarts splits its size's starts by path and leaves every other start and all iterates on writers", () => {
+	configure({ experiments: true, writerStarts: { M: split } });
+	expect(ladders()).toEqual({
+		writers: WRITERS,
+		advice: ADVICE,
+		reviews: REVIEWS,
+		starts: { M: split },
+		draws: { writer: false, reviewer: true },
+	});
+	const [opus, astra] = WRITERS.M;
+	const drawn = Array.from({ length: 4000 }, (_, i) => quest("M", i));
+	const leads = drawn.filter(({ models }) => models[0]!.harness === "codex");
+	for (const each of drawn)
+		expect(each).toEqual({
+			role: "code",
+			arm: null,
+			cohort: null,
+			models: leads.includes(each) ? [astra!, opus!] : [opus!, astra!],
+		});
+	// Within five standard errors of 75%, and the same for a path on every draw.
+	expect(Math.abs(leads.length / drawn.length - 0.75)).toBeLessThan(5 * Math.sqrt((0.75 * 0.25) / drawn.length));
+	expect(Array.from({ length: 4000 }, (_, i) => quest("M", i))).toEqual(drawn);
+	for (const size of SIZES.filter((each) => each !== "M"))
+		for (let i = 0; i < 32; i++) expect(quest(size, i).models).toEqual(WRITERS[size]);
+	expect(questWriters(thinking).models).toEqual(ADVICE.M);
+	for (const size of SIZES)
+		expect(iterateWriters(size, { arm: "B", cohort: "m-try" })).toEqual({
+			arm: null,
+			cohort: null,
+			models: WRITERS[size],
+		});
+});
+
+test("a split entry its size does not rank leads the whole ladder, which the host may also replace", () => {
+	configure({ writers: { M: [fable] }, writerStarts: { M: [{ ...sol, percent: 100 }] } });
+	expect(quest("M").models).toEqual([sol, fable]);
+	expect(iterateWriters("M", null).models).toEqual([fable]);
+});
+
+test("quest next splits ready and cleared starts alike, and models --route passes over a split entry", async () => {
+	configure({ writerStarts: { M: [{ ...sol, percent: 100 }] } });
+	const docs = tree({ "a.md": "", "out.md": "\n## Waiting\n\n- moq-dev/moq: a release\n" }, "M");
+	const found = plan(facts({ docs, claims: [], waiting: listed(docs, ["quest/m0/out.md"]) })).filter(
+		(each) => each.action === "dispatch_start",
+	);
+	expect(found.map(({ quest, cleared }) => [quest, cleared])).toEqual(
+		expect.arrayContaining([
+			["quest/m0/a.md", false],
+			["quest/m0/out.md", true],
+		]),
+	);
+	for (const { models } of found)
+		expect(models.map(({ routeCommand, ...entry }) => entry)).toEqual([sol, ...WRITERS.M]);
+	const passed = `${sol.harness}/${sol.model}/${sol.effort}=limited`;
+	const { code, stdout, stderr } = await run("models", "M", "--route", "--passed", passed);
+	expect(code, stderr).toBe(0);
+	expect(stdout.split("\n")[0]).toEndWith(`--model ${WRITERS.M[0]!.model} --effort high --passed ${passed}`);
+	// Only its own size takes it, and only for a start: no iterate could have run it.
+	expect((await run("models", "S", "--route", "--passed", passed)).code).toBe(2);
+	const pr = ["--pr", "https://github.com/o/r/pull/7"];
+	stubEnv("GH_TOKEN", "token");
+	spyOn(claims, "currentRepository").mockImplementation(async (_client, repository) => ({ repository, id: 9 }));
+	spyOn(prState, "pullStates").mockResolvedValue([null]);
+	expect((await cli("models", "M", "--route", ...pr)).code).toBe(0);
+	const refused = await cli("models", "M", "--route", "--passed", passed, ...pr);
+	expect(refused).toMatchObject({ code: 2, stderr: expect.stringContaining("is not on the code list at M") });
+	// A skipped lead that `writers` ranks lower is still recorded as coming before the entry that runs.
+	configure({ writerStarts: { M: split } });
+	const [opus, astra] = WRITERS.M;
+	const skipped = `${astra!.harness}/${astra!.model}/${astra!.effort}=limited`;
+	expect((await run("models", "M", "--route", "--passed", skipped)).stdout).toBe(
+		`quest records route --size M --harness ${opus!.harness} --model ${opus!.model} --effort ${opus!.effort} --passed ${skipped}\n`,
+	);
+	expect((await cli("models", "M", "--route", "--passed", skipped, ...pr)).stdout).not.toContain("--passed");
 });
 
 test("an explicit config may run any writer on advice, which stops no A/B", () => {
@@ -103,6 +195,7 @@ test("experiments false stops every A/B and keeps the built-in ladders", () => {
 		writers: WRITERS,
 		advice: ADVICE,
 		reviews: REVIEWS,
+		starts: {},
 		draws: { writer: false, reviewer: false },
 	});
 	expect(quest("M")).toEqual({ role: "code", arm: null, cohort: null, models: WRITERS.M });
@@ -144,6 +237,31 @@ test("a config quest cannot read or accept fails, naming the file and field", as
 		[{ writers: { M: [] } }, "writers.M is empty"],
 		[{ writers: { M: [fable, fable] } }, "writers.M[1] appears twice"],
 		[{ writers: { M: [{ ...fable, harness: "gemini" }] } }, "writers.M[0].harness is not one of claude, codex, agy"],
+		[{ writerStarts: { XXL: split } }, "writerStarts.XXL is not one of XS, S, M, L, XL"],
+		[{ writerStarts: { M: [] } }, "writerStarts.M is empty"],
+		[{ writerStarts: { M: [fable] } }, "writerStarts.M[0].percent is missing"],
+		[{ writerStarts: { M: split.slice(0, 1) } }, "writerStarts.M holds percents that total 75, not 100"],
+		[{ writerStarts: { M: [...split, { ...fable, percent: 1 }] } }, "writerStarts.M holds percents that total 101"],
+		[{ writerStarts: { M: [{ ...fable, percent: 0 }] } }, "writerStarts.M[0].percent is not an integer from 1 to 100"],
+		[
+			{ writerStarts: { M: [{ ...fable, percent: 99.5 }] } },
+			"writerStarts.M[0].percent is not an integer from 1 to 100",
+		],
+		[
+			{
+				writerStarts: {
+					M: [
+						{ ...fable, percent: 50 },
+						{ ...fable, percent: 50 },
+					],
+				},
+			},
+			"writerStarts.M[1] appears twice",
+		],
+		[
+			{ writerStarts: { M: [{ ...fable, effort: "max", percent: 100 }] } },
+			"writerStarts.M[0].effort is not one of low, medium, high, xhigh",
+		],
 		[{ advice: { M: [{ ...fable, model: "" }] } }, "advice.M[0].model is empty"],
 		[{ advice: { M: [{ ...fable, model: "opus; true" }] } }, "advice.M[0].model is not a model ID"],
 		[{ writers: { M: [{ ...fable, effort: "max" }] } }, "writers.M[0].effort is not one of low, medium, high, xhigh"],

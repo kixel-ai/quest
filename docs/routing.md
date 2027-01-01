@@ -25,11 +25,10 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-On hosts with writer experiments enabled, the `s-astra-high-opus-high` through `xl-astra-high-opus-high` writer split starts three quarters of
-`S`–`XL` code quests on Codex `gpt-6.3-astra` `high` (`A`) and one quarter on Claude
-Opus 5.6 `high` (`B`), ahead of the size's list above; iterates run the
-size's own writer ladder (Opus 5.6 first) while keeping the drawn arm for attribution. PRs in ended cohorts,
-such as `m-opus-xhigh` through `xl-opus-xhigh`, `s-astra-high-opus-base` through `xl-astra-high-opus-base`, `s-astra-opus-base` through `xl-astra-opus-base`, `s-astra-opus` through `xl-astra-opus`, `s-opus-effort-down` through `xl-opus-effort-down`, and `m-opus-astra`,
+No built-in writer experiment runs now, so every code quest starts on its size's list above unless the host
+[splits its starts](#split-a-hosts-starts). When one runs, its arm `A` is the size's first writer and `B` the
+alternative, and iterates run the size's own writer ladder while keeping the drawn arm for attribution. PRs in ended
+cohorts, such as `s-astra-high-opus-high` through `xl-astra-high-opus-high` and `m-opus-xhigh` through `xl-opus-xhigh`,
 retain their recorded arms for attribution; iterates on those PRs run the
 current size's ladder without an arm.
 
@@ -67,6 +66,7 @@ change; every size you leave out keeps its built-in ladder:
 | Field | Holds |
 |---|---|
 | `writers` | By size (`XS` to `XL`), the models that write code, best first |
+| `writerStarts` | By size, how quests [split between starting writers](#split-a-hosts-starts), as entries whose `percent` totals 100 |
 | `advice` | By size, the models that run `advice` quests and second opinions, best first; unlike the built-in ladder, it may name Codex |
 | `reviews` | By size, how many `seats` (1 or 2) review at once, and the `models` that fill them in order: at least one per seat, and at most one per harness, never the same model twice, since two seats take two of different families |
 | `experiments` | Enable (`true`) or disable (`false`) built-in writer and reviewer experiments. Defaults to enabled only when telemetry ingest is configured with a URL and token in `ingest.json` or both `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` |
@@ -78,7 +78,7 @@ change; every size you leave out keeps its built-in ladder:
   `[repo] review = "guarded"` in its `quest.toml`, which says what its mistakes cost and never
   which models, efforts, or seats answer them. List models of at least two harnesses at every size you
   change, or `quest review` refuses a guarded PR there.
-- Replacing any size of `writers` keeps the host out of the writer A/B at every
+- Setting any size of `writers` or `writerStarts` keeps the host out of the writer A/B at every
   size, and replacing any size of `reviews` keeps it out of the reviewer A/B
   ([`review-opus-xhigh`](review/seats.md)), so your ladder always leads. Work kept out records `excluded`, so the
   experiments panel does not count it as a missing draw.
@@ -94,6 +94,28 @@ When `experiments` is omitted, invalid ingest settings also fail ladder resoluti
 For example, `QUEST_INGEST_TOKEN` requires `QUEST_INGEST_URL`, and on Unix
 `ingest.json` must be private to its owner. Check a change with
 `quest models <size> --role code`, `review`, or `advice`.
+
+### Split a host's starts
+
+`writers` is an order, so its first entry runs every start and every iterate. To spend two subscriptions at
+once, give a size `writerStarts` instead:
+
+```json
+{
+  "writerStarts": {
+    "M": [
+      { "harness": "codex", "model": "gpt-6.3-astra", "effort": "high", "percent": 75 },
+      { "harness": "claude", "model": "claude-opus-5-6", "effort": "high", "percent": 25 }
+    ]
+  }
+}
+```
+
+Three quarters of `M` code quests then start on Codex, and the rest on Claude. A hash of the quest's path picks the
+entry, so a quest draws the same one each time. The size's `writers` follow it as fallbacks, and still lead every
+iterate. Sizes you leave out, and `advice` quests, do not split. Each `percent` is a whole number from 1 to 100, and a
+size's must total 100. `quest unblocked --json` and `quest next --json` show the entry each quest drew; `quest models`
+prints the size's `writers`, and with `--route` records a skipped split entry you name with `--passed`.
 
 ### Size an iterate
 

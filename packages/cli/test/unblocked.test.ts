@@ -188,9 +188,9 @@ test("unblocked starts advice quests on the advice ladder and code quests on wri
 	).toBe(false);
 	expect(byPath.get("quest/m0/epic/pilot.md")).toMatchObject({
 		role: "code",
-		arm: "A",
-		cohort: "m-astra-high-opus-high",
-		models: [WRITERS.M[1]!, WRITERS.M[0]!],
+		arm: null,
+		cohort: null,
+		models: WRITERS.M,
 	});
 });
 

@@ -50,40 +50,7 @@ const ASTRA_START = "Astra high start (+ Opus iterate)";
 export { EXCLUDED } from "@kixel-ai/quest-protocol/constants";
 
 /** Each writer pilot enrolls one size at start; iterates run their size's writer ladder while keeping the cohort for attribution. */
-export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [
-	writer(
-		"s-astra-high-opus-high",
-		"astra-high-opus-high",
-		"S",
-		ASTRA_START,
-		"Opus 5.6 high",
-		ASTRA_HIGH_OPUS_HIGH_START,
-	),
-	writer(
-		"m-astra-high-opus-high",
-		"astra-high-opus-high",
-		"M",
-		ASTRA_START,
-		"Opus 5.6 high",
-		ASTRA_HIGH_OPUS_HIGH_START,
-	),
-	writer(
-		"l-astra-high-opus-high",
-		"astra-high-opus-high",
-		"L",
-		ASTRA_START,
-		"Opus 5.6 high",
-		ASTRA_HIGH_OPUS_HIGH_START,
-	),
-	writer(
-		"xl-astra-high-opus-high",
-		"astra-high-opus-high",
-		"XL",
-		ASTRA_START,
-		"Opus 5.6 high",
-		ASTRA_HIGH_OPUS_HIGH_START,
-	),
-];
+export const WRITER_EXPERIMENTS: readonly Experiment<"A" | "B">[] = [];
 
 const reviewer = <const Id extends string>(
 	id: Id,
@@ -128,6 +95,50 @@ const UNPREFIXED = { hashPrefix: "", end: "2026-12-22" };
 
 /** Pilots no longer drawn, kept so the readouts still name and size their recorded arms. */
 export const ENDED_EXPERIMENTS: readonly (Experiment & { end: string })[] = [
+	{
+		...writer(
+			"s-astra-high-opus-high",
+			"astra-high-opus-high",
+			"S",
+			ASTRA_START,
+			"Opus 5.6 high",
+			ASTRA_HIGH_OPUS_HIGH_START,
+		),
+		end: "2027-01-01",
+	},
+	{
+		...writer(
+			"m-astra-high-opus-high",
+			"astra-high-opus-high",
+			"M",
+			ASTRA_START,
+			"Opus 5.6 high",
+			ASTRA_HIGH_OPUS_HIGH_START,
+		),
+		end: "2027-01-01",
+	},
+	{
+		...writer(
+			"l-astra-high-opus-high",
+			"astra-high-opus-high",
+			"L",
+			ASTRA_START,
+			"Opus 5.6 high",
+			ASTRA_HIGH_OPUS_HIGH_START,
+		),
+		end: "2027-01-01",
+	},
+	{
+		...writer(
+			"xl-astra-high-opus-high",
+			"astra-high-opus-high",
+			"XL",
+			ASTRA_START,
+			"Opus 5.6 high",
+			ASTRA_HIGH_OPUS_HIGH_START,
+		),
+		end: "2027-01-01",
+	},
 	{
 		...writer("m-opus-xhigh", "opus-xhigh", "M", "Opus 5.6 high", "Opus 5.6 xhigh", OPUS_XHIGH_START),
 		end: ASTRA_HIGH_OPUS_HIGH_START,

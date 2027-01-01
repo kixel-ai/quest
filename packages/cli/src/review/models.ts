@@ -2,6 +2,7 @@
 // every repository: the built-in ladders under this host's models.json. A repository's
 // AGENTS.md may override them in prose, which the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each month.
+import { createHash } from "node:crypto";
 import { type Doc, type QuestRole, questRole, SIZES, type Size, size } from "@kixel-ai/quest-core/doc";
 import { drawExperiment, type Experiment, WRITER_EXPERIMENTS, writerCohort } from "@kixel-ai/quest-core/experiments";
 import type { Routing } from "@kixel-ai/quest-core/record";
@@ -89,15 +90,18 @@ export interface Ladders {
 	writers: Record<Size, readonly Model[]>;
 	advice: Record<Size, readonly Model[]>;
 	reviews: Record<Size, Ladder<ReviewModel>>;
+	/** The host's own split of a size's starts, ahead of its `writers`. No built-in size has one. */
+	starts: NonNullable<ModelsConfig["writerStarts"]>;
 	draws: Record<Experiment["surface"], boolean>;
 }
 
 /**
  * The built-in ladders with each size `config` names replaced. A surface with any ladder of its own draws no built-in
- * A/B at any size. Otherwise the host opts in or out explicitly, defaulting to whether `env` reports telemetry.
+ * A/B at any size, and neither do writers with a start split. Otherwise the host opts in or out explicitly, defaulting
+ * to whether `env` reports telemetry.
  */
 function resolveLadders(
-	{ writers = {}, advice = {}, reviews = {}, experiments }: ModelsConfig,
+	{ writers = {}, writerStarts = {}, advice = {}, reviews = {}, experiments }: ModelsConfig,
 	env: NodeJS.ProcessEnv,
 ): Ladders {
 	experiments ??= ingestTarget(env) !== null;
@@ -106,7 +110,8 @@ function resolveLadders(
 		writers: { ...WRITERS, ...writers },
 		advice: { ...ADVICE, ...advice },
 		reviews: { ...REVIEWS, ...reviews },
-		draws: { writer: draws(writers), reviewer: draws(reviews) },
+		starts: writerStarts,
+		draws: { writer: draws({ ...writers, ...writerStarts }), reviewer: draws(reviews) },
 	};
 }
 
@@ -154,17 +159,15 @@ export function reviewLadder(
 export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boolean): T[] =>
 	ladder.models.filter(runs).slice(0, ladder.seats);
 
-/** One side of the writer A/B: A starts on Astra high, B on Opus high. */
+/** One side of the writer A/B: A starts on its size's first built-in writer, B on the alternative. */
 export type Arm = "A" | "B";
 export const ARM_NAMES: readonly Arm[] = ["A", "B"];
 
-/** The CLI entries for each enrolled writer A/B arm at start. */
-export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {
-	"s-astra-high-opus-high": { A: astra("high"), B: opus("high") },
-	"m-astra-high-opus-high": { A: astra("high"), B: opus("high") },
-	"l-astra-high-opus-high": { A: astra("high"), B: opus("high") },
-	"xl-astra-high-opus-high": { A: astra("high"), B: opus("high") },
-};
+/**
+ * The CLI entries for each enrolled writer A/B arm at start. A is always its size's first {@link WRITERS} entry: a split
+ * that leads with another model to spend a quota belongs in a host's `writerStarts`, not here.
+ */
+export const WRITER_MODELS: Readonly<Record<string, Record<Arm, Model>>> = {};
 
 /**
  * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size, or why it has none: an ended cohort carries
@@ -184,13 +187,28 @@ export function armEntry(arm: Arm, cohort: string): Model | string {
 export const sameEntry = (a: Routing["picked"], b: Routing["picked"]): boolean =>
 	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
 
+/** The entry of `split` that starts the quest at `path`: the same one however often, and on every host with that split. */
+function drawStart(split: NonNullable<Ladders["starts"][Size]>, path: string): Model {
+	// Of 48 bits, a remainder by 100 favors no percent measurably.
+	let at = createHash("sha256").update(`writer-starts:${path}`).digest().readUIntBE(0, 6) % 100;
+	for (const { percent, ...entry } of split) {
+		if (at < percent) return entry;
+		at -= percent;
+	}
+	throw new Error("writerStarts percents total less than 100");
+}
+
 /**
  * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
- * (explicit `## Role` naming `advice`) runs the advice ladder and stays out of any code writer A/B. Otherwise a quest
- * whose size runs a writer A/B arm starts on the arm's entry (hashed from its path), then the size's list without it,
- * unless this host draws none.
+ * (explicit `## Role` naming `advice`) runs the advice ladder and stays out of any start split or code writer A/B.
+ * Otherwise a quest starts on the entry its path hashes to, in this host's `writerStarts` for its size or else in the
+ * arms of the writer A/B its size runs, then the size's list without it. It draws no arm when this host draws none or
+ * `enroll` is false.
  */
-export function questWriters(doc: Doc): {
+export function questWriters(
+	doc: Doc,
+	enroll = true,
+): {
 	role: QuestRole;
 	arm: Arm | null;
 	cohort: string | null;
@@ -200,16 +218,13 @@ export function questWriters(doc: Doc): {
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
-	const { advice, draws, writers } = ladders();
+	const { advice, draws, starts, writers } = ladders();
 	if (role === "advice") return { role, arm: null, cohort: null, models: advice[sized] };
-	const cohort = draws.writer ? writerCohort(sized) : undefined;
+	const led = (entry: Model) => [entry, ...writers[sized].filter((each) => !sameEntry(each, entry))];
+	const split = starts[sized];
+	if (split) return { role, arm: null, cohort: null, models: led(drawStart(split, doc.path)) };
+	const cohort = enroll && draws.writer ? writerCohort(sized) : undefined;
 	if (!cohort) return { role, arm: null, cohort: null, models: writers[sized] };
 	const arm = drawExperiment(cohort, doc.path);
-	const entry = WRITER_MODELS[cohort.id]![arm];
-	return {
-		role,
-		arm,
-		cohort: cohort.id,
-		models: [entry, ...writers[sized].filter((e) => !sameEntry(e, entry))],
-	};
+	return { role, arm, cohort: cohort.id, models: led(WRITER_MODELS[cohort.id]![arm]) };
 }

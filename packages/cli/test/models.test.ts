@@ -182,16 +182,19 @@ test("models ranks each role's list and rejects ended writer cohorts", async () 
 		code: 2,
 		stderr: expect.stringContaining("cohort m-opus-xhigh has ended"),
 	});
-	expect(await arm("M", "A", "m-astra-high-opus-high")).toEqual({
+	for (const name of ["A", "B"])
+		expect(await arm("M", name, "m-astra-high-opus-high")).toMatchObject({
+			code: 2,
+			stderr: expect.stringContaining("cohort m-astra-high-opus-high has ended, no writer A/B is running"),
+		});
+	// A running cohort's arm prints its entry alone.
+	const running = spyOn(models, "armEntry").mockReturnValue(WRITERS.M[1]!);
+	expect(await run2("models", "M", "--arm", "B", "--cohort", "m-try")).toEqual({
 		code: 0,
 		stdout: "codex\tgpt-6.3-astra\thigh\n",
 		stderr: "",
 	});
-	expect(await arm("M", "B", "m-astra-high-opus-high")).toEqual({
-		code: 0,
-		stdout: "claude\tclaude-opus-5-6\thigh\n",
-		stderr: "",
-	});
+	running.mockRestore();
 	expect(await arm("L", "B", "l-opus-effort-down")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("cohort l-opus-effort-down has ended"),
