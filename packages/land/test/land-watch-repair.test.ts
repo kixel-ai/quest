@@ -445,8 +445,8 @@ exit 1
 		const head = repo.pull(5, {
 			lock: "2\n",
 			"nix/hash": "2\n",
-			// Protected, so only the carried review lands it.
-			".github/workflows/ci.yml": "new\n",
+			// Only the carried review lands it.
+			"ci.txt": "new\n",
 			// The PR's own command never runs: only the base's manifest counts.
 			"quest.toml": '[land.generated]\npaths = ["nix"]\ncommand = ["sh", "-c", "echo pwned > nix/hash"]\n',
 		});
@@ -560,9 +560,14 @@ exit 1
 	});
 
 	test("a landing comment cannot authorize protected files on a regenerated head", async () => {
-		const files = { "AGENTS.md": "new rules\n" };
-		expect(await regenerated(picked, "none", files)).toEqual({ requeued: false, ejected: "agent_rules" });
-		expect(await regenerated(() => ({}), "none", files)).toEqual({ requeued: false, ejected: "agent_rules" });
+		for (const [path, ejected] of [
+			["AGENTS.md", "agent_rules"],
+			[".github/workflows/ci.yml", "protected_path"],
+		] as const) {
+			const files = { [path]: "new rules\n" };
+			expect(await regenerated(picked, "none", files)).toEqual({ requeued: false, ejected });
+			expect(await regenerated(() => ({}), "none", files)).toEqual({ requeued: false, ejected });
+		}
 	});
 
 	test.each(["comment", "writer", "stale", "reader", "bot", "unmarked", "unprotected"])(
@@ -575,6 +580,8 @@ exit 1
 					: {
 							"AGENTS.md": "new rules",
 							"nested/CLAUDE.md": "more rules",
+							".github/workflows/ci.yml": "on: push",
+							CODEOWNERS: "* @writer",
 							"db/migrations/remove.sql": "DROP TABLE old",
 						};
 			const head = repo.pull(5, files);
@@ -601,6 +608,9 @@ exit 1
 				expect(EJECTED.exec(message)?.[1]).toBe("agent_rules");
 				expect(message).toContain("AGENTS.md");
 				expect(message).toContain("nested/CLAUDE.md");
+				expect(message).toContain("it changes protected paths in ");
+				expect(message).toContain(".github/workflows/ci.yml");
+				expect(message).toContain("CODEOWNERS");
 				expect(message).toContain("db/migrations/remove.sql");
 				expect(message).toContain(`quest pr land 5 ${head} --pick`);
 			}

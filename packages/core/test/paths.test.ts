@@ -7,6 +7,8 @@ import {
 	matches,
 	patternError,
 	protectedHits,
+	protectedPathHits,
+	protectedPathReason,
 	protectedReason,
 } from "../src/paths";
 
@@ -79,6 +81,24 @@ test("only workflows and actions are protected, with why", () => {
 		"it changes .github/workflows/ci.yml, which is protected: workflows run with the repository's secrets",
 	);
 	expect(protectedReason(["src/a.ts"])).toBeNull();
+});
+
+test("a person picks a change to a workflow, an action, or the code owners, in the order its paths come", () => {
+	const workflow =
+		"it changes .github/workflows/ci.yml, which is protected: workflows run with the repository's secrets";
+	const owners = (path: string) => `it changes ${path}, which sets the repository's code owners`;
+	expect(protectedPathReason([".github/workflows/ci.yml"])).toBe(workflow);
+	expect(protectedPathReason([".github/actions/setup/action.yml"])).toContain("actions run in workflows");
+	for (const path of ["CODEOWNERS", ".github/CODEOWNERS", "docs/CODEOWNERS"])
+		expect(protectedPathReason(["src/a.ts", path]), path).toBe(owners(path));
+	for (const path of ["src/CODEOWNERS", "CODEOWNERS.md", "quest.toml", "app/quest.toml", ".github/dependabot.yml"])
+		expect(protectedPathReason([path]), path).toBeNull();
+	expect(protectedPathReason([])).toBeNull();
+	expect(protectedPathReason(["CODEOWNERS", ".github/workflows/ci.yml"])).toBe(owners("CODEOWNERS"));
+	expect(protectedPathHits([".github/workflows/ci.yml", "src/a.ts", "CODEOWNERS"])).toEqual([
+		{ path: ".github/workflows/ci.yml", reason: workflow },
+		{ path: "CODEOWNERS", reason: owners("CODEOWNERS") },
+	]);
 });
 
 test("code owners change only at the paths GitHub reads them from", () => {

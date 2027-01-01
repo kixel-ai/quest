@@ -155,12 +155,13 @@ export interface OwnQueue extends Recovery {
 	gates?: Map<number, { key: string; gates: HeadGates }>;
 	/** Unresolved candidate-check warnings emitted on the last pass, so unchanged misconfigurations log once. */
 	warnedChecks?: Set<string>;
-	/** Agent-rule and quest-drop checks cached for each exact queued head and base. */
+	/** File-gate checks cached for each exact queued head and base. */
 	agentRules?: Record<
 		string,
 		{
 			key: string;
 			reason: string | null;
+			protectedPath?: string | null;
 			questDrop: string | null;
 			repoDecisions?: string | null;
 			destructiveMigration?: string | null;

@@ -9,7 +9,7 @@ import type { FileChange, SecurityPass, Status } from "./forge";
 import { AWAITING_PICK_LABEL } from "./hold";
 import { IDLE_REASONS, type IdleReason, reviewerOutage } from "./idle";
 import { BACK_SYNC, PROMOTION } from "./manifest";
-import { changesCodeowners, instructionHits, instructionReason, protectedReason } from "./paths";
+import { instructionHits, instructionReason, protectedPathReason } from "./paths";
 import {
 	afkUnsure as countUnsure,
 	decisionCitations,
@@ -74,6 +74,7 @@ export const TRIAGE_BLOCKERS = [
 	"open_findings",
 	"outside_wait",
 	"parking",
+	"protected_path",
 	"quest_drop",
 	"repo_decisions",
 	"queued",
@@ -99,7 +100,6 @@ type PrBlockerCode =
 	| "armed"
 	| "destructive_migration"
 	| "not_open"
-	| "protected_path"
 	| "unlisted_files"
 	| "unreviewed"
 	| "untracked";
@@ -183,13 +183,15 @@ export interface LandFacts extends IdleFacts {
 	landPick?: boolean;
 	/** Why changing agent instructions, skills, or context needs a person's pick, or null. */
 	agentRules?: string | null;
+	/** Why changing a workflow, an action, or the code owners needs a person's pick, or null. */
+	protectedPath?: string | null;
 	/** Why dropping a quest without implementing it needs a person's pick, or null. */
 	questDrop?: string | null;
 	/** Why changing a migration may destroy stored data, or null. */
 	destructiveMigration?: string | null;
 	/** Whether the active queue request pins this exact head with a manual `quest pr land` marker. */
 	manualPick?: boolean;
-	/** Why changing `[repo] decisions` in quest.toml needs a person's pick, or null. */
+	/** Why changing `[repo] decisions` or `[repo] review` in quest.toml needs a person's pick, or null. */
 	repoDecisions?: string | null;
 	/** Whether the base's `quest.toml` sets `[repo] decisions = "orchestrator"`. */
 	orchestratorDecisions?: boolean;
@@ -217,6 +219,7 @@ export type QueueFacts = Required<
 		| "landPick"
 		| "orchestratorDecisions"
 		| "agentRules"
+		| "protectedPath"
 		| "questDrop"
 		| "destructiveMigration"
 		| "manualPick"
@@ -276,7 +279,7 @@ export interface EnqueueFacts extends Omit<PrFacts, "checks" | "waits" | "picked
 	files: ChangedFile[] | null;
 	/** Why an unlisted migration may destroy stored data, or null when it is safe. */
 	destructiveMigration?: string | null;
-	/** Why the root manifest's repository decision owner changed, or null. */
+	/** Why the root manifest's decision owner or review policy changed, or null. */
 	repoDecisions?: string | null;
 	/** The base has a required check or a merge queue, so landing waits for what still runs. */
 	gated: boolean;
@@ -326,6 +329,7 @@ const LIVE_STOPS = [
 	"head_moved",
 	"maintainer_wait",
 	"merge_conflict",
+	"protected_path",
 	"unanswered_signal",
 	"unresolved_conversations",
 ];
@@ -592,6 +596,9 @@ const LAND_GATES = {
 		repoDecisions === null || (manualPick && sameHead(head, picked)) ? null : blocker("repo_decisions", repoDecisions),
 	agent_rules: ({ agentRules = null, manualPick = false, head, picked }) =>
 		agentRules === null || (manualPick && sameHead(head, picked)) ? null : blocker("agent_rules", agentRules),
+	// No exemption waives it: what runs with the repository's secrets, or who owns its code, is a person's to change.
+	protected_path: ({ protectedPath = null, manualPick = false, head, picked }) =>
+		protectedPath === null || (manualPick && sameHead(head, picked)) ? null : blocker("protected_path", protectedPath),
 	quest_drop: ({ questDrop = null, exempt, manualPick = false, head, picked }) =>
 		questDrop === null || exempt || (manualPick && sameHead(head, picked)) ? null : blocker("quest_drop", questDrop),
 	destructive_migration: ({ destructiveMigration = null, manualPick = false, head, picked }) =>
@@ -604,7 +611,7 @@ const LAND_GATES = {
 export const pickNeeded = (facts: Partial<LandFacts>): PrBlocker[] =>
 	PICK_CLEARS.flatMap((gate) => LAND_GATES[gate](facts) ?? []);
 
-const FILE_GATES = ["repo_decisions", "agent_rules", "quest_drop", "destructive_migration"] as const;
+const FILE_GATES = ["repo_decisions", "agent_rules", "protected_path", "quest_drop", "destructive_migration"] as const;
 const LIVE_QUEUE_GATES = [
 	"held",
 	"maintainer_wait",
@@ -618,7 +625,15 @@ const LIVE_QUEUE_GATES = [
 
 type FileFacts = Pick<
 	QueueFacts,
-	"agentRules" | "questDrop" | "repoDecisions" | "destructiveMigration" | "manualPick" | "head" | "picked" | "exempt"
+	| "agentRules"
+	| "protectedPath"
+	| "questDrop"
+	| "repoDecisions"
+	| "destructiveMigration"
+	| "manualPick"
+	| "head"
+	| "picked"
+	| "exempt"
 >;
 
 /** File policy applies both at admission and after a candidate's build, when an exemption can have changed. */
@@ -725,10 +740,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const paths = (files ?? []).flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous]));
 	const rules = instructionReason(paths);
 	const drop = files === null ? null : questDropReason(files, facts.branch);
-	const guarded =
-		protectedReason(paths) ??
-		paths.filter((path) => changesCodeowners([path])).map((path) => `it changes ${path}`)[0] ??
-		paths.filter((path) => /(?:^|\/)quest\.toml$/.test(path)).map((path) => `it changes ${path}`)[0];
+	const protectedPath = facts.protectedPath ?? protectedPathReason(paths);
 	const destructiveMigration =
 		facts.destructiveMigration ?? (files === null ? null : destructiveMigrationReason(files));
 	const repoDecisions = facts.repoDecisions ?? null;
@@ -810,7 +822,7 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 		files === null && blocker("unlisted_files", "it changes more files than GitHub lists"),
 		rules !== null && blocker("agent_rules", rules),
 		drop !== null && blocker("quest_drop", drop),
-		guarded !== null && guarded !== undefined && blocker("protected_path", guarded),
+		protectedPath !== null && blocker("protected_path", protectedPath),
 		destructiveMigration !== null && blocker("destructive_migration", destructiveMigration),
 		repoDecisions !== null && blocker("repo_decisions", repoDecisions),
 	];
@@ -1010,6 +1022,7 @@ function triage(facts: TriageFacts): Triage {
 	// Only a person's pick lands these, and whoever picks still settles every gate a candidate leaves to judge.
 	const awaiting = LAND_GATES.awaiting_pick(facts);
 	const rules = facts.agentRules ?? instructionReason(facts.files);
+	const protectedPath = facts.protectedPath ?? protectedPathReason(facts.files);
 	const questDrop = exempt ? null : (facts.questDrop ?? null);
 	const destructiveMigration = facts.destructiveMigration ?? null;
 	const repoDecisions = facts.repoDecisions ?? null;
@@ -1021,6 +1034,7 @@ function triage(facts: TriageFacts): Triage {
 		...(facts.optOut === null ? [] : [blocker("auto_merge_off", facts.optOut)]),
 		...(awaiting === null ? [] : [awaiting]),
 		...(rules === null ? [] : [blocker("agent_rules", rules)]),
+		...(protectedPath === null ? [] : [blocker("protected_path", protectedPath)]),
 		...(questDrop === null ? [] : [blocker("quest_drop", questDrop)]),
 		...(destructiveMigration === null ? [] : [blocker("destructive_migration", destructiveMigration)]),
 		...(repoDecisions === null ? [] : [blocker("repo_decisions", repoDecisions)]),

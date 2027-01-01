@@ -8,7 +8,7 @@ export type DecisionReader = (path: string) => DecisionSource;
 
 /** Why a manifest decision comparison must fail closed when GitHub cannot provide the complete file. */
 export const repoDecisionsUnavailable =
-	"it changes [repo] decisions in quest.toml, but GitHub could not provide its complete text, so a maintainer pick is required";
+	"it may change [repo] decisions or [repo] review in quest.toml, but GitHub could not provide its complete text, so a maintainer pick is required";
 
 /** Whether an error means GitHub returned an incomplete or binary quest.toml that cannot be parsed safely. */
 export function unreadableManifest(error: unknown): boolean {
@@ -50,14 +50,26 @@ const setting = <T extends string>(
 
 const decision = (source: DecisionSource) => setting(source, "decisions", DECISION_OWNERS);
 
-/** Why changing the repository decision owner needs a maintainer pick, or null when it does not. */
+const review = (source: DecisionSource) => setting(source, "review", REVIEW_POLICIES);
+
+/**
+ * Why `head`'s manifest needs a maintainer pick over `base`'s, naming each `[repo]` key it changes, or null when who
+ * decides and how reviews are seated both stay. A value neither side can read may hide a change, so it counts as one.
+ */
 export function repoDecisionsChanged(base: DecisionSource, head: DecisionSource): string | null {
-	if (base === null && head === null) return null;
-	const before = decision(base);
-	const after = decision(head);
-	if (!before.ok || !after.ok || before.value !== after.value)
-		return "it changes [repo] decisions in quest.toml, which requires a maintainer pick";
-	return null;
+	const changes = (
+		[
+			["decisions", decision],
+			["review", review],
+		] as const
+	).flatMap(([key, read]) => {
+		const [before, after] = [read(base), read(head)];
+		if (!before.ok || !after.ok) return [`[repo] ${key} (unreadable before or after)`];
+		return before.value === after.value ? [] : [`[repo] ${key} from "${before.value}" to "${after.value}"`];
+	});
+	return changes.length === 0
+		? null
+		: `it changes ${changes.join(" and ")} in quest.toml, which requires a maintainer pick`;
 }
 
 /** Whether the base delegates decisions. Missing, malformed, or unsupported manifests fail closed to false. */
@@ -72,7 +84,7 @@ export function orchestratorDecisions(readFile: DecisionReader): boolean {
  * or names an unknown policy, may hide the setting, so it guards too.
  */
 export function reviewGuard(readFile: DecisionReader): string | null {
-	const parsed = setting(readFile(MANIFEST_FILE), "review", REVIEW_POLICIES);
+	const parsed = review(readFile(MANIFEST_FILE));
 	if (!parsed.ok) return `the base's ${MANIFEST_FILE} is malformed or sets an unknown [repo] review`;
 	return parsed.value === "guarded" ? `the base's ${MANIFEST_FILE} sets [repo] review = "guarded"` : null;
 }

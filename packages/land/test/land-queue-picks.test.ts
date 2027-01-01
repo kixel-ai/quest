@@ -2,12 +2,15 @@
 // against the shared fake GitHub (test/land-shared.ts).
 
 import { describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { BACK_SYNC } from "@kixel-ai/quest-core/manifest";
 import { retirementBody } from "@kixel-ai/quest-core/pr-body";
+import { pin } from "@kixel-ai/quest-github/land";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";
 import type { Pull } from "@kixel-ai/quest-test-support/github";
 import { saveCarry } from "../src/land-publish";
-import { questOnPath, queueSetup, report, shown } from "./land-shared";
+import { pickFiles, questOnPath, queueSetup, report, shown } from "./land-shared";
 
 questOnPath();
 
@@ -94,7 +97,9 @@ describe("the own queue's picks only a person may land", () => {
 
 	test("even a maintainer's emergency override cannot cover a protected head", async () => {
 		const { forge, pass } = queueSetup();
-		const pull = forge.pull("Protected", { ".github/workflows/ci.yml": "on: push\n" }, { pull: { reviewed: null } });
+		const pull = pickFiles(
+			forge.pull("Protected", { ".github/workflows/ci.yml": "on: push\n" }, { pull: { reviewed: null } }),
+		);
 		pull.comments = emergency(pull.head!);
 		expect(await pass()).toEqual(["ejected 1"]);
 		expect(forge.comment(1)).toContain("<!-- quest land: unreviewed -->");
@@ -265,6 +270,47 @@ describe("the own queue's picks only a person may land", () => {
 		);
 		expect(await pass()).toEqual(["ejected 1"]);
 		expect(forge.comment(migration.number)).toContain("<!-- quest land: destructive_migration -->");
+	});
+
+	test("a protected path is ejected whatever its comments say, and lands by a manual pick of its head", async () => {
+		const { forge, pass } = queueSetup();
+		const pull = forge.pull("Protected", { ".github/CODEOWNERS": "* @writer\n" });
+		pull.comments = [picks(pull.head!)];
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(forge.comment(1)).toContain("<!-- quest land: protected_path -->");
+		expect(forge.comment(1)).toContain(".github/CODEOWNERS");
+		expect(pull.landing).toBe(false);
+		pull.landing = true;
+		pull.autoMerge = {
+			enabledBy: { login: "maintainer", __typename: "User" },
+			enabledAt: "2026-11-07T12:30:00Z",
+			commitBody: "",
+		};
+		pickFiles(pull);
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+	});
+
+	test("an unpicked candidate an older watcher was building is given up, and its neighbor still lands", async () => {
+		const { forge, queue, pass } = queueSetup({ batch: 2 });
+		const pull = pickFiles(forge.pull("Protected", { ".github/workflows/ci.yml": "on: push\n" }));
+		forge.pull("Plain", { "two.txt": "2\n" });
+		expect(await pass()).toEqual(["building 1,2"]);
+		// As the older watcher admitted it: with no manual marker on the request or in its saved state.
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!) };
+		const path = join(queue.state, "queue.json");
+		const saved = JSON.parse(readFileSync(path, "utf8"));
+		for (const { entry } of saved.active.members) delete entry.manualPicker;
+		writeFileSync(path, JSON.stringify(saved));
+		queue.agentRules = queue.gates = queue.reviewed = undefined;
+		const base = forge.main();
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["ejected 1", "left 1", "building 2"]);
+		expect(forge.main()).toBe(base);
+		expect(forge.comment(1)).toContain("<!-- quest land: protected_path -->");
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 2"]);
 	});
 
 	test("a branch that only names itself a park or a retirement is asked for one", async () => {

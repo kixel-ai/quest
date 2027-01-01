@@ -681,6 +681,7 @@ async function requeue(
 			case "changes_requested":
 				throw new PickRefusal("changes_requested", "a reviewer requested changes");
 			case "agent_rules":
+			case "protected_path":
 			case "quest_drop":
 			case "repo_decisions":
 			case "destructive_migration":

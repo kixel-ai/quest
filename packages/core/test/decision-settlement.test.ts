@@ -260,6 +260,7 @@ test("an author who cannot push settles none of their own AFK (unsure) decisions
 			manualPick: true,
 			orchestratorDecisions: false,
 			agentRules: null,
+			protectedPath: null,
 			questDrop: null,
 			destructiveMigration: null,
 			repoDecisions: null,

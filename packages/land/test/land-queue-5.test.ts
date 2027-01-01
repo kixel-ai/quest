@@ -13,7 +13,7 @@ import { candidateBranch } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
 import { branchRulesSnapshot, watchPermissions } from "../src/land-watch";
 import { BROKEN_RUNNER } from "./land-queue-helpers";
-import { Forge, git, questOnPath, queued, queueSetup, REPOSITORY, report, shown } from "./land-shared";
+import { Forge, git, pickFiles, questOnPath, queued, queueSetup, REPOSITORY, report, shown } from "./land-shared";
 
 questOnPath();
 
@@ -334,7 +334,7 @@ describe("the watcher's own batch-and-bisect queue (checks and replacement)", ()
 		const grants: boolean[] = [];
 		hooks.token = (workflows) => void grants.push(workflows);
 		forge.pull("Code", { "code.txt": "two" });
-		forge.pull("Workflow", { ".github/workflows/one.yml": "one" });
+		pickFiles(forge.pull("Workflow", { ".github/workflows/one.yml": "one" }));
 		expect(await pass()).toEqual(["building 1"]);
 		report(forge, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);

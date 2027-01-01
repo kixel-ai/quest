@@ -50,6 +50,7 @@ export function back(
 				"auto_merge_off",
 				"awaiting_pick",
 				"agent_rules",
+				"protected_path",
 				"quest_drop",
 				"destructive_migration",
 				"repo_decisions",

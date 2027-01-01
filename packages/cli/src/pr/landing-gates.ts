@@ -13,7 +13,7 @@ import {
 	TITLE_POLICY_FILES,
 } from "@kixel-ai/quest-core/manifest";
 import { repoDecisionsUnavailable } from "@kixel-ai/quest-core/manifest-decisions";
-import { instructionReason, protectedReason } from "@kixel-ai/quest-core/paths";
+import { instructionReason, protectedPathReason } from "@kixel-ai/quest-core/paths";
 import { destructiveMigrationReason, type LandFacts, MIGRATION, questDropReason } from "@kixel-ai/quest-core/pr-policy";
 import { pushedOnlyBy } from "@kixel-ai/quest-github/activity";
 import { type GitHubReader, type ObjectValue, object, repositoryPath, string } from "@kixel-ai/quest-github/client";
@@ -54,6 +54,7 @@ export async function readLandingFacts(
 		return {
 			changed,
 			agentRules: "it changes more files than GitHub lists",
+			protectedPath: "it changes more files than GitHub lists",
 			questDrop: null,
 			repoDecisions: repoDecisionsUnavailable,
 			destructiveMigration: destructiveMigrationReason(null),
@@ -68,6 +69,7 @@ export async function readLandingFacts(
 	return {
 		changed,
 		agentRules: instructionReason(paths),
+		protectedPath: protectedPathReason(paths),
 		questDrop: questDropReason(changes, branch),
 		repoDecisions,
 		destructiveMigration,
@@ -78,12 +80,13 @@ export async function readLandingFacts(
 export function needsFilePick(
 	facts: Pick<
 		Awaited<ReturnType<typeof readLandingFacts>>,
-		"agentRules" | "repoDecisions" | "questDrop" | "destructiveMigration"
+		"agentRules" | "protectedPath" | "repoDecisions" | "questDrop" | "destructiveMigration"
 	>,
 	exempt: boolean,
 ): boolean {
 	return (
 		facts.agentRules !== null ||
+		facts.protectedPath !== null ||
 		facts.repoDecisions !== null ||
 		facts.destructiveMigration !== null ||
 		(!exempt && facts.questDrop !== null)
@@ -187,7 +190,7 @@ export async function readGates(
 
 /**
  * Whether no review judges `head`: the caller's own filing, a branch sync, a parked or retired quest, or a bot's PR that
- * nobody else pushed to, from this repository itself and touching no protected path.
+ * nobody else pushed to, from this repository itself and touching no path {@link protectedPathReason} names.
  */
 export async function exempt(
 	github: GitHubReader,
@@ -201,7 +204,7 @@ export async function exempt(
 		string(file.filename),
 		...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
 	]);
-	if (protectedReason(paths) !== null) return "not_exempt";
+	if (protectedPathReason(paths) !== null) return "not_exempt";
 	if (own) return "exempt";
 	const pull = object(await (await github.request(`${repositoryPath(pr)}/pulls/${pr.number}`)).json());
 	const [base, head] = [object(pull.base), object(pull.head)];

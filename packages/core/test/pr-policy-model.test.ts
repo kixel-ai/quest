@@ -12,6 +12,8 @@ import {
 
 const HEAD = "a".repeat(40);
 const OLD = "b".repeat(40);
+/** The gates on what a PR changes, which only a person's pick of its exact head clears. */
+const FILE_GATES = ["agent_rules", "destructive_migration", "protected_path", "quest_drop", "repo_decisions"];
 const check = (name: string, required = true) => ({ name, required, result: "failure" as const, url: null });
 const stopReasons = [
 	"manual",
@@ -73,6 +75,7 @@ const base: Partial<LandFacts> = {
 	title: "fix: x",
 	awaitingPick: false,
 	agentRules: null,
+	protectedPath: null,
 	questDrop: null,
 	repoDecisions: null,
 	exempt: false,
@@ -112,6 +115,7 @@ type GeneratedFacts = {
 	untitled: boolean;
 	titlePolicy: string | null;
 	agentRules: boolean;
+	protectedPath: boolean;
 	questDrop: boolean;
 	destructiveMigration: boolean;
 	manualPick: boolean;
@@ -160,6 +164,7 @@ const factsArbitrary: fc.Arbitrary<GeneratedFacts> = fc.record({
 	untitled: fc.boolean(),
 	titlePolicy: fc.constantFrom(null, "release-plz.toml"),
 	agentRules: fc.boolean(),
+	protectedPath: fc.boolean(),
 	questDrop: fc.boolean(),
 	destructiveMigration: fc.boolean(),
 	manualPick: fc.boolean(),
@@ -186,6 +191,7 @@ function makeFacts(given: GeneratedFacts): LandFacts & QueueFacts {
 		mergeQueue: given.mergeQueue ? {} : null,
 		title: given.untitled ? "Add x" : given.breaking ? "feat!: x" : "fix: x",
 		agentRules: given.agentRules ? "it changes agent instructions" : null,
+		protectedPath: given.protectedPath ? "it changes a workflow" : null,
 		questDrop: given.questDrop ? "it drops a quest" : null,
 		destructiveMigration: given.destructiveMigration ? "it drops stored data" : null,
 		repoDecisions: given.repoDecisions ? "changes decision owner" : null,
@@ -223,6 +229,7 @@ const compatibleFacts = (given: GeneratedFacts): GeneratedFacts => ({
 	breaking: false,
 	untitled: false,
 	agentRules: false,
+	protectedPath: false,
 	questDrop: false,
 	destructiveMigration: false,
 	manualPick: false,
@@ -239,6 +246,7 @@ const blockerArbitrary = fc.uniqueArray(
 		"body",
 		"questDrop",
 		"agentRules",
+		"protectedPath",
 		"destructiveMigration",
 		"hold",
 		"failed",
@@ -285,6 +293,7 @@ function addBlockers(given: GeneratedFacts, blockers: readonly string[], seed: G
 				break;
 			case "repoDecisions":
 			case "agentRules":
+			case "protectedPath":
 			case "questDrop":
 			case "destructiveMigration":
 				result[blocker] = true;
@@ -332,6 +341,82 @@ const triageBase = {
 	viewerCanPush: true,
 };
 
+/** What triage and `quest pr ready` read of a PR whose files give `facts` their file gates, with no reason read yet. */
+function unpickedFacts(facts: LandFacts): { triageFacts: TriageFacts; enqueueFacts: EnqueueFacts } {
+	const file = (path: string, change = "modified", added = "", previous: string | null = null) => ({
+		path,
+		previous,
+		change,
+		added,
+	});
+	const files = [
+		...(facts.repoDecisions ? [file("quest.toml", "modified", "decisions")] : []),
+		...(facts.questDrop ? [file("quest/m0/old.md", "removed")] : []),
+		...(facts.agentRules ? [file("AGENTS.md", "modified", "rules")] : []),
+		// Moved away, so only the rename's old side is protected.
+		...(facts.protectedPath ? [file("docs/ci.md", "renamed", "", ".github/workflows/ci.yml")] : []),
+		...(facts.destructiveMigration ? [file("migrations/001.sql", "modified", "DROP TABLE old")] : []),
+	];
+	// A quest drop is one only when nothing but planning changes.
+	if (!facts.questDrop) files.push(file("src/a.ts"));
+	const shared = {
+		...triageBase,
+		...facts,
+		agentRules: undefined,
+		protectedPath: undefined,
+		reviewRecord: { ...triageBase.reviewRecord, askFirst: facts.askFirst },
+		checks: {
+			state: "success",
+			passed: 2,
+			failing: facts.checks.failing,
+			pending: facts.checks.pending,
+			expected: [],
+		},
+	};
+	return {
+		triageFacts: {
+			...shared,
+			files: files.flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous])),
+		} as unknown as TriageFacts,
+		enqueueFacts: { ...shared, inBase: true, files } as unknown as EnqueueFacts,
+	};
+}
+
+test("a file gate that stops quest pr ready stops every unpicked landing and is never a merge candidate", () => {
+	const seen = new Set<string>();
+	fc.assert(
+		fc.property(factsArbitrary, fc.boolean(), (seed, clean) => {
+			// Half the PRs are blocked by their files alone, which nothing else can then refuse for.
+			const { repoDecisions, agentRules, protectedPath, questDrop, destructiveMigration } = seed;
+			const gates = { repoDecisions, agentRules, protectedPath, questDrop, destructiveMigration };
+			const { orchestratorDecisions, landPick } = seed;
+			const given = clean ? { ...compatibleFacts(seed), ...gates, orchestratorDecisions, landPick } : seed;
+			const facts = { ...makeFacts(given), manualPick: false, exempt: false };
+			const { triageFacts, enqueueFacts } = unpickedFacts(facts);
+			const gated = codes(evaluatePr(enqueueFacts, "cli_auto_enqueue")).filter((code) => FILE_GATES.includes(code));
+			const expected = Object.values(gates).some(Boolean);
+			if (!questDrop) expect(gated.length > 0).toBe(expected);
+			const triaged = evaluatePr(triageFacts, "triage");
+			for (const mode of ["auto_land", "queue_tick"] as const) {
+				const verdict = codes(mode === "auto_land" ? evaluatePr(facts, mode) : evaluatePr(facts, mode));
+				for (const code of gated) expect(verdict).toContain(code);
+				// A pick of this head clears each, and a pick of any other none.
+				const picked = { ...facts, manualPick: true };
+				const cleared = codes(mode === "auto_land" ? evaluatePr(picked, mode) : evaluatePr(picked, mode));
+				for (const code of gated) expect(cleared.includes(code)).toBe(facts.head !== facts.picked);
+			}
+			if (gated.length === 0) return;
+			for (const code of gated) seen.add(code);
+			expect(triaged.action).not.toBe("merge_candidate");
+			if (!clean) return;
+			expect(triaged).toMatchObject({ action: "ask_human", decidable: false });
+			expect(codes(triaged)).toEqual(expect.arrayContaining(gated));
+		}),
+		{ seed: 7, numRuns: 1_000 },
+	);
+	expect([...seen].sort()).toEqual([...FILE_GATES].sort());
+});
+
 test("automatic landing is a stricter subset of manual landing", () => {
 	fc.assert(
 		fc.property(factsArbitrary, (given) => {
@@ -351,32 +436,7 @@ test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance"
 	fc.assert(
 		fc.property(factsArbitrary, blockerArbitrary, (seed, blockers) => {
 			const facts = makeFacts(addBlockers(compatibleFacts(seed), blockers, seed));
-			const changedFiles = [
-				...(facts.repoDecisions
-					? [{ path: "quest.toml", previous: null, change: "modified", added: "decisions" }]
-					: []),
-				...(facts.questDrop ? [{ path: "quest/m0/old.md", previous: null, change: "removed", added: "" }] : []),
-				...(facts.agentRules ? [{ path: "AGENTS.md", previous: null, change: "modified", added: "rules" }] : []),
-				...(facts.destructiveMigration
-					? [{ path: "migrations/001.sql", previous: null, change: "modified", added: "DROP TABLE old" }]
-					: []),
-				...(!facts.questDrop && !facts.agentRules && !facts.destructiveMigration
-					? [{ path: "src/a.ts", previous: null, change: "modified", added: "" }]
-					: []),
-			];
-			const triageFacts = {
-				...triageBase,
-				...facts,
-				reviewRecord: { ...triageBase.reviewRecord, askFirst: facts.askFirst },
-				checks: {
-					state: "success",
-					passed: 2,
-					failing: facts.checks.failing,
-					pending: facts.checks.pending,
-					expected: [],
-				},
-				files: changedFiles.map(({ path }) => path),
-			} as unknown as TriageFacts;
+			const { triageFacts, enqueueFacts } = unpickedFacts(facts);
 			const triaged = evaluatePr(triageFacts, "triage");
 			const automatic = evaluatePr(facts, "auto_land");
 			const tick = evaluatePr(facts, "queue_tick");
@@ -384,19 +444,7 @@ test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance"
 				triageAccepted++;
 				expect(automatic.action).toBe("land");
 			}
-			const enqueueFacts = {
-				...triageFacts,
-				inBase: true,
-				files: changedFiles,
-				checks: {
-					state: "success",
-					passed: 2,
-					failing: facts.checks.failing,
-					pending: facts.checks.pending,
-					expected: [],
-				},
-			};
-			const enqueued = evaluatePr(enqueueFacts as unknown as EnqueueFacts, "cli_auto_enqueue");
+			const enqueued = evaluatePr(enqueueFacts, "cli_auto_enqueue");
 			if (enqueued.action === "land") {
 				enqueueAccepted++;
 				expect(tick.action).toBe("land");
@@ -419,6 +467,7 @@ test("unsafe contributor heads fail closed before automatic landing", () => {
 			for (const [gate, reason] of [
 				["repo_decisions", facts.repoDecisions],
 				["agent_rules", facts.agentRules],
+				["protected_path", facts.protectedPath],
 				["quest_drop", facts.questDrop],
 				["destructive_migration", facts.destructiveMigration],
 			] as const) {
@@ -429,6 +478,7 @@ test("unsafe contributor heads fail closed before automatic landing", () => {
 				facts.uncleared !== null ||
 				facts.unreviewed !== null ||
 				(facts.agentRules !== null && !facts.manualPick) ||
+				(facts.protectedPath !== null && !facts.manualPick) ||
 				(facts.questDrop !== null && !facts.manualPick) ||
 				(facts.destructiveMigration !== null && !facts.manualPick)
 			)

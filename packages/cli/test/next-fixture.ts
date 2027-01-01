@@ -47,8 +47,10 @@ export type Given = Partial<Omit<Status, "checks">> & {
 	from?: string;
 	body?: string;
 	files?: string[];
-	renamedFrom?: string[] | null;
+	unswept?: string[] | null;
 	changes?: PullState["changes"];
+	/** What the base and the changed files say, as the gather reads them. */
+	policy?: Pick<PullState, "orchestratorDecisions" | "protectedPath" | "repoDecisions">;
 	sweep?: Partial<PullFiles>;
 	waits?: CheckedWait[];
 	resolvesThreads?: boolean;
@@ -68,8 +70,9 @@ export function pull(given: Given = {}, number = 1): PullState {
 		from = "o/r",
 		body = "",
 		files = ["src/a.ts"],
-		renamedFrom,
+		unswept,
 		changes,
+		policy,
 		sweep,
 		checks,
 		...rest
@@ -79,8 +82,9 @@ export function pull(given: Given = {}, number = 1): PullState {
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
-		...(renamedFrom !== undefined && { renamedFrom }),
+		...(unswept !== undefined && { unswept }),
 		...(changes !== undefined && { changes }),
+		...policy,
 		pull: { branch, head: from, sha: HEAD, title, body },
 		waits,
 		resolvesThreads,

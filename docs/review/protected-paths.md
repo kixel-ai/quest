@@ -12,6 +12,7 @@ when the watcher regenerated the head from one that qualified for the override.
 
 The PR's size determines its review level. Changes to workflows, actions, or
 `CODEOWNERS` require [two reviewers](seats.md) at every size, and
-`quest review accept --orchestrator` refuses their findings. For which ready PRs
+`quest review accept --orchestrator` refuses their findings. They also land only
+by a person's pick (`protected_path` in [File gates](../pull-requests/own.md#file-gates)). For which ready PRs
 auto-merge without a pick, see [`quest next`](../pull-requests/next.md) and
 [Land without a pick](../pull-requests/own.md#land-without-a-pick).

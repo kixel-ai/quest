@@ -422,12 +422,13 @@ interface QueueOptions {
 	 * admission: omitted from PR-head checks while staying strictly required on the candidate tip.
 	 */
 	candidateChecks?: readonly CandidateCheck[];
-	/** Cached agent-rule and quest-drop checks, keyed by PR number and the exact head/base pair. */
+	/** Cached file-gate checks, keyed by PR number and the exact head/base pair. */
 	agentRules?: Record<
 		string,
 		{
 			key: string;
 			reason: string | null;
+			protectedPath?: string | null;
 			questDrop: string | null;
 			repoDecisions?: string | null;
 			destructiveMigration?: string | null;
@@ -573,8 +574,12 @@ export async function resolveQueue(
 		const ruleKey = `${entry.branch} ${head} ${sha} ${approved ?? ""} ${manualPick}`;
 		const cached = agentRules?.[String(entry.number)];
 		const cachedForHead =
-			cached?.key === ruleKey && cached.repoDecisions !== undefined && cached.destructiveMigration !== undefined;
+			cached?.key === ruleKey &&
+			cached.protectedPath !== undefined &&
+			cached.repoDecisions !== undefined &&
+			cached.destructiveMigration !== undefined;
 		let rules = cachedForHead ? cached.reason : null;
+		let protectedPath = cachedForHead ? (cached.protectedPath ?? null) : null;
 		let drop = cachedForHead ? cached.questDrop : null;
 		let repoDecisions = cachedForHead ? (cached.repoDecisions ?? null) : null;
 		let destructiveMigration = cachedForHead ? (cached.destructiveMigration ?? null) : null;
@@ -588,6 +593,7 @@ export async function resolveQueue(
 				{ files },
 			);
 			rules = reasons.agentRules;
+			protectedPath = reasons.protectedPath;
 			drop = reasons.questDrop;
 			repoDecisions = reasons.repoDecisions;
 			destructiveMigration = reasons.destructiveMigration;
@@ -596,6 +602,7 @@ export async function resolveQueue(
 			agentRules[String(entry.number)] = {
 				key: ruleKey,
 				reason: rules,
+				protectedPath,
 				questDrop: drop,
 				repoDecisions,
 				destructiveMigration,
@@ -608,6 +615,7 @@ export async function resolveQueue(
 			reviewDecision: decisionOf(node),
 			signals,
 			agentRules: rules,
+			protectedPath,
 			questDrop: drop,
 			repoDecisions,
 			destructiveMigration,
@@ -634,6 +642,11 @@ export async function resolveQueue(
 			eject(
 				"agent_rules",
 				`${rules}; this head was not picked with the manual marker; a maintainer must pick it with quest pr land --pick`,
+			);
+		} else if (blocked("protected_path")) {
+			eject(
+				"protected_path",
+				`${protectedPath}; this head was not picked with the manual marker; a maintainer must pick it with quest pr land --pick`,
 			);
 		} else if (blocked("quest_drop")) {
 			if (activity === "unlisted")

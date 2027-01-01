@@ -621,10 +621,10 @@ export async function land(
 	/** What of the PR as `fresh` shows it only a person's recorded pick of the head may land. */
 	const needed = (fresh: Snapshot) => pickNeeded({ ...facts, ...gates, title: fresh.title, body: fresh.body });
 	if (auto && policy) {
-		const { agentRules, questDrop, repoDecisions } = policy;
+		const { agentRules, protectedPath, questDrop, repoDecisions } = policy;
 		const picked = needed(snapshot).length > 0 && (await landPicked(labels.reader, pr, pr.number, [sha]));
 		try {
-			permit(snapshot, { ...gates, agentRules, questDrop, repoDecisions, landPick: picked });
+			permit(snapshot, { ...gates, agentRules, protectedPath, questDrop, repoDecisions, landPick: picked });
 		} catch (error) {
 			const [blocker] = evaluatePr({ ...landFacts(snapshot, holds(snapshot)), ...facts }, "auto_land").blockers;
 			const activityGate =
@@ -889,6 +889,7 @@ function refusal(
 				`${url} cannot land automatically because ${detail}; ${detail === UNATTESTED ? "run quest review on its head, or " : ""}a person picks it with quest pr land --pick`,
 			);
 		case "agent_rules":
+		case "protected_path":
 		case "quest_drop":
 		case "destructive_migration":
 		case "repo_decisions":

@@ -3,7 +3,7 @@
 import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { type Gates, readGates, readLandingFacts } from "@kixel-ai/quest-cli/pr/landing-gates";
 import type { PullRequest } from "@kixel-ai/quest-core/forge";
-import { instructionHits } from "@kixel-ai/quest-core/paths";
+import { instructionHits, protectedPathHits } from "@kixel-ai/quest-core/paths";
 import { destructiveMigrationReason, type PrBlocker, pickNeeded, UNATTESTED } from "@kixel-ai/quest-core/pr-policy";
 import type { GitHub, ObjectValue } from "@kixel-ai/quest-github/client";
 import { changedFile, headFiles } from "@kixel-ai/quest-github/files";
@@ -21,6 +21,7 @@ import { readRed } from "./land-watch-red";
 /** What {@link headGates} reads of a head, which only its base and its reviews change. */
 export interface HeadGates extends Gates {
 	agentRules: string | null;
+	protectedPath: string | null;
 	questDrop: string | null;
 	repoDecisions: string | null;
 	/** Whether its author's `## Decisions` are to be believed. */
@@ -53,7 +54,7 @@ export async function headGates(
 		headFiles(github, pr, at, head),
 		contributorClearance(github, pr, head),
 	]);
-	const { changed, agentRules, questDrop, repoDecisions, destructiveMigration } = await readLandingFacts(
+	const { changed, agentRules, protectedPath, questDrop, repoDecisions, destructiveMigration } = await readLandingFacts(
 		github,
 		pr,
 		{ base: at, baseSha: at, sha: head, branch },
@@ -86,11 +87,16 @@ export async function headGates(
 	}
 	// The shared policy reports the first hit. Name the other affected files in recovery's handback too.
 	const rules = agentRules && changed ? instructionHits(changed.paths) : [];
+	const guarded = changed ? protectedPathHits(changed.paths) : [];
 	const migrations =
 		destructiveMigration && files ? files.flatMap((file) => destructiveMigrationReason([changedFile(file)]) ?? []) : [];
 	return {
 		...gates,
 		agentRules: rules.length > 1 ? `it changes agent instructions in ${rules.join(", ")}` : agentRules,
+		protectedPath:
+			guarded.length > 1
+				? `it changes protected paths in ${guarded.map(({ path }) => path).join(", ")}`
+				: protectedPath,
 		destructiveMigration: migrations.length > 1 ? migrations.join("; ") : gates.destructiveMigration,
 		questDrop,
 		repoDecisions,

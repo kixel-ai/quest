@@ -115,6 +115,7 @@ describe("merge --land of a head changing a protected path", () => {
 			expect(clearAsks.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 
 			const allowed = flagged(settledByOrch);
+			allowed.files = ["src/a.ts"];
 			allowed.manifestText = '[repo]\ndecisions = "orchestrator"\n';
 			await pick(allowed, true);
 			expect(allowed.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
@@ -126,6 +127,7 @@ describe("merge --land of a head changing a protected path", () => {
 
 		test("lands automatically once the maintainer settled them", async () => {
 			const pull = flagged(SETTLED);
+			pull.files = ["src/a.ts"];
 			await pick(pull, true);
 			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 		});
@@ -144,6 +146,30 @@ describe("merge --land of a head changing a protected path", () => {
 			await pick(pull, false);
 			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 		});
+
+		test.each<[string, string[], Record<string, string>, string | undefined]>([
+			["a workflow", [WORKFLOW], {}, undefined],
+			["a workflow on an orchestrator's base", [WORKFLOW], {}, '[repo]\ndecisions = "orchestrator"\n'],
+			["an action", [".github/actions/setup/action.yml"], {}, undefined],
+			["the code owners", ["docs/CODEOWNERS"], {}, undefined],
+			["a rename out of workflows", ["ci.yml"], { "ci.yml": WORKFLOW }, undefined],
+			["a rename into the code owners", ["CODEOWNERS"], { CODEOWNERS: "owners.txt" }, undefined],
+		])(
+			"refuses automatic landing for %s even with its decisions settled and its head picked by comment",
+			async (_, files, renamed, manifest) => {
+				const pull = flagged(SETTLED);
+				pull.files = files;
+				pull.renamed = renamed;
+				if (manifest) pull.manifestText = manifest;
+				const why = Object.values(renamed)[0] === WORKFLOW ? WORKFLOW : files[0]!;
+				expect(await refused(pick(pull, true))).toContain(`cannot land automatically because it changes ${why}`);
+				pull.comment(landPickComment(HEAD, "Picked."));
+				expect(await refused(pick(pull, true))).toContain("a person picks it with quest pr land --pick");
+				expect(pull.writes).toEqual([]);
+				await pick(pull, false);
+				expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+			},
+		);
 
 		test("lands automatically when it only parks a quest", async () => {
 			const kind = spyOn(routines, "readRoutine");
@@ -205,6 +231,7 @@ describe("merge --land of a head changing a protected path", () => {
 
 		test("is refused when the settling entry goes while landing is checked", async () => {
 			const pull = flagged(SETTLED);
+			pull.files = ["src/a.ts"];
 			const check: typeof clean = async () => {
 				pull.body = LISTED;
 				return [];

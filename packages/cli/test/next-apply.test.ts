@@ -246,6 +246,25 @@ test("only a not_open refusal for this PR's merged head counts as a successful r
 	expect(report.errors.map((each) => each.target)).toEqual([pr(2), pr(3), pr(4)]);
 });
 
+test("a PR whose files only a person may pick is never landed, whoever decides on its base", async () => {
+	const policy = { orchestratorDecisions: true };
+	const pulls = [
+		pull({ files: [".github/workflows/ci.yml"], policy }, 1),
+		pull({ files: ["CODEOWNERS"], policy }, 2),
+		pull({ files: ["quest.toml"], policy: { ...policy, repoDecisions: "it changes [repo] review" } }, 3),
+		pull({ files: ["quest.toml"], policy }, 4),
+	];
+	const ops = operations();
+	const report = await apply(plan(facts({ pulls })), ops, [local]);
+	expect(ops.land.mock.calls.map(([url]) => url)).toEqual([pr(4)]);
+	const asked = report.remaining.filter(({ action }) => action === "ask_human");
+	expect(asked.map(({ pr, reasons }) => [pr, reasons[0]!.code])).toEqual([
+		[pr(1), "protected_path"],
+		[pr(2), "protected_path"],
+		[pr(3), "repo_decisions"],
+	]);
+});
+
 test.each([false, true])(
 	"refused and skipped parks surface why, and only completed parks count (afk: %s)",
 	async (afk) => {

@@ -581,6 +581,12 @@ export class Forge {
 	}
 }
 
+/** Arm `pull` as `quest pr land --pick` does: its auto-merge pins the head with the manual marker. */
+export function pickFiles(pull: Pull): Pull {
+	pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true) };
+	return pull;
+}
+
 /** The candidate the own queue pushed, if its branch exists. */
 export function queued(forge: Forge): string | null {
 	return readRefs(forge.origin).get(`refs/heads/${candidateBranch("main")}`) ?? null;

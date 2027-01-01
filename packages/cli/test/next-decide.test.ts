@@ -2,6 +2,7 @@
 
 import { afterEach, expect, mock, test } from "bun:test";
 import { decisions, handBackWaits } from "@kixel-ai/quest-core/pr-body";
+import { back } from "../src/pr/back";
 import { reporter } from "../src/pr/next/checks";
 import type { PullState } from "../src/pr/next/gather";
 import {
@@ -441,7 +442,7 @@ const cases: [string, Given, string][] = [
 	["a PR editing AGENTS.md", { files: ["AGENTS.md"] }, "ask_human: agent_rules"],
 	["a PR editing shipped context", { files: ["packages/cli/assets/context/rust.md"] }, "ask_human: agent_rules"],
 	["a PR editing a shipped skill", { files: ["packages/cli/assets/skills/plan.md"] }, "ask_human: agent_rules"],
-	["a PR renaming out of AGENTS.md", { files: ["docs/old.md"], renamedFrom: ["AGENTS.md"] }, "ask_human: agent_rules"],
+	["a PR renaming out of AGENTS.md", { files: ["docs/old.md"], unswept: ["AGENTS.md"] }, "ask_human: agent_rules"],
 	[
 		"a PR deleting only the quest it claims",
 		{ files: ["quest/m0/a.md"], sweep: { changes: { "quest/m0/a.md": "removed" } } },
@@ -451,15 +452,39 @@ const cases: [string, Given, string][] = [
 		"a PR renaming a quest out of the tree",
 		{
 			files: ["docs/old.md"],
-			renamedFrom: ["quest/m1/old.md"],
+			unswept: ["quest/m1/old.md"],
 			changes: [{ path: "docs/old.md", previous: "quest/m1/old.md", change: "renamed" }],
 		},
 		"ask_human: quest_drop",
 	],
 	[
 		"a PR whose renamed files could not all be listed",
-		{ files: ["docs/old.md"], renamedFrom: null },
-		"ask_human: agent_rules",
+		{ files: ["docs/old.md"], unswept: null },
+		"ask_human: agent_rules protected_path",
+	],
+	// Workflows, actions, and code owners
+	["a PR editing a workflow", { files: [".github/workflows/ci.yml"] }, "ask_human: protected_path"],
+	["a PR editing an action", { files: [".github/actions/a/action.yml"] }, "ask_human: protected_path"],
+	["a PR editing CODEOWNERS", { files: ["CODEOWNERS"] }, "ask_human: protected_path"],
+	[
+		"a PR renaming out of CODEOWNERS",
+		{ files: ["owners.txt"], unswept: [".github/CODEOWNERS"] },
+		"ask_human: protected_path",
+	],
+	[
+		"a PR editing a workflow on an orchestrator's base",
+		{
+			files: [".github/workflows/ci.yml"],
+			policy: { orchestratorDecisions: true },
+		},
+		"ask_human: protected_path",
+	],
+	["a PR with more files than GitHub lists", { policy: { protectedPath: "too many" } }, "ask_human: protected_path"],
+	["a PR editing quest.toml's tests", { files: ["quest.toml"] }, "merge_candidate: gates_passed"],
+	[
+		"a PR dropping quest.toml's review guard on an orchestrator's base",
+		{ files: ["quest.toml"], policy: { repoDecisions: "it changes [repo] review", orchestratorDecisions: true } },
+		"ask_human: repo_decisions",
 	],
 	[
 		"an unfinished PR editing AGENTS.md",
@@ -491,6 +516,16 @@ test("agent_rules asks as hold under --afk and still warns when auto-merge is ar
 			},
 		],
 	});
+});
+
+test("a protected path names its file, and --afk and --back leave it for the user", () => {
+	const [item] = plan(facts({ afk: true, pulls: [pull({ files: [".github/workflows/ci.yml"] })] }));
+	expect(item).toMatchObject({
+		action: "ask_human",
+		afk: "hold",
+		reasons: [{ code: "protected_path", detail: expect.stringContaining(".github/workflows/ci.yml") }],
+	});
+	expect(back([item!], new Set(), [])).toMatchObject({ heldReady: [item], blockers: [] });
 });
 
 test("--afk marks what /quest-afk may decide and what it holds, and changes no action", () => {

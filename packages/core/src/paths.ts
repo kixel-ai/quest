@@ -37,6 +37,23 @@ export function protectedReason(paths: readonly string[]): string | null {
 }
 
 /**
+ * Each of `paths`, which must list both sides of a rename, that only a person's pick may land, with why, in `paths`'
+ * order: one {@link protectedHits} names, or one that sets the code owners. Reviews cover the first alone.
+ */
+export function protectedPathHits(paths: readonly string[]): { path: string; reason: string }[] {
+	return paths.flatMap((path) => {
+		const reason = changesCodeowners([path])
+			? `it changes ${path}, which sets the repository's code owners`
+			: protectedReason([path]);
+		return reason === null ? [] : [{ path, reason }];
+	});
+}
+
+/** Why changing `paths`, which must list both sides of a rename, waits for a person's pick of the head, or null. */
+export const protectedPathReason = (paths: readonly string[]): string | null =>
+	protectedPathHits(paths)[0]?.reason ?? null;
+
+/**
  * Why `pattern` is not a path pattern, or null when it is one: a path from the repository root, `/`-separated,
  * where `*` matches within one segment, `?` one character of it, and a whole `**` segment any number of segments.
  */

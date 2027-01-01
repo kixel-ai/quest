@@ -608,8 +608,9 @@ log tails. Both queues use the same recovery rules.
 
 Before requeueing, the watcher checks the gates again. A
 [landing comment](pull-requests/own.md#what-only-a-person-may-land) can clear
-only `decisions_pending`, `ask_first`, and `breaking`. For `agent_rules`,
-`quest_drop`, `repo_decisions`, and `destructive_migration`, the watcher needs
+only `decisions_pending`, `ask_first`, and `breaking`. For a
+[file gate](pull-requests/own.md#file-gates) (`protected_path`, `agent_rules`,
+`quest_drop`, `repo_decisions`, or `destructive_migration`), the watcher needs
 the manual marker on an auto-merge request pinned to the dropped head and
 enabled by a human writer. It carries that pick only through a recorded retry
 or a repair it made itself. GitHub's native queue can leave no such request,

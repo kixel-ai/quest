@@ -11,7 +11,18 @@ import { resolveQueue } from "../src/land";
 import { LOST_PUSH_GRACE } from "../src/land-queue";
 import { readRemoval } from "../src/land-recovery";
 import { branchesAt } from "../src/land-watch-red";
-import { git, members, QUEST, questOnPath, queued, queueSetup, REPOSITORY, report, shown } from "./land-shared";
+import {
+	git,
+	members,
+	pickFiles,
+	QUEST,
+	questOnPath,
+	queued,
+	queueSetup,
+	REPOSITORY,
+	report,
+	shown,
+} from "./land-shared";
 
 questOnPath();
 
@@ -202,7 +213,7 @@ describe("a sync pull request in a squash queue", () => {
 	test("asks for a workflows token when only the second parent's history changes one", async () => {
 		const { forge, pass, hooks } = queueSetup({}, true);
 		const workflow = { ".github/workflows/one.yml": "one" };
-		forge.pull("Sync", { ...workflow, "sync.txt": "1\n" }, { branch: BACK_SYNC });
+		pickFiles(forge.pull("Sync", { ...workflow, "sync.txt": "1\n" }, { branch: BACK_SYNC }));
 		// The base has the same workflow already, as after a backport, so the merge changes none.
 		forge.advance(workflow);
 		const grants: boolean[] = [];

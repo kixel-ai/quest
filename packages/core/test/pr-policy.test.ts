@@ -73,6 +73,10 @@ type Changes = Partial<
 			| "titlePolicy"
 			| "landPick"
 			| "destructiveMigration"
+			| "protectedPath"
+			| "repoDecisions"
+			| "manualPick"
+			| "picked"
 		>
 >;
 
@@ -101,6 +105,7 @@ const land = (mode: "manual_land" | "auto_land" | "queue_tick", given: Changes =
 		? evaluatePr(
 				{
 					agentRules: null,
+					protectedPath: null,
 					questDrop: null,
 					repoDecisions: null,
 					destructiveMigration: null,
@@ -575,11 +580,66 @@ test("a parked quest lands past the flagged decisions no review judges it by, in
 	expect(codes(land("auto_land", { ...parks, exempt: false }))).toEqual(["decisions_pending"]);
 });
 
-test("only a review of its own diff or an unpicked landing guards a protected path", () => {
+test("a workflow, an action, or the code owners land only by a person's pick of the exact head, in every mode", () => {
+	const given = [
+		{},
+		{ orchestratorDecisions: true },
+		// No landing comment, exemption, or stop the queue left clears or hides it.
+		{ landPick: true },
+		{ exempt: true },
+		{ landingStopped: { reason: "protected_path", actor: "quest", at: AT, head: HEAD } as never },
+	] satisfies Changes[];
+	for (const path of [".github/workflows/ci.yml", ".github/actions/a/action.yml", "CODEOWNERS", "docs/CODEOWNERS"])
+		for (const changes of given) {
+			const why = expect.stringContaining(path);
+			expect(triage(changes, [path])).toMatchObject({
+				action: "ask_human",
+				decidable: false,
+				blockers: [{ code: "protected_path", detail: why }],
+			});
+			expect(enqueue(changes, [path]).blockers).toEqual([{ code: "protected_path", detail: why }]);
+			const facts: Changes = { ...changes, protectedPath: `it changes ${path}` };
+			expect(land("manual_land", facts).action).toBe("land");
+			for (const mode of ["auto_land", "queue_tick"] as const) {
+				expect(land(mode, facts).blockers).toEqual([{ code: "protected_path", detail: why }]);
+				expect(land(mode, { ...facts, picked: HEAD, manualPick: true }).action).toBe("land");
+				expect(codes(land(mode, { ...facts, picked: OLD, manualPick: true }))).toContain("protected_path");
+			}
+		}
+	// A list nobody could read in full names no path, so its caller's reason stands.
+	expect(codes(triage({ protectedPath: "it changes more files than GitHub lists" }))).toEqual(["protected_path"]);
+});
+
+test("routine quest.toml edits land, and no orchestrator decision clears one to who decides or how reviews are seated", () => {
+	for (const path of ["quest.toml", "app/quest.toml"]) {
+		expect(triage({}, [path]).action).toBe("merge_candidate");
+		expect(enqueue({}, [path]).action).toBe("land");
+	}
+	const body = `${LISTED}\n## Decisions\n\n- Orchestrator: \`quest.toml:2\` the guard goes\n- Maintainer: a\n`;
+	for (const repoDecisions of ["it changes [repo] decisions", "it changes [repo] review"])
+		for (const given of [
+			{},
+			{ body: body.replace(LISTED, "") },
+			{ exempt: true },
+			{ landPick: true },
+		] satisfies Changes[]) {
+			const facts: Changes = { ...given, orchestratorDecisions: true, repoDecisions };
+			expect(triage(facts, ["quest.toml"])).toMatchObject({
+				action: "ask_human",
+				decidable: false,
+				blockers: [{ code: "repo_decisions", detail: repoDecisions }],
+			});
+			expect(codes(enqueue(facts, ["quest.toml"]))).toEqual(["repo_decisions"]);
+			for (const mode of ["auto_land", "queue_tick"] as const) {
+				expect(codes(land(mode, facts))).toEqual(["repo_decisions"]);
+				expect(land(mode, { ...facts, picked: HEAD, manualPick: true }).action).toBe("land");
+			}
+		}
+});
+
+test("only a review of its own diff guards a path that was edited since", () => {
 	const workflow = [".github/workflows/ci.yml"];
 	const stale: Changes = { reviewRecord: { ...clean.reviewRecord, state: "stale", head: OLD } };
-	// Settled edits to one still land by a coordinator's pick, and any edit since the review takes another.
-	expect(triage({}, workflow).action).toBe("merge_candidate");
 	expect(codes(triage(stale, workflow))).toEqual(["stale_review"]);
 	expect(codes(triage(stale))).toEqual(["stale_review"]);
 	expect(codes(triage({ ...stale, landPick: true }))).toEqual(["stale_review"]);
@@ -587,9 +647,6 @@ test("only a review of its own diff or an unpicked landing guards a protected pa
 		expect(codes(land(mode, { unreviewed: "needs a review" }))).toEqual(["unreviewed"]);
 		expect(codes(land(mode, { uncleared: "has no pass" }))).toEqual(["security_pass"]);
 	}
-	for (const path of [...workflow, ".github/actions/a/action.yml", "CODEOWNERS"])
-		expect(codes(enqueue({}, [path]))).toEqual(["protected_path"]);
-	expect(codes(enqueue({}, ["app/quest.toml"]))).toEqual(["protected_path"]);
 	expect(codes(enqueue({}, ["src/a.ts"], "feat(api)!: x"))).toEqual(["breaking"]);
 });
 
@@ -1007,7 +1064,9 @@ test('[repo] decisions = "orchestrator" routes decidable gates to decide while k
 		),
 	).toContain("quest_drop");
 	expect(codes(enqueue({ ...orch }, [".github/workflows/ci.yml"]))).toEqual(["protected_path"]);
-	expect(codes(enqueue({ ...orch }, ["quest.toml"]))).toEqual(["protected_path"]);
+	expect(codes(enqueue({ ...orch, repoDecisions: "it changes [repo] review" }, ["quest.toml"]))).toEqual([
+		"repo_decisions",
+	]);
 	expect(triage({ ...orch, branch: "release-plz-2026-12-26" })).toMatchObject({
 		action: "ask_human",
 		blockers: [{ code: "release" }],

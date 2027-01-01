@@ -53,8 +53,10 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			}),
 			landPick: state.landPick,
 			exempt: state.exempt,
-			files: state.renamedFrom?.length ? [...sweep.files, ...state.renamedFrom] : sweep.files,
-			...(state.renamedFrom === null && { agentRules: "its renamed files could not all be listed" }),
+			files: state.unswept?.length ? [...sweep.files, ...state.unswept] : sweep.files,
+			...(state.unswept === null && { agentRules: "its changed files could not all be listed" }),
+			protectedPath:
+				state.protectedPath ?? (state.unswept === null ? "its changed files could not all be listed" : null),
 			questDrop: questDropReason(
 				state.changes ?? Object.entries(sweep.changes).map(([path, change]) => ({ path, change })),
 				pull.branch,

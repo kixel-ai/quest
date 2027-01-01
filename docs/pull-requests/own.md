@@ -37,8 +37,8 @@ Outside an agent session, these commands need no prefix.
 The pick records who authorized landing independently of how
 GitHub lands it. A `## Waiting` section refuses either, until `quest pr ready`
 removes it. A coordinator's pick is also refused while the PR has
-`quest:awaiting-pick`, while it changes agent instructions, skills, or context
-(or more files than GitHub lists), while it [drops a quest unfinished](#dropped-quests), and for
+`quest:awaiting-pick`, while its files need a pick
+([file gates](#file-gates)), and for
 [what only a person may land](#what-only-a-person-may-land).
 With ingest configured, successful picks queue for
 `quest records flush` at `/ingest/merges`. Upload failures never block landing.
@@ -112,11 +112,7 @@ It picks that head and any the watcher proves it only
 three refusals alone, never a missing review of the current head, a security
 pass, a `## Waiting` section, or a [signal](../merge-queue.md#signals-that-hold-a-head).
 
-A landing comment never approves changes to agent instructions, dropped
-quests, the repository decision owner, or destructive migrations. A writer
-reviews those files and runs `quest pr land <pr> <sha> --pick` for that head.
-The [watcher](../merge-queue.md) can retry that pick only with evidence of
-the separate authorization. A direct GitHub queue entry alone provides none.
+A landing comment never clears a [file gate](#file-gates).
 
 For an urgent hotfix or revert, a maintainer can run
 `QUEST_USER_ASKED=1 quest pr land <pr> <sha> --allow-unreviewed`. It records
@@ -127,10 +123,31 @@ even in a human terminal. The command refuses it on a
 also ignores the override if a regenerated head is protected.
 
 The first two never apply to a PR no review judges, as long as it comes from the
-repository itself and touches no [protected path](../review.md#protected-paths):
+repository itself and touches no `protected_path` file:
 a valid `quest-park/*` or `retire/*` one, a `quest-sync/*` one between the
 branches the base's `quest.toml` names, and a bot's whose branch GitHub's push
 activity shows only that bot pushed.
+
+### File gates
+
+What a PR changes can need a pick by itself. `quest pr ready`, `quest pr land`,
+and [`quest-land`](../merge-queue.md), its recovery included, refuse it, and
+`quest next` returns `ask_human` with the same code:
+
+| Refusal | The PR |
+| --- | --- |
+| `protected_path` | changes a file under `.github/workflows/` or `.github/actions/`, or a `CODEOWNERS` GitHub reads (root, `.github/`, or `docs/`) |
+| `repo_decisions` | changes `[repo] decisions` or `[repo] review` in the root `quest.toml`, or leaves either unreadable. Other `quest.toml` edits need no pick |
+| `agent_rules` | changes agent instructions, skills, or context |
+| `quest_drop` | [drops a quest unfinished](#dropped-quests) |
+| `destructive_migration` | drops or truncates stored data in a migration, or has one whose diff GitHub omits |
+
+Both sides of a rename count, and a file list GitHub cuts short refuses too. No
+landing comment, `Orchestrator:` entry, or `decisions = "orchestrator"` clears
+one, and only `quest_drop` has exemptions. A writer reviews the files and runs
+`quest pr land <pr> <sha> --pick`, which clears that exact head.
+The [watcher](../merge-queue.md) can retry that pick only with evidence of
+the separate authorization. A direct GitHub queue entry alone provides none.
 
 ### Checkpoint unfinished work
 
@@ -200,7 +217,8 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   was `Maintainer (action)` or `(PC)`), `quest:awaiting-pick`, `AFK (unsure)`,
   review lock, requested change, signal, or review thread the base requires
   resolved.
-- It changes no `.github/workflows/`, `.github/actions/`, `CODEOWNERS`,
+- It trips no [file gate](#file-gates): it changes no `.github/workflows/`,
+  `.github/actions/`, `CODEOWNERS`, `[repo] decisions` or `[repo] review` in
   `quest.toml`, or agent instructions, skills, or context (`AGENTS.md`,
   `CLAUDE.md`, `GEMINI.md`, `REVIEW.md`, `VISION.md`, `SKILL.md`, `AGENTS.override.md`,
   `.claude/settings.json`, `.claude/settings.local.json`, `.claude/`, `.agents/`, `.codex/`, and `.gemini/`

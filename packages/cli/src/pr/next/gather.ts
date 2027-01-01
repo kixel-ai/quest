@@ -52,9 +52,9 @@ import { classify } from "./classify";
 export interface PullState {
 	/** Its triage from the sweep over every open PR. */
 	sweep: PullFiles;
-	/** Previous paths of renamed files, read only when the sweep reports a rename; null when they could not all be listed. */
-	renamedFrom?: readonly string[] | null;
-	/** What it does to each file, with where each rename came from; read with {@link renamedFrom}. */
+	/** Paths it changes that the sweep lacks, as the old side of a rename; null when they could not all be listed. */
+	unswept?: readonly string[] | null;
+	/** What it does to each file, with where each rename came from; replaces the sweep's when read. */
 	changes?: NonNullable<Awaited<ReturnType<typeof headChanges>>>["changes"];
 	pull: Pick<OpenPull, "branch" | "head" | "sha" | "body" | "title">;
 	/** Verified only when a recorded pick would clear a blocker on this head. */
@@ -91,7 +91,9 @@ export interface PullState {
 	stall: string | null;
 	/** Why its migration changes may destroy stored data, or null when they are safe. */
 	destructiveMigration?: string | null;
-	/** Why the root manifest's repository decision owner changed, or null. */
+	/** Why its change to a workflow, an action, or the code owners needs a person's pick, or null. */
+	protectedPath?: string | null;
+	/** Why the root manifest's decision owner or review policy changed, or null. */
 	repoDecisions?: string | null;
 }
 
@@ -300,24 +302,20 @@ export async function gather(
 			}),
 		),
 	);
+	const fileFacts = (sweep: PullFiles, source: Parameters<typeof readLandingFacts>[3]) =>
+		readLandingFacts(
+			reader,
+			repository,
+			{
+				base: sweep.base!,
+				baseSha: required.get(sweep.base!)!.tip,
+				sha: sweep.headSha!,
+				branch: byNumber.get(sweep.number)!.branch,
+			},
+			source,
+		);
 	const landing = new Map(
-		await Promise.all(
-			unsettled.map(async (sweep) => {
-				const base = sweep.base!;
-				const policy = await readLandingFacts(
-					reader,
-					repository,
-					{
-						base,
-						baseSha: required.get(base)!.tip,
-						sha: sweep.headSha!,
-						branch: byNumber.get(sweep.number)!.branch,
-					},
-					{ sweep },
-				);
-				return [sweep.number, policy] as const;
-			}),
-		),
+		await Promise.all(unsettled.map(async (sweep) => [sweep.number, await fileFacts(sweep, { sweep })] as const)),
 	);
 
 	const readDefault = commitReader((args) => git(root, args), base);
@@ -330,15 +328,9 @@ export async function gather(
 		prefix,
 		pulls: pulls.map((sweep) => {
 			const at = required.get(sweep.base!);
-			const policy = landing.get(sweep.number);
-			const previous = Object.values(sweep.changes).includes("renamed") ? policy?.changed : undefined;
 			return {
 				sweep,
-				...(previous === null && { renamedFrom: null }),
-				...(previous && {
-					renamedFrom: previous.paths.filter((path) => !sweep.files.includes(path)),
-					changes: previous.changes,
-				}),
+				...fileState(sweep, landing.get(sweep.number)),
 				pull: byNumber.get(sweep.number)!,
 				status: settled(sweep) ? null : (status.get(sweep.number) ?? null),
 				...(only && { shown: status.get(sweep.number)! }),
@@ -353,8 +345,6 @@ export async function gather(
 				routine: routines.get(sweep.number) ?? null,
 				recorded: records.get(sweep.number) ?? null,
 				stall: stalls.get(sweep.number) ?? null,
-				destructiveMigration: policy?.destructiveMigration ?? null,
-				repoDecisions: policy?.repoDecisions ?? null,
 			};
 		}),
 		waiting: waiting.filter(({ pr }) => pr === null),
@@ -415,9 +405,35 @@ export async function gather(
 			}
 			if (verdict?.reasons.some(({ code }) => PICK_CLEARS.some((gate) => code === gate)))
 				state.landPick = await landPicked(reader, repository, sweep.number, [status.head]);
+			// GitHub refreshes a PR's own file list, which the sweep read, only some time after a push. So list a would-be
+			// candidate's files at its exact head, as landing does, before naming it one.
+			if (probe()?.action === "merge_candidate")
+				Object.assign(
+					state,
+					fileState(
+						sweep,
+						await fileFacts(sweep, { files: await headFiles(reader, repository, sweep.base!, sweep.headSha!) }),
+					),
+				);
 		}),
 	);
 	return facts;
+}
+
+/** What the files `policy` read need, and those `sweep` lacks, or nothing for a PR whose files were not read. */
+function fileState(
+	sweep: PullFiles,
+	policy: Awaited<ReturnType<typeof readLandingFacts>> | undefined,
+): Pick<PullState, "unswept" | "changes" | "destructiveMigration" | "protectedPath" | "repoDecisions"> {
+	if (policy === undefined) return {};
+	const { changed, destructiveMigration, protectedPath, repoDecisions } = policy;
+	return {
+		unswept: changed === null ? null : changed.paths.filter((path) => !sweep.files.includes(path)),
+		...(changed && { changes: changed.changes }),
+		destructiveMigration,
+		protectedPath,
+		repoDecisions,
+	};
 }
 
 /**

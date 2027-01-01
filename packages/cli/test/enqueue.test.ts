@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import type { Status } from "@kixel-ai/quest-core/forge";
 import type { ChangedFile, EnqueueFacts } from "@kixel-ai/quest-core/pr-policy";
-import { A, B, page, pr, pull, reviewStatus, setup } from "@kixel-ai/quest-github/test/status-fakes";
+import { A, B, MERGE_BASE, page, pr, pull, reviewStatus, setup } from "@kixel-ai/quest-github/test/status-fakes";
 import { enqueue, enqueueRefusal } from "../src/pr/enqueue";
 
 const HEAD = "a".repeat(40);
@@ -202,7 +202,7 @@ test.each<[string, Given, string]>([
 	["shipped skill", { files: [file("packages/cli/assets/skills/plan.md")] }, "steers agents"],
 	["a file moved out of agent rules", { files: [file("docs/old.md", "", "AGENTS.md")] }, "steers agents"],
 	["CODEOWNERS", { files: [file(".github/CODEOWNERS")] }, "CODEOWNERS"],
-	["quest.toml", { files: [file("quest.toml")] }, "quest.toml"],
+	["a file moved out of CODEOWNERS", { files: [file("owners.txt", "", "CODEOWNERS")] }, "CODEOWNERS"],
 	["a dropped table", { files: [file("db/2.sql", "drop\n  table a;")] }, "drops or truncates"],
 	["a dropped column behind a comment", { files: [file("migrations/2.ts", "DROP /* old */ COLUMN a")] }, "drops"],
 	["a truncated table", { files: [file("db/2.sql", "TRUNCATE a;")] }, "drops or truncates"],
@@ -225,6 +225,8 @@ async function landing({
 	push = true,
 	own = false,
 	manifest = null as string | null,
+	/** The head's `quest.toml`, null for one GitHub cuts short. */
+	edited = manifest as string | null,
 	title = "feat: x",
 	asks = "none",
 	files = ["src/a.ts"],
@@ -268,6 +270,15 @@ async function landing({
 			});
 		// The PR's own list lags a push, so only the head's compare counts.
 		if (url.pathname.endsWith("/pulls/1/files")) return Response.json([]);
+		// The head branched from the base's tip, by one merge base.
+		const diff = new Headers(init?.headers).get("Accept") === "application/vnd.github.diff";
+		if (url.pathname.includes("/compare/") && !diff)
+			return Response.json({
+				merge_base_commit: { sha: MERGE_BASE },
+				files: files.map((filename) => ({ filename })),
+				ahead_by: 0,
+				behind_by: 0,
+			});
 		if (url.pathname !== "/graphql") return undefined;
 		const { query, variables } = JSON.parse(String(init?.body));
 		if (query.includes("statusCheckRollup") && query.includes("object(") && !query.includes("RequiredPosters"))
@@ -279,8 +290,13 @@ async function landing({
 				"main:quest.toml": manifest,
 				"main:ci/quest.toml": '[tests.a]\ntier = "pr"\nrun = "a"\n',
 				"main:quest/m0/example.md": "# [S] Example\n",
+				[`${MERGE_BASE}:quest.toml`]: manifest,
+				[`${A}:quest.toml`]: edited ?? "",
 			};
-			const blob = (at: string) => (texts[at] == null ? null : { text: texts[at], isTruncated: false });
+			const blob = (at: string) =>
+				texts[at] == null
+					? null
+					: { text: texts[at], isTruncated: edited === null && at === `${A}:quest.toml` && manifest !== null };
 			const { owner: _owner, repo: _repo, ...files } = variables as Record<string, string>;
 			reads.push(...Object.values(files));
 			return Response.json({
@@ -331,6 +347,15 @@ test("lands on a base whose manifest includes another, read too", async () => {
 	expect(result).toMatchObject({ outcome: "queued" });
 });
 
+test("lands a routine quest.toml edit", async () => {
+	const { result } = await landing({
+		files: ["quest.toml"],
+		manifest: '[repo]\nreview = "guarded"\n',
+		edited: '[repo]\nreview = "guarded"\n\n[tests.a]\nrun = "true"\n',
+	});
+	expect(result).toMatchObject({ outcome: "queued" });
+});
+
 test.each([
 	["a base that includes a manifest it lacks", { manifest: '[repo]\ninclude = ["gone/quest.toml"]\n' }, "no such file"],
 	["a reader", { push: false }, "cannot push"],
@@ -341,6 +366,20 @@ test.each([
 		"no Conventional Commit",
 	],
 	["a base that opts out", { manifest: "[repo]\nauto_merge = false\n" }, "auto_merge = false"],
+	[
+		"a quest.toml edit that drops the review guard, on a base that delegates decisions",
+		{
+			files: ["quest.toml"],
+			manifest: '[repo]\ndecisions = "orchestrator"\nreview = "guarded"\n',
+			edited: '[repo]\ndecisions = "orchestrator"\n',
+		},
+		'[repo] review from "guarded" to "sized"',
+	],
+	[
+		"a quest.toml edit GitHub sends no text of",
+		{ files: ["quest.toml"], manifest: "[repo]\n", edited: null },
+		"could not provide its complete text",
+	],
 	["a guarded path the PR's own list lags behind", { files: ["CODEOWNERS"] }, "CODEOWNERS"],
 	["a shipped skill edit", { files: ["packages/cli/assets/skills/plan.md"] }, "steers agents"],
 	[

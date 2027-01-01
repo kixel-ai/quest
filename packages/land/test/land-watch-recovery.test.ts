@@ -133,6 +133,7 @@ describe("the watcher's recovery of a failed build", () => {
 		"preflight",
 		"destructive_migration",
 		"agent_rules",
+		"protected_path",
 	])("a retry stops before enqueue when validation finds %s", async (reason) => {
 		const { repo, state, context } = recoverySetup();
 		const path =
@@ -140,7 +141,9 @@ describe("the watcher's recovery of a failed build", () => {
 				? "db/migrations/remove.sql"
 				: reason === "agent_rules"
 					? "AGENTS.md"
-					: "feature";
+					: reason === "protected_path"
+						? ".github/workflows/ci.yml"
+						: "feature";
 		const head = repo.pull(5, { [path]: "DROP TABLE old" });
 		const github = world([dropped(5, head)], [waitingRun(5, repo.main())]);
 		github.origin = repo.origin;

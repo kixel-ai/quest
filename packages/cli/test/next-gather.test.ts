@@ -95,6 +95,7 @@ test("named triage verifies picks and review exemptions only for the heads that 
 	let state = pull();
 	let picked = OLD;
 	let pushedBy = bot;
+	let pushed: string[] = [];
 	const client = {
 		viewer: async () => "writer",
 		graphql: async (query: string) => {
@@ -156,7 +157,7 @@ test("named triage verifies picks and review exemptions only for the heads that 
 			if (url.includes("/compare/")) {
 				reads.push("compare");
 				return Response.json({
-					files: state.sweep.files.map((filename) => ({
+					files: [...state.sweep.files, ...pushed].map((filename) => ({
 						filename,
 						status: filename.includes("migrations") ? "modified" : "removed",
 					})),
@@ -201,7 +202,13 @@ test("named triage verifies picks and review exemptions only for the heads that 
 	expect(await next({ branch: BACK_SYNC })).toEqual(candidate);
 	expect(await next({ title, mergeable: "conflicting" })).toEqual(["dispatch_iterate", "conflict"]);
 	expect(await next({ reviewRecord: null })).toEqual(["dispatch_review", "missing_review"]);
-	expect(reads).toEqual([]);
+	// Only a would-be candidate has its exact head compared, in case the sweep's list predates the push.
+	expect(reads).toEqual(["compare", "compare"]);
+	pushed = [".github/workflows/x.yml"];
+	expect(await next({})).toEqual(["ask_human", "protected_path"]);
+	pushed = ["AGENTS.md"];
+	expect(await next({})).toEqual(["ask_human", "agent_rules"]);
+	pushed = [];
 	expect(await next({ title })).toEqual(["ask_human", "breaking"]);
 	expect(await next({ files: ["db/migrations/002.sql"] })).toEqual(["ask_human", "destructive_migration"]);
 	reads.length = 0;
@@ -209,7 +216,8 @@ test("named triage verifies picks and review exemptions only for the heads that 
 	picked = HEAD;
 	for (const given of [{ title }, tripped, pending, unattested, { title, ...tripped, ...pending }])
 		expect(await next(given)).toEqual(candidate);
-	expect(reads).toEqual(Array(6).fill("comments"));
+	expect(reads.filter((read) => read === "comments")).toHaveLength(6);
+	expect(reads.filter((read) => read === "compare")).toHaveLength(5);
 	reads.length = 0;
 	const automated = { author: { login: bot.login, access: "read" as const }, securityPassExempt: true };
 	expect(await next({ branch: BACK_SYNC, reviewRecord: null })).toEqual(candidate);
@@ -218,7 +226,9 @@ test("named triage verifies picks and review exemptions only for the heads that 
 	expect(reads).not.toContain("comments");
 	const protectedBot = { ...automated, files: [".github/workflows/x.yml"] };
 	expect(await next({ ...protectedBot, reviewRecord: null })).toEqual(["dispatch_review", "missing_review"]);
-	expect(await next({ ...protectedBot, ...unattested })).toEqual(candidate);
+	// The comment settles what no review attested, never the workflow itself.
+	expect(await next({ ...protectedBot, ...unattested })).toEqual(["ask_human", "protected_path"]);
+	expect(await next({ branch: BACK_SYNC, files: ["CODEOWNERS"] })).toEqual(["ask_human", "protected_path"]);
 	picked = OLD;
 	expect(await next({ ...protectedBot, ...unattested })).toEqual(["ask_human", "ask_first"]);
 	pushedBy = { type: "User", login: "someone" };
@@ -509,8 +519,13 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	sweeps[0]!.changes = { "docs/old.md": "renamed" };
 	const renamedRun = await naming(1);
 	expect(headChangesSpy).toHaveBeenCalledTimes(1);
+	headChangesSpy.mockResolvedValueOnce({
+		paths: ["docs/old.md", "CODEOWNERS"],
+		changes: [{ path: "docs/old.md", previous: "CODEOWNERS", change: "renamed" }],
+	});
+	expect((await naming(1)).pulls[0]!.protectedPath).toContain("CODEOWNERS");
 	expect(renamedRun.pulls[0]!).toMatchObject({
-		renamedFrom: ["AGENTS.md"],
+		unswept: ["AGENTS.md"],
 		changes: [{ path: "docs/old.md", previous: "AGENTS.md" }],
 	});
 	const decisions = spyOn(files, "repoDecisionChange").mockResolvedValue("decision owner changed");
@@ -522,8 +537,9 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	expect(decisions).toHaveBeenCalledTimes(1);
 	headChangesSpy.mockResolvedValueOnce(null);
 	const unknown = (await naming(1)).pulls[0]!;
-	expect(unknown.renamedFrom).toBeNull();
+	expect(unknown.unswept).toBeNull();
 	expect(unknown.repoDecisions).toContain("maintainer pick");
+	expect(unknown.protectedPath).toContain("more files than GitHub lists");
 	sweeps[0]!.files = previousFiles;
 	sweeps[0]!.changes = previousChanges;
 	headChangesSpy.mockClear();

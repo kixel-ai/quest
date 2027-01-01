@@ -111,6 +111,7 @@ async function enqueueFacts(
 		tracked: quest !== undefined && readManifest(quest) !== null,
 		routine: files === null ? null : await readRoutine(reader, pr, pull, files, prefix, orchestrator),
 		files,
+		protectedPath: policy?.protectedPath,
 		destructiveMigration: policy?.destructiveMigration,
 		repoDecisions: policy?.repoDecisions,
 		resolvesThreads: needs.resolvesThreads,

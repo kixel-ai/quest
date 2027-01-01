@@ -28,6 +28,37 @@ test("orchestratorDecisions fails closed and reads only a valid root manifest", 
 	).toContain("[repo] decisions");
 });
 
+test("repoDecisionsChanged names each [repo] key that changes, and fails closed on one it cannot read", () => {
+	const file = (text: string) => ({ kind: "file" as const, text });
+	const guarded = file('[repo]\ndecisions = "orchestrator"\nreview = "guarded"\n');
+	const orchestrator = file('[repo]\ndecisions = "orchestrator"\n');
+	// Every way to lose the guard says so, whoever decides on the base.
+	const dropped = 'it changes [repo] review from "guarded" to "sized" in quest.toml, which requires a maintainer pick';
+	for (const head of [orchestrator, file('[repo]\ndecisions = "orchestrator"\nreview = "sized"\n')])
+		expect(repoDecisionsChanged(guarded, head)).toBe(dropped);
+	expect(repoDecisionsChanged(orchestrator, guarded)).toContain('[repo] review from "sized" to "guarded"');
+	const both = repoDecisionsChanged(guarded, null);
+	expect(both).toContain('[repo] decisions from "orchestrator" to "maintainer"');
+	expect(both).toContain('[repo] review from "guarded" to "sized"');
+	const unknown = file('[repo]\ndecisions = "orchestrator"\nreview = "strict"\n');
+	for (const [base, head] of [
+		[guarded, unknown],
+		[unknown, guarded],
+	] as const) {
+		expect(repoDecisionsChanged(base, head)).toContain("[repo] review (unreadable");
+		expect(repoDecisionsChanged(base, head)).not.toContain("[repo] decisions");
+	}
+	for (const head of [file("not = ["), { kind: "link" as const }])
+		expect(repoDecisionsChanged(guarded, head)).toContain(
+			"[repo] decisions (unreadable before or after) and [repo] review",
+		);
+	// Routine edits, and spelling out a default, change neither.
+	const routine = `${guarded.text}task_cache = "public"\n\n[tests.a]\nrun = "true"\n`;
+	expect(repoDecisionsChanged(guarded, file(routine))).toBeNull();
+	expect(repoDecisionsChanged(null, file('[repo]\ndecisions = "maintainer"\nreview = "sized"\n'))).toBeNull();
+	expect(repoDecisionsChanged(null, null)).toBeNull();
+});
+
 test("reviewGuard guards on the setting or on a manifest that may hide it, and nothing else", () => {
 	const guard = (text: string) => reviewGuard(() => ({ kind: "file", text }));
 	expect(reviewGuard(() => null)).toBeNull();

@@ -104,6 +104,58 @@ describe("quest land", () => {
 		expect(plan.queue.map(({ number }) => number)).toEqual([pull.number]);
 	});
 
+	test.each<[string, Record<string, string | null>, Record<string, string>]>([
+		["a workflow", { ".github/workflows/ci.yml": "on: push\n" }, {}],
+		["an action", { ".github/actions/a/action.yml": "name: a\n" }, {}],
+		["the code owners", { CODEOWNERS: "* @writer\n" }, {}],
+		[
+			"a workflow renamed away",
+			{ ".github/workflows/old.yml": null, "old.yml": "on: push # one\n" },
+			{ ".github/workflows/old.yml": "on: push # one\n" },
+		],
+	])("a protected path requires a head-bound manual pick: %s", async (_, files, base) => {
+		const forge = new Forge();
+		forge.advance({ ...base, "quest.toml": '[repo]\ndecisions = "orchestrator"\n' });
+		const pull = forge.pull("Protected", files);
+		const agentRules = {};
+		const resolve = async () => resolveQueue(REPOSITORY, SQUASH, await forge.deps(), { agentRules });
+		for (const plan of [await resolve(), await resolve()]) {
+			expect(plan.queue).toEqual([]);
+			expect(plan.eject).toMatchObject([{ number: pull.number, reason: "protected_path" }]);
+			expect(plan.eject[0]!.detail).toContain(Object.keys(files)[0]!);
+			expect(plan.eject[0]!.detail).toContain("quest pr land --pick");
+		}
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin("f".repeat(40), true) };
+		expect((await resolve()).eject).toMatchObject([{ reason: "head_moved" }]);
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true) };
+		const picked = await resolve();
+		expect(picked.eject).toEqual([]);
+		expect(picked.queue.map(({ number }) => number)).toEqual([pull.number]);
+	});
+
+	test("a cached verdict that never judged protected paths is read again", async () => {
+		const forge = new Forge();
+		const pull = forge.pull("Protected", { ".github/workflows/ci.yml": "on: push\n" });
+		const agentRules: NonNullable<Parameters<typeof resolveQueue>[3]>["agentRules"] = {};
+		await resolveQueue(REPOSITORY, SQUASH, await forge.deps(), { agentRules });
+		delete agentRules[String(pull.number)]!.protectedPath;
+		const plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps(), { agentRules });
+		expect(plan.eject).toMatchObject([{ number: pull.number, reason: "protected_path" }]);
+	});
+
+	test("dropping the review guard requires a manual pick even where the orchestrator decides", async () => {
+		const forge = new Forge();
+		const base = '[repo]\ndecisions = "orchestrator"\n';
+		forge.advance({ "quest.toml": `${base}review = "guarded"\n` });
+		const pull = forge.pull("Loosen", { "quest.toml": base });
+		let plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
+		expect(plan.eject).toMatchObject([{ number: pull.number, reason: "repo_decisions" }]);
+		expect(plan.eject[0]!.detail).toContain('[repo] review from "guarded" to "sized"');
+		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(pull.head!, true) };
+		plan = await resolveQueue(REPOSITORY, SQUASH, await forge.deps());
+		expect(plan.queue.map(({ number }) => number)).toEqual([pull.number]);
+	});
+
 	test("ignores a base decision change after an unrelated quest.toml edit branched", async () => {
 		const forge = new Forge();
 		forge.advance({ "quest.toml": '[repo]\ndecisions = "maintainer"\n' });
