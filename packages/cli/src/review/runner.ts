@@ -77,19 +77,25 @@ export async function prepare(
 		transport = run,
 		contributor = false,
 		parent = [],
+		skipCodexSandbox = false,
 	}: {
 		signal?: AbortSignal;
 		transport?: Transport;
 		contributor?: boolean | object | null;
 		/** The caller's checkout and Git directory, which hold the change under review as `cwd` does. */
 		parent?: readonly string[];
+		/**
+		 * Only for Windows SSH readiness probes backed by a verified interactive session-native readiness record;
+		 * actual reviews never set this and always run `codexSandbox` live.
+		 */
+		skipCodexSandbox?: boolean;
 	} = {},
 ): Promise<Cli> {
 	userEnv = withoutHooks(userEnv);
 	const reviewer = REVIEWERS[harness];
 	// A CLI that is not installed passes the seat on as missing, whatever route or sandbox it would take.
 	const executable = installed(reviewer.status[0]!, userEnv);
-	if (harness === "codex") await codexSandbox(transport, userEnv, executable, signal);
+	if (harness === "codex" && !skipCodexSandbox) await codexSandbox(transport, userEnv, executable, signal);
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;
 	const env = managed ? strippedEnvironment(userEnv) : userEnv;

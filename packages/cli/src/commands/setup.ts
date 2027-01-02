@@ -5,9 +5,11 @@ export function registerSetup(cli: Cli): void {
 	const { print, program, settle, warn, withQuestions } = cli;
 	const discover = async () => {
 		const { targets } = await import("../quest/hooks/settings");
-		const { which } = await import("../sys/program");
+		const { codexPathDiagnostic, which } = await import("../sys/program");
 		if (which("quest", process.env) === undefined)
 			warn("quest is not on PATH. Add it to the PATH your agent uses so hooks can run.");
+		const codexPath = codexPathDiagnostic(process.env);
+		if (codexPath !== undefined) warn(codexPath.message);
 		const found = targets();
 		if (found.length === 0) print("No agents found. Start claude, codex, or agy, then run `quest setup`.");
 		return found;

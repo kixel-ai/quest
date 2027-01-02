@@ -1,6 +1,6 @@
 // Which of the reviewers `quest` ships this host can run.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, type statSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
@@ -12,6 +12,16 @@ import { REVIEW_HARNESSES, type ReviewHarness } from "./harness";
 import type { Transport } from "./process";
 import { prepare } from "./runner";
 import { withScratch } from "./scratch";
+import {
+	clearWindowsSessionReadiness,
+	isInteractiveWindowsSession,
+	isSshSession,
+	probeCodexFingerprint,
+	readWindowsSessionReadiness,
+	type WindowsSessionContext,
+	windowsSshCacheStamp,
+	writeWindowsSessionReadiness,
+} from "./windows-readiness";
 
 const harness = s.enum(REVIEW_HARNESSES);
 const BROKEN = ["missing", "logged-out", "unsupported", "unavailable"] as const;
@@ -57,7 +67,7 @@ function unavailable(error: ReviewerUnavailableError): Unavailable {
 async function check(
 	harness: ReviewHarness,
 	env: NodeJS.ProcessEnv,
-	options: { signal?: AbortSignal; transport?: Transport } = {},
+	options: { signal?: AbortSignal; transport?: Transport; skipCodexSandbox?: boolean } = {},
 ): Promise<Readiness> {
 	try {
 		await withScratch(env, (dir) => prepare(harness, dir, env, options), { harness });
@@ -94,40 +104,121 @@ export const reviewerReadiness = s.record(
 );
 type ReviewerReadiness = Infer<typeof reviewerReadiness>;
 
-/** What a test puts in place of the clock, the check, or the CLIs it runs. */
+/** What a test or `--publish` puts in place of the clock, the check, the CLIs it runs, or Windows host identity. */
 interface ReadinessOptions {
 	now?: number;
 	checked?: typeof check;
 	transport?: Transport;
+	/** Bypass the 5-minute readiness cache and probe live. */
+	refresh?: boolean;
+	/** Publish an interactive Windows session-native readiness record for SSH probes. */
+	publish?: boolean;
+	/** Warning sink for non-fatal publish diagnostics. */
+	warn?: (line: string) => void;
+	platform?: NodeJS.Platform;
+	host?: string;
+	user?: string;
+	arch?: string;
+	ttlMs?: number;
+	resolveExecutable?: (env: NodeJS.ProcessEnv) => string | undefined;
+	resolveTarget?: (executable: string, env: NodeJS.ProcessEnv) => string | null;
+	stat?: typeof statSync;
 }
 
 /**
  * Each harness's {@link check} for a probe, which it never fails or holds up: one check serves this environment for
  * {@link READINESS_TTL_MS}, and a check that fails or stalls reads as `unavailable` and is not kept.
+ *
+ * On Windows, interactive desktop sessions publish a session-native Codex MXC sandbox readiness record so OpenSSH
+ * probes can verify live binary identity and login status without starting MXC inside OpenSSH.
  */
 export async function cachedReadiness(
 	env: NodeJS.ProcessEnv,
-	{ now = Date.now(), checked = check, transport }: ReadinessOptions = {},
+	{
+		now = Date.now(),
+		checked = check,
+		transport,
+		refresh = false,
+		publish = false,
+		warn,
+		platform = process.platform,
+		host = hostname(),
+		user,
+		arch,
+		ttlMs,
+		resolveExecutable,
+		resolveTarget,
+		stat,
+	}: ReadinessOptions = {},
 ): Promise<ReviewerReadiness> {
-	const directory = logDirectory("readiness", env);
-	const key = createHash("sha256")
-		// A home directory may be shared between machines. An SSH connection's ports change every time.
-		.update(JSON.stringify([hostname(), ...READINESS_ENV.map((n) => (n === "SSH_CONNECTION" ? n in env : env[n]))]))
-		.digest("hex")
-		.slice(0, 16);
-	const path = join(directory, `${key}.json`);
-	try {
-		const kept = JSON.parse(readFileSync(path, "utf8")) as { checkedAt: number; reviewers: ReviewerReadiness };
-		const age = now - kept.checkedAt;
-		if (age >= 0 && age < READINESS_TTL_MS) return kept.reviewers;
-	} catch {
-		// None yet, or cut short.
+	const ssh = isSshSession(env, platform);
+	const interactiveWindows = isInteractiveWindowsSession(env, platform);
+	const windowsContext: WindowsSessionContext = { platform, host, user, arch, now, ttlMs };
+	if (publish) {
+		if (platform !== "win32") throw new Error("--publish is only supported in an interactive Windows desktop session");
+		if (!interactiveWindows)
+			throw new Error(
+				"cannot publish Windows session readiness from an SSH or non-interactive session; " +
+					"run `quest admit --probe --publish` in an interactive Windows desktop session",
+			);
 	}
+	const directory = logDirectory("readiness", env);
+	const keyParts: unknown[] = [
+		host,
+		...READINESS_ENV.map((n) => (n === "SSH_CONNECTION" ? (platform === "win32" ? ssh : n in env) : env[n])),
+	];
+	if (platform === "win32" && ssh) {
+		keyParts.push(windowsSshCacheStamp(env, { ...windowsContext, resolveExecutable, resolveTarget, stat }));
+	}
+	const key = createHash("sha256").update(JSON.stringify(keyParts)).digest("hex").slice(0, 16);
+	const path = join(directory, `${key}.json`);
+	if (!refresh && !publish) {
+		try {
+			const kept = JSON.parse(readFileSync(path, "utf8")) as {
+				checkedAt: number;
+				expiresAt?: number;
+				reviewers: ReviewerReadiness;
+			};
+			const age = now - kept.checkedAt;
+			if (age >= 0 && age < READINESS_TTL_MS && (kept.expiresAt === undefined || now < kept.expiresAt))
+				return kept.reviewers;
+		} catch {
+			// None yet, or cut short.
+		}
+	}
+	let sessionExpiresAt: number | undefined;
 	const found = await Promise.all(
 		REVIEW_HARNESSES.map(async (harness) => {
 			const signal = AbortSignal.timeout(CHECK_TIMEOUT_MS);
 			try {
-				const result = await checked(harness, env, { signal, transport });
+				let skipCodexSandbox = false;
+				if (harness === "codex" && platform === "win32" && ssh) {
+					const fingerprint = await withScratch(
+						env,
+						(dir) =>
+							probeCodexFingerprint(env, dir, {
+								transport,
+								signal,
+								platform,
+								resolveExecutable,
+								resolveTarget,
+								stat,
+							}),
+						{ harness: "codex" },
+					);
+					if (fingerprint !== null) {
+						const session = readWindowsSessionReadiness(env, fingerprint, windowsContext);
+						if (session !== null) {
+							skipCodexSandbox = true;
+							sessionExpiresAt = session.expiresAt;
+						}
+					}
+				}
+				const result = await checked(harness, env, {
+					signal,
+					transport,
+					...(skipCodexSandbox && { skipCodexSandbox }),
+				});
 				const error = result.state === "ready" ? {} : { error: result.error.replace(/\s+/g, " ").trim() };
 				return [harness, { state: result.state, ...error }] as const;
 			} catch (error) {
@@ -141,11 +232,52 @@ export async function cachedReadiness(
 		}),
 	);
 	const reviewers: ReviewerReadiness = Object.fromEntries(found);
+	if (interactiveWindows) {
+		const codex = reviewers.codex;
+		if (codex?.state === "ready") {
+			const signal = AbortSignal.timeout(CHECK_TIMEOUT_MS);
+			const fingerprint = await withScratch(
+				env,
+				(dir) =>
+					probeCodexFingerprint(env, dir, {
+						transport,
+						signal,
+						platform,
+						resolveExecutable,
+						resolveTarget,
+						stat,
+					}),
+				{ harness: "codex" },
+			);
+			if (fingerprint !== null) {
+				try {
+					writeWindowsSessionReadiness(env, fingerprint, windowsContext);
+				} catch (error) {
+					if (publish) throw error;
+				}
+			} else if (publish) {
+				clearWindowsSessionReadiness(env, windowsContext);
+				warn?.("did not publish Windows session readiness: could not fingerprint the installed codex binary");
+			}
+		} else if (codex !== undefined && codex.state !== "unavailable") {
+			clearWindowsSessionReadiness(env, windowsContext);
+			if (publish) {
+				warn?.(
+					`did not publish Windows session readiness: codex is ${codex.state}${codex.error ? ` (${codex.error})` : ""}`,
+				);
+			}
+		} else if (publish) {
+			warn?.(
+				`did not publish Windows session readiness: codex is unavailable${codex?.error ? ` (${codex.error})` : ""}`,
+			);
+		}
+	}
 	// A stall or an unreachable provider may be over by the next probe.
 	if (found.some(([, { state }]) => state === "unavailable")) return reviewers;
 	try {
 		mkdirSync(directory, { recursive: true, mode: 0o700 });
-		save(path, { checkedAt: now, reviewers });
+		const expiresAt = sessionExpiresAt === undefined ? undefined : Math.min(now + READINESS_TTL_MS, sessionExpiresAt);
+		save(path, { checkedAt: now, ...(expiresAt !== undefined && { expiresAt }), reviewers });
 	} catch {
 		// A sandbox that cannot write the user's state checks again next time.
 	}

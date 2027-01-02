@@ -288,6 +288,11 @@ async function claude(call: Invocation): Promise<void> {
 
 async function codex(call: Invocation): Promise<void> {
 	const { argv, stdin, env, cwd, exit } = call;
+	if (argv[0] === "--version") {
+		if (env.FAKE_CODEX_VERSION_FAIL) exit(1);
+		call.out(env.FAKE_CODEX_VERSION ?? "codex-cli 0.180.0");
+		return;
+	}
 	const developer = argv.find((arg) => arg.startsWith("developer_instructions="));
 	const instructions = developer && JSON.parse(developer.slice("developer_instructions=".length));
 	const schema = argv.includes("--output-schema")

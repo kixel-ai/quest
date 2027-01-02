@@ -113,8 +113,8 @@ export function pathProgram(name: string, env: NodeJS.ProcessEnv): string | unde
 }
 
 /** The extensions to try after a program's name: PATHEXT's launchable ones on Windows. */
-const pathExtensions = (env: NodeJS.ProcessEnv): string[] =>
-	process.platform === "win32"
+const pathExtensions = (env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string[] =>
+	platform === "win32"
 		? (variable(env, "PATHEXT", "win32") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter((ext) => LAUNCHABLE.test(ext))
 		: [""];
 
@@ -124,12 +124,23 @@ const pathExtensions = (env: NodeJS.ProcessEnv): string[] =>
  */
 const REFUSED = new Set(["EACCES", "EPERM", "EUNKNOWN", "UNKNOWN"]);
 
+/** Actionable setup guidance for OpenSSH-refused Windows PATH junctions. */
+const CODEX_PATH_REMEDY =
+	"OpenSSH sessions cannot follow a user-created junction (EnforceRedirectionTrust); " +
+	"place an upgrade-safe non-junction launcher or package-manager shim (such as `npm install -g @openai/codex` " +
+	"or `pnpm add -g @openai/codex`) ahead of it on PATH instead of pinning a versioned releases directory";
+
 /** The first PATH entry Windows refused to look for `name` in, and the error's code. */
-function refusedEntry(name: string, env: NodeJS.ProcessEnv): { entry: string; code: string } | undefined {
-	if (process.platform !== "win32") return undefined;
-	for (const candidate of candidates(name, env, pathExtensions(env), "win32")) {
+function refusedEntry(
+	name: string,
+	env: NodeJS.ProcessEnv,
+	platform: NodeJS.Platform = process.platform,
+	stat: typeof statSync = statSync,
+): { entry: string; code: string } | undefined {
+	if (platform !== "win32") return undefined;
+	for (const candidate of candidates(name, env, pathExtensions(env, "win32"), "win32")) {
 		try {
-			statSync(candidate);
+			stat(candidate);
 		} catch (error) {
 			const code = (error as NodeJS.ErrnoException).code ?? "";
 			if (REFUSED.has(code)) return { entry: win32.dirname(candidate), code };
@@ -150,46 +161,176 @@ function codexReleases(env: NodeJS.ProcessEnv): string[] {
 }
 
 /**
- * The names of Codex's release directories, newest first, such as `0.180.0-x86_64-pc-windows-msvc`. Others, such as
- * one still being installed, are left out.
+ * The names of Codex's release directories matching `arch`, newest first, such as `0.180.0-x86_64-pc-windows-msvc`.
+ * Others, such as another architecture or one still being installed, are left out.
  * @internal
  */
-export function newestReleases(names: string[]): string[] {
-	const version = (name: string) =>
-		/^(\d+\.\d+\.\d+(?:-[a-z]+(?:\.\d+)*)?)(?:-(?:x86_64|aarch64)-pc-windows-msvc)?$/.exec(name)?.[1];
+export function newestReleases(names: string[], arch: NodeJS.Architecture = process.arch): string[] {
+	const target = arch === "x64" ? "x86_64" : arch === "arm64" ? "aarch64" : null;
+	const parseRelease = (name: string) => {
+		const match = /^(\d+\.\d+\.\d+(?:-[a-z]+(?:\.\d+)*)?)(?:-(x86_64|aarch64)-pc-windows-msvc)?$/.exec(name);
+		if (!match) return undefined;
+		const [, version, releaseArch] = match;
+		if (releaseArch !== undefined && releaseArch !== target) return undefined;
+		return version;
+	};
 	return names
 		.flatMap((name) => {
-			const found = version(name);
+			const found = parseRelease(name);
 			return found === undefined ? [] : [{ name, version: found }];
 		})
 		.sort((a, b) => Bun.semver.order(b.version, a.version))
 		.map(({ name }) => name);
 }
 
-/** The newest release Codex's Windows installer left, as a resolved absolute path in no checkout. */
-function codexRelease(env: NodeJS.ProcessEnv): string | undefined {
+/**
+ * The newest release Codex's Windows installer left, as a resolved absolute path in no checkout.
+ * @internal
+ */
+export function codexRelease(
+	env: NodeJS.ProcessEnv,
+	{
+		arch = process.arch,
+		readdir = readdirSync,
+		stat = statSync,
+		realpath = realpathSync,
+		lstat = lstatSync,
+	}: {
+		arch?: NodeJS.Architecture;
+		readdir?: typeof readdirSync;
+		stat?: typeof statSync;
+		realpath?: typeof realpathSync;
+		lstat?: typeof lstatSync;
+	} = {},
+): string | undefined {
+	const isLaunchable = (file: string) => {
+		try {
+			return stat(file).isFile();
+		} catch {
+			return false;
+		}
+	};
 	for (const releases of codexReleases(env)) {
 		let names: string[];
 		try {
-			names = readdirSync(releases);
+			names = readdir(releases) as string[];
 		} catch {
 			continue;
 		}
-		for (const name of newestReleases(names)) {
+		for (const name of newestReleases(names, arch)) {
 			const program = win32.join(releases, name, "bin\\codex.exe");
-			if (!launchable(program, "win32")) continue;
-			const real = realpathSync(program);
-			if (!inCheckout(real)) return real;
+			if (!isLaunchable(program)) continue;
+			let real: string;
+			try {
+				real = realpath(program);
+			} catch {
+				continue;
+			}
+			if (!inCheckout(real, lstat)) return real;
 		}
 	}
 	return undefined;
 }
 
+/** A Windows PATH issue that stops OpenSSH from opening Codex without the transition release fallback. */
+export type CodexPathDiagnostic =
+	| { kind: "refused"; entry: string; code: string; message: string }
+	| { kind: "junction"; entry: string; link: string; target?: string; message: string };
+
+/** Walk every Windows path prefix from the root down to `target`, returning the first symlink or junction. */
+function firstReparseSegment(
+	target: string,
+	lstat: typeof lstatSync,
+): { link: string } | { refused: { entry: string; code: string } } | undefined {
+	const normalized = win32.normalize(target);
+	const { root } = win32.parse(normalized);
+	if (!root) return undefined;
+	const rest = normalized.slice(root.length).split("\\").filter(Boolean);
+	let current = root;
+	for (const segment of rest) {
+		current = current === root ? `${root}${segment}` : `${current}\\${segment}`;
+		try {
+			if (lstat(current).isSymbolicLink()) return { link: current };
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code ?? "";
+			if (REFUSED.has(code)) return { refused: { entry: win32.dirname(normalized), code } };
+		}
+	}
+	return undefined;
+}
+
+/**
+ * Diagnose whether Codex's Windows PATH entry is refused (`EnforceRedirectionTrust` / `EUNKNOWN`) or traverses a
+ * junction/symlink that OpenSSH refuses to follow. Returns undefined outside Windows, when Codex is absent without a
+ * refusal, or when a non-junction Codex launcher comes first on PATH.
+ */
+export function codexPathDiagnostic(
+	env: NodeJS.ProcessEnv,
+	{
+		platform = process.platform,
+		stat = statSync,
+		lstat = lstatSync,
+		realpath = realpathSync,
+	}: {
+		platform?: NodeJS.Platform;
+		stat?: typeof statSync;
+		lstat?: typeof lstatSync;
+		realpath?: typeof realpathSync;
+	} = {},
+): CodexPathDiagnostic | undefined {
+	if (platform !== "win32") return undefined;
+	for (const candidate of candidates("codex", env, pathExtensions(env, "win32"), "win32")) {
+		const entry = win32.dirname(candidate);
+		try {
+			if (!stat(candidate).isFile()) continue;
+		} catch (error) {
+			const code = (error as NodeJS.ErrnoException).code ?? "";
+			if (REFUSED.has(code)) {
+				return {
+					kind: "refused",
+					entry,
+					code,
+					message: `Windows refused to open Codex on PATH at ${entry} (${code}). ${CODEX_PATH_REMEDY}.`,
+				};
+			}
+			continue;
+		}
+		const found = firstReparseSegment(candidate, lstat);
+		if (found && "refused" in found) {
+			return {
+				kind: "refused",
+				entry: found.refused.entry,
+				code: found.refused.code,
+				message: `Windows refused to open Codex on PATH at ${found.refused.entry} (${found.refused.code}). ${CODEX_PATH_REMEDY}.`,
+			};
+		}
+		if (found && "link" in found) {
+			let target: string | undefined;
+			try {
+				target = realpath(candidate);
+			} catch {
+				// Target unreadable; the link path itself is still actionable.
+			}
+			const leads = target ? ` (leads to ${target})` : "";
+			return {
+				kind: "junction",
+				entry,
+				link: found.link,
+				...(target !== undefined && { target }),
+				message: `Codex on PATH at ${entry} traverses junction/link ${found.link}${leads}. ${CODEX_PATH_REMEDY}.`,
+			};
+		}
+		// A readable, non-junction Codex launcher came first on PATH.
+		return undefined;
+	}
+	return undefined;
+}
+
 /** Whether `path` lies in a Git checkout, whose author could have supplied it, or in a directory that hides whether it does. */
-function inCheckout(path: string): boolean {
+function inCheckout(path: string, lstat: typeof lstatSync = lstatSync): boolean {
 	for (let dir = win32.dirname(path); ; dir = win32.dirname(dir)) {
 		try {
-			if (lstatSync(win32.join(dir, ".git"), { throwIfNoEntry: false }) !== undefined) return true;
+			if (lstat(win32.join(dir, ".git"), { throwIfNoEntry: false }) !== undefined) return true;
 		} catch {
 			return true;
 		}
@@ -303,8 +444,12 @@ export function requireProgram(name: string, env: NodeJS.ProcessEnv): string {
 }
 
 /** Why `which` finds no `name`: it is not on PATH, or Windows refused to look there. */
-export function whyMissing(name: string, env: NodeJS.ProcessEnv): string {
-	const refused = refusedEntry(name, env);
+export function whyMissing(
+	name: string,
+	env: NodeJS.ProcessEnv,
+	{ platform = process.platform, stat = statSync }: { platform?: NodeJS.Platform; stat?: typeof statSync } = {},
+): string {
+	const refused = refusedEntry(name, env, platform, stat);
 	const missing = `${name} is not installed: no ${name} on PATH`;
 	if (refused === undefined) return missing;
 	const why = `Windows refused to open PATH's ${refused.entry} (${refused.code})`;
@@ -312,8 +457,7 @@ export function whyMissing(name: string, env: NodeJS.ProcessEnv): string {
 	if (name !== "codex") return `${missing}, though ${why}`;
 	return (
 		`codex cannot be read: ${why}, and no release outside a checkout is in ` +
-		`${codexReleases(env).join(" or ") || "an absolute home directory"}. ` +
-		"OpenSSH sessions cannot follow a junction its user made, so put the directory it leads to on PATH"
+		`${codexReleases(env).join(" or ") || "an absolute home directory"}. ${CODEX_PATH_REMEDY}`
 	);
 }
 

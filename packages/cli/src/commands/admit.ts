@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Option } from "commander";
 import { nonEmpty } from "./arguments";
-import { type Cli, DOCS } from "./cli";
+import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest admit`. */
 export function registerAdmit(cli: Cli): void {
@@ -19,7 +19,8 @@ export function registerAdmit(cli: Cli): void {
 				"environment, and its first quest gate takes the claim over instead of counting beside it.\n\n" +
 				"--probe claims nothing and prints a JSON snapshot of the host's platform, capacity, provider quota, " +
 				"reviewer readiness, and review ladders. Its ready and reason say whether an agent fits. It exits 0 " +
-				"even when none does, and fails on an invalid models.json.\n\n" +
+				"even when none does, and fails on an invalid models.json. On an interactive Windows desktop session, " +
+				"add --publish to refresh the session-native Codex sandbox readiness record that OpenSSH probes read.\n\n" +
 				"--rank reads {hosts, work} as JSON and prints {ranked, excluded} as quest next --hosts does. " +
 				"Use --probe for each host and a dispatch from quest next --json for work. readOnlyReview: true beside them ranks a " +
 				"dispatch_review as quest next --review-hosts does.\n\n" +
@@ -33,42 +34,53 @@ export function registerAdmit(cli: Cli): void {
 			new Option("--probe", "Print host capacity as JSON without claiming room").conflicts(["try", "printLease"]),
 		)
 		.addOption(
+			new Option(
+				"--publish",
+				"Publish interactive Windows session readiness for SSH probes (requires --probe)",
+			).conflicts(["try", "printLease", "rank"]),
+		)
+		.addOption(
 			new Option("--rank <file>", "Rank hosts for one dispatch from this JSON (- for stdin)")
 				.argParser(nonEmpty)
-				.conflicts(["try", "probe", "printLease"]),
+				.conflicts(["try", "probe", "printLease", "publish"]),
 		)
-		.action(async (options: { try?: boolean; printLease?: boolean; probe?: boolean; rank?: string }) => {
-			const { admission, processAdmission } = await import("../ci/admission");
-			const { hostProbe, hostProbeOutput } = await import("../ci/probe");
-			const { fleet, rankWork } = await import("../pr/fleet");
-			const { cancelled, interrupts } = await import("../sys/interrupt");
+		.action(
+			async (options: { try?: boolean; printLease?: boolean; probe?: boolean; publish?: boolean; rank?: string }) => {
+				const { admission, processAdmission } = await import("../ci/admission");
+				const { hostProbe, hostProbeOutput } = await import("../ci/probe");
+				const { fleet, rankWork } = await import("../pr/fleet");
+				const { cancelled, interrupts } = await import("../sys/interrupt");
 
-			if (options.rank !== undefined) {
-				printJson(fleet, rankWork(readFileSync(options.rank === "-" ? 0 : options.rank, "utf8")));
-				return;
-			}
-			if (options.probe) {
-				settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
-				return;
-			}
-			const deps = processAdmission(process.env, warn);
-			const cancel = interrupts();
-			settle(
-				admission
-					.admit(deps, cancel.signal, { tryOnly: options.try })
-					.then(
-						(lease) => {
-							if (lease === false) return 3;
-							if (options.printLease) print(lease);
-							return 0;
-						},
-						(error: unknown) => {
-							if (cancel.signal.aborted) return cancelled(cancel.signal);
-							throw error;
-						},
-					)
-					.finally(cancel.close),
-				(code) => code,
-			);
-		});
+				if (options.publish && !options.probe) throw new UsageError("--publish requires --probe");
+				if (options.rank !== undefined) {
+					printJson(fleet, rankWork(readFileSync(options.rank === "-" ? 0 : options.rank, "utf8")));
+					return;
+				}
+				if (options.probe) {
+					settle(hostProbe(process.env, { publish: options.publish, warn }), (probe) =>
+						printJson(hostProbeOutput, probe),
+					);
+					return;
+				}
+				const deps = processAdmission(process.env, warn);
+				const cancel = interrupts();
+				settle(
+					admission
+						.admit(deps, cancel.signal, { tryOnly: options.try })
+						.then(
+							(lease) => {
+								if (lease === false) return 3;
+								if (options.printLease) print(lease);
+								return 0;
+							},
+							(error: unknown) => {
+								if (cancel.signal.aborted) return cancelled(cancel.signal);
+								throw error;
+							},
+						)
+						.finally(cancel.close),
+					(code) => code,
+				);
+			},
+		);
 }

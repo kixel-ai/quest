@@ -7,7 +7,16 @@ import * as fs from "node:fs";
 import { mkdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { newestReleases, pathProgram, requireProgram, resolveBash, which } from "../src/sys/program";
+import {
+	codexPathDiagnostic,
+	codexRelease,
+	newestReleases,
+	pathProgram,
+	requireProgram,
+	resolveBash,
+	which,
+	whyMissing,
+} from "../src/sys/program";
 import { onTestEnd, tempDir } from "./fixture";
 
 const windows = process.platform === "win32";
@@ -72,34 +81,167 @@ test.if(!windows)("elsewhere Bash is the one on PATH", () => {
 	expect(() => resolveBash({ PATH: tempDir() })).toThrow("bash is not installed: no bash on PATH");
 });
 
-test("Codex's releases are tried newest first, without directories that are not one", () => {
-	const windows = (version: string) => `${version}-x86_64-pc-windows-msvc`;
-	expect(
-		newestReleases([
-			windows("0.99.0"),
-			".staging-0.200.0",
-			windows("0.180.0-alpha.10"),
-			windows("0.180.0"),
-			windows("0.180.0-alpha.9"),
-			"0.179.1",
-			"latest",
-			"0.999",
-			`..\\${windows("9.0.0")}`,
-			"0.181.0-aarch64-pc-windows-msvc",
-			"0.300.0-x86_64-unknown-linux-musl",
-		]),
-	).toEqual([
-		"0.181.0-aarch64-pc-windows-msvc",
-		windows("0.180.0"),
-		windows("0.180.0-alpha.10"),
-		windows("0.180.0-alpha.9"),
+test("Codex's releases are filtered by architecture and tried newest first, without directories that are not one", () => {
+	const x64 = (version: string) => `${version}-x86_64-pc-windows-msvc`;
+	const arm64 = (version: string) => `${version}-aarch64-pc-windows-msvc`;
+	const names = [
+		x64("0.99.0"),
+		".staging-0.200.0",
+		x64("0.180.0-alpha.10"),
+		x64("0.180.0"),
+		x64("0.180.0-alpha.9"),
 		"0.179.1",
-		windows("0.99.0"),
+		"latest",
+		"0.999",
+		`..\\${x64("9.0.0")}`,
+		arm64("0.181.0"),
+		"0.300.0-x86_64-unknown-linux-musl",
+	];
+	expect(newestReleases(names, "x64")).toEqual([
+		x64("0.180.0"),
+		x64("0.180.0-alpha.10"),
+		x64("0.180.0-alpha.9"),
+		"0.179.1",
+		x64("0.99.0"),
 	]);
+	expect(newestReleases(names, "arm64")).toEqual([arm64("0.181.0"), "0.179.1"]);
+	expect(newestReleases(names, "riscv64" as NodeJS.Architecture)).toEqual(["0.179.1"]);
+});
+
+test("codexRelease filters by arch and skips a release whose realpathSync throws without crashing", () => {
+	const releasesDir = "C:\\Users\\alice\\.codex\\packages\\standalone\\releases";
+	const env = { USERPROFILE: "C:\\Users\\alice" };
+	const entries = [
+		"0.182.0-aarch64-pc-windows-msvc",
+		"0.181.0-x86_64-pc-windows-msvc",
+		"0.180.0-x86_64-pc-windows-msvc",
+	];
+	const badExe = `${releasesDir}\\0.181.0-x86_64-pc-windows-msvc\\bin\\codex.exe`;
+	const goodExe = `${releasesDir}\\0.180.0-x86_64-pc-windows-msvc\\bin\\codex.exe`;
+	const armExe = `${releasesDir}\\0.182.0-aarch64-pc-windows-msvc\\bin\\codex.exe`;
+	const existing = new Set([badExe, goodExe, armExe]);
+	const fakeReaddir = ((dir: fs.PathLike) => {
+		if (String(dir) === releasesDir) return entries;
+		throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+	}) as typeof fs.readdirSync;
+	const fakeStat = ((path: fs.PathLike) => {
+		if (existing.has(String(path))) return { isFile: () => true } as fs.Stats;
+		throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+	}) as typeof fs.statSync;
+	const fakeRealpath = ((path: fs.PathLike) => {
+		if (String(path) === badExe) throw Object.assign(new Error("EUNKNOWN"), { code: "EUNKNOWN" });
+		return String(path);
+	}) as unknown as typeof fs.realpathSync;
+	const fakeLstat = (() => undefined) as unknown as typeof fs.lstatSync;
+
+	// x64 skips the newer aarch64 release AND skips 0.181.0 whose realpathSync threw, landing cleanly on 0.180.0.
+	expect(
+		codexRelease(env, {
+			arch: "x64",
+			readdir: fakeReaddir,
+			stat: fakeStat,
+			realpath: fakeRealpath,
+			lstat: fakeLstat,
+		}),
+	).toBe(goodExe);
+	// arm64 picks the matching aarch64 release.
+	expect(
+		codexRelease(env, {
+			arch: "arm64",
+			readdir: fakeReaddir,
+			stat: fakeStat,
+			realpath: fakeRealpath,
+			lstat: fakeLstat,
+		}),
+	).toBe(armExe);
+});
+
+test("codexPathDiagnostic detects refused and junction-backed Windows PATH entries without flagging non-junction shims", () => {
+	const junctionDir = "C:\\Users\\alice\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin";
+	const junctionExe = `${junctionDir}\\codex.exe`;
+	const npmDir = "C:\\Users\\alice\\AppData\\Roaming\\npm";
+	const npmCmd = `${npmDir}\\codex.cmd`;
+	const releaseTarget =
+		"C:\\Users\\alice\\.codex\\packages\\standalone\\releases\\0.180.0-x86_64-pc-windows-msvc\\bin\\codex.exe";
+
+	// Outside Windows, PATH symlinks are normal and produce no diagnostic.
+	expect(codexPathDiagnostic({ PATH: "/usr/local/bin" }, { platform: "darwin" })).toBeUndefined();
+
+	// Refused PATH entry (OpenSSH EnforceRedirectionTrust / EUNKNOWN) reports actionable upgrade-safe remedy.
+	const refusedStat = ((path: fs.PathLike) => {
+		const lower = String(path).toLowerCase();
+		if (lower.startsWith(`${junctionDir.toLowerCase()}\\`))
+			throw Object.assign(new Error("EUNKNOWN"), { code: "EUNKNOWN" });
+		if (lower === npmCmd.toLowerCase()) return { isFile: () => true } as fs.Stats;
+		throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+	}) as typeof fs.statSync;
+	const refusedDiag = codexPathDiagnostic(
+		{ Path: `${junctionDir};${npmDir}` },
+		{ platform: "win32", stat: refusedStat },
+	);
+	expect(refusedDiag).toMatchObject({ kind: "refused", entry: junctionDir, code: "EUNKNOWN" });
+	expect(refusedDiag?.message).toContain("EnforceRedirectionTrust");
+	expect(refusedDiag?.message).toContain("npm install -g @openai/codex");
+	expect(refusedDiag?.message).toContain("instead of pinning a versioned releases directory");
+
+	// `whyMissing` carries the same upgrade-safe remedy rather than telling users to pin a versioned release dir.
+	const missingMsg = whyMissing(
+		"codex",
+		{ UserProfile: "C:\\Users\\alice", Path: junctionDir },
+		{ platform: "win32", stat: refusedStat },
+	);
+	expect(missingMsg).toContain(`Windows refused to open PATH's ${junctionDir} (EUNKNOWN)`);
+	expect(missingMsg).toContain("instead of pinning a versioned releases directory");
+
+	// Locally in a desktop session, stat succeeds through the junction, and lstat flags the junction segment.
+	const desktopStat = ((path: fs.PathLike) => {
+		const lower = String(path).toLowerCase();
+		if (lower === junctionExe.toLowerCase() || lower === npmCmd.toLowerCase())
+			return { isFile: () => true } as fs.Stats;
+		throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+	}) as typeof fs.statSync;
+	const desktopLstat = ((path: fs.PathLike) =>
+		({
+			isSymbolicLink: () => String(path).toLowerCase() === junctionDir.toLowerCase(),
+		}) as fs.Stats) as typeof fs.lstatSync;
+	const desktopRealpath = ((path: fs.PathLike) =>
+		String(path).toLowerCase() === junctionExe.toLowerCase()
+			? releaseTarget
+			: String(path)) as unknown as typeof fs.realpathSync;
+
+	const junctionDiag = codexPathDiagnostic(
+		{ Path: `${junctionDir};${npmDir}` },
+		{ platform: "win32", stat: desktopStat, lstat: desktopLstat, realpath: desktopRealpath },
+	);
+	expect(junctionDiag).toMatchObject({
+		kind: "junction",
+		entry: junctionDir,
+		link: junctionDir,
+		target: releaseTarget,
+	});
+	expect(junctionDiag?.message).toContain("traverses junction/link");
+	expect(junctionDiag?.message).toContain(releaseTarget);
+
+	// Placing the non-junction shim AHEAD of the junction on PATH resolves cleanly with no warning.
+	expect(
+		codexPathDiagnostic(
+			{ Path: `${npmDir};${junctionDir}` },
+			{ platform: "win32", stat: desktopStat, lstat: desktopLstat, realpath: desktopRealpath },
+		),
+	).toBeUndefined();
+
+	// Missing Codex with no refused entry produces no PATH diagnostic.
+	expect(
+		codexPathDiagnostic(
+			{ Path: "C:\\Windows\\System32" },
+			{ platform: "win32", stat: desktopStat, lstat: desktopLstat },
+		),
+	).toBeUndefined();
 });
 
 const RELEASES = ".codex/packages/standalone/releases";
-const release = (version: string) => `${RELEASES}/${version}-x86_64-pc-windows-msvc`;
+const releaseArch = process.arch === "arm64" ? "aarch64" : "x86_64";
+const release = (version: string) => `${RELEASES}/${version}-${releaseArch}-pc-windows-msvc`;
 
 /** What Bun calls the error through a junction an OpenSSH session cannot follow, as the junction guard test shows. */
 const UNTRUSTED = "EUNKNOWN";
@@ -224,8 +366,9 @@ test.if(windows).each(CODES)("without a release, the error names the PATH entry 
 	const { home, refused, env } = refusedHost([], code);
 	expect(() => requireProgram("codex", env())).toThrow(
 		`codex cannot be read: Windows refused to open PATH's ${refused} (${code}), and no release outside a checkout is in ` +
-			`${join(home, RELEASES)}. OpenSSH sessions cannot follow a junction its user made, so put the directory it ` +
-			"leads to on PATH",
+			`${join(home, RELEASES)}. OpenSSH sessions cannot follow a user-created junction (EnforceRedirectionTrust); ` +
+			"place an upgrade-safe non-junction launcher or package-manager shim (such as `npm install -g @openai/codex` " +
+			"or `pnpm add -g @openai/codex`) ahead of it on PATH instead of pinning a versioned releases directory",
 	);
 });
 

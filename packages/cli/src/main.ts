@@ -113,6 +113,14 @@ async function run(argv: string[], out: Output): Promise<number> {
 			const { heal } = await import("./quest/setup");
 			heal(root());
 		}
+		if (
+			process.platform === "win32" &&
+			out.entry !== undefined &&
+			!["admit", "upgrade", "uninstall"].includes(command.name())
+		) {
+			const { maybeRefreshWindowsReadiness } = await import("./review/windows-readiness");
+			maybeRefreshWindowsReadiness(process.env, out.entry);
+		}
 	});
 
 	try {
