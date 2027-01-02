@@ -54,6 +54,7 @@ const span = (node: Nodes): [number, number] => [node.position?.start.offset ?? 
 let last: { body: string; tree: Root | TooComplex } | undefined;
 /** The body's tree, read only. The gates of one PR each read the same body, so the last one is kept. */
 function parsed(body: string): Root {
+	if (body === STAND_IN) return STAND_IN_TREE;
 	if (last?.body !== body) last = { body, tree: attempt(body) };
 	if (last.tree instanceof TooComplex) throw last.tree;
 	return last.tree;
@@ -88,6 +89,9 @@ const STAND_IN = `## Waiting
 
 - AFK (unsure): the PR description is too complex to read
 `;
+
+// Reading the substitute must not evict the refusal for the real body.
+const STAND_IN_TREE = markdown(STAND_IN);
 
 /** The body to read for `body`, so that one too complex to read holds its PR instead of saying nothing. */
 const readable = (body: string): string => (unreadable(body) === null ? body : STAND_IN);

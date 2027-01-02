@@ -1,7 +1,7 @@
 // The planning PRs that land without a pick of their own: an add-only plan whose every quest is picked or waits on the
 // maintainer, and one parking a claimed quest. `quest next` and `quest pr ready` both classify them here.
 
-import { branchQuest, isQuest, markdown, parse, size } from "@kixel-ai/quest-core/doc";
+import { branchQuest, isQuest, markdown, parse, size, TooComplex } from "@kixel-ai/quest-core/doc";
 import type { FileChange, PullRequest } from "@kixel-ai/quest-core/forge";
 import { isParkedLine, parkedAt, parkedBranch } from "@kixel-ai/quest-core/parked";
 import { decisions } from "@kixel-ai/quest-core/pr-body";
@@ -70,10 +70,12 @@ export async function routine(
 		if (paths.some((path) => pull.changes[path] !== "added")) return null;
 		const imported = pull.branch.startsWith("quest-import/");
 		const texts = await source.texts("head", paths);
-		const settled = paths.every((path) => {
-			const text = texts.get(path);
-			return text != null && settledQuest(local(path), text, pull.body, orchestratorDecisions, imported);
-		});
+		const settled = readable(() =>
+			paths.every((path) => {
+				const text = texts.get(path);
+				return text != null && settledQuest(local(path), text, pull.body, orchestratorDecisions, imported);
+			}),
+		);
 		return settled ? "plan" : null;
 	}
 	if (!PARKING.test(pull.branch) || paths.length !== 1 || pull.changes[paths[0]!] !== "modified") return null;
@@ -84,7 +86,19 @@ export async function routine(
 	if (draft === null || branchQuest(draft.branch) !== local(path) || draft.sha.toLowerCase() !== parks.head)
 		return null;
 	const [head, base] = await Promise.all([source.texts("head", [path]), source.texts("base", [path])]);
-	return parked(local(path), base.get(path) ?? null, head.get(path) ?? null, parks.head) ? "park" : null;
+	return readable(() => parked(local(path), base.get(path) ?? null, head.get(path) ?? null, parks.head))
+		? "park"
+		: null;
+}
+
+/** Only readable quest files can establish a review exemption. */
+function readable(check: () => boolean): boolean {
+	try {
+		return check();
+	} catch (error) {
+		if (error instanceof TooComplex) return false;
+		throw error;
+	}
 }
 
 /** {@link routine} of `pr` read live, given GitHub's own `pull` object and the files its head changes; null for a fork's. */

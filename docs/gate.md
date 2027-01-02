@@ -125,12 +125,18 @@ Commands start first come, first served, once all hold:
   `some` in the `memory.pressure` of the cgroup gated commands run in, or
   without one, in `/proc/pressure/memory`.
 - **The CPUs are not saturated**, whatever saturates them, such as builds inside
-  the Nix daemon or a CI guest. On Linux that is some task waiting for a CPU for
-  40% of the last 10 seconds, or 15% of both the last 10 and 60 (PSI `some` in
-  `/proc/pressure/cpu`). On macOS it is a load average per CPU of 2 over the last
+  the Nix daemon or a CI guest. On Linux, the host has room if at least 10%
+  of CPU time is idle and that adds up to at least 4 CPUs (one default
+  command). With less room, PSI `some` in `/proc/pressure/cpu` must show a task
+  waiting for a CPU for 40% of the last 10 seconds or 15% of both the last
+  10 and 60. A gate seeing stalls on entry measures idle time (including I/O
+  wait) across its first poll interval using `/proc/stat`. Tasks pinned to
+  one CPU can stall while others sit idle.
+  On macOS saturation means a load average per CPU of 2 over the last
   minute, or 1.5 over both the last one and five. Windows, and Linux without PSI,
   skip this check. Once pressure eases, waiting commands start in order, 10
-  seconds apart, until the longer average is below its level too.
+  seconds apart, until the longer average is below its level too or Linux shows
+  room again.
 
 A command with none running or waiting ahead needs neither free CPUs nor calm
 ones, and only the memory one reserves by default, whatever it declares, so a
@@ -179,7 +185,9 @@ compiles ahead of lower-priority builds.
 
 A command gets 55 minutes from admission, or what `--timeout` allows. A nested
 gate or an ungated `quest test` has a deadline only when given one. This lets
-each test task wait for room before its own 55 minutes begin.
+each test task wait for room before its own 55 minutes begin. A `--timeout` on
+the gate around `quest test` bounds the whole run instead, and its tasks then
+have no default of their own.
 Gate exits 124 once it expires, and
 also passes through a 124 the command returns. At expiry, or when the gate's
 parent exits, the gate asks the command to stop and kills what remains two
@@ -264,18 +272,22 @@ and known subcommand alone, and records when it was queued, admitted, and done, 
 ## Admit agents
 
 `quest admit --probe` prints a read-only JSON snapshot without reserving
-anything or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
+anything or joining the queue. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need`, and `headroom`, which is `available` minus pending agent shares,
 the reservations of queued commands that can start beside the running ones
-(priority waiters plus the FIFO prefix fitting in remaining CPUs), and the part
-of running commands’ reservations they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
+(priority waiters, which still consume free CPUs ahead of normal waiters, the
+FIFO prefix fitting in remaining CPUs and memory, and up to `backfillLimit`
+queued light tasks behind a blocked non-priority head, capped at remaining
+headroom), and the part of running commands’ reservations they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
 reserve, `runningCpu` and `queuedCpu`, the `budget` those are
 held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
 decaying CPU reservations reach `budget`, or any command has waited in the queue
 for at least 10 seconds), and `pressure`: Linux's stall percentages
 `avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
-where neither exists.
+where neither exists. When either Linux average reaches 15%, the probe also
+reports `idlePercent` over a 250 ms sample. Older probes omit it. Ranking
+uses each host’s own `ready` verdict.
 
 `printLease: true` advertises support for `--print-lease`. Omit that flag
 when the field is missing, as on older hosts.
@@ -285,10 +297,12 @@ too little headroom or memory stalls, `load` for CPU pressure, or `queue` for
 a backlog, in that order. A ready probe reports `reason: null`.
 
 On Linux, `load` requires both `avg10` and `avg60` at least 15%, so a brief
-spike alone does not delay an agent. On macOS, it requires `load1` at least 2
-or both `load1` and `load5` at least 1.5. While the gate spaces queued commands
-10 seconds apart to let CPU pressure settle, `avg60` at least 15% or `load5`
-at least 1.5 keeps `reason` at `load` even if the shorter average dips.
+spike alone does not delay an agent. On macOS,
+it requires `load1` at least 2 or both `load1` and `load5` at least 1.5. While the
+gate spaces queued commands 10 seconds apart to let CPU pressure settle,
+`avg60` at least 15% or `load5` at least 1.5 keeps `reason` at `load` even
+if the shorter average dips. On Linux, at least 10% idle time spanning at
+least 4 CPUs clears `load` in both cases.
 
 `quest gate status` prints the same snapshot, whose fields
 `quest schema gate status` prints.
@@ -338,9 +352,9 @@ command did not list. It reads this JSON and prints that `fleet`:
 
 `models` is `quest models <size> --json`'s list, `hosts` a quest's as
 `quest unblocked --json` prints it, and `action` is `dispatch_start`,
-`dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `twoSeats`, and each host's `error` are
-optional. Copy `twoSeats` from the action `quest next --json` prints, since without it
-a guarded base's or contributor's PR can rank a host that seats one reviewer. Extra fields (such as `routeCommand`) are ignored. A top-level
+`dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `reviewSize`, `twoSeats`, and each host's `error` are
+optional. Copy `reviewSize` (for `dispatch_iterate`, defaulting to M when omitted) and `twoSeats` from the action `quest next --json` prints, since without them
+a PR's review level or a guarded base's or contributor's two-seat requirement can misrank hosts. Extra fields (such as `routeCommand`) are ignored. A top-level
 `"readOnlyReview": true` ranks a `dispatch_review` for
 [read-only review](pull-requests/next.md#send-reviews-to-other-hosts) on every host. It refuses a
 review whose `needsEdits` is true.

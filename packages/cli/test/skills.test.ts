@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SKILL_DIRS } from "@kixel-ai/quest-core/init";
 import { ACTIONS } from "../src/pr/next/action";
-import { CONTEXT_PACKS, contextPack, contextPacks } from "../src/quest/context";
+import { CONTEXT_PACKS, contextPack, contextPacks, NESTED_MAX_CHARS } from "../src/quest/context";
 import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
 import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill, VISION } from "../src/quest/skills";
 
@@ -168,18 +168,19 @@ test("the guide splits at its own headings, not the format example's", () => {
 	expect(() => guideSections(["Nope"])).toThrow("no guide section named Nope");
 });
 
-/** Always-loaded rules plus every primary language pack fit together in one single hook with generous headroom. */
+/** Always-loaded rules plus every primary language pack and a maxed nested index fit together in one hook. */
 test("always-loaded context and all primary language packs stay under budget", () => {
 	expect(CONTEXT.length).toBeLessThanOrEqual(2_350);
 	const primary = CONTEXT_PACKS.filter((pack) => pack.manifests).map((pack) => pack.name);
-	expect(primary).toEqual(["nix", "python", "rust", "ts"]);
+	expect(primary).toEqual(["nix", "python", "rattle", "rust", "ts"]);
 	const combined = CONTEXT.length + 1 + contextPacks(primary).length;
-	expect(combined).toBeLessThanOrEqual(4_250);
-	expect(combined).toBeLessThan(CONTEXT_LIMIT);
+	expect(combined).toBeLessThanOrEqual(5_200);
+	expect(combined + 1 + NESTED_MAX_CHARS).toBeLessThan(CONTEXT_LIMIT);
 	for (const pack of CONTEXT_PACKS) {
 		expect(pack.body.trim()).not.toBe("");
 		expect(pack.body.length).toBeLessThanOrEqual(CONTEXT_LIMIT);
 	}
+	expect(contextPacks(["TS", "rattle", "rust", "review"])).toContain("# Rattle");
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# Rust");
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# TypeScript");
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# Shared review rules");

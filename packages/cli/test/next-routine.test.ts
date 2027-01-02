@@ -89,6 +89,7 @@ function added(...names: string[]): RoutinePull["changes"] {
 }
 
 test.each<[string, { head?: string; base?: string; draft?: object | null } & Partial<RoutinePull>, Routine | null]>([
+	["has an unreadable base", { base: ">".repeat(2000) }, null],
 	["only adds a wait and the parked ref", {}, "park"],
 	["schedules it", { head: quest("\nWork kept at `parked/m0/a`.\n\n## Scheduled\n\n- 2027-01-15 - later\n") }, "park"],
 	["replaces an earlier wait", { base: quest("\n## Waiting\n\n- x: y\n") }, "park"],

@@ -31,7 +31,7 @@ export function registerHook(cli: Cli): void {
 			const { callingSession } = await import("../sys/session");
 
 			if (harness === "agy") {
-				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords, process.platform, out.entry));
+				out.stdout(agyHook(readFileSync(0, "utf8"), process.env, flushRecords, process.platform, out.entry, warn));
 				return;
 			}
 			const input = JSON.parse(readFileSync(0, "utf8"));

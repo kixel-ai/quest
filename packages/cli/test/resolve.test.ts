@@ -247,23 +247,35 @@ describe("resolve", () => {
 		});
 	});
 
-	describe("a Required list both sides emptied", () => {
+	describe("a link list both sides emptied", () => {
 		const plan = "# [S] Quest\n\n## Goal\n\nGoal.\n\n## Plan\n\nPlan.\n";
-		const related = `\n## Related\n\n${item("r")}\n`;
+		const tailSection = `\n## Waiting\n\n- Waiting on review.\n`;
+		const issue = (n: number) => `- [#${n}](https://github.com/owner/repo/issues/${n}) - issue ${n}`;
+		const sectionDoc = (section: string, entries: string[], extra = "", tail = "") =>
+			`${plan}\n## ${section}\n\n${entries.join("\n")}\n${extra}${tail}`;
 		const empty = (text: string) =>
 			check([parse("quest/README.md", text)], () => true).filter((f) => f.message.includes("is empty"));
 
-		for (const [name, tail] of [
-			["at the end", ""],
-			["before another section", related],
+		for (const [section, entries] of [
+			["Required", [item("a"), item("b")]],
+			["Related", [item("a"), item("b")]],
+			["Closes", [issue(1), issue(2)]],
 		] as const) {
-			test(`loses its heading ${name}`, () => {
-				const base = `${quest([item("a"), item("b")])}${tail}`;
-				// Each side finished one of the last two blockers.
-				const { text, conflicts } = merge(base, `${quest([item("b")])}${tail}`, `${quest([item("a")])}${tail}`);
-				expect({ text, conflicts }).toEqual({ text: `${plan}${tail}`, conflicts: 0 });
-				expect(empty(text)).toEqual([]);
-			});
+			for (const [where, tail] of [
+				["at the end", ""],
+				["before another section", tailSection],
+			] as const) {
+				test(`${section} loses its heading ${where}`, () => {
+					const base = sectionDoc(section, [...entries], "", tail);
+					const ours = sectionDoc(section, [entries[1]], "", tail);
+					const theirs = sectionDoc(section, [entries[0]], "", tail);
+					const { text, conflicts } = merge(base, ours, theirs);
+					expect({ text, conflicts }).toEqual({ text: `${plan}${tail}`, conflicts: 0 });
+					expect(empty(text)).toEqual([]);
+					// Re-running resolve on the merged output is idempotent.
+					expect(merge(text, text, text)).toEqual({ text, conflicts: 0 });
+				});
+			}
 		}
 
 		test("loses its heading beside a conflict left in prose", () => {
@@ -277,11 +289,43 @@ describe("resolve", () => {
 			expect(text).not.toContain("## Required");
 		});
 
-		test("keeps a Related heading for quest check to report", () => {
-			const doc = (names: string[]) => `${plan}\n## Related\n\n${names.map((n) => item(n)).join("\n")}\n`;
-			const { text, conflicts } = merge(doc(["a", "b"]), doc(["b"]), doc(["a"]));
-			expect({ text, conflicts }).toEqual({ text: `${plan}\n## Related\n\n`, conflicts: 0 });
-			expect(empty(text)).toHaveLength(1);
+		test("keeps a Related heading when another entry survives", () => {
+			const base = sectionDoc("Related", [item("a"), item("b"), item("c")]);
+			const ours = sectionDoc("Related", [item("b"), item("c")]);
+			const theirs = sectionDoc("Related", [item("a"), item("c")]);
+			const { text, conflicts } = merge(base, ours, theirs);
+			expect({ text, conflicts }).toEqual({ text: sectionDoc("Related", [item("c")]), conflicts: 0 });
+			expect(empty(text)).toEqual([]);
+		});
+
+		for (const [kind, extra] of [
+			["prose", "\nKeep this note.\n"],
+			["a link definition", "\n[ref]: https://example.com\n"],
+			["a subheading", "\n### Notes\n\nStill relevant.\n"],
+		] as const) {
+			test(`keeps a Related heading when ${kind} survives`, () => {
+				const base = sectionDoc("Related", [item("a"), item("b")], extra);
+				const ours = sectionDoc("Related", [item("b")], extra);
+				const theirs = sectionDoc("Related", [item("a")], extra);
+				const { text, conflicts } = merge(base, ours, theirs);
+				expect({ text, conflicts }).toEqual({ text: `${plan}\n## Related\n\n${extra}`, conflicts: 0 });
+			});
+		}
+
+		test("preserves a one-sided deletion when the other side is unchanged", () => {
+			const base = sectionDoc("Related", [item("a"), item("b")]);
+			const ours = sectionDoc("Related", [item("b")]);
+			const { text, conflicts } = merge(base, ours, base);
+			expect({ text, conflicts }).toEqual({ text: ours, conflicts: 0 });
+		});
+
+		test("leaves an unrelated already-empty heading alone", () => {
+			const alreadyEmpty = "\n## Closes\n\n";
+			const base = sectionDoc("Related", [item("a"), item("b")], "", alreadyEmpty);
+			const ours = sectionDoc("Related", [item("b")], "", alreadyEmpty);
+			const theirs = sectionDoc("Related", [item("a")], "", alreadyEmpty);
+			const { text, conflicts } = merge(base, ours, theirs);
+			expect({ text, conflicts }).toEqual({ text: `${plan}${alreadyEmpty}`, conflicts: 0 });
 		});
 	});
 });

@@ -36,6 +36,7 @@ delete process.env.QUEST_GATE_CONTEXT;
 delete process.env.QUEST_GATE_LEASE;
 delete process.env.QUEST_GATE_COMMAND;
 delete process.env.QUEST_GATE_ADMIT_LEASE;
+delete process.env.QUEST_GATE_BOUNDED;
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
 process.env.ANTIGRAVITY_CONVERSATION_ID = "";

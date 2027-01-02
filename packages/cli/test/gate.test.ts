@@ -628,6 +628,18 @@ describe.skipIf(process.platform === "win32")("Quest's own subcommands that need
 		}
 	});
 
+	test("only an explicit deadline on quest test tells its tasks that the run is bounded", async () => {
+		stubs('test "$QUEST_GATE_BOUNDED" = 1 && exit 3; exit 4');
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			expect(await gate(["quest", "test"], { timeout: HOUR })).toBe(3);
+			expect(await gate(["quest", "test"])).toBe(4);
+			expect(await gate(["quest", "check"], { timeout: HOUR })).toBe(4);
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
 	test("stop at an explicit deadline, or the default one unless nested", async () => {
 		stubs("exec sleep 1000");
 		const standard = 55 * 60_000;

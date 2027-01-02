@@ -1,9 +1,10 @@
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AdmissionDependencies, admit, probe, processAdmission } from "../src/ci/admission";
-import { COMMAND_CPUS, type Host, type Pressure, SETTLE_MS } from "../src/ci/gate";
+import { COMMAND_CPUS, type Host, type Pressure, SETTLE_MS, samplePressure } from "../src/ci/gate";
 import { PENDING_MS, REFRESH_MS } from "../src/ci/lease-ledger";
 import { tempDir } from "./fixture";
 import { hold, ids, queue, start, stateOf, testLedger } from "./gate-shared";
@@ -211,6 +212,32 @@ test.each<Pressure>([
 	expect(probe(deps)).toMatchObject({ ready: false, reason: "queue" });
 });
 
+test("one-shot probes and agent claims distinguish pinned stalls from saturation even while settling", async () => {
+	const { state, deps, gated, atOnce } = host();
+	gated(2);
+	let ticks = 0;
+	deps.host.cpuTicks = () => ({ idle: 177 * ticks, busy: 63 * ticks++ });
+	expect(await samplePressure(deps.host)).toBeNull();
+	expect(ticks).toBe(0);
+	state.cpu = { avg10: 65, avg60: 69 };
+	const read = async () => probe(deps, await samplePressure(deps.host));
+	expect(await read()).toMatchObject({
+		ready: true,
+		reason: null,
+		cpu: { pressure: { ...state.cpu, idlePercent: 73.75 } },
+	});
+	expect(await atOnce()).toBe(true);
+	state.cpu = { avg10: 12, avg60: 20 };
+	expect(await read()).toMatchObject({ ready: true, reason: null });
+	deps.host.cpuTicks = () => ({ idle: 43 * ticks, busy: 1237 * ticks++ });
+	expect(await read()).toMatchObject({ ready: false, reason: "load" });
+	state.cpu = { avg10: 22, avg60: 20 };
+	expect(await atOnce()).toBe(false);
+	state.cpu = { avg10: 60, avg60: 60, idlePercent: 12 };
+	deps.host.cpuBudget = 16;
+	expect(probe(deps).reason).toBe("load");
+});
+
 test("a cooled host admits beside a lone command, which nothing sees wait", () => {
 	const { state, deps } = host();
 	state.cpu = { avg10: 5, avg60: 20 };
@@ -397,6 +424,113 @@ test("queued commands past the CPU budget do not create false memory deficits, w
 		ready: false,
 		reason: "queue",
 	});
+});
+
+test("admissibleQueued subtracts priority CPUs, counts light backfills behind a CPU-blocked head, and caps queued memory at headroom", () => {
+	// 1. Priority waiter consumes CPUs from remaining free CPUs ahead of normal waiters.
+	{
+		const { deps } = host();
+		deps.host = { ...deps.host, cpuBudget: 32, memory: () => ({ total: 128 * GiB, available: 80 * GiB }) };
+		for (let i = 0; i < 6; i++) hold(deps.ledger, { cpus: 4, predictedBytes: 4 * GiB }); // 24 CPUs, 24 GiB -> 8 free CPUs, 56 GiB left
+		queue(deps.ledger, { cpus: 4, predictedBytes: 12 * GiB, priority: true }); // consumes 4 free CPUs -> 4 left
+		queue(deps.ledger, { cpus: 4, predictedBytes: 10 * GiB }); // fits in remaining 4 CPUs -> 0 left
+		queue(deps.ledger, { cpus: 4, predictedBytes: 10 * GiB }); // blocked on CPUs -> not counted
+		// Committed = 24 + 12 + 10 = 46 GiB -> 34 GiB headroom (not 24 GiB).
+		expect(probe(deps).memory.headroom).toBe(34 * GiB);
+	}
+
+	// 2. Up to backfillLimit(cpuBudget) light tasks behind a CPU-blocked heavy head count (less those already backfilled).
+	{
+		const { deps } = host();
+		deps.host = { ...deps.host, cpuBudget: 32, memory: () => ({ total: 128 * GiB, available: 50 * GiB }) }; // backfillLimit(32) = 4
+		for (let i = 0; i < 5; i++) hold(deps.ledger, { cpus: 4, predictedBytes: 4 * GiB }); // 20 CPUs, 20 GiB
+		// 1 running backfilled light task -> 21 CPUs, 21 GiB running; 11 free CPUs, 29 GiB left, 3 backfill slots left.
+		deps.ledger.enqueue(
+			{ unit: null, priority: false, light: true, cpus: 1, predictedBytes: GiB, parentId: null },
+			() => ({ backfilled: true, inheritsParent: false }),
+		);
+		queue(deps.ledger, { cpus: 16, predictedBytes: 20 * GiB }); // CPU-blocked head (16 > 11)
+		for (let i = 0; i < 5; i++) queue(deps.ledger, { cpus: 1, predictedBytes: GiB, light: true });
+		// Only 3 queued lights fit the remaining backfill slots (3 GiB), leaving 29 - 3 = 26 GiB headroom.
+		expect(probe(deps)).toMatchObject({
+			memory: { headroom: 26 * GiB },
+			ready: false,
+			reason: "queue",
+		});
+	}
+
+	// 3. Queued memory is capped at remaining headroom so memory-blocked waiters do not stack false deficits.
+	{
+		const { deps } = host();
+		deps.host = { ...deps.host, cpuBudget: 32, memory: () => ({ total: 128 * GiB, available: 30 * GiB }) };
+		for (let i = 0; i < 4; i++) queue(deps.ledger, { cpus: 4, predictedBytes: 20 * GiB });
+		expect(probe(deps)).toMatchObject({
+			memory: { headroom: 0 },
+			ready: false,
+			reason: "memory",
+		});
+	}
+
+	// 4. A memory-blocked priority waiter consumes remaining headroom and blocks light backfills behind it.
+	{
+		const { deps } = host();
+		deps.host = { ...deps.host, cpuBudget: 32, memory: () => ({ total: 128 * GiB, available: 10 * GiB }) };
+		queue(deps.ledger, { cpus: 4, predictedBytes: 20 * GiB, priority: true });
+		queue(deps.ledger, { cpus: 1, predictedBytes: GiB, light: true });
+		expect(probe(deps)).toMatchObject({
+			memory: { headroom: 0 },
+			ready: false,
+			reason: "memory",
+		});
+	}
+
+	// 5. Once the head would fit without already-running backfills, further queued lights are not charged (matches schedule()).
+	{
+		const { deps } = host();
+		// 16 CPUs: 12 steady (12 GiB) + 1 running backfill (1 CPU, 1 GiB) = 13 CPUs, 13 GiB residual; available = 17 GiB -> 4 GiB left.
+		// 4-CPU, 4-GiB head fits without the backfill (16 - 12 = 4 CPUs; 17 + 1 - 12 = 6 >= 4 GiB), so queued light cannot backfill.
+		deps.host = { ...deps.host, cpuBudget: 16, memory: () => ({ total: 64 * GiB, available: 17 * GiB }) };
+		hold(deps.ledger, { cpus: 12, predictedBytes: 12 * GiB });
+		deps.ledger.enqueue(
+			{ unit: null, priority: false, light: true, cpus: 1, predictedBytes: GiB, parentId: null },
+			() => ({ backfilled: true, inheritsParent: false }),
+		);
+		queue(deps.ledger, { cpus: 4, predictedBytes: 4 * GiB });
+		queue(deps.ledger, { cpus: 1, predictedBytes: GiB, light: true });
+		expect(probe(deps)).toMatchObject({
+			memory: { headroom: 4 * GiB },
+			ready: false,
+			reason: "queue",
+		});
+	}
+});
+
+test("first agent admission after a gate crashes preserves its reaping scope's recorded RSS", async () => {
+	const gonePid = spawnSync(process.execPath, ["-e", ""]).pid!;
+	const state = tempDir();
+	const unit = join(state, "crashed.scope");
+	const now = 10 * PENDING_MS;
+	const dead = testLedger(() => now, state, { owner: { host: "local", pid: gonePid, start: "1" } });
+	const crashedId = hold(dead, { cpus: 4, predictedBytes: 20 * GiB, unit });
+	dead.measure(crashedId, 18 * GiB);
+	// Keep `stop` stuck so the lease stays in `reaping` while admission evaluates it.
+	const ledger = testLedger(() => now, state, {
+		stop: () => {
+			throw new Error("still stopping");
+		},
+	});
+	const deps: AdmissionDependencies = {
+		host: {
+			cpuBudget: 32,
+			idleFloor: true,
+			memory: () => ({ total: 64 * GiB, available: 22 * GiB }),
+			pressure: () => null,
+		},
+		ledger,
+		notice() {},
+	};
+	// Residual is 20 - 18 = 2 GiB (not 20 GiB), so 22 - 2 = 20 GiB >= 4 GiB need and admission succeeds.
+	expect(await admit(deps, signal, { tryOnly: true })).toStartWith("agent-");
 });
 
 test("a busy probe only reads, even while another process writes to a ledger with a table it does not know", async () => {

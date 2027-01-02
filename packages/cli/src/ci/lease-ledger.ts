@@ -177,6 +177,8 @@ function machineId(): string | undefined {
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const ownerKey = ({ host, pid, pidStart }: Pick<Lease, "host" | "pid" | "pidStart">) =>
+	`${host}:${pid}:${pidStart ?? ""}`;
 /** Whether a command's lease holds CPUs and memory now. */
 export const occupies = ({ state }: Lease) => state === "running" || state === "reaping";
 
@@ -212,6 +214,14 @@ export function commands(leases: Lease[]): Lease[] {
 		} else holder.currentRssBytes = Math.max(0, holder.currentRssBytes - lease.currentRssBytes);
 	}
 	return [...folded.values()];
+}
+
+/** A read-only pre-lock snapshot of leases and owner liveness, reused by `enqueue`, `poll`, and `claimAgent`. */
+export interface LedgerSample {
+	raw: Lease[];
+	live: Lease[];
+	deadOwners: ReadonlySet<string>;
+	needsCleanup: boolean;
 }
 
 /** What a ledger reads and does outside its database, replaceable in tests. */
@@ -263,23 +273,47 @@ export class LeaseLedger extends GateDatabase {
 		const read = () => this.run((database) => this.#read(database));
 		const leases = read();
 		const now = this.now();
-		if (!leases.some((lease) => this.#dead(lease, now) || this.#stale(lease, now))) return leases;
-		this.#exclusive(() => {});
+		const deadOwners = this.#probeDead(leases, now);
+		if (!leases.some((lease) => this.#isDead(lease, now, deadOwners) || this.#stale(lease, now))) return leases;
+		this.#exclusive(() => {}, deadOwners);
 		return read();
 	}
 
 	/** Read live leases without reaping dead owners. Admission has already performed the destructive cleanup. */
 	snapshot(): Lease[] {
+		const leases = this.run((database) => this.#read(database));
 		const now = this.now();
-		return this.run((database) => this.#read(database).filter((lease) => !this.#dead(lease, now)));
+		const deadOwners = this.#probeDead(leases, now);
+		return leases.filter((lease) => !this.#isDead(lease, now, deadOwners));
+	}
+
+	/**
+	 * Read raw and live leases once and probe owner liveness outside the write lock, so pre-lock host sampling and
+	 * the ensuing `enqueue`, `poll`, or `claimAgent` share one table read and one liveness pass.
+	 */
+	preSample(): LedgerSample {
+		const raw = this.run((database) => this.#read(database));
+		const now = this.now();
+		const deadOwners = this.#probeDead(raw, now);
+		const live: Lease[] = [];
+		let needsCleanup = false;
+		for (const lease of raw) {
+			const dead = this.#isDead(lease, now, deadOwners);
+			if (dead || this.#stale(lease, now)) needsCleanup = true;
+			if (!dead) live.push(lease);
+		}
+		return { raw, live, deadOwners, needsCleanup };
 	}
 
 	/**
 	 * Queue a command, starting it in the same transaction when `decide` finds room, so nothing sees it wait in between.
 	 * Returns its lease, and what it waits for.
 	 */
-	enqueue<W>({ agent, ...request }: LeaseRequest, decide: Decide<W>): { id: string; wait: W | undefined } {
-		this.leases();
+	enqueue<W>(
+		{ agent, ...request }: LeaseRequest,
+		decide: Decide<W>,
+		sample?: LedgerSample,
+	): { id: string; wait: W | undefined } {
 		const result = this.#exclusive((database, now) => {
 			const upgraded =
 				agent === undefined ? undefined : this.#read(database).find(({ id, kind }) => id === agent && kind === "agent");
@@ -291,7 +325,7 @@ export class LeaseLedger extends GateDatabase {
 			};
 			this.#write(database, lease);
 			return { lease, wait: this.#settle(database, lease, decide, now) };
-		});
+		}, sample?.deadOwners);
 		const { id } = result.lease;
 		this.#held.set(id, {
 			lease: result.lease,
@@ -303,9 +337,9 @@ export class LeaseLedger extends GateDatabase {
 	}
 
 	/** Start a queued command when `decide` finds room, or return what it waits for. */
-	poll<W>(id: string, decide: Decide<W>): W | undefined {
+	poll<W>(id: string, decide: Decide<W>, sample?: LedgerSample): W | undefined {
 		// Most polls find no room, so they read alone; one that finds some decides again under the write lock.
-		const leases = this.leases();
+		const leases = sample && !sample.needsCleanup ? sample.live : this.leases();
 		const own = leases.find((lease) => lease.id === id);
 		if (own !== undefined) {
 			const { wait } = decide(leases, own, this.now());
@@ -316,7 +350,7 @@ export class LeaseLedger extends GateDatabase {
 			lease.refreshedAt = now; // Or one whose host slept would be put back expired.
 			this.#restore(database, lease);
 			return this.#settle(database, lease, decide, now);
-		});
+		}, new Set());
 	}
 
 	/** The running command `id`, or undefined once it ended or where this ledger never held it. */
@@ -328,8 +362,10 @@ export class LeaseLedger extends GateDatabase {
 	claimAgent<W>(
 		request: Pick<Lease, "cpus" | "predictedBytes">,
 		refuse: (leases: Lease[], now: number) => W | null,
+		sample?: LedgerSample,
 	): { id: string } | { reason: W } {
-		const reason = refuse(this.leases(), this.now());
+		const leases = sample && !sample.needsCleanup ? sample.live : this.leases();
+		const reason = refuse(leases, this.now());
 		if (reason !== null) return { reason };
 		return this.#exclusive((database, now) => {
 			const reason = refuse(this.#read(database), now);
@@ -337,11 +373,28 @@ export class LeaseLedger extends GateDatabase {
 			const lease = { ...this.#lease(database, "agent", now), ...request };
 			this.#write(database, lease);
 			return { id: lease.id };
-		});
+		}, new Set());
 	}
 
-	/** Record the memory a running command and those nested in it hold now. */
+	/**
+	 * Record the memory a running command and those nested in it hold now.
+	 * When PID identity is recorded, skip writes under a 5% change after a cheap read confirms the row still exists
+	 * (preserving recovery if the ledger was quarantined or replaced).
+	 */
 	measure(id: string, bytes: number): void {
+		const held = this.#held.get(id);
+		if (held === undefined) return;
+		const previous = held.lease.currentRssBytes;
+		const minor = previous === bytes || (previous > 0 && Math.abs(bytes - previous) / previous < 0.05);
+		if (this.#owner.start !== undefined && minor) {
+			try {
+				const exists = this.run((database) => database.query("SELECT 1 FROM leases WHERE id = ?").get(id) !== null);
+				if (exists) return;
+			} catch (error) {
+				process.stderr.write(`quest gate: cannot refresh ${id}: ${message(error)}\n`);
+				return;
+			}
+		}
 		this.#beat(id, (lease) => {
 			lease.currentRssBytes = bytes;
 		});
@@ -368,6 +421,8 @@ export class LeaseLedger extends GateDatabase {
 		const held = this.#held.get(id);
 		if (held === undefined) return;
 		const { lease } = held;
+		const previousRss = lease.currentRssBytes;
+		const previousRefreshed = lease.refreshedAt;
 		lease.refreshedAt = this.now();
 		change(lease);
 		try {
@@ -382,6 +437,8 @@ export class LeaseLedger extends GateDatabase {
 					.immediate(),
 			);
 		} catch (error) {
+			lease.currentRssBytes = previousRss;
+			lease.refreshedAt = previousRefreshed;
 			process.stderr.write(`quest gate: cannot refresh ${id}: ${message(error)}\n`);
 		}
 	}
@@ -454,17 +511,35 @@ export class LeaseLedger extends GateDatabase {
 		this.#write(database, lease);
 	}
 
-	/** Whether nothing holds this lease any more. */
-	#dead(lease: Lease, now: number): boolean {
+	/** Pure expiration checks that need no OS process probes. */
+	#expired(lease: Lease, now: number): boolean {
 		// Either way from its start, so one dated ahead by a clock that stepped back expires too.
 		if (lease.kind === "agent") return Math.abs(now - lease.createdAt) >= PENDING_MS;
 		if (this.#rebooted(lease)) return true;
 		if (lease.state === "reaping") return false;
-		const { host, pid, pidStart } = lease;
-		return (
-			!alive({ host, pid, start: pidStart ?? undefined }, ledgerHost()) ||
-			(pidStart === null && Math.abs(now - lease.refreshedAt) >= 3 * REFRESH_MS)
-		);
+		return lease.pidStart === null && Math.abs(now - lease.refreshedAt) >= 3 * REFRESH_MS;
+	}
+
+	/** Probe each unique command owner outside the SQLite write lock so `/proc` or `kill(0)` never holds it. */
+	#probeDead(leases: Lease[], now: number): Set<string> {
+		const checked = new Set<string>();
+		const dead = new Set<string>();
+		const localHost = ledgerHost();
+		for (const lease of leases) {
+			if (lease.kind !== "command" || lease.state === "reaping" || this.#expired(lease, now)) continue;
+			const key = ownerKey(lease);
+			if (checked.has(key)) continue;
+			checked.add(key);
+			if (!alive({ host: lease.host, pid: lease.pid, start: lease.pidStart ?? undefined }, localHost)) dead.add(key);
+		}
+		return dead;
+	}
+
+	/** Whether nothing holds this lease any more, using pre-probed owner liveness. */
+	#isDead(lease: Lease, now: number, deadOwners: ReadonlySet<string>): boolean {
+		if (this.#expired(lease, now)) return true;
+		if (lease.kind !== "command" || lease.state === "reaping") return false;
+		return deadOwners.has(ownerKey(lease));
 	}
 
 	#rebooted = ({ bootId }: Lease) => bootId !== null && this.#bootId !== null && bootId !== this.#bootId;
@@ -477,9 +552,9 @@ export class LeaseLedger extends GateDatabase {
 	 * Remove dead leases, and return those whose scope may still run, for the caller to stop once its transaction ends.
 	 * Each keeps its reservation, as `reaping`, until then.
 	 */
-	#claimDead(database: Database, now: number): Lease[] {
+	#claimDead(database: Database, now: number, deadOwners: ReadonlySet<string>): Lease[] {
 		return this.#read(database).filter((lease) => {
-			const dead = this.#dead(lease, now);
+			const dead = this.#isDead(lease, now, deadOwners);
 			if (!dead && !this.#stale(lease, now)) return false;
 			if (lease.unit !== null && occupies(lease) && !this.#rebooted(lease)) {
 				database.query("UPDATE leases SET state = 'reaping', reap_started_at = ? WHERE id = ?").run(now, lease.id);
@@ -512,13 +587,19 @@ export class LeaseLedger extends GateDatabase {
 		}
 	}
 
-	/** Run `action` alone under the write lock, on live leases only. */
-	#exclusive<T>(action: (database: Database, now: number) => T): T {
+	/** Run `action` alone under the write lock, on live leases only. Liveness is probed before taking the lock. */
+	#exclusive<T>(action: (database: Database, now: number) => T, deadOwners?: ReadonlySet<string>): T {
+		const probed =
+			deadOwners ??
+			this.#probeDead(
+				this.run((database) => this.#read(database)),
+				this.now(),
+			);
 		const { claimed, result } = this.run((database) =>
 			database
 				.transaction(() => {
 					const now = this.now();
-					return { claimed: this.#claimDead(database, now), result: action(database, now) };
+					return { claimed: this.#claimDead(database, now, probed), result: action(database, now) };
 				})
 				.immediate(),
 		);

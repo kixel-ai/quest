@@ -182,6 +182,11 @@ export class ExternalGitHub extends FakeGitHub {
 			const status = this.post(match[0]!, body);
 			return Response.json(this.restStatus(status), { status: 201 });
 		}
+		match = at(/^commits\/([0-9a-f]{40})\/statuses$/);
+		if (match && method === "GET")
+			return Response.json(
+				[...(this.statuses.get(match[0]!) ?? [])].reverse().map((status) => this.restStatus(status)),
+			);
 		if (at(/^collaborators\/writer\/permission$/)) return Response.json({ permission: "admin" });
 		match = at(/^compare\/(.+)\.\.\.(.+)$/);
 		if (match) return this.compare(match[0]!, match[1]!, new Headers(init.headers).get("accept") ?? "");
