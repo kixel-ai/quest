@@ -527,7 +527,7 @@ so a local `git merge` resolves those conflicts.
 Inside a conflicting `Required`, `Related`, or `Closes` list, `quest resolve`
 keeps the entries neither side removed and adds the ones either side
 inserted, ours before theirs at the same place, matching entries by their
-opening link. Any other conflict outside those lists' entries, in all three
+opening link; a section this leaves empty loses its heading too. Any other conflict outside those lists' entries, in all three
 versions, merges when the sides changed only different `[label](target)` links, as when two PRs each
 rewrite the link to the quest they finished on one prose line: its text outside
 those links, autolinks such as `<https://...>` included, is the same in all
