@@ -125,6 +125,7 @@ export function outermost() {
 	stubEnv("QUEST_GATE_LEASE", undefined);
 	stubEnv("QUEST_GATE_ADMIT_LEASE", undefined);
 	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	stubEnv("QUEST_GATE_BOUNDED", undefined);
 	stubEnv("XDG_STATE_HOME", tempDir());
 }
 

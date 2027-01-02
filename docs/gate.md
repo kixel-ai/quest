@@ -185,7 +185,9 @@ compiles ahead of lower-priority builds.
 
 A command gets 55 minutes from admission, or what `--timeout` allows. A nested
 gate or an ungated `quest test` has a deadline only when given one. This lets
-each test task wait for room before its own 55 minutes begin.
+each test task wait for room before its own 55 minutes begin. A `--timeout` on
+the gate around `quest test` bounds the whole run instead, and its tasks then
+have no default of their own.
 Gate exits 124 once it expires, and
 also passes through a 124 the command returns. At expiry, or when the gate's
 parent exits, the gate asks the command to stop and kills what remains two

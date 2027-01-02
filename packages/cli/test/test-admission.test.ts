@@ -17,6 +17,7 @@ import { startTime } from "../src/sys/supervise";
 import { initRepository, tempDir } from "./fixture";
 import { admittedEnv, hold, ids, queue, STALLED, stateOf, testLedger } from "./gate-shared";
 import { jsFiles } from "./js-fixture";
+import { stubs } from "./test-shared";
 
 // The tasks and the stub Nix are shell scripts.
 const posix = process.platform !== "win32";
@@ -241,6 +242,34 @@ test.each(["heavy", "quick"])(
 		expect(shares.get(first)).toBe(first === "heavy" ? "8" : "2");
 	},
 );
+
+// A cached task keeps only some of the caller's environment.
+for (const cache of [false, true])
+	test.if(posix)(
+		`${cache ? "a cached" : "an uncached"} task has the default deadline unless its run is bounded`,
+		async () => {
+			// Only a Nix task is keyed.
+			const manifest = task("slow", "true", 'paths = ["quest.toml"]');
+			const dir = repository({
+				"flake.nix": "{}",
+				"quest.toml": cache ? manifest.replace("nix = false\n", "") : manifest,
+			});
+			const PATH = `${stubs().bin}${delimiter}${process.env.PATH}`;
+			const attempt = (env: NodeJS.ProcessEnv = {}) => run(dir, { PATH, XDG_CACHE_HOME: tempDir(), ...env }, { cache });
+			const armed = spyOn(globalThis, "setTimeout");
+			const standard = () => armed.mock.calls.some(([, delay]) => delay === 55 * 60_000);
+			try {
+				const bounded = await attempt({ QUEST_GATE_BOUNDED: "1" });
+				expect([bounded.code, bounded.started], bounded.stderr).toEqual([0, ["slow"]]);
+				expect(standard()).toBe(false);
+				const alone = await attempt();
+				expect([alone.code, alone.started], alone.stderr).toEqual([0, ["slow"]]);
+				expect(standard()).toBe(true);
+			} finally {
+				armed.mockRestore();
+			}
+		},
+	);
 
 test("only a just recipe inside a lease gets one notice before its tasks start", async () => {
 	const dir = repository({ "quest.toml": task("a", "true") + task("b", "true") });

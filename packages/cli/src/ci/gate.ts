@@ -77,6 +77,8 @@ const LEASE = "QUEST_GATE_LEASE";
 const ADMIT_LEASE = "QUEST_GATE_ADMIT_LEASE";
 /** Set to 1 where a check that lands PRs starts, which goes ahead of other work. */
 const PRIORITY = "QUEST_GATE_PRIORITY";
+/** Set for a `quest test` run under an explicit deadline, which then bounds its tasks in place of the default one. */
+const BOUNDED = "QUEST_GATE_BOUNDED";
 const EXPIRED = Symbol("gate deadline");
 const PARENT_EXITED = Symbol("gate parent exited");
 
@@ -961,7 +963,7 @@ async function ungated(command: string[], options: GateOptions, sub: string): Pr
 		// Only the ledger could tell an enclosing gate that is gone, which this never opens.
 		// For test, leave both the default deadline and the niceness adjustment to the individual task gates.
 		return await gated(command, options, {
-			env,
+			env: sub === "test" && options.timeout !== undefined ? { ...env, [BOUNDED]: "1" } : env,
 			cancel,
 			nested: Boolean(env[LEASE]) || sub === "test",
 			unit: scopeUnit(env),
@@ -1050,7 +1052,7 @@ async function gated(
 			cancel.signal.throwIfAborted();
 			started = true;
 		}
-		if (!nested) timeout ??= DEFAULT_TIMEOUT;
+		if (!nested && env[BOUNDED] !== "1") timeout ??= DEFAULT_TIMEOUT;
 		if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
 		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(grant) };
 		if (lease !== undefined) {
