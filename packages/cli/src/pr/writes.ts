@@ -117,14 +117,14 @@ export class GitHubWrites {
 		});
 	}
 
-	/** Replace a PR's title, body, or both. Body edits passed by quest pr edit are validated and conflict-aware. */
+	/** Replace a PR's title, body, or both. Body edits passed with `validate` are validated and conflict-aware. */
 	async edit(
 		pull: PullRequest,
 		{ title, body, section }: { title: string | null; body: string | null; section?: EditableSection },
-		options?: { allowGovernanceBypass?: boolean },
+		options?: { validate?: true },
 	): Promise<void> {
 		const reader = await this.#readerFor(pull);
-		if (body !== null && options !== undefined) {
+		if (body !== null && options?.validate) {
 			await patchBody(
 				this.#github,
 				pull,
@@ -138,7 +138,7 @@ export class GitHubWrites {
 						);
 					const next =
 						section === undefined ? body : patchPrBody(before, [{ op: "replaceSection", section, text: body }]);
-					checkBodyWrite(next, before, options.allowGovernanceBypass, section);
+					checkBodyWrite(next, before, section);
 					return next;
 				},
 				reader,
@@ -148,11 +148,11 @@ export class GitHubWrites {
 				},
 			);
 		}
-		if (title === null && options !== undefined) return;
+		if (title === null && options?.validate) return;
 		const path = `${repositoryPath(pull)}/pulls/${pull.number}`;
 		const fields = {
 			...(title === null ? {} : { title }),
-			...(body === null || options !== undefined ? {} : { body }),
+			...(body === null || options?.validate ? {} : { body }),
 		};
 		await this.#github.request(path, {
 			method: "PATCH",
@@ -166,6 +166,14 @@ export class GitHubWrites {
 
 	/** Apply `ops` to the PR's body as it is now, so an edit made since the caller read it stays, and return the result. */
 	async patch(pull: PullRequest, ops: readonly PrBodyOp[]): Promise<string> {
+		return this.#patch(pull, ops);
+	}
+
+	async #patch(
+		pull: PullRequest,
+		ops: readonly PrBodyOp[],
+		verify?: (meta: PatchMeta) => void | Promise<void>,
+	): Promise<string> {
 		const reader = await this.#readerFor(pull);
 		return patchBody(
 			this.#github,
@@ -173,6 +181,7 @@ export class GitHubWrites {
 			(body) => patchPrBody(body, ops),
 			reader,
 			async (_edited, _before, meta) => {
+				await verify?.(meta);
 				const text = ops
 					.flatMap((op) => {
 						switch (op.op) {
@@ -199,8 +208,15 @@ export class GitHubWrites {
 	async settle(pull: PullRequest, settlement: Omit<Settlement, "orchestrator">): Promise<DecisionItem> {
 		const reader = await this.#readerFor(pull);
 		const row = object(await (await reader.request(`${repositoryPath(pull)}/pulls/${pull.number}`)).json());
-		const { orchestrator } = await baseDecisions(reader, pull, string(object(row.base).ref));
-		const body = await this.patch(pull, [{ op: "settle", ...settlement, orchestrator }]);
+		const baseRef = string(object(row.base).ref);
+		const { orchestrator } = await baseDecisions(reader, pull, baseRef);
+		const body = await this.#patch(pull, [{ op: "settle", ...settlement, orchestrator }], (meta) => {
+			if (!meta.base?.ref) throw new Error("GitHub returned a pull request without base.ref");
+			if (meta.base.ref !== baseRef)
+				throw new Refusal(
+					`the base branch of ${pull.owner}/${pull.repo}#${pull.number} changed from ${baseRef} to ${meta.base.ref} while settling; retry`,
+				);
+		});
 		// A settlement naming no index only ever refuses.
 		return decisions(body)[settlement.index! - 1]!;
 	}

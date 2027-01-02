@@ -202,6 +202,8 @@ async function claim(
 		}
 		if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${snapshot.url}, but its timeline does not show it`);
 	}
+	// Verify write permission unconditionally before contesting, including crash-restarts resuming a pending claim.
+	await labels.requireWriter();
 	const { id: token, time } = ours;
 	const won = await labels.contest(token, nonce, time);
 	// Read after the claims: a hold released before they were read has already taken its label off.

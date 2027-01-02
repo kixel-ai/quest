@@ -138,8 +138,19 @@ describe("a sync pull request in a squash queue", () => {
 
 	test("reads the branch names from the base's quest.toml, never the pull request's", async () => {
 		const context = queueSetup();
+		const { forge, pass } = context;
 		// Its head claims main is the stable branch, which would make a promotion into main a sync.
-		context.forge.pull("Topic", STABLE, { branch: PROMOTION });
+		// Changing [repo] merge/stable requires a manual pick, and even once picked the base decides.
+		const pull = forge.pull("Topic", STABLE, { branch: PROMOTION });
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(forge.comment(1)).toContain("<!-- quest land: repo_decisions -->");
+		pull.landing = true;
+		pull.autoMerge = {
+			enabledBy: { login: "maintainer", __typename: "User" },
+			enabledAt: "2026-11-07T12:30:00Z",
+			commitBody: "",
+		};
+		pickFiles(pull);
 		expect(await drain(context)).toEqual([{ picks: [1], parents: [1] }]);
 	});
 

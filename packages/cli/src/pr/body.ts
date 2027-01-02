@@ -6,15 +6,9 @@ import { type GitHub, GitHubReader, object, string } from "@kixel-ai/quest-githu
 import { envSessions } from "../sys/session";
 
 /** Validate a caller-supplied PR description before creating or editing a PR. */
-export function checkBodyWrite(
-	after: string,
-	before?: string,
-	allowGovernanceBypass?: boolean,
-	section?: EditableSection,
-): void {
-	const allow =
-		allowGovernanceBypass ?? (envSessions(process.env).length === 0 || process.env.QUEST_USER_ASKED === "1");
-	const reasons = validatePrBodyWrite(after, { before, section, allowGovernanceBypass: allow });
+export function checkBodyWrite(after: string, before?: string, section?: EditableSection): void {
+	const allowGovernanceBypass = envSessions(process.env).length === 0 || process.env.QUEST_USER_ASKED === "1";
+	const reasons = validatePrBodyWrite(after, { before, section, allowGovernanceBypass });
 	if (reasons.length) throw new Refusal(reasons.join("\n"));
 }
 

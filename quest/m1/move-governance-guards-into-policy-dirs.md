@@ -20,10 +20,6 @@ Decided 2027-01-02 (maintainer, `/quest-plan` PR audit): ✅ move governance/pol
   - Editing `INSTRUCTIONS` and protected policy modules trips `agent_rules` and requires a maintainer `--pick`.
   - Run `just gate`.
 
-## Required
-
-- [Harden INSTRUCTIONS trust boundaries, expand policy/ globs, and guard all repo security keys](/quest/m0/consolidate-governance-policy-boundaries.md) - lands the `packages/*/src/policy/` globs in `INSTRUCTIONS` first
-
 ## Waiting
 
 - kixel-ai/quest: fleet hosts and `quest-land` run a release containing the `packages/*/src/policy/` globs in `INSTRUCTIONS` (verify `git show <deployed-tag>:packages/core/src/paths.ts` includes `packages/core/src/policy/`)

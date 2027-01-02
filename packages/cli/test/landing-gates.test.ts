@@ -35,6 +35,19 @@ test("the file gates follow both ends of a rename and fail closed without its so
 	expect((await policy()).protectedPath).toBe("it changes more files than GitHub lists");
 	const routine = await policy("docs/older.md");
 	expect([routine.protectedPath, needsFilePick(routine, false)]).toEqual([null, false]);
+	for (const path of [
+		"packages/core/src/policy/guard.ts",
+		"packages/github/src/policy/guard.ts",
+		"packages/cli/src/policy/guard.ts",
+		"packages/land/src/policy/guard.ts",
+		"packages/cli/src/pr/body.ts",
+		"packages/core/src/pr-body.ts",
+		"packages/github/src/permission.ts",
+	]) {
+		const renamed = await policy(path);
+		expect(renamed.agentRules, path).toContain("steers agents");
+		expect(needsFilePick(renamed, true), path).toBe(true);
+	}
 });
 
 test("no exemption covers a change to a workflow, an action, or the code owners", async () => {

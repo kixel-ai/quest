@@ -161,3 +161,218 @@ test.each(["add", "claim", "takeover", "remove", "release"] as const)(
 		);
 	},
 );
+
+test("crash-restart with revoked write permission fails fast without posting a claim comment or polling", async () => {
+	for (const revoked of ["triage", "read", "forbidden"] as const) {
+		const pull = new FakePull();
+		pull.permissions.set("writer", "write");
+		const token = pull.label(ACTIVE_LABEL)!;
+		let saved: SessionHold | null = { token: null, nonce: "pending-nonce", after: null, handedOff: false };
+		const record: SessionRecord = {
+			read: () => saved,
+			save: (hold) => {
+				saved = hold;
+			},
+			drop: () => {
+				saved = null;
+			},
+		};
+		if (revoked === "forbidden") pull.forbidden.add("writer");
+		else pull.permissions.set("writer", revoked);
+		let slept = 0;
+		const base = pull.deps();
+		const deps: GitHubDependencies = {
+			...base,
+			quota: "fail",
+			sleep: async () => {
+				slept++;
+			},
+		};
+		const error = await take(PR, null, deps, { record }).then(
+			() => undefined,
+			(caught: unknown) => caught,
+		);
+		expect(error, revoked).toBeInstanceOf(Refusal);
+		expect((error as Refusal).message, revoked).toContain(
+			revoked === "forbidden" ? "cannot read the permission of writer" : "needs write permission",
+		);
+		expect(slept, revoked).toBe(0);
+		expect(pull.comments, revoked).toEqual([]);
+		expect(record.read(), revoked).toBeNull();
+		expect(pull.labels, revoked).toEqual([ACTIVE_LABEL]);
+		expect(pull.events.at(-1)?.id).toBe(token);
+	}
+});
+
+test("concurrent non-writer/triage claim comments and revoked-permission restarts never break mutual exclusion", async () => {
+	await fc.assert(
+		fc.asyncProperty(fc.scheduler(), fc.constantFrom("triage" as const, "read" as const), async (scheduler, role) => {
+			const pull = new FakePull();
+			pull.permissions.set("reader", "read");
+			pull.permissions.set("triager", "triage");
+			pull.permissions.set("revoked", "write");
+			const events: Event[] = [];
+			const turn = (label: string) => scheduler.schedule(Promise.resolve(), label);
+			const active = () => (pull.labels.includes(ACTIVE_LABEL) ? pull.events.at(-1)!.id : undefined);
+			let revokedPostedAfterDrop = false;
+			let revokedSlept = 0;
+
+			const makeDeps = (login: string, onEvent?: (event: Event) => void, onSleep?: () => Promise<void>) => {
+				const base = pull.deps();
+				const deps: GitHubDependencies = {
+					...base,
+					quota: "fail",
+					viewer: async () => login,
+					sleep: async () => {
+						if (onSleep) return onSleep();
+						throw new Error(`unexpected sleep for ${login}`);
+					},
+					fetch: async (input, init) => {
+						const url = new URL(String(input));
+						const path = url.pathname;
+						await turn(`${login} ${init?.method ?? "GET"} ${path}`);
+						if (path.endsWith("/comments") && init?.method === "POST") {
+							const body = JSON.parse(String(init.body)).body as string;
+							const posted = pull.comment(body, login, login === "triager" ? "COLLABORATOR" : "MEMBER");
+							const nonce = holdClaimNonce(body);
+							if (nonce) {
+								const [token, part] = nonce.split(".");
+								if (login === "revoked" && pull.permissions.get("revoked") !== "write") {
+									revokedPostedAfterDrop = true;
+								}
+								if (pull.permissions.get(login) === "write") {
+									const event: Event = { kind: part === "takeover" ? "takeover" : "claim", token: token!, who: login };
+									events.push(event);
+									onEvent?.(event);
+								}
+							}
+							return new Response(JSON.stringify(posted), { status: 201 });
+						}
+						const before = active();
+						const response = await base.fetch(input, init);
+						const after = active();
+						if (after && !before) {
+							const event: Event = { kind: "add", token: after, who: login };
+							events.push(event);
+							onEvent?.(event);
+						}
+						if (before && !after) {
+							const event: Event = { kind: "release", token: before, who: login };
+							events.push(event);
+							onEvent?.(event);
+						}
+						return response;
+					},
+				};
+				return deps;
+			};
+
+			const writerWorker = async (who: string) => {
+				let saved: SessionHold | null = null;
+				const record: SessionRecord = {
+					read: () => saved,
+					save: (hold) => {
+						saved = hold;
+					},
+					drop: () => {
+						saved = null;
+					},
+				};
+				const deps = makeDeps(who);
+				const hold = await take(PR, null, deps, { record }).catch((error: unknown) => {
+					if (!(error instanceof Refusal)) throw error;
+					expect(record.read()).toBeNull();
+					return null;
+				});
+				if (!hold) return;
+				events.push({ kind: "won", token: hold.token, who });
+				await turn(`${who} working`);
+				expect(active()).toBe(hold.token);
+				await release(PR, hold.token, deps);
+			};
+
+			// Adversary: read/triage accounts post forged claim comments at arbitrary interleavings, and triage attempts take().
+			const adversary = async () => {
+				await turn("adversary forge");
+				const token = active() ?? "LabeledEvent_1";
+				pull.comment(holdClaim(`${token}.forged-read`), "reader", "MEMBER");
+				pull.comment(holdClaim(`${token}.forged-triage`), "triager", "COLLABORATOR");
+				const triageError = await take(PR, null, makeDeps("triager")).then(
+					() => undefined,
+					(caught: unknown) => caught,
+				);
+				expect(triageError).toBeInstanceOf(Refusal);
+			};
+
+			// Faulty writer: crashes right after adding the label, loses write permission, then restarts with its pending record.
+			const revokedWorker = async () => {
+				let saved: SessionHold | null = null;
+				const record: SessionRecord = {
+					read: () => saved,
+					save: (hold) => {
+						saved = hold;
+					},
+					drop: () => {
+						saved = null;
+					},
+				};
+				const stopped = new Error("crashed after adding label");
+				let crashed = false;
+				let lost = false;
+				const deps = makeDeps(
+					"revoked",
+					(event) => {
+						if (!crashed && event.kind === "add") {
+							crashed = lost = true;
+							throw new TypeError("reply lost");
+						}
+					},
+					async () => {
+						if (lost) {
+							lost = false;
+							throw stopped;
+						}
+						revokedSlept++;
+					},
+				);
+				const first = await take(PR, null, deps, { record }).catch(async (error: unknown) => {
+					if (error instanceof Refusal) return null;
+					if (!(error instanceof Error && error.cause === stopped)) throw error;
+					expect(record.read()?.nonce).toBeTruthy();
+					// Revoke write permission before the crashed process restarts.
+					pull.permissions.set("revoked", role);
+					await turn("revoked restart");
+					const retry = await take(PR, null, deps, { record }).then(
+						() => undefined,
+						(caught: unknown) => caught,
+					);
+					expect(retry).toBeInstanceOf(Refusal);
+					expect((retry as Refusal).message).toContain("needs write permission");
+					expect(record.read()).toBeNull();
+					return null;
+				});
+				if (!first) return;
+				events.push({ kind: "won", token: first.token, who: "revoked" });
+				await turn("revoked working");
+				await release(PR, first.token, deps);
+			};
+
+			await scheduler.waitFor(
+				Promise.all([writerWorker("maintainer"), writerWorker("writer"), adversary(), revokedWorker()]),
+			);
+			expect(revokedPostedAfterDrop).toBe(false);
+			expect(revokedSlept).toBe(0);
+			// Every writer claim comment was cleaned up; only untouched non-writer forged comments may remain.
+			for (const comment of pull.comments) {
+				const author = (comment.user as { login: string }).login;
+				expect(["reader", "triager"]).toContain(author);
+			}
+			// If a writer won the election, the oracle validates mutual exclusion; if revoked crashed after adding the
+			// sole label before another writer ran, only that unowned label remains and no writer ever falsely claimed it.
+			const finalLock = events.reduce<Lock | null>(step, null);
+			if (pull.labels.length === 0) expect(finalLock).toBeNull();
+			else expect(finalLock?.holder).toBeUndefined();
+		}),
+		{ seed: 0x4c4f434c, numRuns: 40 },
+	);
+});

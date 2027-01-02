@@ -325,9 +325,9 @@ describe("GitHub's writes", () => {
 			undefined,
 			async () => [{ path: "quest/m0/one.md", line: null, message: "survives the merge" }],
 		);
-		await expect(
-			guarded.edit(pull(), { title: null, body: "Fixes #7" }, { allowGovernanceBypass: true }),
-		).rejects.toThrow("survives the merge");
+		await expect(guarded.edit(pull(), { title: null, body: "Fixes #7" }, { validate: true })).rejects.toThrow(
+			"survives the merge",
+		);
 		await expect(
 			guarded.patch(pull(), [{ op: "append", section: "Decisions", item: "Agent: closes #7" }]),
 		).rejects.toThrow("survives the merge");
@@ -346,7 +346,14 @@ describe("quest pr decide and caused-by", () => {
 	async function run(
 		body: string,
 		args: string[],
-		{ commentFails = false, races = [] as string[], agent = false, decides = "maintainer" } = {},
+		{
+			commentFails = false,
+			races = [] as string[],
+			agent = false,
+			decides = "maintainer",
+			baseRef = "main",
+			bodyTargetBaseRef = baseRef as string | null,
+		} = {},
 	) {
 		const comments: string[] = [];
 		let writes = 0;
@@ -363,7 +370,7 @@ describe("quest pr decide and caused-by", () => {
 					body,
 					title: "title",
 					state: "open",
-					base: { ref: "main", repo: { full_name: "example/project" } },
+					base: { ref: baseRef, repo: { full_name: "example/project" } },
 				});
 			if (url.pathname === "/repos/example/project/pulls/3" && method === "PATCH") {
 				writes++;
@@ -394,7 +401,7 @@ describe("quest pr decide and caused-by", () => {
 				return Response.json({ message: `unexpected ${method} ${url.pathname}` }, { status: 404 });
 			const { query, variables } = request as { query: string; variables: Record<string, unknown> };
 			if (query.includes("FileTexts")) {
-				expect(variables).toMatchObject({ f0: "main:quest.toml" });
+				expect(variables).toMatchObject({ f0: `${baseRef}:quest.toml` });
 				const text = `[repo]\ndecisions = "${decides}"\n`;
 				return Response.json({ data: { repository: { f0: { text, isTruncated: false } } } });
 			}
@@ -405,6 +412,7 @@ describe("quest pr decide and caused-by", () => {
 						repository: {
 							pullRequest: {
 								body,
+								...(bodyTargetBaseRef === null ? {} : { baseRefName: bodyTargetBaseRef }),
 								userContentEdits: {
 									pageInfo: { hasNextPage: false },
 									nodes: edits.map((diff, index) => ({ id: String(edits.length - index), diff, deletedAt: null })),
@@ -556,6 +564,16 @@ describe("quest pr decide and caused-by", () => {
 			races: ["\n## Summary\n\nTheirs.\n"],
 		});
 		expect(sectionRace.code).toBe(3);
+
+		// Governance bypass is decided solely by checkBodyWrite: agents need QUEST_USER_ASKED=1, humans do not.
+		const maintainerBody = "Summary.\n\n## Decisions\n\n- Maintainer: keep x\n";
+		const agentBlocked = await run(maintainerBody, ["edit", "--body", "Summary.\n"], { agent: true });
+		expect(agentBlocked).toMatchObject({ code: 3, writes: 0, body: maintainerBody });
+		stubEnv("QUEST_USER_ASKED", "1");
+		const agentAsked = await run(maintainerBody, ["edit", "--body", "Summary.\n"], { agent: true });
+		expect(agentAsked).toMatchObject({ code: 0, writes: 1, body: "Summary.\n" });
+		const humanAllowed = await run(maintainerBody, ["edit", "--body", "Summary.\n"], { agent: false });
+		expect(humanAllowed).toMatchObject({ code: 0, writes: 1, body: "Summary.\n" });
 	});
 
 	test("keeps an edit another session made between the read and the write", async () => {
@@ -647,6 +665,25 @@ describe("quest pr decide and caused-by", () => {
 			expect(changed.stderr).toContain("changed, moved, or was settled");
 			const moved = body.replace("- Agent", "- Agent: new\n- Agent");
 			expect(await run(moved, settle)).toMatchObject({ code: 3, writes: 0, body: moved });
+		});
+
+		test("refuses settlement when the PR base retargets between read and write, or baseRefName is missing", async () => {
+			const args = ["decide", "--settle", agent, "--by", "orchestrator"];
+			const retargeted = await run(body, args, {
+				...orchestrator,
+				baseRef: "sandbox",
+				bodyTargetBaseRef: "main",
+			});
+			expect(retargeted).toMatchObject({ code: 3, writes: 0, body });
+			expect(retargeted.stderr).toContain("changed from sandbox to main");
+
+			const missingBase = await run(body, args, {
+				...orchestrator,
+				baseRef: "sandbox",
+				bodyTargetBaseRef: null,
+			});
+			expect(missingBase).toMatchObject({ code: 1, writes: 0, body });
+			expect(missingBase.stderr).toContain("without base.ref");
 		});
 
 		test("needs --text for an entry citing what ## Review flags, through either flag", async () => {

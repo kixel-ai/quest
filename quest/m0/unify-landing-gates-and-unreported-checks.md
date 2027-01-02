@@ -31,7 +31,3 @@ Amended 2027-01-02 (maintainer, `/quest-plan` PR audit): ✅ derive `cli_auto_en
 ## Closes
 
 - [kixel-ai/quest#3121](https://github.com/kixel-ai/quest/issues/3121) - `quest next --apply` merges a head with no checks yet, where `quest pr ready` holds back
-
-## Related
-
-- [Consolidate governance guards into protected policy directories and guard all `[repo]` keys](/quest/m0/consolidate-governance-policy-boundaries.md) - sibling trust-boundary quest
