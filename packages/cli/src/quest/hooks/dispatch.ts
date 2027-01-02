@@ -2,26 +2,16 @@
 
 import { existsSync } from "node:fs";
 import { readSessionStart, readStarted, saveSessionStart } from "../../review/routing";
-import { version } from "../../sys/version";
 import { isCachedRunawaySession } from "../../telemetry/health";
 import { queue, TranscriptNotFoundError, transcriptStart } from "../../telemetry/queue";
 import { cachedStale } from "../../telemetry/release";
-import { languageContext, repositoryContext } from "../context";
 import { attended, broken, callSyntax, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
-import { checkout, stubFindings } from "../setup";
-import { CONTEXT } from "../skills";
 import { CLAUDE_DELEGATE, CLAUDE_TOOL_CALL, claudeRoute } from "./claude";
 import { CODEX_DELEGATE, CODEX_POLL_RULE, CODEX_TOOL_CALL, codexRoute, questionDenied, reachHead } from "./codex";
-import { delegationDenied, keepStart } from "./shared";
+import { delegationDenied, keepStart, LOADED_NOTE, RUNAWAY_ROTATION_NOTICE, sessionContext } from "./shared";
 import type { HookDependencies, HookInput } from "./types";
 
-/** Heads the injected rules, so agents do not run `quest context` for them again. */
-export const LOADED_NOTE =
-	"(`quest context` is already loaded for this session; do not run it again except to print a topic pack.)\n\n";
-
-/** Notice alerting a session whose spend the server flags as runaway. */
-export const RUNAWAY_ROTATION_NOTICE =
-	"quest: this session's spend is runaway (this-session-runaway rotate). A coordinator running a quest loop saves with `quest loop --save` and keeps going; any other session wraps up and asks the user to continue in a fresh one.";
+export { LOADED_NOTE, RUNAWAY_ROTATION_NOTICE };
 
 /** What a Stop or SubagentStop refusal tells the agent, after the commands it names. */
 const BLOCK_ON_TASKS =
@@ -59,31 +49,13 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				}
 			const root = questRoot(value.cwd);
 			if (root === null) return "";
-			// The rules load even when the stub comparison cannot read the checkout, such as a symlink loop.
-			let note = "";
-			try {
-				const stubs = stubFindings(checkout(root)).length;
-				if (stubs > 0)
-					note = `\nQuest found ${stubs} skill stub issues here (\`quest check\` lists them). With consent, update Quest before running \`quest init\` in a PR. Check the diff for unintended skill removals.\n`;
-			} catch {
-				// The error can quote checkout-controlled file names, which stay out of the rules.
-				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
-			}
-			const languages = languageContext(root);
-			const repository = repositoryContext(root);
-			const runaway =
-				event === "SessionStart" &&
-				typeof value.session_id === "string" &&
-				isCachedRunawaySession(deps.env, harness, value.session_id);
 			const told: string[] = lifecycleNotice === undefined ? [] : [lifecycleNotice];
-			const parts = [
-				`${LOADED_NOTE}${CONTEXT}${note}`,
-				...(deps.codex ? [CODEX_POLL_RULE] : []),
-				...(languages === "" ? [] : [languages]),
-				...(repository === "" ? [] : [repository]),
-				...(runaway ? [RUNAWAY_ROTATION_NOTICE] : []),
-			];
-			const context = parts.join("\n");
+			const context = sessionContext(root, {
+				env: deps.env,
+				harness,
+				session: event === "SessionStart" && typeof value.session_id === "string" ? value.session_id : undefined,
+				extra: deps.codex ? CODEX_POLL_RULE : undefined,
+			});
 			// A new session or Claude Code subagent keeps where it started; a resumed or compacted one began before,
 			// maybe elsewhere. The session's rules still load when its start cannot be kept; the person is told instead.
 			const id =

@@ -23,9 +23,12 @@ import {
 	type Host,
 	LIGHT_CPUS,
 	LIGHT_MEMORY,
+	linuxCpuTicks,
 	linuxMemory,
 	linuxPressure,
+	measuredPressure,
 	type Pressure,
+	pressured,
 	SETTLE_MS,
 	saturated,
 	schedule,
@@ -41,6 +44,7 @@ import { described, tempDir } from "./fixture";
 import {
 	config,
 	GiB,
+	hold,
 	ids,
 	lease,
 	quote,
@@ -467,6 +471,71 @@ test("a saturated host holds a command with free CPUs, but never the only one", 
 	expect(waits(testHost({ available: 0, cpu: STALLED }), urgent, 2)?.reason).toBe("memory");
 });
 
+test("a waiting gate measures each poll independently until idle CPUs return", async () => {
+	const ledger = testLedger();
+	hold(ledger);
+	const host = testHost({ cpu: STALLED });
+	const samples = [0, 3, 3, 77];
+	let polls = 0;
+	const cpuTicks = () => {
+		const idle = samples.shift()!;
+		return { busy: 100 * (4 - samples.length) - idle, idle };
+	};
+	await admit(ledger, { ...host, cpuTicks }, new AbortController().signal, {
+		...request(),
+		waited: unwaited(),
+		notice: ({ reason }) => {
+			expect(reason).toBe("load");
+			expect(++polls).toBeLessThanOrEqual(2);
+		},
+	});
+	expect(polls).toBe(2);
+});
+
+test("pinned stalls leave room, while a busy host holds through a short dip and spaces the recovery", () => {
+	const host = testHost({ commands: 8 });
+	const leases = [lease(1, running()), lease(2), lease(3)];
+	const before = linuxCpuTicks("cpu  100 0 0 1000 50 0 0 0 0 0");
+	const pinned = linuxCpuTicks("cpu  163 0 0 1177 50 0 0 0 0 0");
+	const busy = linuxCpuTicks("cpu  1337 0 0 1043 49 0 0 0 0 0");
+	host.cpu = measuredPressure({ avg10: 86, avg60: 69 }, before, pinned);
+	expect(pressured(host.cpu, host.cpuBudget)).toBe(false);
+	expect(starts(host, leases)).toEqual([2, 3]);
+	for (const avg10 of [25, 20, 14, 16, 12]) {
+		host.cpu = measuredPressure({ avg10, avg60: 20 }, before, busy);
+		expect(pressured(host.cpu, host.cpuBudget)).toBe(true);
+		expect(starts(host, leases, SETTLE_MS - 1)).toEqual([]);
+	}
+	expect(starts(host, leases, SETTLE_MS)).toEqual([2]);
+	host.cpu = measuredPressure({ avg10: 12, avg60: 20 }, before, pinned);
+	expect(starts(host, leases)).toEqual([2, 3]);
+});
+
+test("idle includes I/O wait, excludes stolen time and counts guest time only once", () => {
+	const before = linuxCpuTicks("cpu  0 0 0 0 0 0 0 0 0 0");
+	const after = linuxCpuTicks("cpu  50 5 10 2 8 5 5 15 25 5\ncpu0 1 2 3 4");
+	const pressure = measuredPressure({ avg10: 40, avg60: 15 }, before, after);
+	expect(pressure.idlePercent).toBe(10);
+	expect(saturated(pressure, 40)).toBe(false);
+	expect(saturated({ ...pressure, idlePercent: 9.99 }, 128)).toBe(true);
+	// The kernel reclassifies 50 ticks of an existing I/O wait. Only 25 new ticks were idle.
+	const waiting = linuxCpuTicks("cpu  0 0 0 0 50 0 0 0 0 0");
+	const released = linuxCpuTicks("cpu  575 0 0 75 0 0 0 0 0 0");
+	expect(measuredPressure(pressure, waiting, released).idlePercent).toBeCloseTo(100 / 24);
+	expect(measuredPressure(pressure, waiting, after).idlePercent).toBe(0);
+	expect(() => linuxCpuTicks("cpu  1 2")).toThrow("CPU ticks");
+	expect(() => measuredPressure(pressure, before, before)).toThrow("CPU usage");
+});
+
+test("spare CPUs must fit a default command beside work outside the gate", () => {
+	const host = testHost({ commands: 4 });
+	const leases = [lease(1, running()), lease(2)];
+	for (const idlePercent of [12, 24.99, 25]) {
+		host.cpu = { avg10: 60, avg60: 60, idlePercent };
+		expect(starts(host, leases)).toEqual(idlePercent < 25 ? [] : [2]);
+	}
+});
+
 test("what a saturated host held starts one at a time until its long average eases", () => {
 	const host = testHost({ commands: 8, cpu: { avg10: 5, avg60: 30 } });
 	const old = lease(1, running({ admittedAt: -60_000 }));
@@ -492,7 +561,7 @@ test("CPUs are saturated by a spike, or by a lower level both averages hold", ()
 		[{ load1: 1.5, load5: 1.5 }, true],
 		[{ load1: 1.49, load5: 9 }, false],
 	];
-	for (const [pressure, expected] of cases) expect([pressure, saturated(pressure)]).toEqual([pressure, expected]);
+	for (const [pressure, expected] of cases) expect([pressure, saturated(pressure, 40)]).toEqual([pressure, expected]);
 });
 
 test("a burst of stalls holds the gate within seconds, and releases it once, soon after it ends", () => {
@@ -501,11 +570,11 @@ test("a burst of stalls holds the gate within seconds, and releases it once, soo
 		const pressure = { avg10: 0, avg60: 0 };
 		const found: number[] = [];
 		for (let at = 2; at <= 120; at += 2) {
-			const before = saturated(pressure);
+			const before = saturated(pressure, 40);
 			const stalled = at <= burst ? 100 : 0;
 			pressure.avg10 += (stalled - pressure.avg10) * (1 - Math.exp(-2 / 10));
 			pressure.avg60 += (stalled - pressure.avg60) * (1 - Math.exp(-2 / 60));
-			if (saturated(pressure) !== before) found.push(at);
+			if (saturated(pressure, 40) !== before) found.push(at);
 		}
 		return found;
 	};

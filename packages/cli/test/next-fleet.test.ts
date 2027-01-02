@@ -38,6 +38,15 @@ test("admit --rank ranks probes for one dispatch as next --hosts does, and refus
 	};
 	const rank = (hosts: unknown[], change: object = {}) =>
 		rankWork(JSON.stringify({ hosts, work: { ...work, ...change } }));
+	// Older and newer hosts report the same PSI. Only the newer one measured the idle CPUs.
+	const stalls = { avg10: 86, avg60: 69 };
+	const cpu = probes[1]!.probe!.cpu;
+	const older = probed("older", { ready: false, reason: "load", cpu: { ...cpu, pressure: stalls } });
+	const pinned = probed("pinned", { cpu: { ...cpu, pressure: { ...stalls, idlePercent: 74 } } });
+	expect(rank([older, pinned]).ranked.map(({ host, ready }) => [host, ready])).toEqual([
+		["pinned", true],
+		["older", false],
+	]);
 	const fleet = rank([...probes, { host: "down", probe: null, error: "timed out" }]);
 	expect(fleet.ranked.map(({ host }) => host)).toEqual(["loaded", "idle"]);
 	expect(fleet.excluded.map(({ host }) => host)).toEqual(["mac", "down"]);

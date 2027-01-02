@@ -555,6 +555,59 @@ const BLANK = /^[ \t]*$/;
 /** Makes the paragraph above it a heading. */
 const UNDERLINE = /^[ \t>]*(?:=+|-+)[ \t]*$/;
 
+/** A top-level tab reaches at least the fourth column, too far for a fence. */
+const FENCE = /^( {0,3})(`{3,}|~{3,})/;
+
+/** The lines micromark must read as top-level fenced code. Everything else pays full cost. */
+function codeLines() {
+	// A known HTML block has a terminator. A possible one lasts until a blank, unless we
+	// lose track of the flow entirely (a possible opener might make a later fence a closer).
+	let flow: "plain" | "maybe-html" | "unknown" | RegExp = "plain";
+	let fence: { marker: string; listIndent: string | null } | undefined;
+	return (line: string, open: number, wasBlank: boolean): boolean => {
+		if (flow === "unknown") return false;
+		if (flow instanceof RegExp) {
+			if (flow.test(line)) flow = "plain";
+			return false;
+		}
+		if (BLANK.test(line)) {
+			flow = "plain";
+			return fence?.listIndent === null;
+		}
+		const match = FENCE.exec(line);
+		if (fence) {
+			const { marker, listIndent } = fence;
+			// If the opener belonged to a list, at least the same indentation keeps that item
+			// open. A matched pair then leaves no top-level fence open in either interpretation.
+			if (listIndent !== null && !line.startsWith(listIndent)) flow = "unknown";
+			if (match?.[2]?.startsWith(marker) && BLANK.test(line.slice(match[0].length))) fence = undefined;
+			return listIndent === null;
+		}
+		// After a blank, fewer than two spaces cannot continue a list. Neither a quote
+		// nor a list can lazily extend a paragraph across that boundary.
+		const top = flow === "plain" && (open === 0 || (wasBlank && !line.startsWith("  ")));
+		if (match && (match[2]![0] === "~" || !line.includes("`", match[0].length))) {
+			if (top || (flow === "plain" && line.startsWith("  "))) {
+				fence = { marker: match[2]!, listIndent: top ? null : match[1]! };
+			} else flow = "unknown";
+			return top;
+		}
+		if (/^ {0,3}</.test(line)) {
+			if (/^ {0,3}<!--/.test(line)) {
+				// A complete comment leaves the surrounding flow unchanged, even in a list or HTML.
+				if (!line.includes("-->")) flow = top ? /-->/ : "unknown";
+			} else if (top && /^ {0,3}<(?:pre|script|style|textarea)(?=[ \t>]|$)/i.test(line)) {
+				// Any raw end tag closes any of these four blocks.
+				const end = /<\/(?:pre|script|style|textarea)>/i;
+				flow = end.test(line) ? "plain" : end;
+			} else if (/^ {0,3}<(?:[!?]|pre|script|style|textarea)/i.test(line)) flow = "unknown";
+			else if (top && wasBlank && /^ {0,3}<\/?[a-z][a-z\d-]*>[ \t]*$/i.test(line)) flow = BLANK;
+			else flow = "maybe-html";
+		}
+		return false;
+	};
+}
+
 /**
  * A high estimate of how much structure `text` holds: the lists and quotes around each line and closing before it, the
  * markers sharing each block, and its underlined headings. Plain prose holds none.
@@ -563,6 +616,7 @@ export function parseCost(text: string): number {
 	let cost = 0;
 	let open = 0;
 	let blank = true;
+	const literal = codeLines();
 	let block = { lines: 0, length: 0, loose: 0, marks: 0, raw: 0, links: 0, titles: 0 };
 	const close = () => {
 		// Only a link that opens a title reads on past its destination.
@@ -574,6 +628,14 @@ export function parseCost(text: string): number {
 		.replace(/^\uFEFF/, "")
 		.split(/\r\n|\r|\n/)
 		.entries()) {
+		if (literal(line, open, blank)) {
+			if (!blank) close();
+			if (open > 0) cost += at;
+			open = 0;
+			blank = true;
+			cost += line.length + 1;
+			continue;
+		}
 		const wasBlank = blank;
 		blank = BLANK.test(line);
 		if (blank) {

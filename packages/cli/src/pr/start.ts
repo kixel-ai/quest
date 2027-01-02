@@ -15,6 +15,7 @@ import { mergedPull, mergedPulls, openPullRequests, pullsFrom, reaches } from "@
 import type { GitHubReader } from "@kixel-ai/quest-github/client";
 import { ago } from "@kixel-ai/quest-github/hold";
 import { discoveryEnv, GitError, git } from "../sys/git";
+import { nativeRealpath } from "../sys/path";
 import {
 	type ClaimDependencies,
 	defaultBranch,
@@ -246,16 +247,25 @@ async function staleLocal(
 	if (onto && succeeds(root, ["merge-base", "--is-ancestor", tip, onto.tip])) return tip;
 	// The claim carries all of it, as in the clone that parked it.
 	if (parked && succeeds(root, ["merge-base", "--is-ancestor", tip, parked.sha])) return tip;
-	// A released empty claim built on another branch, as when a claim on the default branch is retried with --base,
-	// holds nothing, and resuming it would carry that branch's commits into the PR.
+	// An untouched empty claim commit (same-base or cross-base) holds no work beyond its base.
+	// A claim that resumed parked work restarts only while the base or resumed parked tip still carries its parent.
 	const parents = git(root, ["rev-list", "--parents", "-n", "1", tip]).split(" ").slice(1);
 	if (
 		parents.length === 1 &&
-		git(root, ["rev-parse", `${tip}^{tree}`]) === git(root, ["rev-parse", `${parents[0]}^{tree}`]) &&
-		/^Quest-Claim: /m.test(git(root, ["log", "-1", "--format=%B", tip])) &&
-		!succeeds(root, ["merge-base", "--is-ancestor", parents[0], onto?.tip ?? base])
-	)
-		return tip;
+		git(root, ["rev-parse", `${tip}^{tree}`]) === git(root, ["rev-parse", `${parents[0]}^{tree}`])
+	) {
+		const message = git(root, ["log", "-1", "--format=%B", tip]);
+		if (/^Quest-Claim: /m.test(message)) {
+			const hasParked = new RegExp(`^${PARKED}: `, "m").test(message);
+			if (
+				!hasParked ||
+				succeeds(root, ["merge-base", "--is-ancestor", parents[0], base]) ||
+				(onto !== null && succeeds(root, ["merge-base", "--is-ancestor", parents[0], onto.tip])) ||
+				(parked !== null && succeeds(root, ["merge-base", "--is-ancestor", parents[0], parked.sha]))
+			)
+				return tip;
+		}
+	}
 	const github = up.github;
 	if (github === null) return null;
 	const reader = await deps.reader(github.repository);
@@ -599,17 +609,24 @@ function untouchedResume(root: string, tip: string): { branch: string; sha: stri
 		: null;
 }
 
-interface Released {
+export interface Released {
 	branch: string;
+	remote: string;
+	/** Whether `branch` was deleted on `remote`; `false` when it was already gone and only its draft PR closed. */
+	deleted: boolean;
 	/** The PRs closed with it. */
 	closed: string[];
+	/** Whether `refs/heads/<branch>` remains locally. */
+	localBranch: boolean;
+	/** The local worktree checked out on `branch`, if any, kept for reuse or manual cleanup. */
+	worktree: string | null;
 }
 
 /**
  * Release the claim on `path`: delete its branch on `remote` with a lease on
  * the claim commit, then close its open PR. Refuses once the branch has work on it. A claim that resumed parked work
  * first puts that work back on its `parked/*` branch. A branch already gone, as when an earlier release stopped
- * halfway, leaves only the PR to close.
+ * halfway, leaves only the PR to close. Local branches and worktrees are never deleted.
  */
 export async function abortQuest(
 	root: string,
@@ -652,7 +669,17 @@ export async function abortQuest(
 		const writes = new GitHubWrites(deps.github(), landingCheck(root), deps.reader);
 		for (const pull of closing) await writes.close({ ...hosting.repository, number: pull.number });
 	}
-	return { branch, closed: closing.map((pull) => pull.url) };
+	const ref = `refs/heads/${branch}`;
+	const localBranch = succeeds(root, ["rev-parse", "--verify", "--quiet", ref]);
+	const holder = checkedOut(root).get(ref);
+	return {
+		branch,
+		remote,
+		deleted: pushed !== undefined,
+		closed: closing.map((pull) => pull.url),
+		localBranch,
+		worktree: holder !== undefined && existsSync(holder) ? nativeRealpath(holder) : null,
+	};
 }
 
 /** A claim for a person deciding whether to wait, take it over, or pick other work. */

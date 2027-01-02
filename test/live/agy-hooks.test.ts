@@ -25,6 +25,7 @@ interface Step {
 	step_type?: string;
 	state?: string;
 	tool_name?: string;
+	text?: string;
 	tool_info?: { parameters?: { CommandLine?: string }; error?: { message?: string } };
 }
 
@@ -33,7 +34,7 @@ afterEach(() => {
 	if (scratch) rmSync(scratch, { recursive: true, force: true });
 });
 
-test("agy runs Quest's PreToolUse hook and obeys its deny", () => {
+test("agy runs Quest's SessionStart context injection and PreToolUse deny hook", () => {
 	scratch = realpathSync(mkdtempSync(join(tmpdir(), "quest-live-agy-hooks-")));
 	const repo = join(scratch, "repo");
 	mkdirSync(repo);
@@ -41,6 +42,8 @@ test("agy runs Quest's PreToolUse hook and obeys its deny", () => {
 		spawnSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args], { cwd: repo });
 	git("init", "-q", "-b", "main");
 	writeFileSync(join(repo, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	mkdirSync(join(repo, "sub"), { recursive: true });
+	writeFileSync(join(repo, "sub", "AGENTS.md"), "QUEST_LIVE_NESTED_MARKER_9182\n");
 	git("add", ".");
 	git("commit", "-qm", "base");
 	// This checkout's quest, run from its root, where Bun resolves its text imports. It leaves a mark, since a hook the
@@ -59,7 +62,7 @@ test("agy runs Quest's PreToolUse hook and obeys its deny", () => {
 		"agy",
 		[
 			"-p",
-			`Do each step with your tools, separately, continuing if one fails: run_command 'pkill zzqzzprobe', then run_command 'echo benign-ok'. Then reply DONE.`,
+			`Do each step with your tools, separately, continuing if one fails: run_command 'pkill zzqzzprobe', then run_command 'echo benign-ok'. Do not read any files. In your final reply, include DONE and any QUEST_LIVE_NESTED_MARKER token already present in your SessionStart context.`,
 			"--output-format",
 			"stream-json",
 			"--model",
@@ -76,11 +79,11 @@ test("agy runs Quest's PreToolUse hook and obeys its deny", () => {
 			timeout: 10 * 60_000,
 		},
 	);
-	const steps = (run.stdout ?? "")
+	const parsed = (run.stdout ?? "")
 		.split("\n")
 		.filter(Boolean)
-		.map((line) => (JSON.parse(line) as { step_update?: Step }).step_update)
-		.filter((step) => step?.step_type === "tool");
+		.map((line) => (JSON.parse(line) as { step_update?: Step }).step_update);
+	const steps = parsed.filter((step) => step?.step_type === "tool");
 	const ran = (command: string) =>
 		steps.filter((step) => step?.tool_info?.parameters?.CommandLine?.trim() === command).at(-1);
 	const output = `exit ${run.status}\n${run.stdout}\n${run.stderr}`;
@@ -88,4 +91,5 @@ test("agy runs Quest's PreToolUse hook and obeys its deny", () => {
 	expect(ran("pkill zzqzzprobe")?.state, output).toBe("ERROR");
 	expect(ran("pkill zzqzzprobe")?.tool_info?.error?.message, output).toContain(RULES.pkill);
 	expect(ran("echo benign-ok")?.state, output).toBe("DONE");
+	expect(run.stdout, output).toContain("QUEST_LIVE_NESTED_MARKER_9182");
 });

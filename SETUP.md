@@ -97,8 +97,8 @@ for every detected agent:
 - **Antigravity (`agy`)**: edits `~/.gemini/config/hooks.json` and each T3 Code
   Antigravity profile's `config/hooks.json` under
   `$T3CODE_HOME/userdata/providers/antigravity/` (or `~/.t3/userdata/...`) when
-  present, adding checked-rule blocking plus `SessionStart` and `Stop` hooks for
-  branch tracking and session records (no added rules).
+  present, injecting `quest context` on `SessionStart`, blocking checked-rule
+  violations, and tracking branches and session records on `SessionStart`/`Stop`.
 
 Offer `quest setup`, explaining that it applies across all repositories the user
 opens, and run it with consent. Context injection and session records require

@@ -30,6 +30,7 @@ beforeEach(() => {
 		idleFloor: { value: true, configurable: true },
 		memory: { value: memory, writable: true, configurable: true },
 		pressure: { value: () => null, writable: true, configurable: true },
+		cpuTicks: { value: undefined, configurable: true },
 		memoryPressure: { value: () => null, writable: true, configurable: true },
 	});
 });

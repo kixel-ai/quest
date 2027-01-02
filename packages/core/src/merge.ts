@@ -5,7 +5,8 @@
 // and add what either side inserted. The other is a prose line linking quests, where a completion PR rewrites the link
 // to its finished quest: when the sides changed only different links, each is taken from the side that changed it.
 // Anything else, including other prose, a heading, or an item both sides rewrote, stays a conflict.
-// A `Required` list the merge empties loses its heading too, since an empty one would block its quest forever.
+// A link list (`Required`, `Related`, or `Closes`) the merge empties loses its heading too, since `quest check` rejects
+// empty list headings.
 
 import { parse } from "./doc";
 import { LINK_LISTS, LIST_SECTIONS } from "./rules";
@@ -77,9 +78,9 @@ export function resolveConflicts(path: string, merged: Chunk[], files: Record<Si
  * removed, with the one side's edit when only one side changed one, and
  * inserted are the entries either side added, after the entry that precedes
  * them on that side, ours before theirs. Entries are matched by their opening
- * link's destination. A `Required` section this leaves with nothing but
- * blank lines is dropped with its heading. Every other conflict is returned as
- * it was.
+ * link's destination. A `Required`, `Related`, or `Closes` section this leaves
+ * with nothing but blank lines is dropped with its heading. Every other
+ * conflict is returned as it was.
  */
 function resolveLists(path: string, merged: Chunk[]): Chunk[] {
 	const items = {
@@ -93,19 +94,19 @@ function resolveLists(path: string, merged: Chunk[]): Chunk[] {
 		if (ours === undefined || base === undefined || theirs === undefined) return chunk;
 		const lines = mergeItems(ours, base, theirs);
 		if (lines === null) return chunk;
-		if (lines.length === 0 && base.some((item) => item.section === "Required")) emptied.add(index);
+		if (lines.length === 0 && base.some((item) => LINK_LISTS.includes(item.section))) emptied.add(index);
 		return lines;
 	});
-	return emptied.size === 0 ? resolved : dropEmptyRequired(path, resolved, emptied);
+	return emptied.size === 0 ? resolved : dropEmptyList(path, resolved, emptied);
 }
 
 /**
- * `merged` without each `Required` heading whose section holds one of the
- * `emptied` resolutions and otherwise only blank lines, with no conflict left
- * in it, along with that section's lines. As `quest rm` does, a blank line
- * left doubled by the removal goes too.
+ * `merged` without each `Required`, `Related`, or `Closes` heading whose
+ * section holds one of the `emptied` resolutions and otherwise only blank
+ * lines, with no conflict left in it, along with that section's lines. As
+ * `quest rm` does, a blank line left doubled by the removal goes too.
  */
-function dropEmptyRequired(path: string, merged: Chunk[], emptied: Set<number>): Chunk[] {
+function dropEmptyList(path: string, merged: Chunk[], emptied: Set<number>): Chunk[] {
 	// The document with every conflict taken from ours; `clean` marks lines outside a conflict.
 	// `at` and `open` hold where each emptied list and each remaining conflict
 	// sits, as the index of the line after it, since either can have no lines.
@@ -127,7 +128,7 @@ function dropEmptyRequired(path: string, merged: Chunk[], emptied: Set<number>):
 	// Indices, 0-based, of the lines to drop.
 	const dropped = new Set<number>();
 	doc.headings.forEach((heading, index) => {
-		if (heading.text !== "Required" || !clean[heading.line - 1]) return;
+		if (!LINK_LISTS.includes(heading.text) || !clean[heading.line - 1]) return;
 		const next = doc.headings[index + 1];
 		if (next !== undefined && !clean[next.line - 1]) return;
 		// The section's body is the 0-based lines from `heading.line` up to `end`.

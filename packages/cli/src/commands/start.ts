@@ -27,7 +27,10 @@ export function registerStart(cli: Cli): void {
 				`${DOCS}/quest-log.md#claim-a-quest`,
 		)
 		.argument("<quest>", "Quest to claim, as /quest/..., quest/..., or a filesystem path")
-		.option("--abort", "Give up the claim instead: delete the branch and close its PR, only while no work is on it")
+		.option(
+			"--abort",
+			"Give up the claim instead: delete the remote branch and close its PR while no work is on it; keeps any local branch and worktree",
+		)
 		.option(
 			"--cleared",
 			"Claim a waiting quest once you verified every outside wait on it and its epics cleared; Maintainer items still refuse",
@@ -67,8 +70,19 @@ export function registerStart(cli: Cli): void {
 							return abortQuest(root(), doc.path, options.remote, deps, onto);
 						})(),
 						(released) => {
-							print(`deleted ${released.branch}`);
+							if (released.deleted) print(`deleted ${released.branch} on ${released.remote}`);
 							for (const url of released.closed) print(`closed ${url}`);
+							if (released.localBranch && released.worktree !== null) {
+								print(
+									`kept local branch ${released.branch} in ${released.worktree} (stays for reuse or manual cleanup)`,
+								);
+							} else if (released.localBranch) {
+								print(`kept local branch ${released.branch} (stays for reuse or manual cleanup)`);
+							} else if (released.worktree !== null) {
+								print(
+									`kept local worktree ${released.worktree} on ${released.branch} (stays for reuse or manual cleanup)`,
+								);
+							}
 						},
 					);
 					return;

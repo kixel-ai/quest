@@ -125,12 +125,18 @@ Commands start first come, first served, once all hold:
   `some` in the `memory.pressure` of the cgroup gated commands run in, or
   without one, in `/proc/pressure/memory`.
 - **The CPUs are not saturated**, whatever saturates them, such as builds inside
-  the Nix daemon or a CI guest. On Linux that is some task waiting for a CPU for
-  40% of the last 10 seconds, or 15% of both the last 10 and 60 (PSI `some` in
-  `/proc/pressure/cpu`). On macOS it is a load average per CPU of 2 over the last
+  the Nix daemon or a CI guest. On Linux, the host has room if at least 10%
+  of CPU time is idle and that adds up to at least 4 CPUs (one default
+  command). With less room, PSI `some` in `/proc/pressure/cpu` must show a task
+  waiting for a CPU for 40% of the last 10 seconds or 15% of both the last
+  10 and 60. A gate seeing stalls on entry measures idle time (including I/O
+  wait) across its first poll interval using `/proc/stat`. Tasks pinned to
+  one CPU can stall while others sit idle.
+  On macOS saturation means a load average per CPU of 2 over the last
   minute, or 1.5 over both the last one and five. Windows, and Linux without PSI,
   skip this check. Once pressure eases, waiting commands start in order, 10
-  seconds apart, until the longer average is below its level too.
+  seconds apart, until the longer average is below its level too or Linux shows
+  room again.
 
 A command with none running or waiting ahead needs neither free CPUs nor calm
 ones, and only the memory one reserves by default, whatever it declares, so a
@@ -264,7 +270,7 @@ and known subcommand alone, and records when it was queued, admitted, and done, 
 ## Admit agents
 
 `quest admit --probe` prints a read-only JSON snapshot without reserving
-anything or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
+anything or joining the queue. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need`, and `headroom`, which is `available` minus pending agent shares,
 the reservations of queued commands that can start beside the running ones
@@ -275,7 +281,9 @@ held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
 decaying CPU reservations reach `budget`, or any command has waited in the queue
 for at least 10 seconds), and `pressure`: Linux's stall percentages
 `avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
-where neither exists.
+where neither exists. When either Linux average reaches 15%, the probe also
+reports `idlePercent` over a 250 ms sample. Older probes omit it. Ranking
+uses each host’s own `ready` verdict.
 
 `printLease: true` advertises support for `--print-lease`. Omit that flag
 when the field is missing, as on older hosts.
@@ -285,10 +293,12 @@ too little headroom or memory stalls, `load` for CPU pressure, or `queue` for
 a backlog, in that order. A ready probe reports `reason: null`.
 
 On Linux, `load` requires both `avg10` and `avg60` at least 15%, so a brief
-spike alone does not delay an agent. On macOS, it requires `load1` at least 2
-or both `load1` and `load5` at least 1.5. While the gate spaces queued commands
-10 seconds apart to let CPU pressure settle, `avg60` at least 15% or `load5`
-at least 1.5 keeps `reason` at `load` even if the shorter average dips.
+spike alone does not delay an agent. On macOS,
+it requires `load1` at least 2 or both `load1` and `load5` at least 1.5. While the
+gate spaces queued commands 10 seconds apart to let CPU pressure settle,
+`avg60` at least 15% or `load5` at least 1.5 keeps `reason` at `load` even
+if the shorter average dips. On Linux, at least 10% idle time spanning at
+least 4 CPUs clears `load` in both cases.
 
 `quest gate status` prints the same snapshot, whose fields
 `quest schema gate status` prints.
