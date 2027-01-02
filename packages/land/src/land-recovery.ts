@@ -17,7 +17,7 @@ import {
 	string,
 	WRITE,
 } from "@kixel-ai/quest-github/client";
-import { pin, type Reason } from "@kixel-ai/quest-github/land";
+import { pin, pinned, type Reason } from "@kixel-ai/quest-github/land";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, landUnreviewed, readSignals, tookOver } from "@kixel-ai/quest-github/signals";
@@ -715,7 +715,17 @@ async function requeue(
 				throw new ReviewRefusal(`its head ${blocked.detail}`);
 		}
 	}
-	if (!queued(pull, dropped)) {
+	const armedForHead = (live: ObjectValue) => {
+		if (queue.kind !== "own") return queued(live, dropped);
+		if (live.autoMergeRequest == null) return false;
+		const { enabledAt, commitBody } = object(live.autoMergeRequest);
+		return string(enabledAt) > dropped && typeof commitBody === "string" && pinned(commitBody) === head;
+	};
+	if (!armedForHead(pull)) {
+		// Updating a watcher filing pushes a new head while GitHub keeps the old auto-merge request armed; clear the
+		// stale pin first so the own queue does not eject it as head_moved.
+		if (recovery === undefined && queue.kind === "own" && pull.autoMergeRequest != null)
+			await disarm(github, id, head, base, dropped);
 		const beforeMutation = () => {
 			if (!recovery) return;
 			recovery.removal.requeuing = true;
@@ -755,7 +765,7 @@ async function requeue(
 			pull = await readPull(github, id);
 			if (string(pull.headRefOid) === head) {
 				if (pull.state === "MERGED") return "merged";
-				if (queued(pull, dropped)) return how(pull);
+				if (armedForHead(pull)) return how(pull);
 			}
 			throw new Handback(`GitHub refused to re-enqueue ${head}: ${error.message}`);
 		}
