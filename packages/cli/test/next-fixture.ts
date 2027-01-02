@@ -54,6 +54,8 @@ export type Given = Partial<Omit<Status, "checks">> & {
 	sweep?: Partial<PullFiles>;
 	waits?: CheckedWait[];
 	resolvesThreads?: boolean;
+	queued?: boolean;
+	gated?: boolean;
 	workflows?: string[];
 	optOut?: string;
 	routine?: Routine | null;
@@ -77,7 +79,14 @@ export function pull(given: Given = {}, number = 1): PullState {
 		checks,
 		...rest
 	} = given;
-	const { waits = handBackWaits(body), resolvesThreads = false, workflows = [QUEUE_WORKFLOW], ...others } = rest;
+	const {
+		waits = handBackWaits(body),
+		resolvesThreads = false,
+		queued = false,
+		gated = false,
+		workflows = [QUEUE_WORKFLOW],
+		...others
+	} = rest;
 	const { optOut = null, routine = null, parkable = true, recorded = null, stall = null, ...status } = others;
 	const url = `https://github.com/o/r/pull/${number}`;
 	return {
@@ -88,6 +97,8 @@ export function pull(given: Given = {}, number = 1): PullState {
 		pull: { branch, head: from, sha: HEAD, title, body },
 		waits,
 		resolvesThreads,
+		queued,
+		gated,
 		workflows,
 		optOut,
 		routine,

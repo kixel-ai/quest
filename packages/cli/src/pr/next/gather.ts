@@ -68,6 +68,10 @@ export interface PullState {
 	waits: CheckedWait[];
 	/** Whether its base refuses a head with unresolved review threads. */
 	resolvesThreads: boolean;
+	/** Whether its base has a merge queue or `quest land`, which tests the head again before landing. */
+	queued?: boolean;
+	/** Whether its base has a merge queue, `quest land`, required check, or required workflow. */
+	gated?: boolean;
 	/** The workflow files on its base, which say where a required check runs. */
 	workflows: readonly string[];
 	/** Why its base lands nothing without a maintainer's pick, or null when it does. */
@@ -229,6 +233,8 @@ export async function gather(
 				const needs = await requirements(reader, repository, branch);
 				const parkable = branch === defaultBranch && parkedLanding(needs) !== null;
 				const resolvesThreads = needs.resolvesThreads;
+				const queued = needs.mergeQueue || needs.landApps.length > 0;
+				const gated = queued || needs.checks.length > 0 || needs.workflows.length > 0;
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
 				const read = commitReader((args) => git(root, args), tip);
 				const optOut = autoMergeOptOut(read);
@@ -237,6 +243,8 @@ export async function gather(
 					branch,
 					{
 						resolvesThreads,
+						queued,
+						gated,
 						workflows: workflowsAt(root, tip),
 						optOut,
 						guard: reviewGuard(read),
@@ -335,6 +343,8 @@ export async function gather(
 				...(only && { shown: status.get(sweep.number)! }),
 				waits: handed.get(sweep.url)?.waits ?? [],
 				resolvesThreads: at?.resolvesThreads ?? false,
+				queued: at?.queued ?? false,
+				gated: at?.gated ?? false,
 				workflows: at?.workflows ?? [],
 				optOut: at?.optOut ?? null,
 				conventionalTitles: at?.titles ?? null,

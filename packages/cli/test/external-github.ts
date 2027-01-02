@@ -47,6 +47,8 @@ export class ExternalGitHub extends FakeGitHub {
 	readonly unmodeled: string[] = [];
 	/** Each commit's statuses, newest last. */
 	private readonly statuses = new Map<string, Status[]>();
+	/** Optional review decision override per PR number (e.g. `CHANGES_REQUESTED`). */
+	readonly reviewDecisions = new Map<number, string | null>();
 	private posted = 0;
 
 	constructor(override readonly bare: string) {
@@ -280,7 +282,7 @@ export class ExternalGitHub extends FakeGitHub {
 			headRefOid: head,
 			mergeable: "MERGEABLE",
 			mergeStateStatus: pull.draft ? "DRAFT" : "CLEAN",
-			reviewDecision: null,
+			reviewDecision: this.reviewDecisions.get(number) ?? null,
 			isMergeQueueEnabled: false,
 			isInMergeQueue: false,
 			mergeQueueEntry: null,
@@ -333,7 +335,28 @@ export class ExternalGitHub extends FakeGitHub {
 			},
 			object: ({ expression, oid }: Node) => {
 				if (oid !== undefined) return this.commit(this.sha(String(oid)));
-				const text = this.text(String(expression));
+				const expr = String(expression);
+				const at = expr.indexOf(":");
+				const [revision, path] = [expr.slice(0, at), expr.slice(at + 1)];
+				const listed = git(this.bare, "ls-tree", revision, path);
+				if (listed === "") return null;
+				if (listed.split(" ")[1] === "tree") {
+					const entries = git(this.bare, "ls-tree", `${revision}:${path}`)
+						.split("\n")
+						.filter(Boolean)
+						.map((line) => {
+							const [meta, name] = line.split("\t") as [string, string];
+							const type = meta.split(" ")[1]!;
+							const text = type === "blob" ? this.text(`${revision}:${path}/${name}`) : null;
+							return {
+								name,
+								type,
+								object: text === null ? null : { __typename: "Blob", text, isTruncated: false, isBinary: false },
+							};
+						});
+					return { __typename: "Tree", entries };
+				}
+				const text = this.text(expr);
 				return text === null ? null : { __typename: "Blob", text, isTruncated: false, isBinary: false };
 			},
 		};

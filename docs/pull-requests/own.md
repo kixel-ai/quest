@@ -281,7 +281,12 @@ review status left to a maintainer.
 it creates is the queue signal, so a queued PR shows no hold. It refuses while
 another session holds the PR, and releases this session’s hold after the checks pass. It needs the full 40-character
 head SHA and refuses once the head moves, or while any check on it that
-counts in `quest pr status` failed, required or not, naming each; pending checks do not block.
+counts in `quest pr status` failed, required or not, naming each; required
+pending checks do not block. Without `--pick`, automatic landing also refuses
+when the base sets `[repo] auto_merge = false`, when GitHub reports
+`changes_requested`, when an optional check is still running on a base without a
+queue, or when an ungated base has a PR workflow matching the PR's changed files
+whose checks have not reported yet (unless it is a `quest-park/*` PR).
 Disarm an existing auto-merge request and pick again if its head differs or
 cannot be verified, or if the Quest-managed queue needs a missing head pin.
 It also refuses a head that fails `quest check --no-stubs --base <base> --branch
@@ -295,7 +300,7 @@ cannot modify, since the head's own build could skip the check. A head without
 quests skips it when the base or its merge base has none, and one whose quest
 documents cannot be read is refused. While the base requires an approval the PR lacks, such as an
 online reviewer's that a ruleset requires (GitHub's review decision is
-`review_required` or `changes_requested`), it only arms auto-merge, which waits
+`review_required`, or `changes_requested` with `--pick`), it only arms auto-merge, which waits
 for the approval, and refuses where nothing would wait, since an admin's token
 would merge or enqueue past the requirement.
 It also refuses while a [signal](../merge-queue.md#signals-that-hold-a-head) holds the head,

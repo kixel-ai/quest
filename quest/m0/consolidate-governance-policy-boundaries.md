@@ -8,7 +8,7 @@ Close the live `INSTRUCTIONS` allowlist gaps (`#3116`) and `#3104`'s narrowed `q
 - **Guard all `[repo]` autonomy and exemption keys (`packages/core/src/manifest-decisions.ts`):** Protect the explicit key list `decisions`, `review`, `auto_merge`, `merge`, `stable`, and `conventional_titles` on every landing path—leaving routine manifest keys (`cache`, `task_cache`, `invalidate_all`, `shell`) pick-free per `docs/decisions/2026-11-28-decision-and-review-bar.md`—and amend `docs/decisions/2026-11-28-decision-and-review-bar.md` and `docs/pull-requests/own.md:140`.
 - **Hold-lock & settlement hardening (`hold-lock.ts`, `writes.ts`):** Enforce `requireWriter()` unconditionally before `contest()` on crash-restart in `packages/cli/src/pr/hold-lock.ts:132-195` (adding non-writer/revoked-writer adversaries in `hold-lock.test.ts`), and re-verify `meta.base.ref` inside `patchBody` in `packages/cli/src/pr/writes.ts:189-196`.
 
-Non-goals: moving existing policy files into `policy/` before fleet binaries carry the `policy/` globs (sequenced in `/quest/m1/move-governance-guards-into-policy-dirs.md`), guarding non-security `[repo]` cache/shell keys, or unifying `evaluatePr` landing modes (`/quest/m0/unify-landing-gates-and-unreported-checks.md`).
+Non-goals: moving existing policy files into `policy/` before fleet binaries carry the `policy/` globs (sequenced in `/quest/m1/move-governance-guards-into-policy-dirs.md`), guarding non-security `[repo]` cache/shell keys, or unifying `evaluatePr` landing modes.
 
 ## Plan
 
@@ -35,4 +35,3 @@ Decided 2027-01-02 (maintainer, `/quest-plan` PR audit): ✅ consolidate governa
 ## Related
 
 - [Move governance guards into protected policy directories with a mechanical boundary test](/quest/m1/move-governance-guards-into-policy-dirs.md) - post-rollout move + mechanical import boundary test after the `policy/` globs ship
-- [Unify evaluatePr unpicked-landing gates and unreported-check handling](/quest/m0/unify-landing-gates-and-unreported-checks.md) - sibling trust-boundary quest closing landing-mode divergences

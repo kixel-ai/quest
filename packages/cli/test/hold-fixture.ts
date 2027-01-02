@@ -51,6 +51,8 @@ export class FakePull {
 	questText = "# [S] Example\n\n## Goal\n\nShip.\n";
 	/** The base branch's `quest.toml`, or null when the repository has none. */
 	manifestText: string | null = null;
+	/** The base branch's `.github/workflows` files, by file name. */
+	workflows: Record<string, string> = {};
 	/** The base branch's release-plz config, by file name, when it has one. */
 	releasePlz: string | null = null;
 	/** The PR's author as GitHub's REST API shows it. */
@@ -330,6 +332,14 @@ export class FakePull {
 						},
 					},
 				});
+			if (query.includes("query BaseWorkflows(")) {
+				const entries = Object.entries(this.workflows).map(([name, text]) => ({
+					name,
+					type: "blob",
+					object: { text, isTruncated: false },
+				}));
+				return json(200, { data: { repository: { object: entries.length === 0 ? null : { entries } } } });
+			}
 			if (query.includes("query FileTexts(")) {
 				const vars = (body.variables ?? {}) as Record<string, string>;
 				const repository: Record<string, { text: string; isTruncated: false } | null> = {};

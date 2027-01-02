@@ -68,6 +68,8 @@ export interface Snapshot {
 	branch: string;
 	head: string;
 	mergeState: string;
+	/** GitHub's review decision (`approved`, `changes_requested`, `review_required`), or null when none applies. */
+	reviewDecision: string | null;
 	/**
 	 * The base requires an approval the PR lacks, such as an online reviewer's that a ruleset requires. An admin's
 	 * token may merge or enqueue past it, so only auto-merge, which waits for it, may pick such a head.
@@ -236,6 +238,7 @@ function snapshotOf(row: ObjectValue): Snapshot {
 		branch: string(row.headRefName),
 		head: string(row.headRefOid),
 		mergeState: string(row.mergeStateStatus),
+		reviewDecision: row.reviewDecision == null ? null : string(row.reviewDecision).toLowerCase(),
 		unapproved: lacksApproval(row.reviewDecision),
 		queue: row.isMergeQueueEnabled === true,
 		queued: row.isInMergeQueue === true,

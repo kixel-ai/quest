@@ -8,6 +8,7 @@ import {
 	type LandFacts,
 	type QueueFacts,
 	type TriageFacts,
+	UNPICKED_SHARED_GATES,
 } from "../src/pr-policy";
 
 const HEAD = "a".repeat(40);
@@ -83,6 +84,12 @@ const base: Partial<LandFacts> = {
 	manualPick: false,
 	landPick: false,
 	orchestratorDecisions: false,
+	optOut: null,
+	queued: false,
+	gated: true,
+	expectsPrChecks: false,
+	parks: false,
+	reviewOnHead: true,
 };
 
 type GeneratedFacts = {
@@ -175,12 +182,13 @@ const factsArbitrary: fc.Arbitrary<GeneratedFacts> = fc.record({
 });
 
 function makeFacts(given: GeneratedFacts): LandFacts & QueueFacts {
-	return {
+	const facts = {
 		...base,
 		...given,
 		checks: {
 			failing: given.failed ? [check("CI")] : [],
 			pending: given.pending ? [check("CI")] : [],
+			passed: 2,
 		},
 		reviewDecision: given.reviewDecision,
 		signals: given.signals
@@ -196,6 +204,7 @@ function makeFacts(given: GeneratedFacts): LandFacts & QueueFacts {
 		destructiveMigration: given.destructiveMigration ? "it drops stored data" : null,
 		repoDecisions: given.repoDecisions ? "changes decision owner" : null,
 	} as LandFacts & QueueFacts;
+	return facts;
 }
 
 const codes = (verdict: { blockers: readonly { code: string }[] }) => verdict.blockers.map(({ code }) => code);
@@ -428,6 +437,257 @@ test("automatic landing is a stricter subset of manual landing", () => {
 		}),
 		{ seed: 0, numRuns: 1_000 },
 	);
+});
+
+test("triage, CLI auto-enqueue, and automatic landing are bidirectionally consistent on every shared gate", () => {
+	const cleanShared = {
+		...base,
+		...triageBase,
+		checks: { state: "success", passed: 2, failing: [], pending: [], expected: [] },
+		files: ["src/a.ts"],
+		inBase: true,
+		gated: true,
+		queued: false,
+		expectsPrChecks: false,
+		ambiguousMethod: false,
+		parks: false,
+		reviewOnHead: true,
+		unreviewed: null,
+		uncleared: null,
+		trusted: true,
+	};
+	type SharedToggle = {
+		gate: (typeof UNPICKED_SHARED_GATES)[number];
+		patch: Partial<LandFacts> & {
+			enqueueFiles?: EnqueueFacts["files"];
+			triageFiles?: string[];
+			triageChecks?: TriageFacts["checks"];
+			reviewRecord?: TriageFacts["reviewRecord"];
+		};
+	};
+	const file = (path: string, change: "added" | "modified" | "removed" | "renamed" = "modified", added = "") => ({
+		path,
+		previous: null,
+		change,
+		added,
+	});
+	const toggles: SharedToggle[] = [
+		{ gate: "auto_merge_off", patch: { optOut: "the base's quest.toml sets [repo] auto_merge = false" } },
+		{ gate: "awaiting_pick", patch: { awaitingPick: true } },
+		{ gate: "maintainer_wait", patch: { body: "## Waiting\n\n- [x] Maintainer: done\n" } },
+		{ gate: "held", patch: { holds: [{ label: "quest:active" }] } },
+		{
+			gate: "caused_by",
+			patch: { body: "## Caused by\n\n- [o/r#3](https://github.com/o/r/pull/3) - broke it\n" },
+		},
+		{ gate: "conventional_title", patch: { title: "Add x", titlePolicy: "release-plz.toml" } },
+		{ gate: "afk_unsure", patch: { afkUnsure: 1 } },
+		{
+			gate: "failed_checks",
+			patch: {
+				checks: { failing: [check("CI")], pending: [], passed: 2 },
+				triageChecks: { state: "failure", failing: [check("CI")], pending: [], expected: [], passed: 2 },
+			},
+		},
+		{
+			gate: "checks_pending",
+			patch: {
+				queued: false,
+				checks: { failing: [], pending: [check("CI", false)], passed: 1 },
+				triageChecks: { state: "pending", failing: [], pending: [check("CI", false)], expected: [], passed: 1 },
+			},
+		},
+		{
+			gate: "checks_unreported",
+			patch: {
+				gated: false,
+				queued: false,
+				expectsPrChecks: true,
+				checks: { failing: [], pending: [], passed: 1 },
+				triageChecks: { state: "success", failing: [], pending: [], expected: [], passed: 1 },
+			},
+		},
+		{ gate: "changes_requested", patch: { reviewDecision: "changes_requested" } },
+		{
+			gate: "signal",
+			patch: { signals: [{ kind: "finding", url: "https://example.test/signal", author: "reviewer", text: "fix" }] },
+		},
+		{ gate: "decisions_pending", patch: { decisions: "pending", body: "## Review\n\n- `pick` `a.ts:1`: choose\n" } },
+		{
+			gate: "ask_first",
+			patch: {
+				askFirst: ["pivot"],
+				reviewRecord: { state: "current", head: HEAD, askFirst: ["pivot"] },
+			},
+		},
+		{ gate: "breaking", patch: { title: "feat!: break" } },
+		{
+			gate: "repo_decisions",
+			patch: {
+				repoDecisions: "it changes [repo] decisions",
+				enqueueFiles: [file("quest.toml")],
+				triageFiles: ["quest.toml"],
+			},
+		},
+		{
+			gate: "agent_rules",
+			patch: {
+				agentRules: "it changes AGENTS.md, which steers agents",
+				enqueueFiles: [file("AGENTS.md")],
+				triageFiles: ["AGENTS.md"],
+			},
+		},
+		{
+			gate: "protected_path",
+			patch: {
+				protectedPath: "it changes .github/workflows/ci.yml",
+				enqueueFiles: [file(".github/workflows/ci.yml")],
+				triageFiles: [".github/workflows/ci.yml"],
+			},
+		},
+		{
+			gate: "quest_drop",
+			patch: {
+				questDrop: "it drops quest/m0/old.md",
+				enqueueFiles: [file("quest/m0/old.md", "removed")],
+				triageFiles: ["quest/m0/old.md"],
+			},
+		},
+		{
+			gate: "destructive_migration",
+			patch: {
+				destructiveMigration: "migrations/001.sql drops or truncates stored data",
+				enqueueFiles: [file("migrations/001.sql", "modified", "DROP TABLE old;")],
+				triageFiles: ["migrations/001.sql"],
+			},
+		},
+	];
+	// Every gate in UNPICKED_SHARED_GATES must be explicitly proven.
+	expect(toggles.map(({ gate }) => gate).sort()).toEqual([...UNPICKED_SHARED_GATES].sort());
+
+	const evalAll = (patches: readonly SharedToggle[]) => {
+		const merged = Object.assign({}, cleanShared, ...patches.map(({ patch }) => patch));
+		const triageFacts = {
+			...merged,
+			checks: merged.triageChecks ?? merged.checks,
+			files: merged.triageFiles ?? ["src/a.ts"],
+		} as unknown as TriageFacts;
+		const enqueueFacts = {
+			...merged,
+			checks: merged.triageChecks ?? merged.checks,
+			files: merged.enqueueFiles ?? [file("src/a.ts")],
+		} as unknown as EnqueueFacts;
+		const autoFacts = merged as unknown as LandFacts;
+		return {
+			triage: evaluatePr(triageFacts, "triage"),
+			enqueue: evaluatePr(enqueueFacts, "cli_auto_enqueue"),
+			auto: evaluatePr(autoFacts, "auto_land"),
+		};
+	};
+
+	// Clean baseline lands in all three modes.
+	const baseline = evalAll([]);
+	expect(baseline.triage.action).toBe("merge_candidate");
+	expect(baseline.enqueue.action).toBe("land");
+	expect(baseline.auto.action).toBe("land");
+
+	// Each individual shared gate flips all three modes from land to refuse/non-candidate with the matching code.
+	for (const toggle of toggles) {
+		const { triage, enqueue, auto } = evalAll([toggle]);
+		expect(triage.action, toggle.gate).not.toBe("merge_candidate");
+		expect(enqueue.action, toggle.gate).toBe("refuse");
+		expect(auto.action, toggle.gate).toBe("refuse");
+		expect(codes(triage), toggle.gate).toContain(toggle.gate === "maintainer_wait" ? "cleared_wait" : toggle.gate);
+		expect(codes(enqueue), toggle.gate).toContain(toggle.gate);
+		expect(codes(auto), toggle.gate).toContain(toggle.gate);
+	}
+
+	// Random subsets of shared gates preserve exact bidirectional agreement across all three modes.
+	fc.assert(
+		fc.property(fc.subarray(toggles, { maxLength: 4 }), (subset) => {
+			// Avoid combining contradictory check shapes or body fields in one synthetic PR.
+			const gates = new Set(subset.map(({ gate }) => gate));
+			if (gates.has("failed_checks") && (gates.has("checks_pending") || gates.has("checks_unreported"))) return;
+			if (gates.has("checks_pending") && gates.has("checks_unreported")) return;
+			if (
+				[gates.has("maintainer_wait"), gates.has("caused_by"), gates.has("decisions_pending")].filter(Boolean).length >
+				1
+			)
+				return;
+			if (gates.has("conventional_title") && gates.has("breaking")) return;
+			const { triage, enqueue, auto } = evalAll(subset);
+			const expected = subset.length === 0;
+			expect(triage.action === "merge_candidate").toBe(expected);
+			expect(enqueue.action === "land").toBe(expected);
+			expect(auto.action === "land").toBe(expected);
+		}),
+		{ seed: 11, numRuns: 500 },
+	);
+
+	// Documented per-mode delta 1: ungated repo with NO matching PR workflow lands in triage & auto_land, held by cli_auto_enqueue.
+	const noCi = evalAll([
+		{
+			gate: "checks_unreported",
+			patch: {
+				gated: false,
+				queued: false,
+				expectsPrChecks: false,
+				checks: { failing: [], pending: [], passed: 1 },
+				triageChecks: { state: "success", failing: [], pending: [], expected: [], passed: 1 },
+			},
+		},
+	]);
+	expect(noCi.triage.action).toBe("merge_candidate");
+	expect(noCi.auto.action).toBe("land");
+	expect(codes(noCi.enqueue)).toEqual(["checks_unreported"]);
+
+	// Documented per-mode delta 2: required pending check waits in triage, while ready & auto_land arm auto-merge.
+	const reqPending = evalAll([
+		{
+			gate: "checks_pending",
+			patch: {
+				queued: false,
+				checks: { failing: [], pending: [check("CI", true)], passed: 1 },
+				triageChecks: { state: "pending", failing: [], pending: [check("CI", true)], expected: [], passed: 1 },
+			},
+		},
+	]);
+	expect(reqPending.triage).toMatchObject({ action: "wait", blockers: [{ code: "checks_pending" }] });
+	expect(reqPending.enqueue.action).toBe("land");
+	expect(reqPending.auto.action).toBe("land");
+
+	// Queued base: optional pending check is allowed in all three modes because the queue tests before merging.
+	const queuedOpt = evalAll([
+		{
+			gate: "checks_pending",
+			patch: {
+				queued: true,
+				checks: { failing: [], pending: [check("CI", false)], passed: 1 },
+				triageChecks: { state: "pending", failing: [], pending: [check("CI", false)], expected: [], passed: 1 },
+			},
+		},
+	]);
+	expect(queuedOpt.triage.action).toBe("merge_candidate");
+	expect(queuedOpt.enqueue.action).toBe("land");
+	expect(queuedOpt.auto.action).toBe("land");
+});
+
+test("queue_tick merge-queue behavior stays unchanged for optOut, optional checks_pending, and checks_unreported", () => {
+	const queueBase: QueueFacts = {
+		...(base as QueueFacts),
+		head: HEAD,
+		picked: HEAD,
+	};
+	const extra = {
+		...queueBase,
+		optOut: "the base's quest.toml sets [repo] auto_merge = false",
+		gated: false,
+		queued: false,
+		expectsPrChecks: true,
+		reviewOnHead: true,
+		checks: { failing: [], pending: [check("CI", false)], passed: 1 },
+	} as unknown as QueueFacts;
+	expect(evaluatePr(extra, "queue_tick")).toMatchObject({ action: "land", blockers: [] });
 });
 
 test("triage and CLI auto-enqueue acceptance imply automatic landing acceptance", () => {

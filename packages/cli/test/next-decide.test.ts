@@ -118,7 +118,27 @@ const cases: [string, Given, string][] = [
 	],
 	["moved since the sweep", { head: OLD }, "wait: head_moved"],
 	["a required check running", { checks: { pending: [check("CI")] } }, "wait: checks_pending"],
-	["an optional check running", { checks: { pending: [check("CI", false)] } }, "merge_candidate: gates_passed"],
+	["an optional check running without a queue", { checks: { pending: [check("CI", false)] } }, "wait: checks_pending"],
+	[
+		"an optional check running on a queued base",
+		{ queued: true, checks: { pending: [check("CI", false)] } },
+		"merge_candidate: gates_passed",
+	],
+	[
+		"a PR workflow whose checks have not reported on an ungated base",
+		{ workflows: [PULL_WORKFLOW], checks: { passed: 1 } },
+		"wait: checks_unreported",
+	],
+	[
+		"a PR workflow whose check passed on an ungated base",
+		{ workflows: [PULL_WORKFLOW], checks: { passed: 2 } },
+		"merge_candidate: gates_passed",
+	],
+	[
+		"a repository with no workflows on an ungated base",
+		{ workflows: [], checks: { passed: 1 } },
+		"merge_candidate: gates_passed",
+	],
 	["mergeability not computed", { mergeable: "unknown" }, "wait: mergeability_unknown"],
 	// Iterates
 	["a hold proven ended", { holds: [hold], idleReason: "abandoned" }, "dispatch_iterate: abandoned_hold"],

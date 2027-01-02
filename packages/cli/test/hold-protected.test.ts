@@ -899,22 +899,27 @@ describe("merge --land of what only a person may land", () => {
 
 describe("merge --land on a base that requires an approval the head lacks", () => {
 	// An admin's token sees such a PR as mergeable past the requirement, so only auto-merge may pick it.
-	test.each(["REVIEW_REQUIRED", "CHANGES_REQUESTED"])(
-		"arms auto-merge in a merge queue, never enqueueing (%s)",
-		async (decision) => {
-			const pull = new FakePull();
-			pull.queue = true;
-			pull.mergeState = "CLEAN";
-			pull.reviewDecision = decision;
-			await land(PR, { sha: HEAD, check: clean }, pull.deps());
-			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
-			pull.reviewDecision = "APPROVED";
-			pull.autoMerge = null;
-			pull.writes.length = 0;
-			await land(PR, { sha: HEAD, check: clean }, pull.deps());
-			expect(pull.writes).toEqual([`enqueuePullRequest ${HEAD}`]);
-		},
-	);
+	// Automatic landing refuses CHANGES_REQUESTED, while a maintainer's --pick still arms auto-merge without enqueueing.
+	test.each<[string, boolean]>([
+		["REVIEW_REQUIRED", true],
+		["CHANGES_REQUESTED", false],
+	])("arms auto-merge in a merge queue, never enqueueing (%s, auto: %s)", async (decision, auto) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.mergeState = "CLEAN";
+		pull.reviewDecision = decision;
+		if (decision === "CHANGES_REQUESTED") {
+			expect(await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()))).toContain("requested changes");
+			expect(pull.writes).toEqual([]);
+		}
+		await land(PR, { sha: HEAD, auto, check: clean }, pull.deps());
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		pull.reviewDecision = "APPROVED";
+		pull.autoMerge = null;
+		pull.writes.length = 0;
+		await land(PR, { sha: HEAD, auto, check: clean }, pull.deps());
+		expect(pull.writes).toEqual([`enqueuePullRequest ${HEAD}`]);
+	});
 
 	test("never enqueues when GitHub refuses auto-merge as clean, which an admin's enqueue would bypass", async () => {
 		const pull = new FakePull();

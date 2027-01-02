@@ -449,6 +449,48 @@ export async function fileTexts(
 	return texts;
 }
 
+const BASE_WORKFLOWS = `query BaseWorkflows($owner: String!, $repo: String!, $expression: String!) {
+	repository(owner: $owner, name: $repo) {
+		object(expression: $expression) {
+			... on Tree {
+				entries {
+					name
+					type
+					object { ... on Blob { text isTruncated } }
+				}
+			}
+		}
+	}
+}`;
+
+/**
+ * The text of each `.yml`/`.yaml` workflow file under `.github/workflows` at `revision`.
+ * Returns `[]` when the directory does not exist, and skips truncated or non-text blobs.
+ */
+export async function baseWorkflows(
+	github: GitHubReader,
+	{ owner, repo }: Repository,
+	revision: string,
+): Promise<string[]> {
+	const data = await github.graphql(BASE_WORKFLOWS, {
+		owner,
+		repo,
+		expression: `${revision}:.github/workflows`,
+	});
+	const tree = data.repository == null ? null : object(data.repository).object;
+	if (tree == null) return [];
+	const entries = array(object(tree).entries ?? []);
+	const workflows: string[] = [];
+	for (const entry of entries) {
+		const name = typeof entry.name === "string" ? entry.name : "";
+		if (entry.type !== "blob" || !/\.ya?ml$/i.test(name)) continue;
+		const blob = entry.object == null ? null : object(entry.object);
+		if (blob === null || typeof blob.text !== "string" || blob.isTruncated === true) continue;
+		workflows.push(blob.text);
+	}
+	return workflows;
+}
+
 /** The PR's repository-decision change against its merge base, failing closed when GitHub cannot provide the manifest. */
 export async function repoDecisionChange(
 	github: GitHubReader,
