@@ -127,8 +127,8 @@ const REFUSED = new Set(["EACCES", "EPERM", "EUNKNOWN", "UNKNOWN"]);
 /** Actionable setup guidance for OpenSSH-refused Windows PATH junctions. */
 const CODEX_PATH_REMEDY =
 	"OpenSSH sessions cannot follow a user-created junction (EnforceRedirectionTrust); " +
-	"place an upgrade-safe non-junction launcher or package-manager shim (such as `npm install -g @openai/codex` " +
-	"or `pnpm add -g @openai/codex`) ahead of it on PATH instead of pinning a versioned releases directory";
+	"place an upgrade-safe non-junction launcher or npm shim (such as `npm install -g @openai/codex`) " +
+	"ahead of it on PATH instead of pinning a versioned releases directory";
 
 /** The first PATH entry Windows refused to look for `name` in, and the error's code. */
 function refusedEntry(

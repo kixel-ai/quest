@@ -291,19 +291,25 @@ export async function cachedReadiness(
 		const codex = reviewers.codex;
 		if (codex?.state === "ready") {
 			const signal = AbortSignal.timeout(CHECK_TIMEOUT_MS);
-			const fingerprint = await withScratch(
-				env,
-				(dir) =>
-					probeCodexFingerprint(env, dir, {
-						transport,
-						signal,
-						platform,
-						resolveExecutable,
-						resolveTarget,
-						stat,
-					}),
-				{ harness: "codex" },
-			);
+			let fingerprint: Awaited<ReturnType<typeof probeCodexFingerprint>> = null;
+			let fingerprintError: unknown;
+			try {
+				fingerprint = await withScratch(
+					env,
+					(dir) =>
+						probeCodexFingerprint(env, dir, {
+							transport,
+							signal,
+							platform,
+							resolveExecutable,
+							resolveTarget,
+							stat,
+						}),
+					{ harness: "codex" },
+				);
+			} catch (error) {
+				fingerprintError = error;
+			}
 			if (fingerprint !== null) {
 				try {
 					writeWindowsSessionReadiness(env, fingerprint, windowsContext);
@@ -311,8 +317,15 @@ export async function cachedReadiness(
 					if (publish) throw error;
 				}
 			} else if (publish) {
-				clearWindowsSessionReadiness(env, windowsContext);
-				warn?.("did not publish Windows session readiness: could not fingerprint the installed codex binary");
+				// Live codex checks already passed, so a failed or timed-out fingerprint is transient: warn and keep any
+				// existing valid record rather than clearing it.
+				const detail =
+					fingerprintError !== undefined
+						? signal.aborted
+							? ` (timed out after ${CHECK_TIMEOUT_MS / 1000}s)`
+							: ` (${fingerprintError instanceof Error ? fingerprintError.message : String(fingerprintError)})`
+						: "";
+				warn?.(`did not publish Windows session readiness: could not fingerprint the installed codex binary${detail}`);
 			}
 		} else if (publish) {
 			// Only an explicit --publish from a verified interactive desktop session clears an existing record, and

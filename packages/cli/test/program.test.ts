@@ -367,8 +367,8 @@ test.if(windows).each(CODES)("without a release, the error names the PATH entry 
 	expect(() => requireProgram("codex", env())).toThrow(
 		`codex cannot be read: Windows refused to open PATH's ${refused} (${code}), and no release outside a checkout is in ` +
 			`${join(home, RELEASES)}. OpenSSH sessions cannot follow a user-created junction (EnforceRedirectionTrust); ` +
-			"place an upgrade-safe non-junction launcher or package-manager shim (such as `npm install -g @openai/codex` " +
-			"or `pnpm add -g @openai/codex`) ahead of it on PATH instead of pinning a versioned releases directory",
+			"place an upgrade-safe non-junction launcher or npm shim (such as `npm install -g @openai/codex`) " +
+			"ahead of it on PATH instead of pinning a versioned releases directory",
 	);
 });
 

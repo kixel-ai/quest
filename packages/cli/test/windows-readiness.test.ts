@@ -1,7 +1,8 @@
 // Session-native Windows readiness publishing, freshness, anti-forgery, and SSH/fleet admission behavior.
 
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { main } from "../src/main";
@@ -87,8 +88,10 @@ test("Windows session classification separates interactive desktop, OpenSSH, Ses
 	expect(isInteractiveWindowsSession({ SESSIONNAME: "Console" }, "darwin", 1)).toBe(false);
 
 	// User identity ignores USERDOMAIN so workgroup desktop (WIN-WORKER) and OpenSSH (WORKGROUP) match.
-	expect(windowsSessionUser({ USERNAME: "Alice", USERDOMAIN: "WIN-WORKER" }, "win32")).toBe("alice");
-	expect(windowsSessionUser({ USERNAME: "alice", USERDOMAIN: "WORKGROUP" }, "win32")).toBe("alice");
+	// On native Windows, windowsSessionUser prefers os.userInfo().username over env.USERNAME when override is omitted.
+	const expectedUser = process.platform === "win32" ? userInfo().username.trim().toLowerCase() : "alice";
+	expect(windowsSessionUser({ USERNAME: "Alice", USERDOMAIN: "WIN-WORKER" }, "win32")).toBe(expectedUser);
+	expect(windowsSessionUser({ USERNAME: "alice", USERDOMAIN: "WORKGROUP" }, "win32")).toBe(expectedUser);
 	expect(windowsSessionUser({}, "win32", "DOMAIN\\Alice")).toBe("alice");
 });
 
@@ -98,7 +101,7 @@ test("readWindowsSessionReadiness accepts fresh matching records across USERDOMA
 	const env = winEnv(state);
 	const sshWorkgroupEnv = winEnv(state, { USERDOMAIN: "WORKGROUP", SSH_CONNECTION: "10.0.0.1 1234 10.0.0.2 22" });
 	const fp = sampleFingerprint(root);
-	const ctx = { platform: "win32" as const, host: HOST, arch: ARCH, now: BASE_NOW, sessionId: 1 };
+	const ctx = { platform: "win32" as const, host: HOST, user: "alice", arch: ARCH, now: BASE_NOW, sessionId: 1 };
 
 	const written = writeWindowsSessionReadiness(env, fp, ctx);
 	expect(written.version).toBe(1);
@@ -132,7 +135,11 @@ test("readWindowsSessionReadiness accepts fresh matching records across USERDOMA
 		readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, host: "OTHER-HOST", now: twoHoursLater }),
 	).toBeNull();
 	expect(
-		readWindowsSessionReadiness(winEnv(state, { USERNAME: "bob" }), fp, { ...ctx, now: twoHoursLater }),
+		readWindowsSessionReadiness(winEnv(state, { USERNAME: "bob" }), fp, {
+			...ctx,
+			user: "bob",
+			now: twoHoursLater,
+		}),
 	).toBeNull();
 	expect(readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, arch: "aarch64", now: twoHoursLater })).toBeNull();
 	expect(
@@ -402,7 +409,7 @@ fakes(
 
 		// Binary mtime change invalidates immediately on an ordinary SSH probe too.
 		expect((await cachedReadiness(sshEnv, { ...common, now: idleNow + 4000 })).codex).toEqual({ state: "ready" });
-		const bumped = new Date((idleNow + 5000) / 1000);
+		const bumped = new Date(idleNow + 5000);
 		utimesSync(codexBin, bumped, bumped);
 		expect((await cachedReadiness(sshEnv, { ...common, now: idleNow + 5000 })).codex?.state).toBe("unsupported");
 		expect(s.probes()).toHaveLength(probesAfterReview);
@@ -574,4 +581,72 @@ test("maybeRefreshWindowsReadiness refreshes immediately on Codex install/upgrad
 		}),
 	).toBe(true);
 	expect(launched).toHaveLength(3);
+});
+
+test("codex --version timeout surfaces as unavailable over SSH and preserves a valid record on --publish", async () => {
+	const root = tempDir();
+	const state = join(root, "state");
+	const codexBin = join(root, "codex.exe");
+	writeFileSync(codexBin, "binary-v1");
+	const desktopEnv = winEnv(state, { SESSIONNAME: "Console" });
+	const sshEnv = winEnv(state, { SSH_CONNECTION: "10.0.0.1 1234 10.0.0.2 22", USERDOMAIN: "WORKGROUP" });
+	const fp: CodexFingerprint = {
+		version: "codex-cli 0.180.0",
+		executable: codexBin,
+		target: codexBin,
+		mtimeMs: Math.trunc(statSync(codexBin).mtimeMs),
+		size: 9,
+	};
+	const ctx = { platform: "win32" as const, host: HOST, user: "alice", arch: ARCH, sessionId: 1, now: BASE_NOW };
+	writeWindowsSessionReadiness(desktopEnv, fp, ctx);
+	const recordPath = windowsReadinessPath(desktopEnv, ctx)!;
+	expect(existsSync(recordPath)).toBe(true);
+
+	const abortingTransport: NonNullable<NonNullable<Parameters<typeof cachedReadiness>[1]>["transport"]> = async (
+		_command,
+		_cwd,
+		_env,
+		_input,
+		options,
+	) => {
+		const aborted = new Error("aborted");
+		Object.defineProperty(options?.signal, "aborted", { value: true });
+		throw aborted;
+	};
+
+	const sshResult = await cachedReadiness(sshEnv, {
+		platform: "win32",
+		host: HOST,
+		user: "alice",
+		arch: ARCH,
+		now: BASE_NOW + 1000,
+		transport: abortingTransport,
+		resolveExecutable: () => codexBin,
+		resolveTarget: () => codexBin,
+		checked: async (harness) => ({ harness, state: "ready" as const }),
+	});
+	expect(sshResult.codex?.state).toBe("unavailable");
+
+	const warnings: string[] = [];
+	const publishResult = await cachedReadiness(desktopEnv, {
+		platform: "win32",
+		host: HOST,
+		user: "alice",
+		arch: ARCH,
+		sessionId: 1,
+		now: BASE_NOW + 2000,
+		publish: true,
+		warn: (message) => warnings.push(message),
+		transport: abortingTransport,
+		resolveExecutable: () => codexBin,
+		resolveTarget: () => codexBin,
+		checked: async (harness) => ({ harness, state: "ready" as const }),
+	});
+	expect(publishResult.codex?.state).toBe("ready");
+	expect(existsSync(recordPath)).toBe(true);
+	expect(warnings).toContainEqual(
+		expect.stringContaining(
+			"did not publish Windows session readiness: could not fingerprint the installed codex binary",
+		),
+	);
 });

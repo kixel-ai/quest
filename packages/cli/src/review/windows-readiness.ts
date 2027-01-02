@@ -276,7 +276,8 @@ async function codexVersion(
 			signal,
 		});
 		if (ran.code !== 0) return null;
-	} catch {
+	} catch (error) {
+		if (signal?.aborted) throw error;
 		return null;
 	}
 	const version = lines[0]?.trim() ?? "";

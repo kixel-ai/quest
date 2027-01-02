@@ -88,8 +88,8 @@ Quest does not bundle or start an agent. Install the native tools separately:
   An OpenSSH session cannot follow the user-created junction its standalone
   installer puts on `PATH` (`EnforceRedirectionTrust` / `EUNKNOWN`). `quest setup`
   and `quest setup status` diagnose junction-backed or refused `codex` entries on
-  `PATH`: place an upgrade-safe non-junction launcher or package-manager shim
-  (such as `npm install -g @openai/codex` or `pnpm add -g @openai/codex`) ahead
+  `PATH`: place an upgrade-safe non-junction launcher or npm shim
+  (such as `npm install -g @openai/codex`) ahead
   of it on `PATH` instead of pinning a versioned `packages\standalone\releases\<ver>\bin`
   directory. During rollout, Quest still keeps a temporary fallback to the
   newest matching-architecture release under `%CODEX_HOME%` or `%USERPROFILE%\.codex`
