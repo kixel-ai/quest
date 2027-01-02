@@ -251,7 +251,7 @@ function simulate(
 		}
 		while (arrivals[0] && arrivals[0].at <= now) {
 			const job = arrivals.shift()!;
-			// As the gate sizes it.
+			// As the gate sizes it (CPU declarations and learned peaks clamp to the host).
 			const { id } = ledger.enqueue(
 				request({
 					cpus: Math.min(job.cpus, host.cpuBudget),
@@ -431,7 +431,7 @@ test("on 24 CPUs that heavy commands fill, light ones wait only for a turn, and 
 
 test.each([
 	["more CPUs than the host has", heavy(20, 60, 12, 4 * GiB), { cpus: 8, memory: 64 }],
-	["more memory than the host has", heavy(20, 60, 4, 20 * GiB), { cpus: 32, memory: 16, baseline: 5 }],
+	["a learned peak clamped to the host's memory", heavy(20, 60, 4, 16 * GiB), { cpus: 32, memory: 16, baseline: 5 }],
 
 	[
 		"more memory than is free where an idle host has no floor",

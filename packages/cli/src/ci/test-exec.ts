@@ -585,8 +585,6 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				);
 				signals.delete(queued);
 				state = release(state, queued);
-				asked(queued);
-				if (started === undefined) request();
 				const seconds = started === undefined ? 0 : (io.now() - started) / 1000;
 				for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);
 				const status = code === 0 ? null : `exit ${code}`;
@@ -651,6 +649,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						failureTails.set(label, tail.text());
 					}
 				}
+				asked(queued);
 				schedule();
 			};
 			schedule();

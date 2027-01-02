@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { delimiter, dirname, join } from "node:path";
+import { probe } from "../src/ci/admission";
 import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_MEMORY, thisHost } from "../src/ci/gate";
 import { LeaseLedger } from "../src/ci/lease-ledger";
 import { nativeOs } from "../src/ci/manifest";
@@ -746,3 +747,71 @@ test.if(posix)("repeated failures are tracked except in CI, even for a task that
 		expect((stdout + stderr).includes("failed 2 times in a row")).toBe(tracked);
 	}
 });
+
+test.if(posix)(
+	"an uncached task declaring memory above host capacity fails immediately without blocking siblings or probe, while a cached pass still replays",
+	async () => {
+		const GiB = 2 ** 30;
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml":
+				task("oversized", "echo ran-oversized", 'memory = "45G"\npaths = ["quest.toml"]') +
+				task("sibling", "echo ran-sibling", 'paths = ["quest.toml"]'),
+		});
+		const state = tempDir();
+		const ledger = testLedger(undefined, state);
+		const runningId = hold(ledger, { cpus: 4, predictedBytes: 4 * GiB });
+		thisHost.memory = () => ({ total: 32 * GiB, available: 24 * GiB });
+
+		const out = await run(dir, { XDG_STATE_HOME: state });
+		expect(out.code).toBe(1);
+		expect(out.started).toEqual(["sibling"]);
+		expect(out.stdout).toBe("sibling   | ran-sibling\n");
+		expect(out.stderr).toContain(
+			"oversized | quest: this command declares 45 GiB of memory, but this host has 32 GiB usable",
+		);
+		expect(out.stderr).toContain("quest: oversized failed");
+		expect(out.stderr).toContain("quest: sibling passed");
+		expect(ids(ledger)).toEqual([runningId]);
+		expect(probe({ host: thisHost, ledger, notice: () => {} })).toMatchObject({
+			ready: true,
+			reason: null,
+			cpu: { running: 1, queued: 0 },
+		});
+
+		// Under --fail-fast, an immediate refusal records failure before requesting an independent sibling batch.
+		const fastFail = await run(
+			repository({
+				"quest.toml":
+					task("oversized", "echo never", 'memory = "45G"') + task("independent", "echo never", 'memory = "4G"'),
+			}),
+			{ XDG_STATE_HOME: state },
+			{ failFast: true },
+		);
+		expect(fastFail.code).toBe(1);
+		expect(fastFail.started).toEqual([]);
+		expect(fastFail.stdout).toBe("");
+		expect(fastFail.stderr).toContain("oversized   | quest: this command declares 45 GiB");
+		expect(fastFail.stderr).toContain("quest: 1 failed, 1 cancelled");
+		expect(ids(ledger)).toEqual([runningId]);
+		ledger.release(runningId);
+
+		// A cached pass populated on a larger host still replays cleanly on a smaller host.
+		const cachedDir = repository({
+			"flake.nix": "{}",
+			"quest.toml": task("big", "echo ran-big", 'memory = "45G"\npaths = ["quest.toml"]').replace("nix = false\n", ""),
+		});
+		const PATH = `${stubs().bin}${delimiter}${process.env.PATH}`;
+		const cacheHome = tempDir();
+		thisHost.memory = () => ({ total: 64 * GiB, available: 64 * GiB });
+		const warm = await run(cachedDir, { PATH, XDG_CACHE_HOME: cacheHome }, { cache: true });
+		expect(warm.code, warm.stderr).toBe(0);
+		expect(warm.started).toEqual(["big"]);
+
+		thisHost.memory = () => ({ total: 32 * GiB, available: 32 * GiB });
+		const replayed = await run(cachedDir, { PATH, XDG_CACHE_HOME: cacheHome }, { cache: true });
+		expect(replayed.code, replayed.stderr).toBe(0);
+		expect(replayed.started).toEqual([]);
+		expect(replayed.stderr).toContain("quest: big passed, cached (hit)");
+	},
+);

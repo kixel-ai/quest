@@ -7,6 +7,7 @@ import { availableParallelism, cpus, freemem, loadavg, tmpdir, totalmem } from "
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isCommandName } from "@kixel-ai/quest-core/command";
+import { Refusal } from "@kixel-ai/quest-core/errors";
 import { type GateWaited, UNMEASURED, type WaitReason } from "@kixel-ai/quest-core/host-metrics";
 import { programName, questCommand, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { logWait } from "../pr/waits";
@@ -89,7 +90,7 @@ export interface Host {
 	/** Whether a command waits for free memory even with nothing else running. */
 	idleFloor: boolean;
 	/** The memory gated commands may use, and how much of it is free now, in bytes. */
-	memory(): { total: number; available: number };
+	memory(): { total: number; available: number; capped?: boolean };
 	/** How long tasks stall for memory, or null or absent where nothing measures it, as off Linux. */
 	memoryPressure?(): Pressure | null;
 	/** How contended its CPUs are, whatever uses them, or null where nothing measures it, as on Windows. */
@@ -167,9 +168,7 @@ export const thisHost: Host = {
 		const total = totalmem();
 		if (process.platform === "darwin") return { total, available: readDarwinMemory() };
 		if (process.platform !== "linux") return { total, available: freemem() };
-		const cap = cgroupMemory();
-		const available = linuxMemory(readFileSync("/proc/meminfo", "utf8"));
-		return { total: Math.min(total, cap.total), available: Math.min(available, cap.available) };
+		return linuxHostMemory(total, linuxMemory(readFileSync("/proc/meminfo", "utf8")), cgroupMemory());
 	},
 	pressure() {
 		if (process.platform === "linux") return linuxPressure();
@@ -179,6 +178,19 @@ export const thisHost: Host = {
 		return process.platform === "linux" ? cgroupMemoryPressure() : null;
 	},
 };
+
+/** Combine Linux physical memory with any cgroup v2 cap on the slice gated commands run in. */
+export function linuxHostMemory(
+	physical: number,
+	available: number,
+	cap: { total: number; available: number },
+): { total: number; available: number; capped?: boolean } {
+	return {
+		total: Math.min(physical, cap.total),
+		available: Math.min(available, cap.available),
+		...(cap.total < physical ? { capped: true } : {}),
+	};
+}
 
 /**
  * Linux's available memory from `/proc/meminfo`, or none once the host nears systemd-oomd's swap kill, which takes both
@@ -416,7 +428,7 @@ export function schedule(host: Host, leases: Lease[], own: Lease, now: number): 
 	const alone = running.length + ahead.length === 0;
 	const stalled = memorySaturated(host.memoryPressure?.() ?? null);
 	const head = priority ? undefined : [...ahead].sort((a, b) => Number(b.priority) - Number(a.priority))[0];
-	let sampledMemory: { total: number; available: number } | undefined;
+	let sampledMemory: ReturnType<Host["memory"]> | undefined;
 	const readMemory = () => (sampledMemory ??= host.memory());
 	/** Whether it may start ahead of those waiting, given why it would otherwise wait. */
 	const orBackfill = (reason: WaitReason): Verdict =>
@@ -487,7 +499,7 @@ export function headFitsWithoutBackfills(
  */
 function backfills(
 	host: Host,
-	readMemory: () => { total: number; available: number },
+	readMemory: () => ReturnType<Host["memory"]>,
 	own: Lease,
 	head: Lease,
 	ahead: Lease[],
@@ -555,7 +567,7 @@ export function withHostSample<T>(
 	// Capture cpuBudget and idleFloor once outside BEGIN IMMEDIATE so os.cpus() never runs under the SQLite write lock.
 	const { cpuBudget, idleFloor } = host;
 	let sealed = false;
-	let memory: { total: number; available: number } | undefined;
+	let memory: ReturnType<Host["memory"]> | undefined;
 	let pressure: Pressure | null | undefined;
 	let memoryPressure: Pressure | null | undefined;
 	let preSample: LedgerSample | undefined;
@@ -712,23 +724,52 @@ export async function admit(
 	}
 }
 
+/** Format `declared > usable` in human-readable units without rounding both sides to the same string. */
+function formatMemoryPair(declared: number, usable: number): [string, string] {
+	const format = (bytes: number, unit: number, label: string, digits: number) =>
+		`${Number((bytes / unit).toFixed(digits))} ${label}`;
+	for (const [unit, label, precisions] of [
+		[2 ** 30, "GiB", [1, 2, 3]],
+		[2 ** 20, "MiB", [0, 1, 2]],
+		[2 ** 10, "KiB", [0, 1]],
+	] as const) {
+		if (declared < unit || (usable > 0 && usable < unit / 10)) continue;
+		for (const digits of precisions) {
+			const a = format(declared, unit, label, digits);
+			const b = format(usable, unit, label, digits);
+			if (a !== b) return [a, b];
+		}
+	}
+	return [`${declared} B`, `${usable} B`];
+}
+
+/** Refuse an explicit memory declaration that exceeds what this host can ever offer. */
+function refuseOversizedMemory(declared: number, { total, capped }: ReturnType<Host["memory"]>): void {
+	if (declared <= total) return;
+	const [requested, usable] = formatMemoryPair(declared, total);
+	const limit = capped ? " (bounded by Linux cgroup memory.high/memory.max)" : "";
+	throw new Refusal(
+		`this command declares ${requested} of memory, but this host has ${usable} usable${limit}; ` +
+			"lower the declared memory or run on a host with more usable memory",
+	);
+}
+
 /**
- * What a command reserves on `host`: what it declares, else at least its default share. More than the
- * host has is cut to all of it, which nothing then runs beside.
+ * What a command reserves on `host`: what it declares, else at least its default share. Explicit
+ * memory above what the host has is refused; CPUs and learned peaks still clamp to the host.
  */
 function sized(
 	{ host = thisHost, cpus, memory, quick }: GateOptions,
 	profile: MemoryProfile | undefined,
 	say: GateRun["say"],
+	hostMemory = host.memory(),
 ) {
-	const { total } = host.memory();
+	const { total } = hostMemory;
+	if (memory !== undefined) refuseOversizedMemory(memory, hostMemory);
 	const declaredLight = quick || (memory !== undefined && memory <= LIGHT_MEMORY);
 	const baseline = declaredLight ? LIGHT_MEMORY : commandMemory(total);
 	cpus ??= declaredLight ? LIGHT_CPUS : COMMAND_CPUS;
 	if (memory === undefined) memory = Math.max(baseline, profiling(say, () => profile?.prediction(total)) ?? 0);
-	const GiB = (bytes: number) => `${Number((bytes / 2 ** 30).toFixed(1))} GiB`;
-	if (memory > total)
-		say(`quest gate: this command reserves ${GiB(memory)}, but the host has ${GiB(total)}, so it reserves all of it`);
 	if (cpus > host.cpuBudget)
 		say(`quest gate: this command reserves ${cpus} CPUs, but the host has ${host.cpuBudget}, so it reserves them all`);
 	return {
@@ -833,6 +874,9 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	// An explicit reservation is the caller's call.
 	const sub = options.cpus === undefined && options.memory === undefined ? ungatedSubcommand(command) : undefined;
 	if (sub !== undefined) return ungated(command, options, sub);
+	const host = options.host ?? thisHost;
+	const initialMemory = options.memory !== undefined ? host.memory() : undefined;
+	if (initialMemory !== undefined) refuseOversizedMemory(options.memory!, initialMemory);
 	const { env = process.env, say = toStderr } = options.run ?? {};
 	const ledger = new LeaseLedger({ env });
 	// A nested gate runs inside the already admitted command, which its outermost gate logs. One whose lease this ledger
@@ -869,7 +913,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 				say,
 				() => new MemoryProfile(env, directory, command, options.profileKey, source?.repository),
 			);
-		const { baseline, reservation } = sized(options, profile, say);
+		const { baseline, reservation } = sized(options, profile, say, initialMemory);
 		const turn = reservation.light ? undefined : options.run?.heavy?.();
 		if (turn) {
 			// A whole suite can turn out heavier than declared. Reopen on use instead of holding two

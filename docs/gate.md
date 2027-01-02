@@ -40,9 +40,10 @@ variables a gated build was given.
 A nested gate, inside an already admitted command, runs on that command's
 reservation, at once, one at a time. Any beside it, such as the tasks of a
 `quest test` in the pre-push hook of a gated `git push`, waits for room of its
-own, or until the one before it ends, so a full host still makes progress. A
-nested command that declares more than the one around it raises that reservation
-while it runs. A nested gate that inherits its enclosing reservation gets the
+own, or until the one before it ends, so a full host still makes progress. A nested command that declares more CPUs than the one around it raises that
+reservation while it runs (clamped to the host's CPU budget); one that declares
+more memory raises it only up to the host's usable memory, and is refused
+before queueing when its explicit memory declaration exceeds usable host memory. A nested gate that inherits its enclosing reservation gets the
 enclosing holder's effective `QUEST_GATE_CPUS` (keeping a larger outer count or
 raising a smaller one, clamped to the host's CPU budget); a concurrent sibling
 that takes its own reservation gets its own count. Ungated subcommands acquire
@@ -92,17 +93,26 @@ share (including idle surplus and overcommit scaling). A
 light without declaring anything, unless it is a Cargo workspace task or uses the
 `mbx` cache.
 
-A command that declares more than the host has says so and reserves all of it.
+A command that declares more `--cpus` (or `quest.toml` `cpus`) than the host's
+CPU budget warns on stderr and reserves the host's full CPU budget. By contrast,
+an explicit `--memory` flag or `quest.toml` `memory` declaration above the
+host's usable memory (including Linux cgroup `memory.high`/`memory.max` limits)
+is refused at once before queueing or taking a lease—exiting `3` from `quest
+gate`, or failing an uncached `quest test` task while still replaying cached
+passes—naming both declared and usable memory (and whether a Linux cgroup cap
+bounded it). Check `memory.total` in `quest admit --probe` (or `quest gate
+status`) before dispatching work with high declared memory.
 
 ### Local peak memory
 
-An explicit `--memory` or `quest.toml` `memory` always wins. Otherwise Quest
-reserves at least the default above (1 GiB for a light task) or the 90th
-percentile of the last 20 measured peaks plus 10%, whichever is greater. It
-rounds up to whole bytes and caps the reservation at the host's usable memory,
-including Linux cgroup limits. Even one sample counts. Learning never reduces
-CPU reservations or qualifies a command to pass others in line. A light task
-whose prediction grows past 1 GiB loses that privilege.
+An explicit `--memory` or `quest.toml` `memory` always wins (and is refused
+above usable host memory, as above). Otherwise Quest reserves at least the
+default above (1 GiB for a light task) or the 90th percentile of the last 20
+measured peaks plus 10%, whichever is greater. It rounds up to whole bytes and
+caps the learned reservation at the host's usable memory, including Linux cgroup
+limits, never refusing a peak learned on this host. Even one sample counts.
+Learning never reduces CPU reservations or qualifies a command to pass others in
+line. A light task whose prediction grows past 1 GiB loses that privilege.
 
 On Linux, Quest samples the command's systemd scope. It keeps the most memory in
 use minus active and inactive file cache, plus swap. Short spikes between samples can be missed. On Windows the Job
