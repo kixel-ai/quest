@@ -44,6 +44,5 @@ Decided 2027-01-02 (orchestrator, `/quest-import` triage): ✅ publish each host
 
 ## Related
 
-- [Fix quest models --route --passed lead ordering and slim quest-core experiments](/quest/m1/fix-models-route-lead-ordering.md) - related writer-routing lead ordering and experiment plumbing
 - [Replace Windows Codex runtime release scraper with setup-time PATH and session-native readiness](/quest/m1/windows-setup-codex-and-session-readiness.md) - related host readiness and probe work
 - [Update coordinator and review skills for --settle and readOnly --review-hosts](/quest/m1/update-coordinator-skills-post-rollout.md) - sibling coordinator skill update quest
