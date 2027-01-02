@@ -89,10 +89,9 @@ naming `` `quest context` ``), and nothing elsewhere. It also adds:
 - Codex shell polling guidance (`yield_time_ms`), runaway-session rotation
   notices when flagged, and a warning when skill stubs have findings.
 
-At session startup Quest loads no rule files itself: Claude Code reads
-`.claude/rules/`, and Codex reads its own instruction files (`AGENTS.md` and
-overrides) from the project root down to its working directory. Claude Code's
-write hook may inject a nested `AGENTS.md` for the target path before an edit.
+Quest loads no rule files itself: Claude Code reads `.claude/rules/`, and Codex
+reads its own instruction files (`AGENTS.md` and overrides) from the project
+root down to its working directory.
 
 A new session's `SessionStart` (startup or clear) and a Claude Code
 `SubagentStart` also record the GitHub repositories the checkout's `origin`
@@ -239,10 +238,6 @@ queue the session's [record](telemetry/session-records.md) and start a flush.
 Claude Code's `PreToolUse` hook appends the calling agent's ID as a hidden
 `--claude-session` argument to each `quest records route` call, in pipelines, lists, and multiline scripts too, and
 denies one inside an `sh -c` script.
-Its write-tool calls (`Edit`, `Write`, `MultiEdit`, and `NotebookEdit`) also
-inject unread nested `AGENTS.md` files for the target path, in root-to-parent
-order. The state is per Claude session and resets on clear or compaction, so
-rerun `quest setup` after upgrading Quest to install this matcher.
 Codex's trusted `PreToolUse` hook checks the literal routing and role arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.

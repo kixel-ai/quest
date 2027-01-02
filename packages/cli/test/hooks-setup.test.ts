@@ -117,8 +117,7 @@ test("setup replaces an earlier version's entries, including one sharing a group
 	expect(settings.hooks.PreToolUse).toEqual([
 		{ matcher: "Bash", hooks: [theirs] },
 		{
-			matcher:
-				"Bash|PowerShell|AskUserQuestion|Edit|Write|MultiEdit|NotebookEdit|mcp__t3-code__delegate_task|mcp__t3-code__tool_call",
+			matcher: "Bash|PowerShell|AskUserQuestion|mcp__t3-code__delegate_task|mcp__t3-code__tool_call",
 			hooks: [ours],
 		},
 	]);

@@ -1,15 +1,16 @@
 // `quest hook` for Claude Code and Codex: one case per event.
 
-import { readStarted } from "../../review/routing";
+import { existsSync } from "node:fs";
+import { readSessionStart, readStarted, saveSessionStart } from "../../review/routing";
 import { version } from "../../sys/version";
 import { isCachedRunawaySession } from "../../telemetry/health";
-import { queue, TranscriptNotFoundError } from "../../telemetry/queue";
+import { queue, TranscriptNotFoundError, transcriptStart } from "../../telemetry/queue";
 import { cachedStale } from "../../telemetry/release";
 import { languageContext, repositoryContext } from "../context";
 import { attended, broken, callSyntax, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
-import { CLAUDE_DELEGATE, CLAUDE_TOOL_CALL, claudeRoute, isClaudeMcp, routeCalls } from "./claude";
+import { CLAUDE_DELEGATE, CLAUDE_TOOL_CALL, claudeRoute, routeCalls } from "./claude";
 import {
 	CODEX_DELEGATE,
 	CODEX_POLL_RULE,
@@ -19,7 +20,6 @@ import {
 	questionDenied,
 	reachHead,
 } from "./codex";
-import { nestedAgentsContext, resetNestedAgents } from "./nested-agents";
 import { delegationDenied, keepStart } from "./shared";
 import type { HookDependencies, HookInput } from "./types";
 
@@ -58,16 +58,11 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		case "SubagentStart": {
 			const harness = deps.codex === true ? "codex" : "claude";
 			let lifecycleNotice: string | undefined;
-			if (
-				!deps.codex &&
-				event === "SessionStart" &&
-				(value.source === "clear" || value.source === "compact") &&
-				typeof value.session_id === "string"
-			)
+			if (!deps.codex && event === "SessionStart" && typeof value.session_id === "string")
 				try {
-					resetNestedAgents(deps.env, harness, value.session_id);
+					saveSessionStart(deps.env, harness, value.session_id, deps.entry);
 				} catch (error) {
-					lifecycleNotice = `quest: cannot reset nested AGENTS.md state: ${error instanceof Error ? error.message : String(error)}`;
+					lifecycleNotice = `quest: cannot keep that Claude session's start marker: ${error instanceof Error ? error.message : String(error)}`;
 				}
 			const root = questRoot(value.cwd);
 			if (root === null) return "";
@@ -159,28 +154,6 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				}
 			}
 			if (inside || reached !== null) {
-				if (
-					inside &&
-					!deps.codex &&
-					(value.tool_name === "Edit" ||
-						value.tool_name === "Write" ||
-						value.tool_name === "MultiEdit" ||
-						value.tool_name === "NotebookEdit")
-				) {
-					try {
-						const context = nestedAgentsContext(
-							value as Required<Pick<HookInput, "cwd" | "tool_name" | "tool_input">> &
-								Pick<HookInput, "session_id" | "agent_id">,
-							deps.env,
-							questRoot(value.cwd)!,
-						);
-						if (context !== undefined) return respond({ additionalContext: context });
-					} catch (error) {
-						return respond({
-							additionalContext: `quest: nested AGENTS.md injection unavailable: ${error instanceof Error ? error.message : String(error)}`,
-						});
-					}
-				}
 				// Both harnesses send the directory the call runs in as `cwd`, a Codex call's own `workdir` included.
 				const { command } = value.tool_input;
 				const shell = value.tool_name === "Bash" || value.tool_name === "PowerShell";
@@ -255,6 +228,13 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	const quiet = value.hook_event_name === "SessionEnd";
 	let notices: string[];
 	try {
+		if (
+			quiet &&
+			harness === "claude" &&
+			readSessionStart(deps.env, harness, session) !== null &&
+			!existsSync(transcript)
+		)
+			transcriptStart(harness, transcript);
 		const queued = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env, { quiet, entry: deps.entry });
 		notices = queued.notices;
 		if (queued.queued) deps.flush?.();
@@ -263,8 +243,8 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 			quiet &&
 			harness === "claude" &&
 			error instanceof TranscriptNotFoundError &&
-			readStarted(deps.env, harness, session) === null &&
-			isClaudeMcp(deps)
+			readSessionStart(deps.env, harness, session) === null &&
+			readStarted(deps.env, harness, session) === null
 		)
 			return "";
 		if (quiet) throw error;

@@ -51,7 +51,7 @@ interface KeptStart extends Started {
 /** How often a write sweeps what its directory no longer needs. */
 const SWEEP = 24 * 3_600_000;
 
-type Kind = "routing" | "role" | "started";
+type Kind = "routing" | "role" | "started" | "session-start";
 
 const stateFile = (harness: string, session: string) =>
 	`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`;
@@ -74,9 +74,9 @@ function read(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: stri
 const sweepRequestPath = (env: NodeJS.ProcessEnv) => join(dirname(logDirectory("started", env)), ".sweep-request");
 const REQUEST_AGE = 60 * 60_000;
 
-/** Whether one of the three state directories has not been swept in the last day. */
+/** Whether one of the routing state directories has not been swept in the last day. */
 export function routingSweepDue(env: NodeJS.ProcessEnv, now: number): boolean {
-	return (["routing", "role", "started"] as const).some((kind) => {
+	return (["routing", "role", "started", "session-start"] as const).some((kind) => {
 		if (!existsSync(logDirectory(kind, env))) return false;
 		const marker = join(logDirectory(kind, env), ".swept");
 		return now - (statSync(marker, { throwIfNoEntry: false })?.mtimeMs ?? 0) > SWEEP;
@@ -114,6 +114,10 @@ export function sweepRoutingState(env: NodeJS.ProcessEnv, now = Date.now()): voi
 				// Removed meanwhile by another writer's sweep, or unreadable JSON, which goes too.
 				rmSync(file, { force: true });
 			}
+		});
+		sweepDirectory(logDirectory("session-start", env), now, (file) => {
+			const kept = statSync(file, { throwIfNoEntry: false });
+			if (kept && now - kept.mtimeMs > ROUTING_AGE) rmSync(file, { force: true });
 		});
 		completed = true;
 	} finally {
@@ -311,6 +315,25 @@ export function readStarted(env: NodeJS.ProcessEnv, harness: string, session: st
 		return startedFields(read(env, "started", harness, session));
 	} catch (error) {
 		if (error instanceof SyntaxError) return null;
+		throw error;
+	}
+}
+
+/** Keep a marker that a Claude Code session fired SessionStart, even when its checkout has no GitHub origin. */
+export function saveSessionStart(env: NodeJS.ProcessEnv, harness: string, session: string, entry?: string[]): void {
+	const dir = logDirectory("session-start", env);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	saveText(path(env, "session-start", harness, session), "");
+	if (entry !== undefined) requestRoutingSweep(env, Date.now(), entry);
+}
+
+/** Whether a session fired SessionStart, or null when no marker was kept. */
+export function readSessionStart(env: NodeJS.ProcessEnv, harness: string, session: string): null | true {
+	try {
+		readFileSync(path(env, "session-start", harness, session));
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
 		throw error;
 	}
 }

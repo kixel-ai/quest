@@ -2,7 +2,7 @@
 
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { agyHook } from "../src/quest/hooks/agy";
@@ -634,69 +634,6 @@ test("PreToolUse adds no context to reads and edits an older setup still sends i
 		);
 		expect(output).toBe("");
 	}
-});
-
-test("Claude write hooks inject nested instructions once, safely and in order", () => {
-	const cwd = checkout(`${REFERENCE_LINE}\n`);
-	const root = dirname(dirname(cwd));
-	writeFileSync(join(root, "src", "AGENTS.md"), "src rules\n");
-	writeFileSync(join(root, "src", "deep", "AGENTS.md"), "deep rules\n");
-	const deps = sampled();
-	const call = (tool_name: string, session_id: string, file_path: string) =>
-		hook(
-			{
-				hook_event_name: "PreToolUse",
-				cwd,
-				session_id,
-				tool_name,
-				tool_input: { file_path, old_string: "", new_string: "" },
-			},
-			deps,
-		);
-	for (const [i, tool] of ["Edit", "Write", "MultiEdit", "NotebookEdit"].entries())
-		expect(call(tool, `tool-${i}`, join(root, "src", "deep", "new.ts"))).toContain("src rules");
-	const first = call("Edit", "duplicate", join(root, "src", "deep", "new.ts"));
-	const second = call("Edit", "duplicate", join(root, "src", "deep", "new.ts"));
-	expect(first).toContain("deep rules");
-	expect(first.indexOf("src rules")).toBeLessThan(first.indexOf("deep rules"));
-	expect(second).toBe("");
-	const newDirectory = call("Write", "new-directory", join(root, "src", "created", "dir", "new.ts"));
-	expect(newDirectory).toContain("src rules");
-	const direct = call("Edit", "direct", join(root, "src", "deep", "AGENTS.md"));
-	expect(direct).toContain("src rules");
-	expect(direct).not.toContain("deep rules");
-	mkdirSync(join(root, "src", "other"));
-	symlinkSync(join(root, "AGENTS.md"), join(root, "src", "other", "AGENTS.md"));
-	const rootLink = call("Edit", "root-link", join(root, "src", "other", "new.ts"));
-	expect(rootLink).not.toContain(REFERENCE_LINE);
-	const read = hook(
-		{
-			hook_event_name: "PreToolUse",
-			cwd,
-			session_id: "read",
-			tool_name: "Read",
-			tool_input: { file_path: join(root, "src", "deep", "new.ts") },
-		},
-		deps,
-	);
-	expect(read).toBe("");
-	const original = { file_path: join(root, "src", "deep", "new.ts"), old_string: "a", new_string: "b" };
-	const before = structuredClone(original);
-	hook({ hook_event_name: "PreToolUse", cwd, session_id: "untouched", tool_name: "Edit", tool_input: original }, deps);
-	expect(original).toEqual(before);
-	const outside = tempDir();
-	symlinkSync(outside, join(root, "src", "outside"));
-	expect(call("Edit", "escape", join(root, "src", "outside", "x.ts"))).toBe("");
-	writeFileSync(join(outside, "AGENTS.md"), "external rules\n");
-	mkdirSync(join(root, "src", "escaped"));
-	symlinkSync(join(outside, "AGENTS.md"), join(root, "src", "escaped", "AGENTS.md"));
-	expect(call("Edit", "escaped-agent", join(root, "src", "escaped", "x.ts"))).toContain("escapes the Quest checkout");
-	hook({ hook_event_name: "SessionStart", source: "clear", session_id: "duplicate", cwd }, deps);
-	expect(call("Edit", "duplicate", join(root, "src", "deep", "new.ts"))).toContain("deep rules");
-	hook({ hook_event_name: "SessionStart", source: "compact", session_id: "duplicate", cwd }, deps);
-	expect(call("Edit", "duplicate", join(root, "src", "deep", "new.ts"))).toContain("deep rules");
-	hook({ hook_event_name: "SessionStart", source: "resume", session_id: "duplicate", cwd }, deps);
-	expect(call("Edit", "duplicate", join(root, "src", "deep", "new.ts"))).toBe("");
 });
 
 test("hook refuses malformed input and events it does not handle", () => {
