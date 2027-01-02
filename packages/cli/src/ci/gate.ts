@@ -11,7 +11,7 @@ import { Refusal } from "@kixel-ai/quest-core/errors";
 import { type GateWaited, UNMEASURED, type WaitReason } from "@kixel-ai/quest-core/host-metrics";
 import { programName, questCommand, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { logWait } from "../pr/waits";
-import { type Canceller, cancelled, interrupts } from "../sys/interrupt";
+import { type Canceller, cancelled, interrupts, PARENT_POLL_MS, parentRuns } from "../sys/interrupt";
 import { envSessions } from "../sys/session";
 import {
 	CANCEL_GRACE,
@@ -35,9 +35,6 @@ import {
 	reservations,
 } from "./lease-ledger";
 import { MemoryProfile } from "./memory-profile";
-
-/** How often a gate checks whether its parent still runs. */
-const POLL_MS = 250;
 
 /** How long an admitted command takes to show in Linux's shortest CPU stall average, which spans 10 seconds. */
 export const SETTLE_MS = 10_000;
@@ -1062,7 +1059,7 @@ async function gated(
 		? undefined
 		: setInterval(() => {
 				if (!parentRuns(parent)) stop(PARENT_EXITED);
-			}, POLL_MS);
+			}, PARENT_POLL_MS);
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let lease: string | undefined;
 	let cpus: number | undefined;
@@ -1190,15 +1187,4 @@ function notices(observed: Observed, say: GateRun["say"]): (wait: Wait) => void 
 		shown.set(reason, ahead);
 		say(`quest gate: ${NOTICES[reason]} (${ahead} waiting ahead, ${running} running)`);
 	};
-}
-
-/** Whether the gate's caller still runs. POSIX reparents orphans; Windows keeps the dead parent's PID. */
-function parentRuns(parent: number): boolean {
-	if (process.platform !== "win32") return process.ppid === parent;
-	try {
-		process.kill(parent, 0);
-		return true;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code !== "ESRCH";
-	}
 }

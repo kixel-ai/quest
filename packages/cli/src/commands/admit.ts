@@ -1,11 +1,11 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeSync } from "node:fs";
 import { Option } from "commander";
 import { nonEmpty } from "./arguments";
 import { type Cli, DOCS } from "./cli";
 
 /** Register `quest admit`. */
 export function registerAdmit(cli: Cli): void {
-	const { outputs, print, printJson, program, settle, warn } = cli;
+	const { out, outputs, print, printJson, program, settle, warn } = cli;
 	outputs.set("admit --probe", async () => (await import("../ci/probe")).hostProbeOutput);
 	outputs.set("admit --rank", async () => (await import("../pr/fleet")).fleet);
 	program
@@ -15,6 +15,9 @@ export function registerAdmit(cli: Cli): void {
 			"Wait for CPU pressure to ease, and free CPUs and memory for one more agent, then claim " +
 				"that room for 5 minutes, about as long as an agent takes to start its first build. Each success " +
 				"admits one dispatch. Waits without a deadline, naming on stderr what holds it. Admission also pauses while a command has been queued for 10 seconds.\n\n" +
+				"Keep the launching shell alive. Use your harness's background command instead of & or nohup. " +
+				"Parent exit after startup or a detected SSH disconnect cancels the wait (143) and releases " +
+				"an undelivered claim. A parent already gone at startup cannot be detected.\n\n" +
 				"--print-lease prints the claimed lease's ID. Set it as QUEST_GATE_ADMIT_LEASE in the agent's " +
 				"environment, and its first quest gate takes the claim over instead of counting beside it.\n\n" +
 				"--probe claims nothing and prints a JSON snapshot of the host's platform, capacity, provider quota, " +
@@ -51,24 +54,59 @@ export function registerAdmit(cli: Cli): void {
 				settle(hostProbe(process.env), (probe) => printJson(hostProbeOutput, probe));
 				return;
 			}
-			const deps = processAdmission(process.env, warn);
+			const { watchCaller } = await import("../sys/admit-caller");
 			const cancel = interrupts();
-			settle(
-				admission
-					.admit(deps, cancel.signal, { tryOnly: options.try })
-					.then(
-						(lease) => {
-							if (lease === false) return 3;
-							if (options.printLease) print(lease);
-							return 0;
-						},
-						(error: unknown) => {
-							if (cancel.signal.aborted) return cancelled(cancel.signal);
-							throw error;
-						},
-					)
-					.finally(cancel.close),
-				(code) => code,
-			);
+			async function dispatch() {
+				const disconnected = (error: unknown) =>
+					["EPIPE", "ECONNRESET"].includes((error as NodeJS.ErrnoException)?.code ?? "");
+				function brokenNotice(error: NodeJS.ErrnoException) {
+					if (!disconnected(error)) throw error;
+					if (caller.stderr) cancel.stop("SIGTERM");
+				}
+				const deps = processAdmission(process.env, (text) => {
+					try {
+						if (out.entry) writeSync(2, `quest: ${text}\n`);
+						else warn(text);
+					} catch (error) {
+						brokenNotice(error as NodeJS.ErrnoException);
+					}
+				});
+				const caller = watchCaller(cancel, !!options.try);
+				deps.checkCaller = caller.check;
+				// Cleanup and metrics may also warn after the peer has closed stderr.
+				process.stderr.on("error", brokenNotice);
+				try {
+					const lease = await admission.admit(deps, cancel.signal, { tryOnly: options.try });
+					if (lease === false) {
+						cancel.signal.throwIfAborted();
+						return 3;
+					}
+					try {
+						// Reporting a wait can yield after the claim. Check again just before delivery.
+						caller.check();
+						if (options.printLease) {
+							// The usual stdout stream tolerates EPIPE. A lease needs a checked write.
+							if (!out.entry) print(lease);
+							else if (process.stdout.destroyed || writeSync(1, `${lease}\n`) !== lease.length + 1)
+								throw new Error("could not deliver admission lease");
+						}
+						return 0;
+					} catch (error) {
+						deps.ledger.release(lease);
+						if (!cancel.signal.aborted && !disconnected(error))
+							deps.notice(`cannot deliver admission lease: ${String(error)}`);
+						cancel.stop("SIGTERM");
+						return cancelled(cancel.signal);
+					}
+				} catch (error) {
+					if (cancel.signal.aborted) return cancelled(cancel.signal);
+					throw error;
+				} finally {
+					process.stderr.off("error", brokenNotice);
+					caller.close();
+					deps.ledger.close();
+				}
+			}
+			settle(dispatch().finally(cancel.close), (code) => code);
 		});
 }
