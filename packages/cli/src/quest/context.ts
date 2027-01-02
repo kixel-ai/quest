@@ -36,7 +36,7 @@ export const CONTEXT_PACKS: readonly ContextPack[] = [
 		body: nix,
 		manifests: ["flake.nix"],
 	},
-	{ name: "perf", description: "Benchmark vetting and hillclimb optimization", body: perf },
+	{ name: "perf", description: "Hardware-limit optimization, benchmark vetting, and hillclimbing", body: perf },
 	{
 		name: "pr",
 		description: "Pull request hygiene, review records, and culprit attribution",
