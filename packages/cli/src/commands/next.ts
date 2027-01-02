@@ -22,7 +22,9 @@ export function registerNext(cli: Cli): void {
 				"before acting: a merge_candidate passed only the mechanical gates.\n\n" +
 				"Prints action, PR or quest, reasons, and judge per line, tab-separated. --json adds to each " +
 				"dispatch_* action the size and models that run it, each with the routeCommand its session runs first; `quest schema " +
-				"next` prints its fields.\n\n" +
+				"next` prints its fields. Without --apply, stale_blocked_draft names the quest pr park command to run (treat a refusal " +
+				"as ask_human), dispatch_start's cleared means start with --cleared once verified, and localHostMismatch means this " +
+				"host cannot run it.\n\n" +
 				"--hosts probes each host at once, this one as local and the rest over SSH, and adds to every dispatch_* " +
 				"action a fleet of {ranked, excluded}: the hosts that can take it, best first, and why each other cannot. Hosts " +
 				"with room rank first, then by the best model they run, then in the order given. It counts each dispatch on its " +
@@ -32,10 +34,12 @@ export function registerNext(cli: Cli): void {
 				"readOnly may only run quest review on the PR from a clean base, never edit, build, or run checks; its findings " +
 				"come back as a dispatch_iterate on --hosts. Reviews with needsEdits stay on --hosts, since they must edit the PR " +
 				"or answer findings. Without --hosts or --apply, only reviews get a fleet.\n\n" +
-				"--apply runs one round on the whole upstream, printing JSON. It fast-forwards the clean default branch, " +
-				"lands and parks eligible PRs and admits dispatches without starting them. It leaves judge gates and " +
-				"quest-import/* and quest-plan/* merge candidates to you. --exclude skips the PRs another loop owns. " +
-				"Exits 3 for another loop owner and 1 on partial failure. See quest schema next --apply.\n\n" +
+				"--apply runs one round on the whole upstream, printing JSON. It fast-forwards the clean default branch (--no-ff in " +
+				"a linked worktree or dirty checkout), skips targets in the loop checkpoint's delegates, lands and parks eligible PRs " +
+				"(turning park refusals into ask_human), and admits dispatches without starting them (valid for 5 minutes; skipped " +
+				"items recur). It leaves judge gates, caused_by/conventional_title/landing_stopped iterates, and quest-import/* and " +
+				"quest-plan/* merge candidates in remaining[]. --exclude skips the PRs another loop owns. Exits 3 for another loop " +
+				"owner and 1 on partial failure. See quest schema next --apply.\n\n" +
 				"--back prints what /quest-back goes over instead: the PRs an AFK (unsure) decision holds, those that wait " +
 				"only for a merge pick, every other question for the user, and the merged PRs that record AFK: " +
 				"decisions, each line led by afk-unsure, held-ready, blocker, or merged-afk.\n\n" +
