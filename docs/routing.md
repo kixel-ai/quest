@@ -188,8 +188,9 @@ role, so append `--role reviewing` for a review; add `--pr <pr>` for an iterate 
 each with `--passed`, which drops it and carries the flag, in rank order, to
 every entry below. On a start whose size configures `writerStarts` or runs a
 writer A/B, also give `--lead <harness/model/effort>` with the entry the start
-drew; omitting `--lead` refuses `--passed` so skips cannot be recorded out of
-order, while emitted `routeCommand` lines stay unchanged:
+drew (or the size's first writer for ad hoc work); omitting `--lead` refuses
+`--passed` so skips cannot be recorded out of order, while emitted `routeCommand`
+lines stay unchanged (keep any `--arm` and `--cohort` the start drew):
 
 ```console
 $ quest models M --route --passed claude/claude-opus-5-6/high=limited

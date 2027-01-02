@@ -167,6 +167,21 @@ test("quest next splits ready and cleared starts alike, and models --route passe
 	expect(code, stderr).toBe(0);
 	expect(stdout.split("\n")[0]).toEndWith(`--model ${WRITERS.M[0]!.model} --effort high --passed ${passed}`);
 	expect(stdout).not.toContain("--lead");
+	// Ad hoc work starts from `writers.M[0]` even when `writerStarts.M` omits it, so `--lead` still accepts `writers.M[0]`.
+	const [opus, astra] = WRITERS.M;
+	const opusEntry = `${opus!.harness}/${opus!.model}/${opus!.effort}`;
+	const astraEntry = `${astra!.harness}/${astra!.model}/${astra!.effort}`;
+	const skippedAstra = `${astraEntry}=limited`;
+	const skippedOpus = `${opusEntry}=logged-out`;
+	const adHocSkip = await run("models", "M", "--route", "--lead", opusEntry, "--passed", skippedOpus);
+	expect(adHocSkip.code, adHocSkip.stderr).toBe(0);
+	expect(adHocSkip.stdout).toBe(
+		`quest records route --size M --harness ${astra!.harness} --model ${astra!.model} --effort ${astra!.effort} --passed ${skippedOpus}\n`,
+	);
+	expect(await run("models", "M", "--route", "--lead", astraEntry, "--passed", skippedAstra)).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("cannot lead a code start at M"),
+	});
 	// Only its own size takes it, and only for a start: no iterate could have run it.
 	expect((await run("models", "S", "--route", "--passed", passed)).code).toBe(2);
 	expect((await run("models", "S", "--route", "--lead", solLead, "--passed", passed)).code).toBe(2);
@@ -180,11 +195,6 @@ test("quest next splits ready and cleared starts alike, and models --route passe
 	expect(refused).toMatchObject({ code: 2, stderr: expect.stringContaining("is not on the code list at M") });
 
 	// Two split entries both in `writers` order by `--lead` regardless of `--passed` flag order, and refuse missing `--lead`.
-	const [opus, astra] = WRITERS.M;
-	const opusEntry = `${opus!.harness}/${opus!.model}/${opus!.effort}`;
-	const astraEntry = `${astra!.harness}/${astra!.model}/${astra!.effort}`;
-	const skippedAstra = `${astraEntry}=limited`;
-	const skippedOpus = `${opusEntry}=logged-out`;
 	configure({ writers: { M: [opus!, astra!, fable] }, writerStarts: { M: split } });
 	expect(await run("models", "M", "--route", "--passed", skippedAstra)).toMatchObject({
 		code: 2,

@@ -119,7 +119,7 @@ export function registerModels(cli: Cli): void {
 				const split = start ? (starts[size] ?? []) : [];
 				const activeCohort = start && draws.writer ? writerCohort(size) : undefined;
 				const arms = activeCohort ? Object.values(WRITER_MODELS[activeCohort.id] ?? {}) : [];
-				const leads = start ? (split.length > 0 ? split : arms.length > 0 ? arms : ranked.slice(0, 1)) : [];
+				const leads = start ? [...split, ...arms, ...ranked.slice(0, 1)] : [];
 				if (lead !== undefined && !on(leads, lead))
 					throw new UsageError(`${format(lead)} cannot lead a ${options.role} start at ${size}`);
 				const effective = lead !== undefined ? [lead, ...ranked.filter((each) => !sameEntry(each, lead))] : ranked;
