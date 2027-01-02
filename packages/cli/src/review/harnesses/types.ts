@@ -31,6 +31,8 @@ export interface Context {
 	codexRoute?: CodexRoute;
 	/** A directory outside the checkout that Claude may also read, such as one holding a diff too large for the prompt. */
 	readable?: string;
+	/** Every diff file written under `readable` for this round (main patches and any companion escaped patches). */
+	diffs?: string[];
 	/**
 	 * Whether the change's author can push to the base, so Claude may run any command its sandbox confines. Otherwise,
 	 * as for a contributor's PR or an author nobody looked up, it runs only those Claude Code judges read-only.
@@ -48,6 +50,10 @@ export interface Turn {
 	 * instead of the checkout.
 	 */
 	workspace?: { dir: string; cwd: string };
+	/** The directory holding this round's diff files, used to label unread diff failures. */
+	readable?: string;
+	/** The diff files written for this round, checked against harnesses that report `read_file` outcomes. */
+	diffs?: string[];
 }
 
 /** What a turn's output says once its CLI exits. */
@@ -71,6 +77,8 @@ export interface Reply {
 	 * wins over a credential error's pattern elsewhere in the output; any other limit, as a bare retried 429, does not.
 	 */
 	limited?: { until: number | null; outranksLogin: boolean; retry?: number; kind?: LimitKind };
+	/** Each file read the turn finished, by the path as the CLI gave it, where the CLI reports its reads, as agy does. */
+	reads?: { path: string; read: boolean }[];
 }
 
 /** Reads one turn's output as it streams. */

@@ -4,7 +4,7 @@ import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../sys/git";
 import { ReviewInputError, ReviewRefusal } from "./errors";
-import { DIFF_FLAGS, emptyTree, requireAttrSource } from "./history";
+import { DIFF_FLAGS, ESCAPES, emptyTree, requireAttrSource } from "./history";
 import { baseRules } from "./instructions";
 import { DEFAULT_SIZE, type ReviewModel } from "./models";
 import { reapAbandoned } from "./scratch";
@@ -95,7 +95,11 @@ export async function auditRange(
 						change: { base, mergeBase, head, empty: emptyTree(snapshot.root) },
 						files,
 						rules,
-						given: { instructions: digest(JSON.stringify(files)), rules: digest(DIFF_FLAGS.join(" ")), body: null },
+						given: {
+							instructions: digest(JSON.stringify(files)),
+							rules: digest(JSON.stringify([DIFF_FLAGS, ESCAPES])),
+							body: null,
+						},
 						contributor: null,
 						// Nobody looked up who wrote the range.
 						trusted: false,

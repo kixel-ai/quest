@@ -15,7 +15,8 @@ import {
 	writeFileSync,
 	writeSync,
 } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 /** One invocation of a fake CLI, in its own process or in the test's. */
 export interface Invocation {
@@ -190,7 +191,15 @@ async function claude(call: Invocation): Promise<void> {
 	// The directory --add-dir lets it read, as it stood.
 	const extra = at("--add-dir");
 	const readable =
-		extra && Object.fromEntries(readdirSync(extra).map((name) => [name, readFileSync(join(extra, name), "utf8")]));
+		extra &&
+		Object.fromEntries(
+			readdirSync(extra, { recursive: true, withFileTypes: true })
+				.filter((entry) => entry.isFile())
+				.map((entry) => {
+					const path = join(entry.parentPath, entry.name);
+					return [path.slice(extra.length + 1), readFileSync(path, "utf8")];
+				}),
+		);
 	const promptFile = at("--append-system-prompt-file");
 	const instructions = promptFile && readFileSync(promptFile, "utf8");
 	// Only this flag reaches the sub-agent that runs `/code-review`.
@@ -489,9 +498,27 @@ async function agy(call: Invocation): Promise<void> {
 		return;
 	}
 	const usage = { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 };
+	const diffDir = join(cwd, "..", "diff");
+	const reads: { path: string; state: "DONE" | "ERROR"; uri?: boolean; relative?: boolean }[] = env.FAKE_AGY_READS
+		? JSON.parse(env.FAKE_AGY_READS)
+		: [];
+	let stepIndex = 1;
+	for (const read of reads) {
+		const target = read.relative ? read.path : isAbsolute(read.path) ? read.path : join(diffDir, read.path);
+		event({
+			event: "step_update",
+			step_update: {
+				conversation_id,
+				step_index: stepIndex++,
+				tool_name: "read_file",
+				state: read.state,
+				tool_info: { parameters: { Path: read.uri ? pathToFileURL(target).href : target } },
+			},
+		});
+	}
 	// A step's update repeats as it streams.
 	for (const state of ["ACTIVE", "DONE"])
-		event({ event: "step_update", step_update: { conversation_id, step_index: 1, state, usage } });
+		event({ event: "step_update", step_update: { conversation_id, step_index: stepIndex, state, usage } });
 	const reply = findingsReply(stdin, env);
 	result({ response: reply, structured_output: env.FAKE_REPLY ? undefined : JSON.parse(reply) });
 }
