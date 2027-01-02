@@ -31,6 +31,7 @@ import {
 	type LeaseRequest,
 	type LedgerSample,
 	occupies,
+	reservations,
 } from "./lease-ledger";
 import { MemoryProfile } from "./memory-profile";
 
@@ -73,6 +74,8 @@ const DEFAULT_TIMEOUT = 55 * 60_000;
 
 /** The enclosing gate's lease, which it sets for its command. */
 const LEASE = "QUEST_GATE_LEASE";
+/** The effective CPU reservation the admitted command runs on. */
+const CPUS = "QUEST_GATE_CPUS";
 /** The lease `quest admit --print-lease` printed, which the first gate of the agent it admitted takes over. */
 const ADMIT_LEASE = "QUEST_GATE_ADMIT_LEASE";
 /** Set to 1 where a check that lands PRs starts, which goes ahead of other work. */
@@ -990,6 +993,13 @@ interface Gated extends Pick<GateRun, "env" | "cancel"> {
 	};
 }
 
+/** The CPUs a running lease runs on: its enclosing holder's folded reservation when inherited, else its own. */
+function effectiveCpus(leases: Lease[], id: string, own: number, cpuBudget: number): number {
+	const holder = reservations(leases)(id);
+	const folded = holder && commands(leases).find((lease) => lease.id === holder.id);
+	return Math.min(folded?.cpus ?? own, cpuBudget);
+}
+
 /** Admit the command if it needs it, then run it under its deadline, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
@@ -1011,6 +1021,7 @@ async function gated(
 			}, POLL_MS);
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	let lease: string | undefined;
+	let cpus: number | undefined;
 	let started = false;
 	try {
 		let grant: GateGrant | undefined;
@@ -1028,9 +1039,11 @@ async function gated(
 			});
 			lease = id;
 			started = true;
-			const active = ledger.running(id);
+			const leases = ledger.leases();
+			const active = leases.find((entry) => entry.id === id && entry.kind === "command" && entry.state === "running");
 			const inheritsParent = active?.inheritsParent ?? false;
 			const backfilled = active?.backfilled ?? false;
+			cpus = inheritsParent ? effectiveCpus(leases, id, reservation.cpus, host.cpuBudget) : reservation.cpus;
 			observed.admitted = Date.now();
 			// CI runs each command once, with nobody to advise, and an enclosing gate tracks a `quest gate` nested in it.
 			if (gateContext(env) === undefined && (run || !nested))
@@ -1057,6 +1070,7 @@ async function gated(
 		const inner: NodeJS.ProcessEnv = { ...env, ...run?.admitted(grant) };
 		if (lease !== undefined) {
 			inner[LEASE] = lease;
+			if (cpus !== undefined) inner[CPUS] = String(cpus);
 			inner.QUEST_GATE_COMMAND = commandName(command).split(" ")[0];
 		}
 		// mbx otherwise takes its configured priority, which agents' hosts may lower.

@@ -123,6 +123,7 @@ export const ids = (ledger: LeaseLedger) => ledger.leases().map(({ id }) => id);
 /** Leaves the gate under test outermost, admitted in a ledger of its own, whatever runs the tests. */
 export function outermost() {
 	stubEnv("QUEST_GATE_LEASE", undefined);
+	stubEnv("QUEST_GATE_CPUS", undefined);
 	stubEnv("QUEST_GATE_ADMIT_LEASE", undefined);
 	stubEnv("QUEST_GATE_PRIORITY", undefined);
 	stubEnv("QUEST_GATE_BOUNDED", undefined);

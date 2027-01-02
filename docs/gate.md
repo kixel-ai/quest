@@ -27,8 +27,14 @@ those checks, so `quest test` prints a reminder when it sees that wrapper
 on a run. Queries such as `--json` print no reminder.
 
 Arguments, working directory, environment, terminal streams, and the exit
-status pass through. Quest never loads the working directory's `.env` files, as
-Bun otherwise would, so a repository's `.env.development` cannot override the
+status pass through. Quest sets `QUEST_GATE_CPUS` inside the admitted command's
+environment to its effective reserved CPU count (clamped to the host's CPU
+budget), overwriting any value from the caller. Expand it inside the command
+rather than in the caller's shell, for example
+`quest gate --cpus 8 sh -c 'make -j"$QUEST_GATE_CPUS"'`, so `-j`, `--jobs`, or
+`--threads` receives the admitted count instead of expanding empty before the
+gate runs. Quest never loads the working directory's `.env` files, as Bun
+otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given.
 
 A nested gate, inside an already admitted command, runs on that command's
@@ -36,7 +42,11 @@ reservation, at once, one at a time. Any beside it, such as the tasks of a
 `quest test` in the pre-push hook of a gated `git push`, waits for room of its
 own, or until the one before it ends, so a full host still makes progress. A
 nested command that declares more than the one around it raises that reservation
-while it runs.
+while it runs. A nested gate that inherits its enclosing reservation gets the
+enclosing holder's effective `QUEST_GATE_CPUS` (keeping a larger outer count or
+raising a smaller one, clamped to the host's CPU budget); a concurrent sibling
+that takes its own reservation gets its own count. Ungated subcommands acquire
+no lease and pass through any enclosing `QUEST_GATE_CPUS` unchanged.
 
 `--tail <lines>` holds the command's output and prints its last lines once it
 exits, keeping its status, which `| tail` would lose.
@@ -59,7 +69,12 @@ Each command reserves CPUs and memory from its start to its end. The defaults
 are 4 CPUs and the smaller of 4 GiB or a quarter of the host's memory. A learned
 peak can raise the memory reservation. Use these options to set either reservation explicitly.
 
-- `--cpus <count>` sets the CPUs. It does not limit what the command may use.
+- `--cpus <count>` sets the CPUs and exports the effective reserved count as
+  `QUEST_GATE_CPUS` inside the command (a nested gate inheriting a larger outer
+  reservation sees that larger count). It does not limit what the command may
+  use; expand `$QUEST_GATE_CPUS` inside the command—for example
+  `quest gate --cpus 8 sh -c 'make -j"$QUEST_GATE_CPUS"'`—when a tool would
+  otherwise size itself to the whole host.
 - `--memory <size>` sets the most memory it will use, with a unit: `K`, `M`, `G`,
   and `T`, or `KiB` to `TiB`, are powers of 1024, and `KB` to `TB` of 1000. A
   command that declares at most 1 GiB reserves 1 CPU by default, and is light
@@ -69,7 +84,9 @@ In [`quest test`](ci.md), a task's `cpus` and `memory` do the same.
 Declared `cpus` also sets its automatic `QUEST_WORKERS`, even above the JS
 cap of 24. On Linux, automatic Bun commands use that cap, including
 non-workspace script tasks. This count respects host and caller CPU limits and
-scales down proportionally on overcommit. A
+scales down proportionally on overcommit. `QUEST_GATE_CPUS` stays the task's
+effective reserved CPU count, while `QUEST_WORKERS` is `quest test`'s worker
+share (including idle surplus and overcommit scaling). A
 `phase = "fast"` test, or a small JavaScript suite with at most 16 test files, is
 light without declaring anything, unless it is a Cargo workspace task or uses the
 `mbx` cache.
