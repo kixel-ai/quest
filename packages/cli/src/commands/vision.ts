@@ -10,7 +10,7 @@ export function registerVision(cli: Cli): void {
 		.summary("Print the shared engineering vision and the repository's optional root VISION.md")
 		.description(
 			"Print the shared engineering vision, followed by the checkout's optional root VISION.md when present. " +
-				"Planning skills (plan, brainstorm, import) include both automatically.\n\n" +
+				"Planning skills (audit, brainstorm, import, plan) include both automatically.\n\n" +
 				`${DOCS}/vision.md`,
 		)
 		.action(async () => {

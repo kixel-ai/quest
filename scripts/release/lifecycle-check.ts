@@ -47,7 +47,20 @@ const settle = async (workers: Promise<void>[]) => {
 	if (failures.length === 1) throw failures[0];
 	if (failures.length) throw new AggregateError(failures, `${failures.length} lifecycle checks failed`);
 };
-const skills = ["afk", "brainstorm", "finish", "import", "iterate", "merge", "plan", "review", "run", "start", "yolo"];
+const skills = [
+	"afk",
+	"audit",
+	"brainstorm",
+	"finish",
+	"import",
+	"iterate",
+	"merge",
+	"plan",
+	"review",
+	"run",
+	"start",
+	"yolo",
+];
 const destinations = [".claude/skills", ".agents/skills"];
 try {
 	// Run the caller's binary in place, so the cleanup below never deletes an executable it just ran:

@@ -67,7 +67,7 @@ test("version", async () => {
 test("skill rejects an unknown name", async () => {
 	const out = await run("skill", "nope");
 	expect(out.code).toBe(2);
-	expect(out.stderr).toMatch(/^error: no skill named nope \(have: afk, back, brainstorm, finish, import, /);
+	expect(out.stderr).toMatch(/^error: no skill named nope \(have: afk, audit, back, brainstorm, finish, import, /);
 });
 
 test("usage errors exit 2", async () => {

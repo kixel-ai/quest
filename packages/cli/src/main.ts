@@ -3,6 +3,7 @@
 import { CommanderError } from "commander";
 import { registerAdmit } from "./commands/admit";
 import { argumentBoundary } from "./commands/arguments";
+import { registerAudit } from "./commands/audit";
 import { registerCache } from "./commands/cache";
 import { registerChanged } from "./commands/changed";
 import { registerCheck } from "./commands/check";
@@ -54,7 +55,14 @@ const GROUPS: Record<string, ((cli: Cli) => void)[]> = {
 		registerMv,
 		registerRm,
 	],
-	"Pull requests & review:": [registerReview, registerWait, registerTakeover, registerPr, registerModels],
+	"Pull requests & review:": [
+		registerReview,
+		registerAudit,
+		registerWait,
+		registerTakeover,
+		registerPr,
+		registerModels,
+	],
 	"CI & gate:": [registerAdmit, registerGate, registerTest, registerChanged, registerFmt],
 	"Reference:": [registerGuide, registerContext, registerVision, registerSkill, registerSchema],
 	"Telemetry & plumbing:": [

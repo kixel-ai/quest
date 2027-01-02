@@ -8,6 +8,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 
 | Skill | What it does |
 | --- | --- |
+| `quest-audit` | Audit commits and PRs landed since the last audit (`quest audit`), plan worthwhile long-term changes via `quest-plan`, and advance `refs/notes/quest-audit/<base>` with `quest audit mark` (even when clean). |
 | `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. Its first question offers to run `quest-brainstorm` on the goal first. |
 | `quest-import` | Triage untagged GitHub issues, close low-value reports, fix small issues and plan larger keepers, advance the resulting PRs, then recheck until idle (maintainers only). Ask separately about each external or unconfirmed author’s issue. Add `afk` / `afk soon` to run under `quest-afk`. |
@@ -41,8 +42,19 @@ prints the quest format and workflow agents read before working on a quest outsi
 `quest guide prompting` prints one section.
 
 Quest ships a shared [base vision](vision.md) for long-term engineering direction, and a repository's optional root
-`VISION.md` adds to it and wins on conflict. `quest skill` appends both automatically for `plan`, `brainstorm`, and
-`import`, and `quest context` points agents to `quest vision` when weighing direction.
+`VISION.md` adds to it and wins on conflict. `quest skill` appends both automatically for `audit`, `brainstorm`,
+`import`, and `plan`, and `quest context` points agents to `quest vision` when weighing direction.
+
+## Audit merged PRs
+
+`quest audit` resolves the cutoff since the last audit and lists every commit and PR landed on the base branch since
+then, checking `refs/notes/quest-audit/<base>` on `origin` first, then bootstrapping from the last merged
+`quest-plan/audit-*` PR (preferring its `Audited-Through: <sha>` line), and falling back to the last 24 hours. Pass
+`--since <ref|duration>` to override the cutoff or `--offline` to skip remote fetches and GitHub lookups.
+
+When an audit finishes—whether it opened a `quest-plan/audit-*` PR or found nothing worth changing—run
+`quest audit mark <sha> --pr <url>` or `quest audit mark <sha> --clean` to attach a watermark note to `<sha>` and push
+`refs/notes/quest-audit/<base>` atomically, so the next run picks up cleanly without re-scanning already-audited commits.
 
 ## Configure your agent
 

@@ -109,7 +109,7 @@ test("a skill that builds on nothing prints only its own instructions and guide 
 
 test("only planning skills load the shared and repository vision", () => {
 	const loading = SKILLS.filter((s) => s.loadsVision).map((s) => s.name);
-	expect(loading).toEqual(["brainstorm", "import", "plan"]);
+	expect(loading).toEqual(["audit", "brainstorm", "import", "plan"]);
 });
 
 /** The maintainer settles PR decisions (#2496), so an instruction to ask the advisor would name a missing command. */
@@ -143,6 +143,7 @@ test("an internal skill composes into others but is neither installed nor listed
 	expect(skill("grill")).toBeUndefined();
 	expect(SKILLS.map((s) => s.name)).toEqual([
 		"afk",
+		"audit",
 		"back",
 		"brainstorm",
 		"finish",

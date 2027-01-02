@@ -26,7 +26,7 @@ test("planning skills include the shared vision and checkout root's VISION.md wh
 	mkdirSync(sub, { recursive: true });
 	writeFileSync(join(repo, "VISION.md"), "# Vision\r\n\r\nReplace HTTP with live subscriptions.\r\n");
 
-	for (const name of ["plan", "brainstorm", "import"]) {
+	for (const name of ["audit", "plan", "brainstorm", "import"]) {
 		const out = await run("--root", sub, "skill", name);
 		expect(out.code, name).toBe(0);
 		const baseAt = out.stdout.indexOf(`\n${VISION.trim()}\n`);
