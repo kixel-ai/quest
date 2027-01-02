@@ -451,6 +451,8 @@ test("init and uninstall leave Claude Code's project settings alone", () => {
 	expect(read(dir, ".claude/settings.json")).toBe(text);
 });
 
+const NO_FINDINGS = { errors: [], absent: [] };
+
 test("stub check allows older stubs and flags missing and edited stubs, and the session hooks follow it", () => {
 	const dir = tempDir();
 	mkdirSync(join(dir, ".git"));
@@ -462,29 +464,35 @@ test("stub check allows older stubs and flags missing and edited stubs, and the 
 	const flagged = (text: string) => text.includes("update Quest before running `quest init`");
 
 	// No stubs.
-	expect(stubFindings(checkout(dir)).some((line) => line.includes("is missing"))).toBe(true);
+	const none = stubFindings(checkout(dir));
+	expect(none.errors.length).toBe(2 * SKILLS.length);
+	expect(none.errors.every((line) => line.includes("is missing"))).toBe(true);
+	expect(none.absent).toEqual([]);
 	expect(context().every(flagged)).toBe(true);
 
 	// Current stubs.
 	init(dir);
-	expect(stubFindings(checkout(dir))).toEqual([]);
+	expect(stubFindings(checkout(dir))).toEqual(NO_FINDINGS);
 	expect(context().some(flagged)).toBe(false);
 
 	// A newer release may ship a skill this binary does not know yet.
 	write(dir, ".claude/skills/quest-ready/SKILL.md", READY_STUB);
-	expect(stubFindings(checkout(dir))).toEqual([]);
+	expect(stubFindings(checkout(dir))).toEqual(NO_FINDINGS);
 	expect(context().some(flagged)).toBe(false);
 
 	// An older version's stub.
 	write(dir, ".claude/skills/quest-import/SKILL.md", OLD_IMPORT_STUB);
-	expect(stubFindings(checkout(dir))).toEqual([]);
+	expect(stubFindings(checkout(dir))).toEqual(NO_FINDINGS);
 	expect(context().some(flagged)).toBe(false);
 
 	// An edited stub init refuses to rewrite.
 	write(dir, ".claude/skills/quest-import/SKILL.md", "my own skill\n");
-	expect(stubFindings(checkout(dir))).toEqual([
-		".claude/skills/quest-import/SKILL.md is not a Quest stub; remove or rename it before running `quest init`",
-	]);
+	expect(stubFindings(checkout(dir))).toEqual({
+		errors: [
+			".claude/skills/quest-import/SKILL.md is not a Quest stub; remove or rename it before running `quest init`",
+		],
+		absent: [],
+	});
 	expect(context().every(flagged)).toBe(true);
 	expect(context()[0].length).toBeLessThanOrEqual(CONTEXT_LIMIT);
 });

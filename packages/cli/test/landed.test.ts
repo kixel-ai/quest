@@ -445,6 +445,29 @@ describe("findings the merge base already had", () => {
 			expect(worse.stderr).not.toContain(`quest: ${STUB}`);
 		});
 
+		test("a stub this release added to an initialized repository warns, and deleting one fails only against a base", async () => {
+			const added = [".claude/skills", ".agents/skills"].map((dir) => `${dir}/quest-audit`);
+			const tree = await installed((tree) => {
+				for (const dir of added) tree.remove(dir);
+			});
+			for (const args of [[], ["--base", "release", "--branch", "fix"]]) {
+				const out = await tree.run("check", ...args);
+				expect(out.code).toBe(0);
+				for (const dir of added) expect(out.stderr).toMatch(new RegExp(`warning: .*${dir}/SKILL\\.md: is missing`));
+			}
+			tree.remove(OTHER);
+			expect(await check(tree)).toMatchObject({
+				code: 1,
+				stderr: expect.stringContaining(`quest: ${OTHER}/SKILL.md: is missing`),
+			});
+			expect(await tree.run("check")).toMatchObject({
+				code: 0,
+				stderr: expect.stringContaining(`quest: warning: ${OTHER}/SKILL.md: is missing`),
+			});
+			tree.remove(".agents/skills");
+			expect((await tree.run("check")).code).toBe(1);
+		});
+
 		test("adopting Quest without its stubs fails, as a bare check does", async () => {
 			const tree = await installed((tree) => {
 				tree.write("AGENTS.md", "# Agents\n").remove(".claude").remove(".agents");

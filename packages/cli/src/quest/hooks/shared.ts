@@ -162,7 +162,8 @@ export function sessionContext(
 	// The rules load even when the stub comparison cannot read the checkout, such as a symlink loop.
 	let note = "";
 	try {
-		const stubs = stubFindings(checkout(root)).length;
+		const { errors, absent } = stubFindings(checkout(root));
+		const stubs = errors.length + absent.length;
 		if (stubs > 0)
 			note = `\nQuest found ${stubs} skill stub issues here (\`quest check\` lists them). With consent, update Quest before running \`quest init\` in a PR. Check the diff for unintended skill removals.\n`;
 	} catch {
