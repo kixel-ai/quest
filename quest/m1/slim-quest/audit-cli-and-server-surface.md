@@ -20,7 +20,3 @@ Decided 2027-01-01 (maintainer, `/quest-plan` backlog audit): ✅ add a dedicate
 - **Verification:**
   - Report exact before/after CLI command count, server endpoint/page count, and production LOC across `packages/cli/src/` and `packages/server/` in `## Validation`.
   - Run `just gate`.
-
-## Required
-
-- [Contract the host-metrics wire to gate runs and admission waits once slim senders roll out](/quest/m1/slim-quest/slim-host-metrics-and-sender.md) - finishes the in-flight server/dashboard contraction first

@@ -3,15 +3,6 @@ import { bodies, type Canonical, GATE_COMMANDS, iso, MINUTE, NOW, REPOSITORY, SE
 
 type Body = ReturnType<typeof parse>;
 
-type Unsent = "spec" | "rollups" | "cacheScrapes" | "cacheSavings";
-type Unemitted =
-	| `cacheSavings.kind=${string}`
-	| `cacheSavings.tier=${string}`
-	| `cacheSavings.units.baselineProvenance=${string}`
-	| `cacheSavings.units.outcome=${string}`
-	| `cacheScrapes.kind=${string}`
-	| `cacheScrapes.source=${string}`;
-
 const command = {
 	cpuMs: 1,
 	peakMemBytes: 2,
@@ -94,12 +85,12 @@ export const canonical = [
 			},
 		],
 	},
-] satisfies Canonical<Body, Unsent>;
+] satisfies Canonical<Body>;
 
 const WAIT_REASONS = { load: null, memory: null, queue: null } as const;
 const HARNESSES = { agy: null, claude: null, codex: null } as const;
 
-export const payloads = bodies<Body, Unsent, Unemitted>(canonical, {
+export const payloads = bodies<Body>(canonical, {
 	"gateRuns.kind": { gate: null },
 	"gateRuns.context": { agent: null, ci: null, land: null, manual: null },
 	"gateRuns.harness": HARNESSES,

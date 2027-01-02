@@ -2,24 +2,6 @@ import { UNATTRIBUTED } from "../../src/endpoints/task-cache";
 import { HOST, type Query, REPO, REPO_ID, shown, WINDOW } from "./shared";
 
 export const caches = {
-	hostCacheEstimates: {
-		title: "Estimated task CPU and wall savings",
-		description:
-			"Hits use the producing run’s recorded baseline when available. Diff skips use the previous 30 UTC days’ median for the same repository, OS, architecture, tier, and task or crate. Whole Cargo task estimates sum crate timings within each run.",
-		sql: `SELECT host, repository, os, arch, task, crate, tier,
-			outcome AS lookup_or_skip, provenance AS baseline, hits_or_skips, cpu_estimates, wall_estimates,
-			estimated_cpu_hours, estimated_wall_seconds FROM ui_host_cache_estimates WHERE ${WINDOW} AND ${HOST} AND ${REPO}
-			ORDER BY estimated_cpu_hours DESC NULLS LAST, hits_or_skips DESC, host, task, lookup_or_skip, baseline,
-				repository, os, arch, crate, tier`,
-	},
-	hostCacheCounts: {
-		title: "Cache counters and downloaded bytes",
-		description:
-			"Raw counters from configured mbx and Nix caches, and paths and bytes downloaded from Nix substituters.",
-		sql: `SELECT host, cache, nullIf(detail, '') AS substituter,
-			counter, count, downloaded_bytes FROM ui_host_cache_counts WHERE ${WINDOW} AND ${HOST}
-			ORDER BY host, cache, substituter, counter`,
-	},
 	promptCache: {
 		title: "Estimated prompt-cache savings",
 		description:

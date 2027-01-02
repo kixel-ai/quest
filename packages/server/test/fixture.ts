@@ -164,13 +164,6 @@ export async function telemetry(db: Connection, scale: number, days: number): Pr
 		FROM (SELECT ${pick(hosts, "number")} AS host,
 			toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 4))) AS hour
 			FROM numbers(${4 * 24 * days}))`,
-		`INSERT INTO cache_savings (host, hour, cache, hits, misses, saved_ms, bytes, outcome, provenance, estimated_cpu_ms,
-			estimated_wall_seconds, counter, counter_value)
-		SELECT ${pick(hosts, "number")}, toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 8))), ${pick("['tasks', 'nix']", "intDiv(number, 4)")} AS cache,
-			number % 40, number % 7, (number % 40) * 3000, 0, if(cache = 'tasks', 'hit-local', NULL), if(cache = 'tasks', 'local', NULL),
-			if(cache = 'tasks', (number % 40) * 1000, NULL), if(cache = 'tasks', (number % 40) * 3, NULL),
-			if(cache = 'nix', 'narinfoHits', ''), if(cache = 'nix', number % 40, NULL)
-		FROM numbers(${8 * 24 * days})`,
 		`INSERT INTO task_cache_events (hour, repository, task, authenticated, requests, lookups, hits, saved_seconds)
 		SELECT toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(intDiv(number, 40) * 24, ${taskHoursPerDay}))),
 			${pick(repos, "intDiv(number, 10)")}, concat('task-', toString(number % 10)),

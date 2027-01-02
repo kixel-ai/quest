@@ -68,7 +68,6 @@ export const STREAMS = [
 	"ci_stages",
 	"ci_runs",
 	"host_gate_runs",
-	"cache_savings",
 	"workflow_jobs",
 	"workflow_runs",
 ] as const;
@@ -218,7 +217,7 @@ export interface Health {
 		sessionAttribution: { ok: boolean; refreshedAt: string | null } | { ok: false; error: string };
 		/** Stored views past {@link REFRESH_STALE_MINUTES} without a refresh, which still answer with their last rows. */
 		storedViews: StoredViews | { ok: false; error: string };
-		cacheHitRate: { ok: boolean; remote: CacheRate; host: CacheRate } | { ok: false; error: string };
+		cacheHitRate: { ok: boolean; remote: CacheRate } | { ok: false; error: string };
 		/**
 		 * Reviewer sessions the last day's review rounds name but no host sent, though one flush posts both. Degrades
 		 * once a repository is missing more than half, from several hosts: a reporting gap can take a whole repository

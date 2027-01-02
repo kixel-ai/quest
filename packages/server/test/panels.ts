@@ -15,7 +15,6 @@ import { admit } from "./seed";
 export const STREAMS = [
 	"alerts",
 	"breakage_reports",
-	"cache_savings",
 	"ci_runs",
 	"ci_stages",
 	"host_gate_runs",

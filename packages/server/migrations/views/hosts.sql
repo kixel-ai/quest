@@ -1,11 +1,10 @@
--- 0032's host coverage, counting gate runs and cache savings where it counted the retired hourly host metrics.
+-- 0032's host coverage, counting gate runs where it counted the retired hourly host metrics.
 CREATE OR REPLACE VIEW ui_host_coverage AS
 SELECT days, host, maxIfOrNull(at, stream = 'heartbeats') AS last_heartbeat_at,
 	multiIf(host = '(unknown)', 'unattributed', last_heartbeat_at IS NULL, 'no heartbeat',
 		last_heartbeat_at < now64(3) - INTERVAL 2 HOUR, 'stale', 'active') AS host_status,
 	countIf(stream = 'heartbeats' AND recent) AS heartbeats, countIf(stream = 'sessions' AND recent) AS sessions,
-	countIf(stream = 'reviews' AND recent) AS reviews, countIf(stream = 'gate_runs' AND recent) AS gate_runs,
-	countIf(stream = 'cache_savings' AND recent) AS cache_savings
+	countIf(stream = 'reviews' AND recent) AS reviews, countIf(stream = 'gate_runs' AND recent) AS gate_runs
 FROM (
 	SELECT days, if(sender = 'r2-backfill', '(unknown)', sender) AS host, stream, at,
 		at BETWEEN now64(3) - toIntervalDay(days) AND now64(3) AS recent
@@ -14,12 +13,11 @@ FROM (
 		UNION ALL SELECT host, 'sessions', ingested_at FROM v_sessions
 		UNION ALL SELECT host, 'reviews', ingested_at FROM review_runs FINAL
 		UNION ALL SELECT host, 'gate_runs', ingested_at FROM host_gate_runs FINAL
-		UNION ALL SELECT host, 'cache_savings', ingested_at FROM cache_savings FINAL
 	) ARRAY JOIN [1, 7, 30] AS days
 )
 GROUP BY days, host
 HAVING max(at) >= now64(3) - INTERVAL 30 DAY
-COMMENT 'Dashboard: each host''s latest heartbeat and status, and its sessions, reviews, gate runs and cache savings per window';
+COMMENT 'Dashboard: each host''s latest heartbeat and status, and its sessions, reviews and gate runs per window';
 
 CREATE OR REPLACE VIEW v_host_gate_hours AS
 SELECT host, person, hour, sum(gate_runs) AS gate_runs, sum(queue_ms) AS gate_queue_ms, sum(run_ms) AS gate_run_ms,
@@ -65,18 +63,12 @@ WHERE start >= now64(3) - toIntervalDay(days) AND start <= now64(3)
 GROUP BY days, host, context, repository, pulls, command, recipe, task, crate;
 
 CREATE OR REPLACE VIEW v_host_health AS
-WITH caches AS (
-	SELECT host, person, hour, sum(hits) AS cache_hits, sum(misses) AS cache_misses, sum(saved_ms) AS cache_saved_ms
-	FROM cache_savings FINAL GROUP BY host, person, hour
-)
 SELECT
-	g.host AS host, g.hour AS hour, g.person AS person,
-	g.gate_runs AS gate_runs, g.gate_queue_ms AS gate_queue_ms, g.gate_run_ms AS gate_run_ms,
-	g.gate_queue_ms / nullIf(g.gate_runs, 0) AS gate_queue_ms_per_run,
-	g.admit_waits AS admit_waits, g.admit_wait_ms AS admit_wait_ms,
-	c.cache_hits AS cache_hits, c.cache_misses AS cache_misses, c.cache_saved_ms AS cache_saved_ms
-FROM v_host_gate_hours AS g
-LEFT JOIN caches AS c ON c.host = g.host AND c.person = g.person AND c.hour = g.hour;
+	host, hour, person,
+	gate_runs, gate_queue_ms, gate_run_ms,
+	gate_queue_ms / nullIf(gate_runs, 0) AS gate_queue_ms_per_run,
+	admit_waits, admit_wait_ms
+FROM v_host_gate_hours;
 
 -- 0015's v_host_waits with a gate queue wait's split; an agent admission's reads null.
 CREATE OR REPLACE VIEW v_host_waits AS

@@ -572,21 +572,21 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 	]);
 });
 
-test("v_host_health joins gate waits to cache savings", async () => {
+test("v_host_health aggregates gate waits and admission waits", async () => {
 	const host = "health-host";
 	const hour = "2026-11-30 10:00:00";
 	await insert(db, "host_gate_runs", [{ host, start: hour, admitted: `${hour}.500`, end: "2026-11-30 10:00:03" }]);
-	await insert(db, "cache_savings", [{ host, hour, cache: "tasks", hits: 9, misses: 1, saved_ms: 60_000, bytes: 0 }]);
+	await insert(db, "host_admit_waits", [{ host, start: hour, end: "2026-11-30 10:00:01", wait_reason: "memory" }]);
 	expect(
 		await read(
-			`SELECT gate_run_ms, gate_queue_ms_per_run, cache_hits, cache_saved_ms FROM v_host_health WHERE host = '${host}'`,
+			`SELECT gate_run_ms, gate_queue_ms_per_run, admit_waits, admit_wait_ms FROM v_host_health WHERE host = '${host}'`,
 		),
 	).toEqual([
 		{
 			gate_run_ms: 2500,
 			gate_queue_ms_per_run: 500,
-			cache_hits: 9,
-			cache_saved_ms: 60000,
+			admit_waits: 1,
+			admit_wait_ms: 1000,
 		},
 	]);
 });

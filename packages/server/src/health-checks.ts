@@ -319,25 +319,15 @@ export async function cacheHitRate(
 		base_lookups: string;
 		base_hits: string;
 	};
-	const [[remote], [host]] = await Promise.all([
-		// Anonymous public lookups miss for reasons builds never see, as the remote task cache panels' default filter assumes.
-		select<Row>(
-			readonly,
-			`SELECT ${windows("lookups", "hits")} FROM task_cache_events WHERE authenticated AND ${range}`,
-			{},
-			signal,
-		),
-		// Hosts that opted in to metrics count one hit or miss per task unit.
-		select<Row>(
-			readonly,
-			`SELECT ${windows("hits + misses", "hits")} FROM cache_savings WHERE cache = 'tasks' AND ${range}`,
-			{},
-			signal,
-		),
-	]);
+	// Anonymous public lookups miss for reasons builds never see, as the remote task cache panels' default filter assumes.
+	const [remote] = await select<Row>(
+		readonly,
+		`SELECT ${windows("lookups", "hits")} FROM task_cache_events WHERE authenticated AND ${range}`,
+		{},
+		signal,
+	);
 	const r = compare(remote!);
-	const h = compare(host!);
-	return { ok: r.ok && h.ok, remote: r, host: h };
+	return { ok: r.ok, remote: r };
 }
 
 /** Count even jobs backing off or blocked by another push. Only time since admission counts against the queue. */

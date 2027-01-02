@@ -2,15 +2,11 @@ import { expect, spyOn, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
-	type CacheSavingsSummary,
 	emptyHostMetrics,
 	freshHostMetrics,
 	HOST_METRICS_AGE,
-	HOST_METRICS_LIMITS,
 	type HostMetricsUpload,
-	parseHostLogEntry,
 	parseHostMetrics,
-	type UnitSaving,
 } from "@kixel-ai/quest-core/host-metrics";
 import { drainLog, type HostLogsDependencies, hostLogsPass, metricsDirectory } from "../src/telemetry/host-logs";
 import { tempDir } from "./fixture";
@@ -50,7 +46,7 @@ const usage = {
 	psiIoFullMs: 11,
 };
 
-/** An hour's rollup as a `quest` before this one sent it, which the server still takes. */
+/** An hour's rollup as a retired `quest` sender posted it. */
 const rollup = {
 	start: iso(T0),
 	end: iso(T0 + HOUR),
@@ -178,29 +174,14 @@ test("filtering a slim upload preserves omitted fields and drops expired entries
 	expect(emptyHostMetrics(expired)).toBe(true);
 });
 
-test("only nonempty legacy lists require a host spec", () => {
-	const now = T0 + HOUR;
-	const slim = { host: spec.host, at: iso(now), gateRuns: [], admitWaits: [] };
-	const empty = { ...slim, rollups: [], cacheSavings: [], cacheScrapes: [] };
-	expect(parseHostMetrics(empty, now)).toEqual(empty);
-	for (const entries of [{ rollups: [rollup] }, { cacheSavings: [savings(T0)] }, { cacheScrapes: [scrape(T0)] }]) {
-		expect(() => parseHostMetrics({ ...slim, ...entries }, now)).toThrow("spec is required");
-		expect(emptyHostMetrics(parseHostMetrics({ ...slim, spec, ...entries }, now))).toBe(false);
-	}
-});
-
-test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and scrapes included, and refuses any malformed or stale part", () => {
+test("parseHostMetrics keeps a valid slim upload whole and refuses retired, unknown, malformed, or stale parts", () => {
 	const now = T0 + HOUR;
 	const upload = {
 		host: "fixture",
 		at: iso(now),
-		spec,
-		rollups: [rollup],
 		// An older sender's run carries no per-reason split.
 		gateRuns: [gateRun(T0), { ...gateRun(T0), waited: { load: 600, memory: 0, queue: 400 } }],
 		admitWaits: [{ kind: "agent-admit", start: iso(T0), end: iso(T0 + 1), waitReason: "memory" }],
-		cacheSavings: [savings(T0)],
-		cacheScrapes: [scrape(T0)],
 	};
 	expect(parseHostMetrics(upload, now)).toEqual(upload as HostMetricsUpload);
 	// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
@@ -209,6 +190,13 @@ test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and
 		change(copy);
 		return () => parseHostMetrics(copy, now);
 	};
+	for (const [key, value] of Object.entries({
+		spec,
+		rollups: [rollup],
+		cacheSavings: [savings(T0)],
+		cacheScrapes: [scrape(T0)],
+	}))
+		expect(() => parseHostMetrics({ ...upload, [key]: value }, now), key).toThrow(`unknown field ${key}`);
 	expect(broken((c) => (c.extra = 1))).toThrow("unknown field extra");
 	expect(broken((c) => (c.gateRuns[0].argv = ["secret"]))).toThrow("unknown field argv");
 	expect(broken((c) => delete c.gateRuns[1].waited.queue)).toThrow("waited.queue is missing");
@@ -216,91 +204,26 @@ test("parseHostMetrics keeps a valid upload whole, an older sender's rollups and
 	expect(broken((c) => (c.gateRuns[1].waited.load = -1))).toThrow("waited.load");
 	expect(broken((c) => (c.gateRuns[1].waited.memory = 0.5))).toThrow("waited.memory");
 	expect(broken((c) => (c.gateRuns[1].waited = null))).toThrow("waited is not an object");
-	expect(broken((c) => (c.rollups[0].cpu.userMs = -1))).toThrow("userMs");
-	expect(broken((c) => (c.rollups[0].cpu.groups.build = c.rollups[0].cpu.groups.other))).toThrow(
-		"cpu.groups.build is not one of",
-	);
 	expect(broken((c) => (c.gateRuns[0].command = "curl -H token"))).toThrow("command");
 	expect(broken((c) => (c.gateRuns[0].command = "nix develop ?; lake build"))).not.toThrow();
 	expect(broken((c) => (c.gateRuns[0].command = "nix develop ? x"))).toThrow("command");
 	expect(broken((c) => (c.gateRuns[0].recipe = "check; rm"))).toThrow("recipe");
 	expect(broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b"))).toThrow("repository");
-	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("units[0].unit is not its task and crate");
-	// A unit or gate run names a scoped npm package up to 200 characters, or a legacy dotted identifier.
+	// A gate run names a scoped npm package up to 200 characters, or a legacy dotted identifier.
 	const named = (crate: string) => {
 		// biome-ignore lint/suspicious/noExplicitAny: untyped JSON the test reads or breaks
 		const copy: any = structuredClone(upload);
 		copy.gateRuns[0].crate = crate;
-		copy.cacheSavings[0].units[0] = { ...copy.cacheSavings[0].units[0], unit: `test:${crate}`, crate };
 		return parseHostMetrics(copy, now);
 	};
 	const scoped = `@kixel-ai/${"p".repeat(120)}`;
-	expect(named(scoped).cacheSavings![0]!.units[0]!.crate).toBe(scoped);
 	expect(named(scoped).gateRuns[0]!.crate).toBe(scoped);
-	expect(named("legacy.crate.v1").cacheSavings![0]!.units[0]!.crate).toBe("legacy.crate.v1");
+	expect(named("legacy.crate.v1").gateRuns[0]!.crate).toBe("legacy.crate.v1");
 	expect(() => named(`@kixel-ai/${"p".repeat(200)}`)).toThrow("crate is not");
 	expect(() => named("@Kixel/Upper")).toThrow("crate is not");
 	expect(() => named("../secret")).toThrow("crate is not");
 	expect(broken((c) => (c.gateRuns[0].task = "@s/task"))).toThrow("task is not");
-	const baseline = { task: "test", seconds: 2, cpuMs: 2500 };
-	expect(
-		broken((c) => (c.cacheSavings[0].cargoBaselines = Array(HOST_METRICS_LIMITS.cargoBaselines + 1).fill(baseline))),
-	).toThrow("cargoBaselines holds more than");
-	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [baseline, baseline]))).toThrow(
-		"cargoBaselines[1] appears twice",
-	);
-	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [{ ...baseline, cpuMs: -1 }]))).toThrow(
-		"cargoBaselines[0].cpuMs",
-	);
-	expect(
-		broken((c) => (c.cacheSavings[0].nix.substituters["https://user:pw@cache"] = { paths: 0, downloadBytes: 0 })),
-	).toThrow("substituter");
-	expect(broken((c) => (c.cacheScrapes[0].source = "redis"))).toThrow("source");
 	expect(broken((c) => (c.gateRuns[0].start = iso(now - HOST_METRICS_AGE - 1)))).toThrow("not within the last 7 days");
-	expect(broken((c) => (c.rollups[0].start = iso(T0 + 1)))).toThrow("clock hour");
-	expect(broken((c) => (c.spec.host = "other"))).toThrow("spec.host");
-	expect(broken((c) => delete c.rollups[0].psi)).toThrow("psi is missing");
-});
-
-test("a unit takes a digest, pass flag, and lookup and finish times only under the epic's null and ordering rules", () => {
-	const now = T0 + HOUR;
-	const digest = "a".repeat(64);
-	const ran = {
-		...savings(T0).units[0]!,
-		outcome: "ran",
-		baselineProvenance: null,
-		seconds: 1,
-		cpuMs: 1000,
-		savedSeconds: null,
-		savedCpuMs: null,
-		savedPeakMemBytes: null,
-		remoteLatencyMs: null,
-		digest,
-		passed: false,
-		lookedUpAt: iso(T0 + 10),
-		finishedAt: iso(T0 + 20),
-	};
-	const hit = { ...savings(T0).units[0]!, digest, passed: null, lookedUpAt: iso(T0 + 10), finishedAt: null };
-	const parse = (unit: object) => parseHostLogEntry({ ...savings(T0), units: [unit] }, now) as CacheSavingsSummary;
-	expect(parse(ran).units[0]).toEqual(ran as UnitSaving);
-	expect(parse(hit).units[0]).toEqual(hit as UnitSaving);
-	// Absent fields stay absent, as an upload from a sender that predates them carries none.
-	expect(parse(savings(T0).units[0]!).units[0]).toEqual(savings(T0).units[0] as UnitSaving);
-	expect(parse({ ...ran, digest: null, lookedUpAt: null }).units[0]).toMatchObject({
-		digest: null,
-		lookedUpAt: null,
-	});
-	expect(() => parse({ ...ran, digest: "A".repeat(64) })).toThrow("digest is not a hex SHA-256");
-	expect(() => parse({ ...ran, digest: "a".repeat(63) })).toThrow("digest is not a hex SHA-256");
-	expect(() => parse({ ...hit, passed: true })).toThrow("passed is not a boolean exactly when it ran");
-	expect(() => parse({ ...hit, outcome: "skipped-diff", passed: false })).toThrow("exactly when it ran");
-	expect(() => parse({ ...ran, passed: null })).toThrow("exactly when it ran");
-	expect(() => parse({ ...ran, passed: "yes" })).toThrow("passed is not a boolean");
-	expect(() => parse({ ...ran, lookedUpAt: iso(T0 - 1) })).toThrow("lookedUpAt is before its run's at");
-	expect(() => parse({ ...ran, finishedAt: iso(T0 + 9) })).toThrow("finishedAt is before its lookedUpAt");
-	expect(() => parse({ ...ran, lookedUpAt: null, finishedAt: iso(T0 - 1) })).toThrow("finishedAt is before");
-	expect(() => parse({ ...hit, finishedAt: iso(T0 + 20) })).toThrow("finishedAt is set though it did not run");
-	expect(() => parse({ ...ran, finishedAt: iso(now + HOUR) })).toThrow("not within the last 7 days");
 });
 
 test("draining reads only top-level daily logs, skips stale, malformed, and scrape lines, and resumes at its cursor", () => {
@@ -330,7 +253,7 @@ test("draining reads only top-level daily logs, skips stale, malformed, and scra
 			line(gateRun(T0 + 1)),
 	);
 	const more = emptyLists();
-	expect(drainLog(dir, cursor, now, more).skipped).toBe(0);
+	expect(drainLog(dir, cursor, now, more).skipped).toBe(1);
 	expect(more).toEqual({ gateRuns: [gateRun(T0 + 1)], admitWaits: [] });
 });
 

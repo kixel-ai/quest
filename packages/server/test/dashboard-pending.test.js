@@ -88,6 +88,42 @@ test("Fleet lists expected hosts and opens their heartbeat and activity summary"
 	expect(drawer).toContain("3 sessions · 2 reviews in 24h");
 });
 
+test("Attention renders remote cache drops and System Caches renders remote task cache ratios", async () => {
+	const attention = await render("#attention", {
+		attention: {
+			cacheTrend: Array.from({ length: 30 }, (_, i) => ({
+				x: new Date(Date.now() - (30 - i) * 86_400_000).toISOString().slice(0, 10),
+				h: 3,
+				m: 7,
+			})),
+			anomalies: {
+				cacheHitRate: {
+					ok: false,
+					remote: { ok: false, recent: { rate: 0.1 }, baseline: { rate: 0.8 }, sampled: true },
+				},
+			},
+		},
+	});
+	expect(attention.html).toContain("Cache drop");
+	expect(attention.html).toContain("remote 10% vs 80%");
+	expect(attention.html).toContain("Task cache hit rate");
+	expect(attention.html).toContain("42 hits / 140 lookups");
+
+	const caches = await render("#system/caches", {
+		"system/caches": {
+			ratios: [
+				{ r: "kixel-ai/quest", k: "test", h: 8, n: 10, s: 42 },
+				{ r: "kixel-ai/quest", k: "lint", h: 0, n: 5, s: 0 },
+			],
+		},
+	});
+	expect(caches.html).toContain("Remote task cache · 7d");
+	expect(caches.html).toContain("80%");
+	expect(caches.html).toContain("0%");
+	expect(caches.html).not.toContain("mbx");
+	expect(caches.html).not.toContain("host reports");
+});
+
 test("every tab renders on empty data from its own reads", async () => {
 	const tabs = Object.entries(display.sections).flatMap(([page, sections]) =>
 		Object.keys(sections).map((tab) => `${page}/${tab}`),
@@ -352,8 +388,7 @@ test("every page and the host drawer preserve hostile text and only emit safe li
 				alertHealth: [{ d: 7, s: text, r: mark("source") }],
 			}),
 			"system/caches": (mark) => ({
-				ratios: [{ r, k: mark("task") }],
-				cacheTrend: [{ x: day, k: "tasks", a: 1, b: 1 }],
+				ratios: [{ r, k: mark("task"), h: 3, n: 10 }],
 			}),
 			"system/fleet": (mark) => ({
 				expected: [text],

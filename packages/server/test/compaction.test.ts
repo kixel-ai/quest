@@ -322,11 +322,25 @@ test("every view reads the same after the migration as before it, and every tabl
 
 	const retired = ["ui_host_saturation", "ui_host_workloads", "v_host_current", "v_host_history"];
 	for (const view of retired) await exec(db, `CREATE VIEW ${view} AS SELECT host FROM host_metrics`);
+	const retiredCacheViews = [
+		"ui_host_cache_counts",
+		"v_cache_repeats",
+		"v_host_cache_estimates",
+		"ui_host_cache_estimates",
+	];
+	for (const view of retiredCacheViews) await exec(db, `CREATE VIEW ${view} AS SELECT host FROM cache_savings`);
 	await exec(db, "CREATE VIEW v_decision_convergence AS SELECT session FROM decisions");
 	await exec(db, "CREATE VIEW ui_quota AS SELECT host FROM quota_samples");
-	retired.push("v_decision_convergence", "ui_quota", "decisions", "quota_samples", "quota_requests");
+	retired.push(
+		...retiredCacheViews,
+		"v_decision_convergence",
+		"ui_quota",
+		"decisions",
+		"quota_samples",
+		"quota_requests",
+	);
 	const { applied } = await migrate(admin, PASSWORD, migrations(), { database: db.database });
-	expect(applied).toEqual([19, 20, 21, 22, 23, 24]);
+	expect(applied).toEqual([19, 20, 21, 22, 23, 24, 25]);
 	expect(
 		await rows(
 			db,
@@ -361,7 +375,7 @@ test("every view reads the same after the migration as before it, and every tabl
 	expect(await same(db, `SELECT ${SPEND} FROM old_ui_spend`, `SELECT ${SPEND} FROM v_spend_windows`)).toBeGreaterThan(
 		1000,
 	);
-	expect(await same(db, "SELECT * FROM old_ui_ingestion_health", "SELECT * FROM v_stream_freshness")).toBe(45);
+	expect(await same(db, "SELECT * FROM old_ui_ingestion_health", "SELECT * FROM v_stream_freshness")).toBe(42);
 	expect(
 		await same(
 			db,

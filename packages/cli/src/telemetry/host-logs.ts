@@ -128,8 +128,7 @@ export function drainLog(
 					drained.skipped++;
 					drained.reason ??= (error as Error).message;
 				}
-				// Advance past older cache-savings lines without spending the upload budget.
-				if (entry && entry.kind !== "run" && !take(lists, entry, budget)) {
+				if (entry && !take(lists, entry, budget)) {
 					// With nothing taken, no later drain has more room for it.
 					if (lists.gateRuns.length > 0 || lists.admitWaits.length > 0) return { ...drained, cursor: { day, offset } };
 					drained.skipped++;

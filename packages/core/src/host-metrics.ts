@@ -1,14 +1,9 @@
 import { type At, type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
-import { DIGEST, TASK_PROVENANCES } from "@kixel-ai/quest-protocol/task-cache";
 import { isPackageUnitName } from "@kixel-ai/quest-protocol/unit-name";
 import { isCommandName } from "./command";
-import { TASK_TIERS } from "./manifest-types";
 
-// An opted-in host's upload to `POST /ingest/host-metrics`: the gate runs and agent admission waits it logged, with optional
-// hardware specs, resource rollups, cache savings and scrapes for compatibility with older senders.
-// Names, counters, and task input digests only: no
-// command arguments, paths, or other text that could carry a secret. A digest is a SHA-256 over a unit's inputs, which
-// include its keyed variables by value, so it identifies those inputs without revealing them.
+// An opted-in host's upload to `POST /ingest/host-metrics`: the gate runs and agent admission waits it logged.
+// Names and resource counters only: no command arguments, paths, or other text that could carry a secret.
 
 const HOUR = 3_600_000;
 
@@ -20,24 +15,13 @@ const SKEW = 5 * 60_000;
 
 /** Bounds on one upload, past any real hour's, so a peer cannot make the server hold an unbounded body. */
 export const HOST_METRICS_LIMITS = {
-	rollups: 24 * 7,
 	gateRuns: 20_000,
 	admitWaits: 5_000,
-	cacheSavings: 2_000,
-	units: 2_000,
-	cargoBaselines: 2_000,
-	substituters: 32,
-	cacheScrapes: 7 * 24 * 2,
-	counters: 32,
 } as const;
-
-/** The workload groups a host's cgroups roll up into. */
-const WORKLOAD_GROUPS = ["gated", "worktree", "nix", "sender", "agents", "ci", "land", "other"] as const;
 
 /** Any instant in an upload. */
 const instant = s.recent(HOST_METRICS_AGE, SKEW);
 const matching = (pattern: RegExp, expected: string) => s.string({ pattern, expected });
-const platform = matching(/^[a-z0-9]{1,16}$/, "a platform name");
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 const taskName = matching(NAME, "a task name");
 /** The longest crate or npm package name a unit names, as the task cache keys one by. */
@@ -48,100 +32,6 @@ const crateName = s.refine(s.string(), (name, at) => {
 });
 const repository = matching(/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/, "an owner/repo");
 const hostName = s.trimmed(100);
-
-const spec = s.object({
-	host: hostName,
-	/** `process.platform`, such as `linux`, `darwin`, or `win32`. */
-	os: platform,
-	/** `process.arch`, such as `x64` or `arm64`. */
-	arch: platform,
-	cpuModel: s.nullable(s.trimmed(200)),
-	physicalCores: s.nullable(s.whole),
-	logicalCores: s.ordinal,
-	memTotalBytes: s.whole,
-	/** The size of the filesystem holding Quest's caches. */
-	diskTotalBytes: s.nullable(s.whole),
-	/** Whether the host has a battery, so its throughput may vary with power. */
-	isBattery: s.nullable(s.boolean),
-});
-
-/** A host's hardware, null where its OS does not say. */
-export type HostSpec = Infer<typeof spec>;
-
-const groupUsage = s.object({
-	cpuMs: s.count,
-	memMeanBytes: s.nullable(s.count),
-	memMaxBytes: s.nullable(s.whole),
-	ioReadBytes: s.nullable(s.whole),
-	ioWriteBytes: s.nullable(s.whole),
-	psiCpuSomeMs: s.nullable(s.count),
-	psiCpuFullMs: s.nullable(s.count),
-	psiMemSomeMs: s.nullable(s.count),
-	psiMemFullMs: s.nullable(s.count),
-	psiIoSomeMs: s.nullable(s.count),
-	psiIoFullMs: s.nullable(s.count),
-});
-
-const pressure = s.object({
-	cpuSome: s.count,
-	cpuFull: s.count,
-	memSome: s.count,
-	memFull: s.count,
-	ioSome: s.count,
-	ioFull: s.count,
-});
-
-const rollup = s.object({
-	start: instant,
-	end: instant,
-	/** The 60-second samples that ended inside the hour. */
-	samples: s.integer({ min: 1, max: 120 }),
-	cpu: s.object({
-		userMs: s.count,
-		systemMs: s.count,
-		iowaitMs: s.nullable(s.count),
-		idleMs: s.count,
-		stealMs: s.nullable(s.count),
-		load1mMean: s.nullable(s.count),
-		load1mMax: s.nullable(s.count),
-		/** Linux cgroup v2 only; groups with no configured prefix and no cgroup are left out. */
-		groups: s.nullable(s.record(s.enum(WORKLOAD_GROUPS), groupUsage)),
-	}),
-	memory: s.object({
-		usedMeanBytes: s.count,
-		usedP95Bytes: s.whole,
-		usedMaxBytes: s.whole,
-		availMinBytes: s.whole,
-		swapUsedMaxBytes: s.nullable(s.whole),
-		majorFaults: s.nullable(s.whole),
-		oomKills: s.nullable(s.whole),
-	}),
-	psi: s.nullable(pressure),
-	disk: s.object({
-		freeMinBytes: s.nullable(s.whole),
-		totalBytes: s.nullable(s.whole),
-		readBytes: s.nullable(s.whole),
-		writeBytes: s.nullable(s.whole),
-		ioTimeMs: s.nullable(s.whole),
-		caches: s.object({ questTasksBytes: s.nullable(s.whole), nixStoreBytes: s.nullable(s.whole) }),
-	}),
-	network: s.nullable(
-		s.object({
-			overlayRxBytes: s.whole,
-			overlayTxBytes: s.whole,
-			physicalRxBytes: s.whole,
-			physicalTxBytes: s.whole,
-			rxDrops: s.whole,
-			txDrops: s.whole,
-		}),
-	),
-	/**
-	 * The most admission slots any sample saw held: agents the agent admission ledger counts against memory (admitted
-	 * within its five-minute window and, if held, still running, so not every long-running agent), gated commands
-	 * running, and callers queued for the gate.
-	 */
-	slots: s.object({ activeAgentsMax: s.whole, activeGatesMax: s.whole, queuedGatesMax: s.whole }),
-});
 
 /** Why a gate or agent launch waited. */
 const WAIT_REASONS = ["load", "memory", "queue"] as const;
@@ -244,162 +134,38 @@ const admitWait = s.refine(admitWaitFields, (wait, at) => {
 	checkCaller(wait, at);
 });
 
-/** How one unit of a run got its outcome: run, replayed from this host's or a remote pass, or skipped by the diff. */
-const SAVING_OUTCOMES = ["ran", "hit-local", "hit-remote", "skipped-diff"] as const;
-
-const unitSaving = s.object({
-	/** The task's name, then `:` and the crate's for one crate. */
-	unit: s.string(),
-	task: taskName,
-	crate: s.nullable(crateName),
-	outcome: s.enum(SAVING_OUTCOMES),
-	/** Where the run whose resources a hit saves ran, or null when no opted-in producer measured them. */
-	baselineProvenance: s.nullable(s.enum(TASK_PROVENANCES)),
-	/** What this run of the unit took, or null when it did not run. */
-	seconds: s.nullable(s.count),
-	cpuMs: s.nullable(s.count),
-	peakMemBytes: s.nullable(s.count),
-	/** The recording run's measures a hit avoided, as baseline estimates, or null when its producer measured none. */
-	savedSeconds: s.nullable(s.count),
-	savedCpuMs: s.nullable(s.count),
-	savedPeakMemBytes: s.nullable(s.count),
-	/** How long a remote lookup and download took, or null for no remote hit. */
-	remoteLatencyMs: s.nullable(s.count),
-	/** The bytes of the reports it wrote or replayed, or null when it wrote none it kept. */
-	reportBytes: s.nullable(s.whole),
-	/** The task cache key a hit was read by or a run's pass is or would be cached under, or null for none. */
-	digest: s.optional(s.nullable(matching(DIGEST, "a hex SHA-256"))),
-	/** Whether a unit that ran passed; null exactly when it did not run. */
-	passed: s.optional(s.nullable(s.boolean)),
-	/** When `quest test` looked the digest up in the cache, hit or miss, or null when it looked nothing up. */
-	lookedUpAt: s.optional(s.nullable(instant)),
-	/** When the batch of a unit that ran ended, the earliest its pass could serve another host; null when it did not run. */
-	finishedAt: s.optional(s.nullable(instant)),
-});
-
-/** One unit of a run and what it used or saved. */
-export type UnitSaving = Infer<typeof unitSaving>;
-
-const nixSubstitutions = s.object({
-	substituters: s.record(
-		matching(/^(?:peer|[a-z0-9.-]{1,253})$/, "a substituter's host"),
-		s.object({ paths: s.whole, downloadBytes: s.whole }),
-		{ max: HOST_METRICS_LIMITS.substituters },
-	),
-	builds: s.whole,
-});
-
-const cargoBaseline = s.object({ task: taskName, seconds: s.nullable(s.count), cpuMs: s.nullable(s.count) });
-
-const cacheRunFields = s.object({
-	kind: s.literal("run"),
-	at: instant,
-	/** The repository as `owner/repo`, from its `origin`, or null. */
-	repository: s.nullable(repository),
-	tier: s.enum(TASK_TIERS),
-	/** How long fingerprinting and capturing the dev shell took, or null when the run did neither. */
-	devShellEvalMs: s.nullable(s.count),
-	devShellCaptureMs: s.nullable(s.count),
-	/** What the Nix runs of the run substituted and built, or null for a run with no Nix task. */
-	nix: s.nullable(nixSubstitutions),
-	units: s.array(unitSaving, { max: HOST_METRICS_LIMITS.units }),
-	/** Whole-task measurements have their own limit so crate outcomes cannot crowd them out. */
-	cargoBaselines: s.optional(
-		s.array(cargoBaseline, { max: HOST_METRICS_LIMITS.cargoBaselines, unique: (baseline) => baseline.task }),
-	),
-});
-
-/** One `quest test`, as `cache-savings/` logs it. */
-export type CacheSavingsSummary = Infer<typeof cacheRunFields>;
-
-const cacheRun = s.refine(cacheRunFields, ({ at: began, units }, at) => {
-	for (const [index, { unit, task, crate, outcome, passed, lookedUpAt, finishedAt }] of units.entries()) {
-		const refuse = (problem: string, field: keyof UnitSaving) => at.fail(problem, "units", index, field);
-		if (unit !== (crate === null ? task : `${task}:${crate}`)) refuse("is not its task and crate", "unit");
-		const ran = outcome === "ran";
-		if (passed !== undefined && ran !== (passed !== null)) refuse("is not a boolean exactly when it ran", "passed");
-		if (lookedUpAt && Date.parse(lookedUpAt) < Date.parse(began)) refuse("is before its run's at", "lookedUpAt");
-		if (!finishedAt) continue;
-		if (!ran) refuse("is set though it did not run", "finishedAt");
-		if (Date.parse(finishedAt) < Date.parse(lookedUpAt ?? began))
-			refuse("is before its lookedUpAt or its run's at", "finishedAt");
-	}
-});
-
-/** The local caches whose `/metrics` an older sender scraped. */
-const SCRAPE_SOURCES = ["mbx", "nix"] as const;
-
-const scrape = s.object({
-	kind: s.literal("scrape"),
-	source: s.enum(SCRAPE_SOURCES),
-	start: instant,
-	end: instant,
-	counters: s.record(matching(/^[A-Za-z][A-Za-z0-9]{0,63}$/, "a counter's name"), s.nullable(s.count), {
-		max: HOST_METRICS_LIMITS.counters,
-	}),
-});
-
-const uploadFields = s.object({
+const upload = s.object({
 	host: hostName,
 	/** When the host built it. */
 	at: instant,
-	spec: s.optional(spec),
-	rollups: s.optional(
-		s.array(
-			s.refine(rollup, ({ start, end }, at) => {
-				if (Date.parse(start) % HOUR !== 0 || Date.parse(end) - Date.parse(start) !== HOUR)
-					at.fail("is not one UTC clock hour");
-			}),
-			{ max: HOST_METRICS_LIMITS.rollups, unique: (each) => each.start },
-		),
-	),
 	gateRuns: s.array(gateRun, { max: HOST_METRICS_LIMITS.gateRuns }),
 	admitWaits: s.array(admitWait, { max: HOST_METRICS_LIMITS.admitWaits }),
-	cacheSavings: s.optional(s.array(cacheRun, { max: HOST_METRICS_LIMITS.cacheSavings })),
-	cacheScrapes: s.optional(s.array(s.refine(scrape, s.ordered), { max: HOST_METRICS_LIMITS.cacheScrapes })),
 });
 
-/** One host's upload, its rollups and log entries each dated within the last week. */
-export type HostMetricsUpload = Infer<typeof uploadFields>;
-
-const upload = s.refine(uploadFields, ({ host, spec, rollups, cacheSavings, cacheScrapes }, at) => {
-	if (spec === undefined && (rollups?.length || cacheSavings?.length || cacheScrapes?.length))
-		at.fail("is required for rollups, cache savings or scrapes", "spec");
-	if (spec !== undefined && spec.host !== host) at.fail("is not the upload's", "spec", "host");
-});
+/** One host's upload, its log entries each dated within the last week. */
+export type HostMetricsUpload = Infer<typeof upload>;
 
 /** An upload's entries dated before `now - HOST_METRICS_AGE` (plus a skew margin) removed, as the sender sends it. */
 export function freshHostMetrics(upload: HostMetricsUpload, now: number): HostMetricsUpload {
 	const cutoff = now - HOST_METRICS_AGE + SKEW;
 	const fresh = (at: string) => Date.parse(at) >= cutoff;
-	const result = {
+	return {
 		...upload,
 		gateRuns: upload.gateRuns.filter((run) => fresh(run.start)),
 		admitWaits: upload.admitWaits.filter((wait) => fresh(wait.start)),
 	};
-	if (upload.rollups !== undefined) result.rollups = upload.rollups.filter((rollup) => fresh(rollup.start));
-	if (upload.cacheSavings !== undefined) result.cacheSavings = upload.cacheSavings.filter((run) => fresh(run.at));
-	if (upload.cacheScrapes !== undefined)
-		result.cacheScrapes = upload.cacheScrapes.filter((scrape) => fresh(scrape.start));
-	return result;
 }
 
-/** Whether an upload carries nothing beyond its host and spec. */
+/** Whether an upload carries no gate runs or admission waits. */
 export function emptyHostMetrics(upload: HostMetricsUpload): boolean {
-	return !(
-		upload.gateRuns.length ||
-		upload.admitWaits.length ||
-		upload.rollups?.length ||
-		upload.cacheSavings?.length ||
-		upload.cacheScrapes?.length
-	);
+	return upload.gateRuns.length === 0 && upload.admitWaits.length === 0;
 }
 
 const LABEL = "host metrics upload";
 
-const logEntry = s.union(gateRun, admitWait, cacheRun);
+const logEntry = s.union(gateRun, admitWait);
 
-/** One line of the `host-runs/` or `cache-savings/` logs. */
+/** One line of the `host-runs/` logs. */
 export type HostLogEntry = Infer<typeof logEntry>;
 
 /** One logged entry, checked as an upload would check it against `now` (epoch ms), or an error naming what it malforms. */

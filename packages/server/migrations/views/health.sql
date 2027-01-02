@@ -18,7 +18,7 @@ FROM (
 	SELECT stream, at, observed, empty, at BETWEEN now64(3) - toIntervalDay(days) AND now64(3) AS recent, days
 	FROM (
 		SELECT arrayJoin(['alerts', 'sessions', 'review_runs', 'pulls', 'quest_trees', 'ci_runs', 'ci_stages',
-			'queue_events', 'queue_snapshots', 'host_gate_runs', 'cache_savings', 'breakage_reports', 'app_repositories',
+			'queue_events', 'queue_snapshots', 'host_gate_runs', 'breakage_reports', 'app_repositories',
 			'workflow_jobs', 'workflow_runs'])
 			AS stream, CAST(NULL, 'Nullable(DateTime64(3, \'UTC\'))') AS at, at AS observed,
 			CAST(NULL, 'Nullable(Bool)') AS empty
@@ -34,7 +34,6 @@ FROM (
 		UNION ALL SELECT 'queue_events', ingested_at, at, NULL FROM queue_events FINAL
 		UNION ALL SELECT 'queue_snapshots', ingested_at, at, empty(entries) FROM queue_snapshots FINAL
 		UNION ALL SELECT 'host_gate_runs', ingested_at, end, NULL FROM host_gate_runs FINAL
-		UNION ALL SELECT 'cache_savings', ingested_at, ifNull(at, toDateTime64(hour, 3, 'UTC')), NULL FROM cache_savings FINAL
 		UNION ALL SELECT 'breakage_reports', ingested_at, at, NULL FROM breakage_reports FINAL
 		UNION ALL SELECT 'app_repositories', at, at, NULL FROM app_repositories FINAL
 	) ARRAY JOIN [1, 7, 30] AS days

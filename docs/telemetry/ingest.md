@@ -139,6 +139,14 @@ The Cache Worker reports anonymous and authenticated task-cache lookups to
 `POST /ingest/task-cache` using `QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256` (64 KiB
 body limit, returning HTTP 204).
 
+Opted-in hosts post gated command runs and agent admission waits to
+`POST /ingest/host-metrics` with a host-scoped ingest token (10 MiB body limit),
+as `{"host", "at", "gateRuns", "admitWaits"}` (every instant within the last
+seven days). The server writes `host_gate_runs` and `host_admit_waits` under the
+token's authenticated person and host, and refuses bodies with unknown or
+retired fields (`spec`, `rollups`, `cacheSavings`, `cacheScrapes`) with HTTP 400
+without storing any rows.
+
 For `POST /ingest/ci` with a static ingest token (rate-limited to 512 posts/minute
 per sender or run), the server looks up each repository by its posted name.
 It refuses the whole post before storing any rows if the App

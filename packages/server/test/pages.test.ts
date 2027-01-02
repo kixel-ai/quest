@@ -23,14 +23,20 @@ test("every tab reads a populated store as the restricted reader", async () => {
 			expect(data.pulse).toHaveLength(30);
 			expect(data.ciTrend).toHaveLength(30);
 			expect(data.cacheTrend).toHaveLength(30);
+			const cacheLookups = (data.cacheTrend as { h: number | string; m: number | string }[]).reduce(
+				(sum, row) => sum + Number(row.h) + Number(row.m),
+				0,
+			);
+			expect(cacheLookups).toBeGreaterThan(0);
 			expect(data.anomalies).toMatchObject({
 				spend: { ok: true },
 				escapeRate: { ok: true },
-				cacheHitRate: { ok: expect.any(Boolean) },
+				cacheHitRate: { ok: expect.any(Boolean), remote: expect.any(Object) },
 				runawaySessions: { ok: true },
 				unpricedModels: { ok: true },
 				alertEscalations: { ok: true, active: 0 },
 			});
+			expect((data.anomalies as unknown as { cacheHitRate: object }).cacheHitRate).not.toHaveProperty("host");
 			expect(data.hosts).toContainEqual(expect.objectContaining({ h: "absent", s: "missing" }));
 		}
 		if (name === "attention" || name === "system/ci") expect(data.redStreaks).toEqual([]);

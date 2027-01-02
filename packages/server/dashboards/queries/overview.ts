@@ -43,7 +43,7 @@ export const overview = {
 		title: "Host coverage",
 		description:
 			"What each host seen in the last 30 days sent in the window, quiet hosts first. Historical imports fall outside every window.",
-		sql: `SELECT host, host_status, last_heartbeat_at, sessions, reviews, gate_runs, cache_savings
+		sql: `SELECT host, host_status, last_heartbeat_at, sessions, reviews, gate_runs
 			FROM ui_host_coverage WHERE ${WINDOW} ORDER BY host_status = 'active', host`,
 	},
 } satisfies Record<string, Query>;

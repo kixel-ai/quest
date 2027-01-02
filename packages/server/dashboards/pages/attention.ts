@@ -11,8 +11,8 @@ const gaps = `SELECT stream s,status st,reason why,observed_at o
 const cacheTrendDaily = `SELECT x, sum(h) AS h, sum(m) AS m FROM (
  SELECT ${today}-toIntervalDay(number+1) AS x, toUInt64(0) AS h, toUInt64(0) AS m FROM numbers(30)
  UNION ALL
- SELECT toDate(hour, 'UTC') AS x, sum(hits), sum(misses) FROM cache_savings
- WHERE cache='tasks' AND hour >= ${today}-30 AND hour < ${today}
+ SELECT toDate(hour, 'UTC') AS x, sum(hits), sum(toUInt64(greatest(lookups, hits) - hits)) FROM task_cache_events
+ WHERE authenticated AND hour >= ${today}-30 AND hour < ${today}
  GROUP BY x
 ) GROUP BY x ORDER BY x`;
 

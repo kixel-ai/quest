@@ -114,21 +114,15 @@ function alertsPanel() {
 				.join(", ")}${D.redStreaks.length > 3 ? "…" : ""}`,
 		);
 
-	// 5. Cache hit rate drop (from shared /api/health cacheHitRate check: 6h vs prior 7d, remote + host)
+	// 5. Cache hit rate drop (from shared /api/health cacheHitRate check: 6h vs prior 7d, remote)
 	const ch = anomalies.cacheHitRate;
 	if (ch?.error) alert("gold", "Cache", navLink("#system/caches", "Unavailable"), "Cache hit check unavailable");
-	else if (ch && ch.ok === false) {
-		const parts = [
-			ch.remote && !ch.remote.ok
-				? `remote ${pct(ch.remote.recent.rate * 100)} vs ${pct(ch.remote.baseline.rate * 100)}`
-				: "",
-			ch.host && !ch.host.ok ? `host ${pct(ch.host.recent.rate * 100)} vs ${pct(ch.host.baseline.rate * 100)}` : "",
-		].filter(Boolean);
+	else if (ch && ch.ok === false && ch.remote && !ch.remote.ok) {
 		alert(
 			"gold",
 			"Cache drop",
 			navLink("#system/caches", "Task cache"),
-			`6h hit rate vs 7d baseline: ${parts.join(" · ")}`,
+			`6h hit rate vs 7d baseline: remote ${pct(ch.remote.recent.rate * 100)} vs ${pct(ch.remote.baseline.rate * 100)}`,
 		);
 	}
 

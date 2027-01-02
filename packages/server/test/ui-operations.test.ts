@@ -1,12 +1,7 @@
 // The host, cache and ingestion panels.
 
 import { expect, test } from "bun:test";
-import {
-	type CacheSavingsSummary,
-	HOST_METRICS_LIMITS,
-	type HostGateRun,
-	type HostMetricsUpload,
-} from "@kixel-ai/quest-core/host-metrics";
+import type { HostGateRun, HostMetricsUpload } from "@kixel-ai/quest-core/host-metrics";
 import { TASK_CACHE_EVENTS_LIMIT } from "@kixel-ai/quest-protocol/task-cache";
 import { STALE_MINUTES } from "../src/health";
 import { exec, insert, rows } from "../src/shared/clickhouse";
@@ -276,82 +271,11 @@ test("host uploads, late events and record retries reach the distilled operation
 		psiMemMs: 80,
 		psiIoMs: 90,
 	};
-	const upload: Required<HostMetricsUpload> = {
+	const upload: HostMetricsUpload = {
 		host: "untrusted-host-label",
 		at: iso(now),
-		spec: {
-			host: "untrusted-host-label",
-			os: "linux",
-			arch: "x64",
-			cpuModel: "test CPU",
-			physicalCores: 1,
-			logicalCores: 2,
-			memTotalBytes: 1000,
-			diskTotalBytes: 4000,
-			isBattery: false,
-		},
-		rollups: [
-			{
-				start: iso(hour),
-				end: iso(hour + 3_600_000),
-				samples: 60,
-				cpu: {
-					userMs: 600,
-					systemMs: 400,
-					iowaitMs: 0,
-					idleMs: 3000,
-					stealMs: 0,
-					load1mMean: 1,
-					load1mMax: 3,
-					groups: {
-						land: {
-							cpuMs: 250,
-							memMeanBytes: 250,
-							memMaxBytes: 400,
-							ioReadBytes: 6,
-							ioWriteBytes: 7,
-							psiCpuSomeMs: 10,
-							psiCpuFullMs: null,
-							psiMemSomeMs: 20,
-							psiMemFullMs: 0,
-							psiIoSomeMs: 30,
-							psiIoFullMs: 0,
-						},
-					},
-				},
-				memory: {
-					usedMeanBytes: 400,
-					usedP95Bytes: 450,
-					usedMaxBytes: 500,
-					availMinBytes: 500,
-					swapUsedMaxBytes: 20,
-					majorFaults: 2,
-					oomKills: 1,
-				},
-				psi: { cpuSome: 36_000, cpuFull: 0, memSome: 10_000, memFull: 100, ioSome: 320, ioFull: 40 },
-				disk: {
-					freeMinBytes: 1000,
-					totalBytes: 4000,
-					readBytes: 2,
-					writeBytes: 4,
-					ioTimeMs: 8,
-					caches: { questTasksBytes: 50, nixStoreBytes: 200 },
-				},
-				network: {
-					overlayRxBytes: 25,
-					overlayTxBytes: 30,
-					physicalRxBytes: 100,
-					physicalTxBytes: 110,
-					rxDrops: 0,
-					txDrops: 0,
-				},
-				slots: { activeAgentsMax: 4, activeGatesMax: 2, queuedGatesMax: 3 },
-			},
-		],
 		gateRuns: [manual],
 		admitWaits: [{ kind: "agent-admit", harness: "codex", session: sessionId, start, end, waitReason: "memory" }],
-		cacheSavings: [],
-		cacheScrapes: [{ kind: "scrape", source: "mbx", start, end, counters: { actionHits: 7, packBlobsMissing: 3 } }],
 	};
 	const model = {
 		model: "gpt-6.2-sol",
@@ -398,84 +322,39 @@ test("host uploads, late events and record retries reach the distilled operation
 	expect((await post("records", records)).status).toBe(200);
 	expect((await post("records", records)).status).toBe(200);
 
-	const unit = (
-		task: string,
-		outcome: "hit-local" | "hit-remote" | "skipped-diff" | "ran",
-		baselineProvenance: "local" | "remote" | null,
-		cpu = 7200,
-	) => ({
-		unit: task,
-		task,
-		crate: null,
-		outcome,
-		baselineProvenance,
-		seconds: cpu / 1000,
-		cpuMs: cpu,
-		peakMemBytes: null,
-		savedSeconds: 7,
-		savedCpuMs: 7200,
-		savedPeakMemBytes: null,
-		remoteLatencyMs: null,
-		reportBytes: null,
-	});
-	const summary = (at: string, units: CacheSavingsSummary["units"]) => ({
-		kind: "run" as const,
-		at,
-		repository,
-		tier: "gate" as const,
-		devShellEvalMs: null,
-		devShellCaptureMs: null,
-		nix: null,
-		units,
-	});
-	const cargoTasks = ["build", "clippy", "docs", "test"];
-	const cratesPerTask = HOST_METRICS_LIMITS.units / cargoTasks.length;
-	upload.cacheSavings.push(
-		{
-			...summary(end, [
-				unit("local-lookup", "hit-local", "remote"),
-				unit("remote-lookup", "hit-remote", "local"),
-				unit("no-producer", "hit-remote", null),
-				...cargoTasks.map((task) => unit(task, "skipped-diff", null)),
-			]),
-			nix: { substituters: { "cache.example": { paths: 5, downloadBytes: 144 } }, builds: 0 },
-		},
-		{
-			...summary(
-				iso(hour - DAY),
-				cargoTasks.flatMap((task) =>
-					Array.from({ length: cratesPerTask }, (_, i) => ({
-						...unit(task, "ran", null, 6),
-						unit: `${task}:crate-${i}`,
-						crate: `crate-${i}`,
-					})),
-				),
-			),
-			cargoBaselines: cargoTasks.map((task) => ({ task, cpuMs: 3000, seconds: 3 })),
-		},
-		{
-			...summary(iso(hour - DAY + 1000), [
-				{ ...unit("build", "ran", null, 3000), unit: "build:a", crate: "a" },
-				{ ...unit("build", "ran", null, 4000), unit: "build:b", crate: "b" },
-			]),
-			cargoBaselines: [{ task: "build", cpuMs: 7000, seconds: 7 }],
-		},
-		summary(iso(hour - DAY + 2000), [{ ...unit("build", "ran", null, 100), unit: "build:a", crate: "a" }]),
-	);
 	expect((await post("host-metrics", upload, "wrong")).status).toBe(401);
-	const slim = { host: upload.host, at: upload.at, gateRuns: upload.gateRuns, admitWaits: upload.admitWaits };
-	for (const key of ["rollups", "cacheSavings", "cacheScrapes"] as const)
-		expect((await post("host-metrics", { ...slim, [key]: upload[key] })).status, key).toBe(400);
-	expect((await post("host-metrics", { ...upload, rollups: [{ ...upload.rollups[0], start }] })).status).toBe(400);
+	// Old clients posting any retired top-level field are refused whole under the strict contract, storing no rows.
+	const retired = {
+		spec: {
+			host: "untrusted-host-label",
+			os: "linux",
+			arch: "x64",
+			cpuModel: "test CPU",
+			physicalCores: 1,
+			logicalCores: 2,
+			memTotalBytes: 1000,
+			diskTotalBytes: 4000,
+			isBattery: false,
+		},
+		rollups: [],
+		cacheSavings: [],
+		cacheScrapes: [{ kind: "scrape", source: "mbx", start, end, counters: { actionHits: 7 } }],
+	};
+	for (const [key, value] of Object.entries(retired)) {
+		const refused = await post("host-metrics", { ...upload, [key]: value });
+		expect(refused.status, key).toBe(400);
+		expect(JSON.stringify(refused.body), key).toContain(`unknown field ${key}`);
+	}
+	expect((await post("host-metrics", { ...upload, ...retired })).status).toBe(400);
+	for (const table of ["host_gate_runs", "host_admit_waits", "host_metrics", "cache_savings"])
+		expect(await rows(db, `SELECT count() AS n FROM ${table} WHERE host = 'ops-fixture'`), table).toEqual([{ n: 0 }]);
+
 	expect((await post("host-metrics", upload)).status).toBe(200);
 	expect((await post("host-metrics", upload)).status).toBe(200);
 	expect(
 		(
 			await post("host-metrics", {
 				...upload,
-				rollups: [],
-				cacheSavings: [],
-				cacheScrapes: [],
 				admitWaits: [],
 				gateRuns: [
 					{
@@ -533,33 +412,13 @@ test("host uploads, late events and record retries reach the distilled operation
 		{ wait_reason: "queue", wait_ms: 500, waited_load_ms: 0, waited_memory_ms: 200, waited_queue_ms: 300 },
 		{ wait_reason: "load", wait_ms: 1000, waited_load_ms: null, waited_memory_ms: null, waited_queue_ms: null },
 	]);
-	expect(
-		await rows(
-			db,
-			`SELECT task, sum(misses) AS misses FROM cache_savings FINAL
-			 WHERE host = 'ops-fixture' AND outcome = 'ran' GROUP BY task ORDER BY task`,
-		),
-	).toEqual(cargoTasks.map((task) => ({ task, misses: cratesPerTask + (task === "build" ? 3 : 0) })));
 
 	const filter = "?host=ops-fixture";
-	// Older senders still write hardware rows under the authenticated host.
-	expect(
-		await rows(
-			db,
-			`SELECT host, person, cores, cpu_ms, cpu_capacity_ms, memory_peak_bytes, queued_gates
-		FROM host_metrics FINAL WHERE host = 'ops-fixture'`,
-		),
-	).toEqual([
-		{
-			host: "ops-fixture",
-			person: "dev",
-			cores: 2,
-			cpu_ms: 1000,
-			cpu_capacity_ms: 4000,
-			memory_peak_bytes: 500,
-			queued_gates: 3,
-		},
-	]);
+	// The retired tables remain intact for historical reads, and slim uploads write nothing to them.
+	for (const table of ["host_metrics", "cache_savings"])
+		expect(await rows(db, `SELECT count() AS n FROM ${table} FINAL WHERE host = 'ops-fixture'`), table).toEqual([
+			{ n: 0 },
+		]);
 	expect((await data("hostCommands", "?host=untrusted-host-label")).rows).toEqual([]);
 	expect((await data("hostCommands", filter)).rows).toEqual(
 		expect.arrayContaining([
@@ -611,43 +470,6 @@ test("host uploads, late events and record retries reach the distilled operation
 			}),
 		]),
 	);
-	expect((await data("hostCacheEstimates", filter)).rows).toEqual(
-		expect.arrayContaining([
-			expect.objectContaining({
-				lookup_or_skip: "hit-local",
-				baseline: "remote",
-				hits_or_skips: 1,
-				estimated_wall_seconds: 7,
-			}),
-			expect.objectContaining({
-				lookup_or_skip: "hit-remote",
-				baseline: "local",
-				hits_or_skips: 1,
-				estimated_cpu_hours: 0.002,
-			}),
-			expect.objectContaining({
-				task: "no-producer",
-				hits_or_skips: 1,
-				baseline: null,
-				estimated_cpu_hours: null,
-				estimated_wall_seconds: null,
-			}),
-			...cargoTasks.map((task) =>
-				expect.objectContaining({
-					task,
-					lookup_or_skip: "skipped-diff",
-					baseline: "historical median",
-					estimated_wall_seconds: task === "build" ? 5 : 3,
-				}),
-			),
-		]),
-	);
-	expect((await data("hostCacheCounts", filter)).rows).toEqual(
-		expect.arrayContaining([
-			expect.objectContaining({ cache: "mbx", counter: "actionHits", count: 7, downloaded_bytes: null }),
-			expect.objectContaining({ cache: "nix-substitute", counter: "paths", count: 5, downloaded_bytes: 144 }),
-		]),
-	);
 	expect((await data("promptCache", filter)).rows).toEqual([
 		expect.objectContaining({
 			model: "claude-opus-5-5",
@@ -672,12 +494,12 @@ test("host uploads, late events and record retries reach the distilled operation
 	expect(
 		await rows(
 			db,
-			`SELECT person, sum(gate_runs) AS gate_runs, sum(cache_hits) AS cache_hits
+			`SELECT person, sum(gate_runs) AS gate_runs, sum(admit_waits) AS admit_waits
 			 FROM v_host_health WHERE host = 'ops-fixture' GROUP BY person ORDER BY person`,
 		),
 	).toEqual([
-		{ person: "dev", gate_runs: 4, cache_hits: 3 },
-		{ person: "second", gate_runs: 1, cache_hits: 3 },
+		{ person: "dev", gate_runs: 4, admit_waits: 1 },
+		{ person: "second", gate_runs: 1, admit_waits: 1 },
 	]);
 });
 
@@ -742,9 +564,6 @@ test("ingestion health flags quiet hosts and empty streams and splits spend", as
 			context: "manual",
 		},
 	]);
-	await insert(db, "cache_savings", [
-		{ host: "cover-active", hour: iso(now - (now % 3_600_000)), cache: "tasks", event_id: "cover", hits: 1 },
-	]);
 	const coverage = (await data("coverage", "days=1")).rows;
 	const covered = coverage.filter(({ host }) => /^cover-|^\(unknown\)$|^r2-backfill$/.test(String(host)));
 	expect(
@@ -762,7 +581,6 @@ test("ingestion health flags quiet hosts and empty streams and splits spend", as
 			sessions: 1,
 			reviews: 0,
 			gate_runs: 0,
-			cache_savings: 0,
 		},
 		{
 			host: "cover-silent",
@@ -771,7 +589,6 @@ test("ingestion health flags quiet hosts and empty streams and splits spend", as
 			sessions: 1,
 			reviews: 0,
 			gate_runs: 0,
-			cache_savings: 0,
 		},
 		{
 			host: "cover-stale",
@@ -780,7 +597,6 @@ test("ingestion health flags quiet hosts and empty streams and splits spend", as
 			sessions: 0,
 			reviews: 0,
 			gate_runs: 0,
-			cache_savings: 0,
 		},
 		{
 			host: "cover-active",
@@ -789,7 +605,6 @@ test("ingestion health flags quiet hosts and empty streams and splits spend", as
 			sessions: 1,
 			reviews: 1,
 			gate_runs: 1,
-			cache_savings: 1,
 		},
 		{
 			host: "cover-partial",
@@ -798,7 +613,6 @@ test("ingestion health flags quiet hosts and empty streams and splits spend", as
 			sessions: 1,
 			reviews: 0,
 			gate_runs: 0,
-			cache_savings: 0,
 		},
 	]);
 	// The latest heartbeat holds in every window; the windows count only their own.
@@ -827,7 +641,6 @@ test("ingestion health flags quiet hosts and empty streams and splits spend", as
 		sessions: 4,
 		review_runs: 1,
 		host_gate_runs: 1,
-		cache_savings: 1,
 	});
 	expect(after.rows.find(({ stream }) => stream === "review_runs")!.latest_at).not.toBeNull();
 	const latest = (result: typeof before) => result.rows.find(({ stream }) => stream === "breakage_reports")!.latest_at;
@@ -854,260 +667,6 @@ test("ingestion health flags quiet hosts and empty streams and splits spend", as
 			incomplete_reasons: { unspecified: 1 },
 		},
 	]);
-});
-
-test("an upload's unit digests, pass flags, and lookup and finish times reach cache_savings, and NULL without them", async () => {
-	const now = Date.now();
-	const at = now - 60_000;
-	const repository = "example/cache-digests";
-	const digest = "d".repeat(64);
-	const base = {
-		task: "test",
-		crate: null,
-		baselineProvenance: null,
-		seconds: 2,
-		cpuMs: 2000,
-		peakMemBytes: null,
-		savedSeconds: null,
-		savedCpuMs: null,
-		savedPeakMemBytes: null,
-		remoteLatencyMs: null,
-		reportBytes: null,
-	};
-	const upload: HostMetricsUpload = {
-		host: "ops-fixture",
-		at: iso(now),
-		spec: {
-			host: "ops-fixture",
-			os: "linux",
-			arch: "x64",
-			cpuModel: null,
-			physicalCores: null,
-			logicalCores: 2,
-			memTotalBytes: 1000,
-			diskTotalBytes: null,
-			isBattery: null,
-		},
-		rollups: [],
-		gateRuns: [],
-		admitWaits: [],
-		cacheSavings: [
-			{
-				kind: "run",
-				at: iso(at),
-				repository,
-				tier: "gate",
-				devShellEvalMs: null,
-				devShellCaptureMs: null,
-				nix: null,
-				units: [
-					{
-						...base,
-						unit: "ran",
-						task: "ran",
-						outcome: "ran",
-						digest,
-						passed: true,
-						lookedUpAt: iso(at + 100),
-						finishedAt: iso(at + 2100),
-					},
-					{
-						...base,
-						unit: "hit",
-						task: "hit",
-						outcome: "hit-local",
-						digest,
-						passed: null,
-						lookedUpAt: iso(at + 100),
-						finishedAt: null,
-					},
-					{ ...base, unit: "legacy", task: "legacy", outcome: "ran" },
-				],
-			},
-		],
-		cacheScrapes: [],
-	};
-	const response = await fetch(new URL("/ingest/host-metrics", server.url), {
-		method: "POST",
-		headers: { authorization: `Bearer ${HOST_TOKEN}` },
-		body: JSON.stringify(upload),
-	});
-	expect(response.status).toBe(200);
-	const ch = (ms: number) => iso(ms).replace("T", " ").replace("Z", "");
-	expect(
-		await rows(
-			db,
-			`SELECT task, digest, passed, looked_up_at, finished_at FROM cache_savings FINAL
-			 WHERE repository = '${repository}' ORDER BY task`,
-		),
-	).toEqual([
-		{ task: "hit", digest, passed: null, looked_up_at: ch(at + 100), finished_at: null },
-		{ task: "legacy", digest: null, passed: null, looked_up_at: null, finished_at: null },
-		{ task: "ran", digest, passed: true, looked_up_at: ch(at + 100), finished_at: ch(at + 2100) },
-	]);
-});
-
-test("v_cache_repeats lists each run of a digest another host passed by its lookup, as a reference model does", async () => {
-	const prefix = "repeats/";
-	const t0 = Date.parse("2030-01-01T00:00:00Z");
-	type Row = {
-		host: string;
-		repository: string | null;
-		task: string;
-		crate: string | null;
-		digest: string | null;
-		outcome: "ran" | "hit-local" | "hit-remote" | "skipped-diff";
-		passed: boolean | null;
-		lookedUp: number | null;
-		finished: number | null;
-	};
-	const digest = (c: string) => c.repeat(64);
-	const scenario = `${prefix}explicit`;
-	const row = (r: Partial<Row> & Pick<Row, "host" | "outcome">): Row => ({
-		repository: scenario,
-		task: "test",
-		crate: null,
-		digest: digest("a"),
-		passed: r.outcome === "ran" ? true : null,
-		lookedUp: null,
-		finished: null,
-		...r,
-	});
-	const ran = (host: string, lookedUp: number, finished: number, extra: Partial<Row> = {}) =>
-		row({ host, outcome: "ran", lookedUp, finished, ...extra });
-	const explicit: Row[] = [
-		// h1 passes `a` at 10; h1 again at 20 (same host, no repeat), h2 at 20 (repeat of h1's pass).
-		ran("h1", 0, 10),
-		ran("h1", 20, 30),
-		ran("h2", 20, 30),
-		// h3 looks `a` up at 5, before any pass finished: a cold run, not a repeat, whose pass at 25 is too late for both.
-		ran("h3", 5, 25),
-		// `b`: h1 passes at 10; h2 looks up at 8 and spawns later: the pass was not available at the lookup.
-		ran("h1", 0, 10, { digest: digest("b") }),
-		ran("h2", 8, 40, { digest: digest("b") }),
-		// `c`: h1 and h2 overlap cold; neither is a repeat.
-		ran("h1", 0, 50, { digest: digest("c") }),
-		ran("h2", 1, 51, { digest: digest("c") }),
-		// `e`: h1's hit at 3 is a pass from then; h2 fails at 4.
-		row({ host: "h1", outcome: "hit-remote", digest: digest("e"), lookedUp: 3 }),
-		ran("h2", 4, 9, { digest: digest("e"), passed: false }),
-		// `f`: h1's earlier run failed, so h2's run is not a repeat.
-		ran("h1", 0, 10, { digest: digest("f"), passed: false }),
-		ran("h2", 20, 30, { digest: digest("f") }),
-		// No digest, or no repository, matches nothing.
-		ran("h1", 0, 10, { digest: null }),
-		ran("h2", 20, 30, { digest: null }),
-		ran("h1", 0, 10, { repository: null, digest: digest("9") }),
-		ran("h2", 20, 30, { repository: null, digest: digest("9") }),
-		// `g` passed in another repository does not make this one's run a repeat.
-		ran("h1", 0, 10, { repository: `${prefix}other`, digest: digest("8") }),
-		ran("h2", 20, 30, { digest: digest("8") }),
-	];
-	// Seeded generated rows over small domains so digests, hosts, and times collide often.
-	let seed = 1;
-	const next = (n: number) => {
-		seed = (seed * 1_103_515_245 + 12_345) % 2 ** 31;
-		// The low bits of this generator cycle quickly.
-		return Math.floor(seed / 2 ** 16) % n;
-	};
-	const pick = <T>(values: readonly T[]) => values[next(values.length)]!;
-	const generated: Row[] = Array.from({ length: 400 }, () => {
-		const outcome = pick(["ran", "ran", "ran", "hit-local", "hit-remote", "skipped-diff"] as const);
-		const lookedUp = outcome === "skipped-diff" || next(10) === 0 ? null : next(100);
-		const task = pick(["test", "build"]);
-		return {
-			host: pick(["h1", "h2", "h3"]),
-			repository: pick([`${prefix}a`, `${prefix}b`, null]),
-			task,
-			crate: task === "build" ? pick(["x", "y"]) : null,
-			digest: outcome === "skipped-diff" || next(8) === 0 ? null : digest(pick(["1", "2", "3"])),
-			outcome,
-			passed: outcome === "ran" ? next(4) !== 0 : null,
-			lookedUp,
-			finished: outcome === "ran" ? (lookedUp ?? 0) + next(40) : null,
-		};
-	});
-	const all = [...explicit, ...generated];
-	const ch = (s: number | null) =>
-		s === null
-			? null
-			: iso(t0 + s * 1000)
-					.replace("T", " ")
-					.replace("Z", "");
-	await insert(
-		db,
-		"cache_savings",
-		all.map((r, i) => ({
-			host: r.host,
-			hour: ch(0),
-			cache: "tasks",
-			hits: Number(r.outcome.startsWith("hit")),
-			misses: Number(r.outcome === "ran"),
-			saved_ms: 0,
-			bytes: 0,
-			event_id: `repeat-${i}`,
-			person: `p-${r.host}`,
-			at: ch(0),
-			repository: r.repository,
-			os: "linux",
-			arch: "x64",
-			tier: "pr",
-			task: r.task,
-			crate: r.crate,
-			outcome: r.outcome,
-			cpu_ms: i,
-			elapsed_seconds: i / 10,
-			digest: r.digest,
-			passed: r.passed,
-			looked_up_at: ch(r.lookedUp),
-			finished_at: ch(r.finished),
-		})),
-	);
-	const model = all.flatMap((r, i) => {
-		if (r.outcome !== "ran" || r.lookedUp === null || r.digest === null || r.repository === null) return [];
-		const passes = all
-			.filter(
-				(p) =>
-					p.repository === r.repository &&
-					p.task === r.task &&
-					p.crate === r.crate &&
-					p.digest === r.digest &&
-					p.host !== r.host,
-			)
-			.flatMap((p) => {
-				const available = p.outcome === "ran" ? (p.passed ? p.finished : null) : p.lookedUp;
-				return available !== null && available <= r.lookedUp! ? [{ host: p.host, available }] : [];
-			})
-			.sort((a, b) => a.available - b.available || a.host.localeCompare(b.host));
-		const first = passes[0];
-		if (first === undefined) return [];
-		return [
-			{
-				host: r.host,
-				person: `p-${r.host}`,
-				repository: r.repository,
-				task: r.task,
-				crate: r.crate,
-				digest: r.digest,
-				passed: r.passed,
-				cpu_ms: i,
-				first_host: first.host,
-				first_available_at: ch(first.available),
-			},
-		];
-	});
-	const view = await rows(
-		db,
-		`SELECT host, person, repository, task, crate, digest, passed, cpu_ms, first_host, first_available_at
-		 FROM v_cache_repeats WHERE startsWith(repository, '${prefix}') ORDER BY cpu_ms`,
-	);
-	expect(view).toEqual(model);
-	// The explicit cases: only h2's run after h1's pass of `a`, and h2's failed run after h1's hit of `e`.
-	expect(model.filter((r) => r.repository === scenario).map((r) => [r.cpu_ms, r.first_host, r.passed])).toEqual([
-		[2, "h1", true],
-		[9, "h1", false],
-	]);
-	expect(model.filter((r) => r.repository !== scenario).length).toBeGreaterThan(10);
 });
 
 test("a slim upload stores an Antigravity caller's gate runs and admission waits", async () => {

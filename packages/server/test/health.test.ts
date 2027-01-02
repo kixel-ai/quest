@@ -786,9 +786,8 @@ test("PRs behind a live build degrade the queue only once it stops landing and d
 
 test("a sharp cache hit-rate drop degrades only when sampled enough and large", async () => {
 	const hour = (ago: number) => new Date(Math.floor(Date.now() / HOUR) * HOUR - ago).toISOString();
-	const fill = async (remote: [number, number], host: [number, number], base: [number, number] = [100, 90]) => {
+	const fill = async (remote: [number, number], base: [number, number] = [100, 90]) => {
 		await exec(db, "TRUNCATE TABLE task_cache_events");
-		await exec(db, "TRUNCATE TABLE cache_savings");
 		await insert(db, "task_cache_events", [
 			{
 				hour: hour(48 * HOUR),
@@ -819,24 +818,6 @@ test("a sharp cache hit-rate drop degrades only when sampled enough and large", 
 				hits: 0,
 			},
 		]);
-		await insert(db, "cache_savings", [
-			{
-				host: "build",
-				hour: hour(48 * HOUR),
-				cache: "tasks",
-				hits: 80,
-				misses: 20,
-				event_id: "a",
-			},
-			{
-				host: "build",
-				hour: hour(HOUR),
-				cache: "tasks",
-				hits: host[1],
-				misses: host[0] - host[1],
-				event_id: "b",
-			},
-		]);
 		const response = await get(app(), "/api/health");
 		return {
 			status: response.status,
@@ -844,55 +825,45 @@ test("a sharp cache hit-rate drop degrades only when sampled enough and large", 
 		};
 	};
 
-	const healthy = await fill([100, 85], [100, 75]);
+	const healthy = await fill([100, 85]);
 	expect(healthy.status).toBe(200);
-	expect(healthy.caches).toMatchObject({
+	expect(healthy.caches).toEqual({
 		ok: true,
 		remote: {
 			recent: { lookups: 100, hits: 85, rate: 0.85 },
-			baseline: { lookups: 100, rate: 0.9 },
+			baseline: { lookups: 100, hits: 90, rate: 0.9 },
 			sampled: true,
+			ok: true,
 		},
-		host: { recent: { rate: 0.75 }, baseline: { rate: 0.8 }, sampled: true },
 	});
 
-	const remoteDrop = await fill([100, 10], [100, 75]);
+	const remoteDrop = await fill([100, 10]);
 	expect(remoteDrop.status).toBe(503);
 	expect(remoteDrop.caches).toMatchObject({
 		ok: false,
 		remote: { ok: false },
-		host: { ok: true },
-	});
-
-	const hostDrop = await fill([100, 85], [100, 5]);
-	expect(hostDrop.status).toBe(503);
-	expect(hostDrop.caches).toMatchObject({
-		ok: false,
-		remote: { ok: true },
-		host: { ok: false },
 	});
 
 	// A near-zero baseline: an ordinary run of misses is not a drop.
-	const lowBaseline = await fill([61, 0], [100, 75], [640, 18]);
+	const lowBaseline = await fill([61, 0], [640, 18]);
 	expect(lowBaseline.status).toBe(200);
 	expect(lowBaseline.caches).toMatchObject({ ok: true, remote: { ok: true, sampled: true } });
 
 	// However many lookups miss, a drop under ten points is too small to degrade.
-	expect((await fill([5000, 0], [100, 75], [100, 9])).caches).toMatchObject({ remote: { ok: true } });
-	expect((await fill([5000, 0], [100, 75], [100, 11])).caches).toMatchObject({ remote: { ok: false } });
+	expect((await fill([5000, 0], [100, 9])).caches).toMatchObject({ ok: true, remote: { ok: true } });
+	expect((await fill([5000, 0], [100, 11])).caches).toMatchObject({ ok: false, remote: { ok: false } });
 
-	// The host rate more than halving over thousands of lookups still degrades.
-	const largeDrop = await fill([100, 85], [7000, 2000]);
+	// A large drop over thousands of lookups degrades.
+	const largeDrop = await fill([7000, 2000], [100, 80]);
 	expect(largeDrop.status).toBe(503);
-	expect(largeDrop.caches).toMatchObject({ remote: { ok: true }, host: { ok: false } });
+	expect(largeDrop.caches).toMatchObject({ ok: false, remote: { ok: false } });
 
 	// A quiet night: every lookup missed, but too few to count.
-	const quiet = await fill([MIN_LOOKUPS - 1, 0], [MIN_LOOKUPS - 1, 0]);
+	const quiet = await fill([MIN_LOOKUPS - 1, 0]);
 	expect(quiet.status).toBe(200);
 	expect(quiet.caches).toMatchObject({
 		ok: true,
 		remote: { sampled: false },
-		host: { sampled: false },
 	});
 });
 
@@ -902,7 +873,6 @@ test("spendAnomaly detects 24h spend spikes against the 7d baseline and surfaces
 	const iso = (ms: number) => new Date(ms).toISOString();
 	await exec(db, "TRUNCATE TABLE pulls");
 	await exec(db, "TRUNCATE TABLE sessions");
-	await exec(db, "TRUNCATE TABLE cache_savings");
 	await exec(db, "TRUNCATE TABLE task_cache_events");
 	try {
 		await insert(db, "pulls", [

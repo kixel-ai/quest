@@ -28,7 +28,7 @@
 // - QUEST_QUEUE_STALL_MINUTES: age of a queue build, snapshot, or PR with no live build that degrades /api/health
 //   (default 60); a queue that keeps building without an outcome degrades it after five times as long
 // - QUEST_DISABLED_STREAMS: comma-separated ClickHouse-owned streams (queue_snapshots, ci_stages, ci_runs,
-//   host_gate_runs, cache_savings, workflow_jobs, workflow_runs) this deployment never receives; `/api/health` and
+//   host_gate_runs, workflow_jobs, workflow_runs) this deployment never receives; `/api/health` and
 //   the dashboard report them disabled, and a disabled queue_snapshots never degrades it. queue_snapshots is
 //   disabled without a QUEST_QUEUE_SENDER, since only a queue sender may post one
 // - QUEST_META_REPOS: comma-separated owner/repo names whose spend the dashboard counts as tooling meta-work rather

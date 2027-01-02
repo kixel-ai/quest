@@ -87,9 +87,6 @@ export const failRate = (x) => {
 	const rate = ratio(x.f, x.n);
 	return rate >= 50 ? pill(pct(rate), "red") : pct(rate);
 };
-export function sampleAge(x) {
-	return fresh(x, 120) ? age(x) : pill(`Stale · ${age(x)}`, "gold");
-}
 
 export function windowSlice(rows, n = range) {
 	return rows.slice(-n);
