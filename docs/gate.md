@@ -342,7 +342,7 @@ leads the list; for `dispatch_iterate` or `dispatch_review`, `models` is
 `quest models <size> --json`'s list (`--pr <pr>` or `--role review`). `hosts`
 is a quest's as `quest unblocked --json` prints it, and `action` is
 `dispatch_start`, `dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `twoSeats`, and each host's `error` are
-optional. Copy `twoSeats` from the action `quest next --json` prints, since without it
+optional, though you should copy `arm` and `cohort` whenever the dispatch drew a writer A/B assignment (omitting them loses the assignment) and copy `twoSeats` from the action `quest next --json` prints, since without it
 a guarded base's or contributor's PR can rank a host that seats one reviewer. Extra fields (such as `routeCommand`) are ignored. A top-level
 `"readOnlyReview": true` ranks a `dispatch_review` for
 [read-only review](pull-requests/next.md#send-reviews-to-other-hosts) on every host. It refuses a
