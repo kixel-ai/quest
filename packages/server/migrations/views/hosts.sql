@@ -46,10 +46,6 @@ FROM host_gate_runs AS g FINAL
 LEFT JOIN (SELECT harness, arrayJoin(snapshots) AS session, repository, repository_id, pulls FROM v_sessions) AS s
 	ON g.harness = s.harness AND g.session = s.session;
 
-CREATE OR REPLACE VIEW v_host_observations AS
-SELECT * EXCEPT(first_delivery) FROM host_observations FINAL
-COMMENT 'One actual measurement per source and observation instant, including service and mount states';
-
 CREATE OR REPLACE VIEW ui_host_commands AS
 SELECT days, host, context, repository, pulls, command, recipe, task, crate, count() AS runs,
 	sumOrNull(cpu_ms) / 3600000 AS cpu_hours,

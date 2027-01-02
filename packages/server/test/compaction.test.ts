@@ -329,10 +329,13 @@ test("every view reads the same after the migration as before it, and every tabl
 		"ui_host_cache_estimates",
 	];
 	for (const view of retiredCacheViews) await exec(db, `CREATE VIEW ${view} AS SELECT host FROM cache_savings`);
+	const retiredUnusedViews = ["v_dispute_win_rates", "v_dispute_rulings", "v_host_observations"];
+	for (const view of retiredUnusedViews) await exec(db, `CREATE VIEW ${view} AS SELECT host FROM host_observations`);
 	await exec(db, "CREATE VIEW v_decision_convergence AS SELECT session FROM decisions");
 	await exec(db, "CREATE VIEW ui_quota AS SELECT host FROM quota_samples");
 	retired.push(
 		...retiredCacheViews,
+		...retiredUnusedViews,
 		"v_decision_convergence",
 		"ui_quota",
 		"decisions",
@@ -340,7 +343,7 @@ test("every view reads the same after the migration as before it, and every tabl
 		"quota_requests",
 	);
 	const { applied } = await migrate(admin, PASSWORD, migrations(), { database: db.database });
-	expect(applied).toEqual([19, 20, 21, 22, 23, 24, 25]);
+	expect(applied).toEqual([19, 20, 21, 22, 23, 24, 25, 26]);
 	expect(
 		await rows(
 			db,
@@ -403,7 +406,7 @@ test("every view reads the same after the migration as before it, and every tabl
 		db,
 		`INSERT INTO host_snapshots SELECT * REPLACE (2 AS sample, assumeNotNull(observed_at) + 1 AS observed_at) FROM host_snapshots`,
 	);
-	expect(await rows(db, "SELECT host FROM v_host_observations")).toEqual([{ host: "h" }, { host: "h" }]);
+	expect(await rows(db, "SELECT host FROM host_observations FINAL")).toEqual([{ host: "h" }, { host: "h" }]);
 });
 
 /** Statements an interrupted run of a migration got through before the server started it over. */
