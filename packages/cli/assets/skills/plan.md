@@ -1,6 +1,6 @@
 ---
 description: Use when the user asks to plan a quest or scope unsettled work into quests. Not for implementing an existing quest.
-guide: Model, Format, Creation, Summaries
+guide: Model, Format, Creation, PR hygiene, Summaries
 skills: grill
 vision: true
 ---

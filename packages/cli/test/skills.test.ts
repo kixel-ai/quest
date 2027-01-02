@@ -148,11 +148,11 @@ test("the guide splits at its own headings, not the format example's", () => {
 
 /** Always-loaded rules plus every primary language pack fit together in one single hook with generous headroom. */
 test("always-loaded context and all primary language packs stay under budget", () => {
-	expect(CONTEXT.length).toBeLessThanOrEqual(2_800);
+	expect(CONTEXT.length).toBeLessThanOrEqual(2_350);
 	const primary = CONTEXT_PACKS.filter((pack) => pack.manifests).map((pack) => pack.name);
 	expect(primary).toEqual(["nix", "python", "rust", "ts"]);
 	const combined = CONTEXT.length + 1 + contextPacks(primary).length;
-	expect(combined).toBeLessThanOrEqual(5_000);
+	expect(combined).toBeLessThanOrEqual(4_250);
 	expect(combined).toBeLessThan(CONTEXT_LIMIT);
 	for (const pack of CONTEXT_PACKS) {
 		expect(pack.body.trim()).not.toBe("");

@@ -87,7 +87,12 @@ export const REVIEW_OPUS_XHIGH = reviewer(
 export const writerCohort = (size: Size): Experiment<"A" | "B"> | undefined =>
 	WRITER_EXPERIMENTS.find((each) => each.sizes.includes(size));
 
-/** All active draws, at most one question per surface. */
+/**
+ * Run one question per surface at most, with independent 75/25 draws. Judge by 7-day `## Caused by` escapes,
+ * wall-clock cycle time, rounds and fixed findings. Propose model and effort tuning for the smartest option
+ * that just spends the weekly quota by reset. Use host `models.json` for quota overrides. Never sacrifice
+ * quality or speed for fewer tokens.
+ */
 export const EXPERIMENTS: readonly Experiment[] = [...WRITER_EXPERIMENTS, REVIEW_OPUS_XHIGH];
 
 /** These cohorts drew from the bare quest path, before each had its own hash prefix. */

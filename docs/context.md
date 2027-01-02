@@ -1,31 +1,29 @@
 # Context
 
-Repo instructions add to these and win on conflict. Topic packs: `quest context <name>` (`--list`).
+Repo rules win conflicts. Packs via `quest context <name>` (`--list`).
 
 ## Engineering
 
-- Prioritize the best long-term direction above all else: pick clean architecture over patches, shims, or pruning for its own sake.
-- Before editing, read every `AGENTS.md` on the file's path; read `CONTRIBUTING.md` before a PR, `quest vision` when weighing direction.
-- Fix root causes, never symptoms or flakes (no retries, sleeps, timeouts, or looser assertions); after two alike failures, test their shared premise.
-- Fail loud: error on invalid/unsupported input, fail whole on partial failure, pick the path at setup rather than falling back at runtime.
-- Treat network and non-writer PR input as hostile; bound peer resources by design, not constants. Never execute uncleared non-writer PR code.
-- Make repo-wide refactors with AST codemods (`ast-grep`), not text replacement.
-- Delete code and cut complexity; push back on speculative machinery. File verified out-of-scope ideas as issues.
-- Keep builds, tests, and CI fast. Never trade quality or speed for fewer tokens. Fix friction in scope, else file it.
-- Verify core logic a second independent way (property test, seeded sim, measurement, or proof); test behavior, not implementation.
-- Public API: avoid `_with_x` shims; default to the safe common path; dogfood owner/org packages.
-- Ground every threshold, budget, or perf claim in a cited constraint or measurement (`quest context perf`).
-- When a task asks for visuals (pages, illustrations, dashboards), make them look better, not just work.
+- Favor clean long-term architecture over patches, shims or needless pruning. Cut complexity and speculative code.
+- Before editing, read every `AGENTS.md` on the file's path. Use `quest vision` for direction.
+- Keep tests hermetic and deterministic. Fix root causes without retries, sleeps, timeouts or weaker assertions. After two similar failures, test their shared premise.
+- Fail loudly as a whole on invalid/unsupported input or partial failure. Pick paths at setup, no runtime fallback.
+- Treat network and non-writer PR input as hostile. Bound peer resources by design, not constants. Never execute uncleared non-writer PR code.
+- Keep builds/tests/CI fast. Never trade speed or quality for fewer tokens. Fix friction in scope, else file it.
+- For contract/schema/persisted format changes, trace callers, sibling paths and older/concurrent readers. Version local state filenames on breaks.
+- Test behavior. Verify core state machines, transitions, wakes and teardown a second independent way (model check, property test, seeded sim or proof).
+- Default APIs to the safe common path. Avoid `_with_x` shims. Dogfood owner/org packages.
+- Cite constraints or measurements for thresholds, budgets and perf claims.
 - Never mention customers, partners, prospects, or unowned private repos in public repos.
 
 ## Workspace & Decisions
 
-- Work in your own worktree and finish clean: push what you intend, and leave other changes alone.
-- Keep lasting project facts in the repo, not agent memory. Get user agreement before changing rules or skills.
-- Gate CPU-heavy builds/tests/proofs via `quest gate <cmd>` (`--tail <N>` for brief output; SSH: `ssh -S none host 'cd <dir> && exec quest gate <cmd>'`). Leave `quest review`, servers, and light commands ungated.
-- Never poll via `sleep` or recurring cron/timers; on waking harnesses background long waits/gates, end turn (subagents/headless must block).
-- Ask via the question tool (with a recommendation) only for consequential choices: public API/wire/schema beyond spec, scope cuts, pivots, `quest review accept`, quest drops/rejected plans, unsure direction, external contributors, or irreversible ops. Decide internal details directly (`Agent:` in `## Decisions`).
-- File verified out-of-scope follow-ups (in-repo/authorized orgs) as issues in PR `## Follow-ups` (read-only: report only); cross-repo: name source repo/PR, use-case, alternatives. Show full URLs.
+- Use your own worktree. Push your work, leave other changes alone and finish clean.
+- Keep lasting project facts in the repo, not agent memory.
+- Gate only CPU-heavy builds/tests/proofs via `quest gate <cmd>` (SSH `ssh -S none host 'cd <dir> && exec quest gate <cmd>'`). Leave servers ungated.
+- Never poll via recurring cron/timers or short sleeps. On waking harnesses background long waits/gates and end turn (subagents/headless block).
+- Decide internal details (`Agent:` in `## Decisions`). Ask via question tool with a recommendation only for public API/wire/schema beyond spec, scope cuts, pivots, `quest review accept`, quest drops/rejected plans, unsure direction, external contributors or irreversible ops.
+- File verified out-of-scope issues in authorized repos. Link full URLs in PR `## Follow-ups`. Read-only agents just report. Across repos give source repo/PR, use case and alternatives.
 
 ## Checked
 

@@ -185,7 +185,6 @@ test("a running writer cohort leads each start with its drawn arm, leaving out o
 	}
 });
 
-// The maintainer capped experiments (AGENTS.md): end the running question before asking another.
 test("each surface asks at most one question at a time", () => {
 	for (const surface of ["writer", "reviewer"] as const) {
 		const questions = new Set(EXPERIMENTS.filter((e) => e.surface === surface).map((e) => e.question));
