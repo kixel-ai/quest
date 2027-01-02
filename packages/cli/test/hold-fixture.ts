@@ -400,7 +400,12 @@ export class FakePull {
 				? []
 				: Object.keys(this.workflows).map((name, index) => {
 						const path = `.github/workflows/${name}`;
-						return { id: index + 1, name, path, state: this.disabledWorkflows.has(path) ? "disabled_manually" : "active" };
+						return {
+							id: index + 1,
+							name,
+							path,
+							state: this.disabledWorkflows.has(path) ? "disabled_manually" : "active",
+						};
 					});
 			return json(200, { total_count: Object.keys(this.workflows).length, workflows });
 		}

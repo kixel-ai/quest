@@ -503,10 +503,7 @@ export async function workflowPathsAt(
  * `disabled_inactivity`). Returns an empty set when the endpoint is unavailable (403/404) or omits workflows so an
  * incomplete listing never drops expected PR checks.
  */
-export async function disabledWorkflowPaths(
-	github: GitHubReader,
-	repository: Repository,
-): Promise<Set<string>> {
+export async function disabledWorkflowPaths(github: GitHubReader, repository: Repository): Promise<Set<string>> {
 	const disabled = new Set<string>();
 	let path: string | undefined = `${repositoryPath(repository)}/actions/workflows?per_page=100`;
 	while (path) {
