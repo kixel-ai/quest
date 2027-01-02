@@ -20,46 +20,56 @@ export interface PickKey {
 	enabledAt: string;
 }
 
+/** A PR's head branch moved during landing, with its bounded restore-refusal count. */
 export interface QueueMachineHead {
 	number: number;
 	ref: string;
 	from: string;
 	to: string;
+	/** GitHub's refusals of putting it back by a rule or permission, never an outage, and when the last counted was. */
+	refused?: { count: number; at: number };
 }
 
-export interface RecoveryProgress {
-	attempts: number;
-	at: number;
+/** A landing in progress: settled members, whether the base push reached the remote, and moved head branches. */
+export interface QueueLandingState {
+	settled: number[];
+	/** Whether the candidate base push reached the remote, persisted for crash-safe reducer replay. */
+	basePushed?: boolean;
+	/**
+	 * Same-repository head branches recorded before their push to the member's landed commit, as GitHub marks a PR
+	 * merged only when the base push brings in the head it already has. Restored, by lease, if the base never moves.
+	 */
+	heads: QueueMachineHead[];
 }
 
-/** What a failed candidate costs: a lone pick is the culprit, and a batch gets one intact retry before it is bisected. */
-function candidateFailure(members: number, infrastructure: boolean, retried: boolean): "drop" | "retry" | "bisect" {
-	if (members === 1) return "drop";
-	return infrastructure && !retried ? "retry" : "bisect";
+/** Active candidate lifecycle fields owned by the pure queue kernel (matching `queue.json` directly). */
+export interface QueueActiveState<M = number> {
+	members: M[];
+	/** Whether it was already pushed again, intact, after its runner or other infrastructure failed it. */
+	infraRetried?: true;
+	/** First observation of a transient infrastructure failure, so its cooldown survives a restart. */
+	transient?: { at: number };
+	/**
+	 * Pushes of this candidate GitHub Actions started no workflow run for, which the queue pushed again; `stalled`
+	 * once it stopped retrying and reported the stall.
+	 */
+	lost?: { pushes: number; stalled: boolean };
+	/** Record progress before the fast-forward, so a restart can finish the landing. */
+	landing?: QueueLandingState;
 }
 
-/** The queue's pure lifecycle state. Effects are interpreted by the async queue after this reducer returns. */
-export interface QueueMachineState {
-	active?: {
-		members: number[];
-		retried: boolean;
-		landing: boolean;
-		/** Whether the candidate's base push reached the remote. */
-		basePushed?: boolean;
-		heads?: QueueMachineHead[];
-		settled?: number[];
-		lostPushes?: number;
-		lostStalled?: boolean;
-	};
+/** The queue's pure lifecycle state. `QueueState` extends this directly so no shadow-reducer adapter is needed. */
+export interface QueueMachineState<A extends QueueActiveState<unknown> = QueueActiveState<number>> {
+	active?: A;
 	suspects: PickKey[];
-	ended?: number[];
-	recovery?: RecoveryProgress;
+	/** Members quarantined during the active candidate, retained across a restore restart until abandoned or re-armed. */
+	ended?: PickKey[];
 }
 
-export type QueueMachineEvent =
-	| { type: "build"; members: number[]; retried?: boolean; lostPushes?: number; lostStalled?: boolean }
+export type QueueMachineEvent<A extends QueueActiveState<unknown> = QueueActiveState<number>> =
+	| { type: "build"; active: A }
 	| { type: "pass" }
-	| { type: "fail"; infrastructure: boolean; suspects?: PickKey[] }
+	| { type: "fail"; infrastructure: boolean; transient?: boolean; now?: number; cooldown?: number }
 	| { type: "base_push"; reached: boolean }
 	| { type: "restart"; reached: boolean }
 	| { type: "head_move"; head: QueueMachineHead }
@@ -68,154 +78,233 @@ export type QueueMachineEvent =
 	| { type: "resume" }
 	| { type: "abandon" }
 	| { type: "lost_push"; pushes: number; stalled?: boolean }
-	| { type: "lost_recovered"; pushes: number }
-	| { type: "restore_refused"; number: number }
-	// Recovery publication has its own bounded retry loop, shared by the watcher and its model.
-	// `outage` leaves the attempt budget untouched because it is no evidence against the pull request.
-	| { type: "recovery_failure"; outage: boolean; now: number; maxAttempts: number }
-	| { type: "recovery_wait"; now: number; cooldown: number }
-	| { type: "recovery_clear" };
+	| { type: "lost_recovered"; pushes: number; started?: string }
+	| { type: "restore_refusal"; number: number; now: number; cooldown: number; maxAttempts: number }
+	| { type: "restore_refused"; pick: PickKey }
+	| { type: "reconcile_ended"; entries: readonly PickKey[] }
+	| { type: "prune_suspects"; eligible: readonly PickKey[] }
+	| { type: "drop_suspects"; numbers?: readonly number[] };
 
-interface QueueMachineEffect {
-	type:
-		| "retry"
-		| "drop"
-		| "bisect"
-		| "land"
-		| "restore_refused"
-		| "restore"
-		| "settle"
-		| "recovery_retry"
-		| "recovery_handback"
-		| "recovery_wait";
-	numbers: number[];
+export type QueueMachineEffect =
+	| { type: "wait_transient"; numbers: number[] }
+	| { type: "retry"; numbers: number[] }
+	| { type: "drop"; numbers: number[] }
+	| { type: "bisect"; numbers: number[] }
+	| { type: "land"; numbers: number[] }
+	| { type: "restore"; numbers: number[] }
+	| { type: "settle"; numbers: number[] }
+	| { type: "quarantine"; numbers: number[] }
+	| { type: "restore_refused"; numbers: number[] }
+	| { type: "clear_candidate" };
+
+/** Whether two picks refer to the same PR arming. */
+export const samePick = (a: PickKey, b: PickKey): boolean => a.number === b.number && a.enabledAt === b.enabledAt;
+
+/** Whether a previous refusal/failure at `at` is still inside its `cooldown` window at `now`. */
+const inCooldown = (at: number | undefined, now: number, cooldown: number): boolean =>
+	at !== undefined && now - at >= 0 && now - at < cooldown;
+
+/** Compile-time and runtime exhaustiveness guard for kernel effect interpreters. */
+export function unexpectedEffect(effect: never): never {
+	throw new Error(`unexpected queue kernel effect: ${JSON.stringify(effect)}`);
 }
 
+/** What a failed candidate costs: a lone pick is the culprit, and a batch gets one intact retry before it is bisected. */
+function candidateFailure(members: number, infrastructure: boolean, retried: boolean): "drop" | "retry" | "bisect" {
+	if (members === 1) return "drop";
+	return infrastructure && !retried ? "retry" : "bisect";
+}
+
+const defaultPick = (member: unknown): PickKey => ({ number: member as number, enabledAt: "" });
+
 /**
- * Reduce the queue lifecycle without I/O. The production queue and its model checks share this reducer. The returned
- * effects are commands for the async interpreter to clear branches, publish candidates, or report PR outcomes.
+ * Reduce the queue lifecycle without I/O. The production queue and its model checks share this reducer directly over
+ * the persisted state shape. Returned effects are commands for the exhaustive async interpreter in `land-queue.ts`.
  */
-export function transitionQueue(
-	state: QueueMachineState,
-	event: QueueMachineEvent,
-): { state: QueueMachineState; effects: QueueMachineEffect[] } {
-	const next: QueueMachineState = {
+export function transitionQueue<A extends QueueActiveState<unknown>>(
+	state: QueueMachineState<A>,
+	event: QueueMachineEvent<A>,
+	pickOf: (member: A["members"][number]) => PickKey = defaultPick,
+): { state: QueueMachineState<A & QueueActiveState<A["members"][number]>>; effects: QueueMachineEffect[] } {
+	const cloneLanding = (landing: QueueLandingState): QueueLandingState => ({
+		...landing,
+		settled: [...landing.settled],
+		heads: landing.heads.map((head) => ({ ...head, ...(head.refused ? { refused: { ...head.refused } } : {}) })),
+	});
+	const next: QueueMachineState<A & QueueActiveState<A["members"][number]>> = {
 		...state,
 		suspects: [...state.suspects],
-		ended: state.ended ? [...state.ended] : undefined,
-		recovery: state.recovery && { ...state.recovery },
+		...(state.ended ? { ended: [...state.ended] } : {}),
 		active: state.active && {
-			...state.active,
+			...(state.active as A & QueueActiveState<A["members"][number]>),
 			members: [...state.active.members],
-			heads: state.active.heads ? state.active.heads.map((head) => ({ ...head })) : undefined,
-			settled: state.active.settled ? [...state.active.settled] : undefined,
+			...(state.active.lost ? { lost: { ...state.active.lost } } : {}),
+			...(state.active.transient ? { transient: { ...state.active.transient } } : {}),
+			...(state.active.landing ? { landing: cloneLanding(state.active.landing) } : {}),
 		},
 	};
 	const effects: QueueMachineEffect[] = [];
+	const memberNumbers = (active: A) => active.members.map((member) => pickOf(member).number);
+
 	switch (event.type) {
 		case "build":
 			next.active = {
-				members: [...event.members],
-				retried: event.retried === true,
-				landing: false,
-				heads: [],
-				settled: [],
-				lostPushes: event.lostPushes ?? 0,
-				lostStalled: event.lostStalled === true,
+				...(event.active as A & QueueActiveState<A["members"][number]>),
+				members: [...event.active.members],
 			};
 			break;
 		case "pass":
 			if (!next.active) break;
-			next.active.landing = true;
-			next.active.basePushed = false;
-			next.active.settled = [];
-			effects.push({ type: "land", numbers: [...next.active.members] });
+			next.active.landing = { settled: [], basePushed: false, heads: [] };
+			effects.push({ type: "land", numbers: memberNumbers(next.active) });
 			break;
 		case "base_push":
-			if (next.active) next.active.basePushed = event.reached;
-			break;
 		case "restart":
 			if (!next.active?.landing) break;
-			next.active.basePushed = event.reached;
-			if (event.reached) effects.push({ type: "settle", numbers: [...next.active.members] });
-			else effects.push({ type: "restore", numbers: [...(next.active.heads ?? []).map((head) => head.number)] });
+			next.active.landing.basePushed = event.reached;
+			effects.push(
+				event.reached
+					? { type: "settle", numbers: memberNumbers(next.active) }
+					: { type: "restore", numbers: next.active.landing.heads.map((head) => head.number) },
+			);
 			break;
 		case "fail": {
 			if (!next.active) break;
-			const members = [...next.active.members];
-			const decision = candidateFailure(members.length, event.infrastructure, next.active.retried);
+			const numbers = memberNumbers(next.active);
+			const canRetry = numbers.length > 1 && next.active.infraRetried !== true;
+			if (event.transient && canRetry && event.now !== undefined && event.cooldown !== undefined) {
+				const at = next.active.transient?.at ?? event.now;
+				next.active.transient = { at };
+				if (event.now - at < event.cooldown) {
+					effects.push({ type: "wait_transient", numbers });
+					break;
+				}
+			}
+			const decision = candidateFailure(numbers.length, event.infrastructure, next.active.infraRetried === true);
 			if (decision === "retry") {
-				next.active.retried = true;
-				effects.push({ type: "retry", numbers: members });
+				next.active.infraRetried = true;
+				delete next.active.transient;
+				delete next.active.lost;
+				effects.push({ type: "retry", numbers });
 			} else {
+				const picks = next.active.members.map(pickOf);
 				next.active = undefined;
-				if (decision === "drop") effects.push({ type: "drop", numbers: members });
-				else {
-					next.suspects = event.suspects ?? members.map((number) => ({ number, enabledAt: "" }));
-					effects.push({ type: "bisect", numbers: members });
+				delete next.ended;
+				if (decision === "drop") {
+					effects.push({ type: "drop", numbers });
+				} else {
+					next.suspects = picks;
+					effects.push({ type: "bisect", numbers });
 				}
 			}
 			break;
 		}
 		case "head_move":
-			if (next.active && !next.active.heads?.some((head) => head.number === event.head.number))
-				next.active.heads = [...(next.active.heads ?? []), { ...event.head }];
+			if (next.active?.landing && !next.active.landing.heads.some((head) => head.number === event.head.number))
+				next.active.landing.heads.push({ ...event.head });
 			break;
 		case "head_restore":
-			if (next.active) next.active.heads = next.active.heads?.filter((head) => head.number !== event.number) ?? [];
+			if (next.active?.landing)
+				next.active.landing.heads = next.active.landing.heads.filter((head) => head.number !== event.number);
 			break;
 		case "settle_member":
-			if (next.active?.basePushed === true && !next.active.settled?.includes(event.number))
-				next.active.settled = [...(next.active.settled ?? []), event.number];
+			if (next.active?.landing?.basePushed === true && !next.active.landing.settled.includes(event.number))
+				next.active.landing.settled.push(event.number);
 			break;
 		case "resume":
-			if (next.active) {
-				next.active.landing = false;
-				next.active.basePushed = false;
-				next.active.heads = [];
-				next.active.settled = [];
-			}
+			if (next.active) delete next.active.landing;
 			break;
 		case "abandon":
 			next.active = undefined;
+			delete next.ended;
+			effects.push({ type: "clear_candidate" });
 			break;
 		case "lost_push":
-			if (next.active) {
-				next.active.lostPushes = event.pushes;
-				next.active.lostStalled = event.stalled === true;
-			}
+			if (next.active) next.active.lost = { pushes: event.pushes, stalled: event.stalled === true };
 			break;
 		case "lost_recovered":
 			if (next.active) {
-				next.active.lostPushes = event.pushes;
-				next.active.lostStalled = false;
+				next.active.lost = { pushes: event.pushes, stalled: false };
+				if (event.started !== undefined && "started" in next.active)
+					(next.active as A & { started: string }).started = event.started;
 			}
 			break;
-		case "restore_refused":
-			if (next.active) next.active.heads = next.active.heads?.filter((head) => head.number !== event.number) ?? [];
-			next.ended = [...new Set([...(next.ended ?? []), event.number])];
-			effects.push({ type: "restore_refused", numbers: [event.number] });
-			break;
-		case "recovery_failure": {
-			const attempts = (next.recovery?.attempts ?? 0) + (event.outage ? 0 : 1);
-			next.recovery = { attempts, at: event.now };
-			effects.push({
-				type: attempts >= event.maxAttempts ? "recovery_handback" : "recovery_retry",
-				numbers: [],
-			});
+		case "restore_refusal": {
+			const head = next.active?.landing?.heads.find((item) => item.number === event.number);
+			if (!head) break;
+			if (!inCooldown(head.refused?.at, event.now, event.cooldown))
+				head.refused = { count: (head.refused?.count ?? 0) + 1, at: event.now };
+			if ((head.refused?.count ?? 0) >= event.maxAttempts) effects.push({ type: "quarantine", numbers: [head.number] });
 			break;
 		}
-		case "recovery_wait": {
-			const at = next.recovery?.at;
-			if (at !== undefined && event.now - at >= 0 && event.now - at < event.cooldown)
-				effects.push({ type: "recovery_wait", numbers: [] });
+		case "restore_refused": {
+			if (next.active?.landing)
+				next.active.landing.heads = next.active.landing.heads.filter((head) => head.number !== event.pick.number);
+			const ended = next.ended ?? [];
+			if (!ended.some((pick) => samePick(pick, event.pick))) ended.push(event.pick);
+			next.ended = ended;
+			effects.push({ type: "restore_refused", numbers: [event.pick.number] });
 			break;
 		}
-		case "recovery_clear":
-			delete next.recovery;
+		case "reconcile_ended": {
+			if (!next.ended?.length) break;
+			const current = new Map(event.entries.map(({ number, enabledAt }) => [number, enabledAt]));
+			next.ended = next.ended.filter(
+				(pick) => !current.has(pick.number) || current.get(pick.number) === pick.enabledAt,
+			);
 			break;
+		}
+		case "prune_suspects":
+			next.suspects = nextPicks(event.eligible, next.suspects).suspects.map(({ number, enabledAt }) => ({
+				number,
+				enabledAt,
+			}));
+			break;
+		case "drop_suspects": {
+			if (!event.numbers) {
+				next.suspects = [];
+				break;
+			}
+			const dropped = new Set(event.numbers);
+			next.suspects = next.suspects.filter((suspect) => !dropped.has(suspect.number));
+			break;
+		}
 	}
 	return { state: next, effects };
+}
+
+/** Per-PR bounded retry progress, shared by recovery, drop/unsaid notices, supersede cleanup, and the model check. */
+export interface RecoveryProgress {
+	attempts: number;
+	at: number;
+}
+
+export type RecoveryEvent =
+	// `outage` leaves the attempt budget untouched because it is no evidence against the pull request.
+	| { type: "failure"; outage: boolean; now: number; maxAttempts: number }
+	| { type: "wait"; now: number; cooldown: number }
+	| { type: "clear" };
+
+export type RecoveryEffect = { type: "retry" } | { type: "handback" } | { type: "wait" };
+
+/** Pure per-PR recovery retry and cooldown kernel, independent of queue-wide state. */
+export function transitionRecovery(
+	state: RecoveryProgress | undefined,
+	event: RecoveryEvent,
+): { state: RecoveryProgress | undefined; effect?: RecoveryEffect } {
+	switch (event.type) {
+		case "failure": {
+			const attempts = (state?.attempts ?? 0) + (event.outage ? 0 : 1);
+			return {
+				state: { attempts, at: event.now },
+				effect: { type: attempts >= event.maxAttempts ? "handback" : "retry" },
+			};
+		}
+		case "wait":
+			return inCooldown(state?.at, event.now, event.cooldown) ? { state, effect: { type: "wait" } } : { state };
+		case "clear":
+			return { state: undefined };
+	}
 }
 
 /** Whether a removal's unknown head is still inside the watcher's late-push grace period. */
@@ -301,9 +390,7 @@ export function nextPicks<Pick extends PickKey>(
 	eligible: readonly Pick[],
 	suspects: readonly PickKey[],
 ): { suspects: Pick[]; picks: Pick[] } {
-	const left = eligible.filter((entry) =>
-		suspects.some((suspect) => suspect.number === entry.number && suspect.enabledAt === entry.enabledAt),
-	);
+	const left = eligible.filter((entry) => suspects.some((suspect) => samePick(suspect, entry)));
 	return { suspects: left, picks: left.length > 0 ? left.slice(0, Math.ceil(left.length / 2)) : [...eligible] };
 }
 

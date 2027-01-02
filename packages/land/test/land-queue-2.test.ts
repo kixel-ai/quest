@@ -1,7 +1,7 @@
 // `quest land` against the shared fake GitHub and local git repositories standing in for github.com (test/land-shared.ts).
 
 import { describe, expect, test } from "bun:test";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { landedComment, mergedPulls } from "@kixel-ai/quest-github/claims";
 import { GitHub } from "@kixel-ai/quest-github/client";
@@ -308,5 +308,28 @@ describe("the watcher's own queue", () => {
 		rmSync(join(queue.state, "queue.json"));
 		writeFileSync(join(queue.state, "fallback.json"), "{}");
 		await expect(pass()).rejects.toThrow(/fallback\.json .*older quest/);
+	});
+
+	test("loads and resumes a persisted queue.json saved by an earlier daemon without ended or basePushed", async () => {
+		const { forge, queue, pass } = setup();
+		const one = forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		const path = join(queue.state, "queue.json");
+		const saved = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+		// Simulate pre-kernel-unification saved state: no `ended`, no `landing.basePushed`, with `lost`, `infraRetried`,
+		// `transient`, and `landing.heads[].refused` persisted in the legacy schema.
+		delete saved.ended;
+		const active = saved.active as Record<string, unknown>;
+		active.infraRetried = true;
+		active.lost = { pushes: 1, stalled: false };
+		active.transient = { at: 0 };
+		active.landing = {
+			settled: [],
+			heads: [{ number: 1, ref: "topic-1", from: one.head!, to: queued(forge)!, refused: { count: 1, at: 0 } }],
+		};
+		writeFileSync(path, JSON.stringify(saved));
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(one.merged).toBe(true);
 	});
 });

@@ -1,15 +1,14 @@
 // A sandbox receives a disposable checkout and the base's argv. Only the watcher can write the published tree.
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
 import { collectPiped } from "@kixel-ai/quest-cli/sys/piped";
 import { commandEnvironment, spawnPiped } from "@kixel-ai/quest-cli/sys/program";
-import { commitReader, loadQuestManifest } from "@kixel-ai/quest-core/manifest-parse";
 import { isGenerated, type LandGenerated, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest-types";
 import type { Regeneration } from "@kixel-ai/quest-github/review-trust";
 import { BOT, mergeBase } from "./land";
-import { save } from "./land-daemon";
-import { git, mergeConflicts, tryGit, unmerged } from "./land-git";
+import { readJson, save } from "./land-daemon";
+import { git, loadManifestAt, mergeConflicts, tryGit, unmerged } from "./land-git";
 import { plainTail, streamTail } from "./land-output";
 
 /** A generate pass: what the base declared, the host's merge it starts at, and the parents its commit takes. */
@@ -27,8 +26,8 @@ export interface Generation {
 
 /** `[land.generated]` as the base commit `commit` declares it, or null; throws on an invalid manifest. */
 function declaredGenerated(root: string, commit: string): LandGenerated | null {
-	if (tryGit(root, ["cat-file", "-e", `${commit}:${MANIFEST_FILE}`]).status !== 0) return null;
-	const parsed = loadQuestManifest(commitReader((args) => git(root, args), commit));
+	const parsed = loadManifestAt(root, commit);
+	if (parsed === null) return null;
 	if (!parsed.ok) throw new GenerateRefusal(`${MANIFEST_FILE} at ${commit} is invalid: ${parsed.problems.join("; ")}`);
 	return parsed.manifest.land.generated;
 }
@@ -192,10 +191,7 @@ const recordPath = (state: string, number: number, head: string) => join(state, 
  * the watcher's own records show that, never the commit, which anyone could copy.
  */
 export function generatedBy(state: string, number: number, head: string): Regeneration | undefined {
-	const read = (sha: string) => {
-		const path = recordPath(state, number, sha);
-		return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as string[]) : undefined;
-	};
+	const read = (sha: string) => readJson<string[]>(recordPath(state, number, sha));
 	const parents = read(head);
 	if (parents === undefined) return undefined;
 	const earlier: string[] = [];

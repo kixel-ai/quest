@@ -3,6 +3,8 @@
 
 import type { RemoteRead } from "@kixel-ai/quest-cli/pr/land";
 import { type GitOptions, type GitResult, gitAsync, git as run, unreachable } from "@kixel-ai/quest-cli/sys/git";
+import { commitReader, loadQuestManifest } from "@kixel-ai/quest-core/manifest-parse";
+import { MANIFEST_FILE } from "@kixel-ai/quest-core/manifest-types";
 import { GitHubOutage } from "@kixel-ai/quest-github/client";
 import { gitAuthentication } from "@kixel-ai/quest-github/git-auth";
 
@@ -162,6 +164,22 @@ export function authenticatedRead(mint: () => Promise<string>, now = Date.now, s
 			throw gitFailure(`git ${args.join(" ")} failed: ${result.stderr.trim()}`, result);
 		}
 	};
+}
+
+/** Fetch `refs` from `remote` into `root` without tags. */
+export async function fetchRefs(root: string, remote: string, read: RemoteRead, ...refs: string[]): Promise<void> {
+	await read(root, ["fetch", "--quiet", "--no-tags", remote, ...refs]);
+}
+
+/** Fetch `sha` from `remote` into `root` unless `root` already holds the commit. */
+export async function ensureCommit(root: string, remote: string, sha: string, read: RemoteRead): Promise<void> {
+	if (tryGit(root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0) await fetchRefs(root, remote, read, sha);
+}
+
+/** Load and parse `quest.toml` at `commit`, or return null when the commit has none. */
+export function loadManifestAt(root: string, commit: string) {
+	if (tryGit(root, ["cat-file", "-e", `${commit}:${MANIFEST_FILE}`]).status !== 0) return null;
+	return loadQuestManifest(commitReader((args) => git(root, args), commit));
 }
 
 /**

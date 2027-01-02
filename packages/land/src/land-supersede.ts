@@ -2,13 +2,14 @@
 import type { RemoteRead } from "@kixel-ai/quest-cli/pr/land";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { type Superseded, supersededPulls } from "@kixel-ai/quest-core/supersedes";
-import { type GitHub, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
+import { type GitHub, object, string } from "@kixel-ai/quest-github/client";
 import { canPush } from "@kixel-ai/quest-github/signals";
 import { baseRemote } from "./land";
-import { IDLE_DELAY, transient } from "./land-daemon";
+import { transient } from "./land-daemon";
 import type { PushToken } from "./land-git";
 import { deleteRef, remoteHead } from "./land-head";
-import { COLLECTION_ATTEMPTS, post } from "./land-publish";
+import { post, retryFailure, retryWaiting, sameRepo } from "./land-publish";
+import type { RecoveryProgress } from "./land-queue-kernel";
 
 /** The branches a parked draft's replacement lands from, the only ones that retire the draft's claim branch. */
 const PARK = "quest-park/";
@@ -27,7 +28,7 @@ export interface Superseding {
 	/** What the own queue landed; without it GitHub's own merge is read. */
 	commit?: string;
 	/** The attempts GitHub refused, and when the last one, refused or cut off by an outage, was. */
-	failed?: { attempts: number; at: number };
+	failed?: RecoveryProgress;
 }
 
 /**
@@ -44,8 +45,7 @@ export async function closeSuperseded(
 	now: number,
 ): Promise<{ lines: string[]; pending: boolean }> {
 	const { number, commit, failed } = superseding;
-	const elapsed = failed && now - failed.at;
-	if (elapsed !== undefined && elapsed >= 0 && elapsed < IDLE_DELAY) return { lines: [], pending: true };
+	if (retryWaiting(failed, now)) return { lines: [], pending: true };
 	const done = (...lines: string[]) => ({ lines, pending: false });
 	const failures: { what: string; error: unknown }[] = [];
 	const name = `${repository.owner}/${repository.repo}`;
@@ -70,7 +70,7 @@ export async function closeSuperseded(
 			number,
 			commit: commit ?? string(landed.merge_commit_sha),
 			base: string(base.ref),
-			parked: inBase(landed, name) && string(object(landed.head).ref).startsWith(PARK),
+			parked: sameRepo(object(landed.head).repo, name) && string(object(landed.head).ref).startsWith(PARK),
 		};
 		for (const entry of entries) {
 			github.deps.signal?.throwIfAborted();
@@ -86,9 +86,13 @@ export async function closeSuperseded(
 		failures.push({ what: `Supersedes of ${number}`, error });
 	}
 	if (failures.length === 0) return done(...lines);
-	const attempts = (failed?.attempts ?? 0) + (failures.every(({ error }) => transient(error)) ? 0 : 1);
-	superseding.failed = { attempts, at: now };
-	const pending = attempts < COLLECTION_ATTEMPTS;
+	const { state, exhausted } = retryFailure(
+		failed,
+		failures.every(({ error }) => transient(error)),
+		now,
+	);
+	superseding.failed = state;
+	const pending = !exhausted;
 	for (const { what, error } of failures) lines.push(`${pending ? "will retry" : "skipped"} ${what}: ${String(error)}`);
 	return { lines, pending };
 }
@@ -100,12 +104,6 @@ interface Replacement {
 	/** Whether it landed from a `quest-park/*` branch of the base repository. */
 	parked: boolean;
 }
-
-/** Whether `pull`'s head branch is in repository `name` itself, not a fork. */
-const inBase = (pull: ObjectValue, name: string) => {
-	const holder = object(pull.head).repo;
-	return holder != null && string(object(holder).full_name).toLowerCase() === name.toLowerCase();
-};
 
 async function supersede(
 	github: GitHub,
@@ -150,7 +148,8 @@ async function supersede(
 	}
 
 	const branch = string(object(pull.head).ref);
-	if (!replacement.parked || head === null || !inBase(pull, name) || !branch.startsWith(CLAIM)) return lines;
+	if (!replacement.parked || head === null || !sameRepo(object(pull.head).repo, name) || !branch.startsWith(CLAIM))
+		return lines;
 	const ref = `refs/heads/${branch}`;
 	const tip = await remoteHead(remote.root, baseRemote({ repository: name }), ref, remote.read);
 	if (tip === null) return lines;

@@ -1,7 +1,6 @@
 // `quest-land --dependabot`: request landing at most once per head for each Dependabot PR `classifyBot` accepts, and
 // turn off a request GitHub kept armed across a push. Only the watcher's own queue pins a request to its head, so on
 // GitHub's merge queue it requests nothing, and only ends what a push left stale.
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { ActivityUnlistedRefusal, land } from "@kixel-ai/quest-cli/pr/land-flow";
 import type { LandingCheck } from "@kixel-ai/quest-cli/pr/landed";
@@ -26,7 +25,8 @@ import {
 import { fileTexts } from "@kixel-ai/quest-github/files";
 import { type BotRules, classifyBot, DEPENDABOT, NATIVE_QUEUE } from "./bot";
 import { unresolved } from "./land";
-import { interrupted, save, transient } from "./land-daemon";
+import { interrupted, readJson, save, transient } from "./land-daemon";
+import { disableAutoMerge } from "./land-publish";
 import { requeuedHeads } from "./land-recovery";
 
 /** The heads already requested, by PR number, whoever requested them. */
@@ -109,10 +109,8 @@ export class Dependabot {
 	private readonly closed = new Set<number>();
 
 	constructor(private readonly options: DependabotOptions) {
-		const path = join(options.state, DEPENDABOT_STATE);
-		this.requested = existsSync(path)
-			? (JSON.parse(readFileSync(path, "utf8")) as { requested: Record<number, string[]> }).requested
-			: {};
+		this.requested =
+			readJson<{ requested: Record<number, string[]> }>(join(options.state, DEPENDABOT_STATE))?.requested ?? {};
 	}
 
 	/** Visit the base's open, non-draft Dependabot PRs. What stops one is logged once and leaves the rest to go on. */
@@ -283,10 +281,7 @@ export class Dependabot {
 		// Someone armed it again since: the next pass reads that request.
 		if (now.request !== request) return false;
 		try {
-			await github.graphql(
-				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
-				{ id },
-			);
+			await disableAutoMerge(github, id);
 		} catch (error) {
 			// Someone else turned it off first.
 			if (!(error instanceof GitHubGraphQLError) || (await read()).request !== null) throw error;

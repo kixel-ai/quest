@@ -1,15 +1,24 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { unreachable } from "@kixel-ai/quest-cli/sys/git";
 import { patchPrBody } from "@kixel-ai/quest-core/pr-body";
-import { type GitHub, GitHubOutage, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
+import {
+	array,
+	type GitHub,
+	GitHubOutage,
+	link,
+	type ObjectValue,
+	object,
+	string,
+} from "@kixel-ai/quest-github/client";
 import type { Reason } from "@kixel-ai/quest-github/land";
 import type { Carried } from "@kixel-ai/quest-github/signals";
-import type { Entry, Plan } from "./land";
+import { type Entry, type Plan, SETTLE_RETRIES } from "./land";
 import { redactTokens } from "./land-checks";
-import { save } from "./land-daemon";
+import { IDLE_DELAY, readJson, save } from "./land-daemon";
 import type { PushToken } from "./land-git";
 import { push } from "./land-head";
+import { type RecoveryProgress, transitionRecovery, unexpectedEffect } from "./land-queue-kernel";
 export class Handback extends Error {}
 
 export const COLLECTION_ATTEMPTS = 3;
@@ -21,8 +30,7 @@ const carryPath = (state: string, number: number, head: string) => join(state, `
  * a head no round put back, such as a writer's push, carries nothing.
  */
 export function carriedBy(state: string, number: number, head: string): Carried | undefined {
-	const path = carryPath(state, number, head);
-	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Carried) : undefined;
+	return readJson<Carried>(carryPath(state, number, head));
 }
 /** Record what the head `round` put back carries, unless a record already holds it: a carry is never rewritten. */
 export function saveCarry(state: string, number: number, pick: string, round: { before: string; after: string }): void {
@@ -61,6 +69,89 @@ export function jobsSection(blocks: string[], room: number): string {
 	return text;
 }
 
+/** Every page of a paginated GitHub REST listing whose items live under `field`. */
+export async function listed(github: GitHub, path: string, field: string): Promise<ObjectValue[]> {
+	const rows: ObjectValue[] = [];
+	for (let next: string | undefined = path; next; ) {
+		const response = await github.request(next);
+		rows.push(...array(object(await response.json())[field]));
+		next = link(response, "next");
+	}
+	return rows;
+}
+
+/** The authenticated GitHub App/viewer login as GraphQL reports it. */
+export async function viewerLogin(github: GitHub): Promise<string> {
+	return string(object((await github.graphql("query { viewer { login } }", {})).viewer).login);
+}
+
+/** Turn off auto-merge on pull request `id`. */
+export async function disableAutoMerge(github: GitHub, id: string): Promise<void> {
+	await github.graphql(
+		"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
+		{ id },
+	);
+}
+
+/** Whether a pull request's head repository object matches `name`. */
+export function sameRepo(repo: unknown, name: string, field: "full_name" | "nameWithOwner" = "full_name"): boolean {
+	return repo != null && string(object(repo)[field]).toLowerCase() === name.toLowerCase();
+}
+
+/** When auto-merge was enabled on `pull`, or null when auto-merge is not armed. */
+export const armedAt = (pull: ObjectValue): string | null =>
+	pull.autoMergeRequest == null ? null : string(object(pull.autoMergeRequest).enabledAt);
+
+/** Poll `check` with exponential backoff up to `retries` times until it returns `true` or `"stop"`. */
+export async function pollUntil(
+	github: GitHub,
+	check: () => Promise<boolean | "stop">,
+	retries = SETTLE_RETRIES,
+): Promise<boolean> {
+	for (let attempt = 0; ; attempt++) {
+		const outcome = await check();
+		if (outcome === true) return true;
+		if (outcome === "stop" || attempt >= retries) return false;
+		await github.pause(500 * 2 ** attempt);
+	}
+}
+
+/** Whether a bounded retry is still inside its `IDLE_DELAY` cooldown. */
+export const retryWaiting = (progress: RecoveryProgress | undefined, now: number): boolean =>
+	transitionRecovery(progress, { type: "wait", now, cooldown: IDLE_DELAY }).effect?.type === "wait";
+
+/** Advance a bounded retry via `transitionRecovery`, returning the updated progress and whether attempts ran out. */
+export function retryFailure(
+	progress: RecoveryProgress | undefined,
+	outage: boolean,
+	now: number,
+	maxAttempts = COLLECTION_ATTEMPTS,
+): { state: RecoveryProgress | undefined; exhausted: boolean } {
+	const { state, effect } = transitionRecovery(progress, { type: "failure", outage, now, maxAttempts });
+	if (!effect) return { state, exhausted: false };
+	switch (effect.type) {
+		case "handback":
+			return { state, exhausted: true };
+		case "retry":
+		case "wait":
+			return { state, exhausted: false };
+		default:
+			unexpectedEffect(effect);
+	}
+}
+
+/** Delete entries whose ISO timestamp is older than `cutoff`, returning whether any were removed. */
+export function pruneOlder(entries: Record<string, string>, cutoff: string): boolean {
+	let removed = false;
+	for (const [key, at] of Object.entries(entries)) {
+		if (at < cutoff) {
+			delete entries[key];
+			removed = true;
+		}
+	}
+	return removed;
+}
+
 const COMMENT_LIMIT = 65_536;
 
 /** Post `content` once per pick and kind: a retry finds the bot's own marker and posts nothing. */
@@ -76,7 +167,7 @@ export async function post(
 ): Promise<void> {
 	const path = `/repos/${plan.repository}/issues/${entry.number}/comments`;
 	const marker = `<!-- quest-land: ${entry.enabledAt} ${suffix} -->`;
-	const login = string(object((await github.graphql("query { viewer { login } }", {})).viewer).login);
+	const login = await viewerLogin(github);
 	if (
 		(await github.all(`${path}?per_page=100`)).some(
 			(item) => item.user != null && object(item.user).login === login && string(item.body).includes(marker),

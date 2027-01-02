@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { httpsOrigin, isObject } from "@kixel-ai/quest-cli/sys/user-config";
 import { requestSignal } from "@kixel-ai/quest-protocol/request";
 import { redactTokens } from "./land-checks";
-import { IDLE_DELAY, interrupted, save } from "./land-daemon";
+import { IDLE_DELAY, interrupted, readJson, save } from "./land-daemon";
 
 /** The variable holding the bearer token `--alert-url` takes. */
 const ALERT_TOKEN = "QUEST_ALERT_TOKEN";
@@ -84,7 +84,7 @@ export class Alerts {
 		},
 	) {
 		this.path = join(state, "alerts.json");
-		this.records = existsSync(this.path) ? JSON.parse(readFileSync(this.path, "utf8")) : {};
+		this.records = readJson<Record<string, Raised>>(this.path, {});
 	}
 
 	/** Record `alert` and start delivering it at once, unless one with the same `identity` was raised before. */

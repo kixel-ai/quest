@@ -1,5 +1,5 @@
 // Recover a dropped pick only from deterministic evidence. Persist the chosen head before a leased push.
-import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { contains, type RemoteRead } from "@kixel-ai/quest-cli/pr/land";
 import { UNREFUSED } from "@kixel-ai/quest-cli/pr/land-flow";
@@ -31,21 +31,24 @@ import {
 	mergeBase,
 	readPull,
 } from "./land";
-import { IDLE_DELAY, interrupted, save, transient } from "./land-daemon";
+import { IDLE_DELAY, interrupted, readJson, save, transient } from "./land-daemon";
 import type { Dependabot } from "./land-dependabot";
 import { headGates, unpicked } from "./land-gates";
 import { GenerateRefusal, generatedBy, generation, regenerate } from "./land-generated";
-import { type PushToken, pinBase, tryGit } from "./land-git";
+import { fetchRefs, type PushToken, pinBase, tryGit } from "./land-git";
 import { push, remoteHead } from "./land-head";
 import { outputBlock } from "./land-output";
 import {
-	COLLECTION_ATTEMPTS,
+	armedAt,
 	carriedBy,
+	disableAutoMerge,
 	Handback,
 	jobsSection,
 	post,
 	publishHead,
 	quoted,
+	retryFailure,
+	retryWaiting,
 	saveCarry,
 } from "./land-publish";
 import {
@@ -54,7 +57,7 @@ import {
 	type RunnerHealth,
 	removalRecoveryDecision,
 	timedOutBeforeStart,
-	transitionQueue,
+	transitionRecovery,
 } from "./land-queue-kernel";
 import { regeneratedFrom } from "./land-regenerate";
 import type { Removal } from "./land-watch";
@@ -120,10 +123,7 @@ interface History {
 const historyPath = (state: string, number: number) => join(state, `retry-${number}.json`);
 
 const healthPath = (state: string) => join(state, "runner-health.json");
-function readHealth(state: string): RunnerHealth {
-	const path = healthPath(state);
-	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as RunnerHealth) : { seen: {} };
-}
+const readHealth = (state: string): RunnerHealth => readJson<RunnerHealth>(healthPath(state), { seen: {} });
 
 /** Record `removal`'s runner fault, if it is one. Returns the pause it called, if any. */
 function noteRunner(state: string, removal: Removal, now: number): RunnerHealth["paused"] {
@@ -134,10 +134,16 @@ function noteRunner(state: string, removal: Removal, now: number): RunnerHealth[
 	save(healthPath(state), health);
 	return called;
 }
-export function requeuedHeads(state: string, number: number): History | undefined {
-	const path = historyPath(state, number);
-	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as History) : undefined;
-}
+export const requeuedHeads = (state: string, number: number): History | undefined =>
+	readJson<History>(historyPath(state, number));
+/** Whether an arm/enqueue of `head` by `actor` at `at` continues the watcher's own pick `own`. */
+export const continuesOwnPick = <T extends Pick<History, "pick" | "heads" | "paused">>(
+	own: T | undefined,
+	head: string,
+	actor: string,
+	app: string,
+	at: string,
+): own is T => own?.heads.includes(head) === true && (actor === app || own.paused !== undefined) && at > own.pick;
 type QueueMode = { kind: "github" } | { kind: "own"; method: LandMethod };
 async function checkRepair(
 	github: GitHub,
@@ -167,19 +173,23 @@ export const HELD =
  * Whether the PR is in the merge queue, or armed since `since` to join it once its required checks
  * pass. An older request is not a pick of the head the queue dropped.
  */
-const queued = (pull: ObjectValue, since = "") =>
-	pull.mergeQueueEntry != null ||
-	(pull.autoMergeRequest != null && string(object(pull.autoMergeRequest).enabledAt) > since);
+const queued = (pull: ObjectValue, since = "") => {
+	const armed = armedAt(pull);
+	return pull.mergeQueueEntry != null || (armed !== null && armed > since);
+};
 /** The retired fixer left removal-*.json behind even after handing back a pick. */
 export const removalPath = (state: string, number: number) => join(state, `recovery-${number}.json`);
 
 /** The latest removal the watcher recorded for PR `number`, if any. */
-export function readRemoval(state: string, number: number): Removal | undefined {
-	const path = removalPath(state, number);
-	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Removal) : undefined;
-}
+export const readRemoval = (state: string, number: number): Removal | undefined =>
+	readJson<Removal>(removalPath(state, number));
 export function endPick(state: string, number: number, pick: string): void {
 	if (requeuedHeads(state, number)?.pick === pick) rmSync(historyPath(state, number), { force: true });
+}
+/** End a paused pick when an ejection or signal stops it, so a later enqueue starts afresh. */
+export function endPausedPick(state: string, number: number): void {
+	const own = requeuedHeads(state, number);
+	if (own?.paused) endPick(state, number, own.pick);
 }
 /** The watcher may know rules the repository's pin doesn't. Only unrelated base findings can stay. */
 function repaired(root: string, base: string, tree: string): boolean {
@@ -237,7 +247,7 @@ async function repair(
 		throw new Handback(
 			`only the promotion refresh job may write to ${PROMOTION}, so resolve this on the merge branch first and let the job refresh it`,
 		);
-	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote({ repository }), base.sha, head]);
+	await fetchRefs(root, baseRemote({ repository }), read, base.sha, head);
 	pinBase(root, base.ref, base.sha);
 	const log = conflict ? "" : readFileSync(removal.log, "utf8");
 	// Unless the base opts out, the merge removes an epic it empties, which `quest check` reports as unsized, link or not.
@@ -300,16 +310,6 @@ async function repair(
 	throw new Handback(conflict ? "the base merge still conflicts" : "the build failed without a deterministic repair");
 }
 
-/** Record a failed publication and report whether the watcher has run out of attempts. */
-function recoveryExhausted(removal: Removal, outage: boolean, now: number): boolean {
-	const { state, effects } = transitionQueue(
-		{ suspects: [], recovery: removal.failed },
-		{ type: "recovery_failure", outage, now, maxAttempts: COLLECTION_ATTEMPTS },
-	);
-	removal.failed = state.recovery;
-	return effects.some((effect) => effect.type === "recovery_handback");
-}
-
 /** A refused drop notice waits with its removal, never in the queue's shared progress. */
 export async function announceDrop(
 	github: GitHub,
@@ -334,8 +334,9 @@ export async function announceDrop(
 		);
 	} catch (error) {
 		github.deps.signal?.throwIfAborted();
-		const exhausted = recoveryExhausted(removal, transient(error), now);
-		if (state && removal.failure && !exhausted) {
+		const next = retryFailure(removal.failed, transient(error), now);
+		removal.failed = next.state;
+		if (state && removal.failure && !next.exhausted) {
 			save(removalPath(state, number), removal);
 			warn(`quest-land: will retry drop comment on PR ${number}: ${String(error)}`);
 			return;
@@ -369,12 +370,7 @@ export async function advanceRemovals(
 		const number = Number(match[1]);
 		const removal = readRemoval(state, number)!;
 		if (!removal.failure || (removal.taken && !removal.announcement)) continue;
-		const { failed } = removal;
-		const cooldown = transitionQueue(
-			{ suspects: [], recovery: failed },
-			{ type: "recovery_wait", now: deps.now(), cooldown: IDLE_DELAY },
-		).effects[0];
-		if (cooldown?.type === "recovery_wait") continue;
+		if (retryWaiting(removal.failed, deps.now())) continue;
 		const path = join(state, file);
 		if (removal.notice) {
 			await announceDrop(github, repository, state, removal, deps.now(), (line) => deps.warn(line));
@@ -389,10 +385,7 @@ export async function advanceRemovals(
 			if (!removal.taken) {
 				await recover(removal, removal.failure, path);
 				if (!removal.taken) continue;
-				removal.failed = transitionQueue(
-					{ suspects: [], recovery: removal.failed },
-					{ type: "recovery_clear" },
-				).state.recovery;
+				removal.failed = transitionRecovery(removal.failed, { type: "clear" }).state;
 				save(path, removal);
 			}
 			if (removal.announcement) {
@@ -414,7 +407,9 @@ export async function advanceRemovals(
 			github.deps.signal?.throwIfAborted();
 			// An outage is no evidence against this pull request, so only GitHub's refusals run out its attempts.
 			const outage = transient(error);
-			const exhausted = recoveryExhausted(removal, outage, deps.now());
+			const next = retryFailure(removal.failed, outage, deps.now());
+			removal.failed = next.state;
+			const exhausted = next.exhausted;
 			const attempts = removal.failed?.attempts ?? 0;
 			if (exhausted && !removal.taken) {
 				// Recovery itself kept failing: hand back, giving the comment attempts of its own.
@@ -454,15 +449,13 @@ export async function advanceRemovals(
 		const pick = entry.enabledAt;
 		const earlier = requeuedHeads(state, number);
 		const record: History = earlier?.pick === pick ? earlier : { pick, heads: [], retried: false };
+		const ended = (pull: ObjectValue, repairHead?: string) =>
+			pull.state !== "OPEN" ||
+			pull.baseRefName !== current.ref ||
+			(pull.headRefOid !== entry.head && pull.headRefOid !== repairHead);
 		try {
 			const pull = await readPull(github, entry.id);
-			if (
-				plan.repository !== repository ||
-				plan.base.ref !== current.ref ||
-				pull.state !== "OPEN" ||
-				pull.baseRefName !== current.ref ||
-				(pull.headRefOid !== entry.head && pull.headRefOid !== removal.repair?.head)
-			) {
+			if (plan.repository !== repository || plan.base.ref !== current.ref || ended(pull, removal.repair?.head)) {
 				removal.taken = "ended";
 				return;
 			}
@@ -496,11 +489,7 @@ export async function advanceRemovals(
 			}
 			const { kind, head, reason } = removal.repair;
 			const live = await readPull(github, entry.id);
-			if (
-				live.state !== "OPEN" ||
-				live.baseRefName !== current.ref ||
-				(live.headRefOid !== entry.head && live.headRefOid !== head)
-			) {
+			if (ended(live, head)) {
 				removal.taken = "ended";
 				return;
 			}
@@ -788,10 +777,7 @@ async function disarm(github: GitHub, id: string, head: string, base: string, dr
 		queued(pull, dropped) &&
 		pull.autoMergeRequest != null
 	)
-		await github.graphql(
-			"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
-			{ id },
-		);
+		await disableAutoMerge(github, id);
 }
 
 /**
@@ -810,49 +796,45 @@ async function advanceFiled(
 ): Promise<string[]> {
 	const output: string[] = [];
 	const open = async (filing: Filing) => (await readPull(github, filing.id!)).state === "OPEN";
-	try {
-		output.push(...(await scanRed(github, repository, base, state, context, deps.now(), open)));
-	} catch (error) {
-		github.deps.signal?.throwIfAborted();
-		output.push(`red unread: ${String(error)}`);
-	}
-	output.push(
-		...(await advanceFilings(github, repository, base, state, context, deps, queue, {
-			word: "red",
-			read: readRed,
-			save: saveRed,
-			pull: (filing: RedFiling) => {
-				const name = suiteName(filing.suite);
-				return {
-					name,
-					title: `chore(land): file the red suite ${name}`,
-					body: `A scheduled run on \`${filing.base.ref}\` failed the release-gating suite \`${name}\`. See \`${filing.quest}\` for the failing units, tests and runs. quest-land updates this PR when a later run finds a new failure.\n\n(written by quest-land)`,
-				};
-			},
-		})),
-	);
-	try {
-		output.push(...(await scanLanding(github, repository, base, state, context, deps.now(), open)));
-	} catch (error) {
-		github.deps.signal?.throwIfAborted();
-		output.push(`landing unread: ${String(error)}`);
-	}
-	output.push(
-		...(await advanceFilings(github, repository, base, state, context, deps, queue, {
-			word: "landing",
-			read: readLanding,
-			save: saveLanding,
-			pull: (filing: LandingFiling) => {
-				const name = `${filing.check} ${filing.sha.slice(0, 12)}`;
-				const outcome = filing.outcome === "regression" ? "regressed" : "could not be measured";
-				return {
-					name,
-					title: `chore(land): file the ${filing.check} ${filing.outcome} landing ${filing.sha.slice(0, 12)}`,
-					body: `The push landing check \`${filing.check}\` found that landing \`${filing.sha}\` on \`${filing.base.ref}\` ${outcome} in ${filing.run.url}. See \`${filing.quest}\` for its evidence.\n\n(written by quest-land)`,
-				};
-			},
-		})),
-	);
+	const run = async <F extends Filing, S extends { filings: F[] }>(
+		scan: () => Promise<string[]>,
+		kind: Filed<F, S>,
+	) => {
+		try {
+			output.push(...(await scan()));
+		} catch (error) {
+			github.deps.signal?.throwIfAborted();
+			output.push(`${kind.word} unread: ${String(error)}`);
+		}
+		output.push(...(await advanceFilings(github, repository, base, state, context, deps, queue, kind)));
+	};
+	await run(() => scanRed(github, repository, base, state, context, deps.now(), open), {
+		word: "red",
+		read: readRed,
+		save: saveRed,
+		pull: (filing: RedFiling) => {
+			const name = suiteName(filing.suite);
+			return {
+				name,
+				title: `chore(land): file the red suite ${name}`,
+				body: `A scheduled run on \`${filing.base.ref}\` failed the release-gating suite \`${name}\`. See \`${filing.quest}\` for the failing units, tests and runs. quest-land updates this PR when a later run finds a new failure.\n\n(written by quest-land)`,
+			};
+		},
+	});
+	await run(() => scanLanding(github, repository, base, state, context, deps.now(), open), {
+		word: "landing",
+		read: readLanding,
+		save: saveLanding,
+		pull: (filing: LandingFiling) => {
+			const name = `${filing.check} ${filing.sha.slice(0, 12)}`;
+			const outcome = filing.outcome === "regression" ? "regressed" : "could not be measured";
+			return {
+				name,
+				title: `chore(land): file the ${filing.check} ${filing.outcome} landing ${filing.sha.slice(0, 12)}`,
+				body: `The push landing check \`${filing.check}\` found that landing \`${filing.sha}\` on \`${filing.base.ref}\` ${outcome} in ${filing.run.url}. See \`${filing.quest}\` for its evidence.\n\n(written by quest-land)`,
+			};
+		},
+	});
 	return output;
 }
 
@@ -921,12 +903,7 @@ async function advanceFilings<F extends Filing, S extends { filings: F[] }>(
 					object(
 						await (
 							await github.request(`/repos/${repository}/pulls`, {
-								body: {
-									head: source,
-									base: filing.base.ref,
-									title,
-									body,
-								},
+								body: { head: source, base: filing.base.ref, title, body },
 							})
 						).json(),
 					);
