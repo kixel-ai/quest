@@ -42,9 +42,7 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 	const unreportedWorkflows = unreportedPrWorkflows(state.workflowFiles, prFilter, {
 		reportedPaths: new Set(state.reportedWorkflows),
 		...(state.headWorkflowPaths !== undefined && { headPaths: new Set(state.headWorkflowPaths) }),
-		...(state.activeWorkflows !== undefined && {
-			activePaths: state.activeWorkflows === null ? null : new Set(state.activeWorkflows),
-		}),
+		...(state.disabledWorkflows !== undefined && { disabledPaths: new Set(state.disabledWorkflows) }),
 	});
 	const verdict = evaluatePr(
 		{

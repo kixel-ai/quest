@@ -159,6 +159,15 @@ describe("merge --land", () => {
 		await land(PR, { sha: HEAD, method: "merge", check: clean }, disabled.deps());
 		expect(disabled.writes).not.toEqual([]);
 
+		// An incomplete `/actions/workflows` response (`{"total_count":1,"workflows":[]}`) must keep expecting unlisted workflows.
+		const incomplete = new FakePull();
+		incomplete.workflows = { "ci.yml": "on: pull_request\njobs:\n  ci:\n    runs-on: ubuntu-latest\n" };
+		incomplete.incompleteWorkflows = true;
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, incomplete.deps()))).toContain(
+			".github/workflows/ci.yml",
+		);
+		expect(incomplete.writes).toEqual([]);
+
 		// Fails closed if branch protection or pull-request rules change mid-flight.
 		const changedRules = new FakePull();
 		const flipRules = async () => {

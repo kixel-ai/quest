@@ -65,6 +65,8 @@ export class ExternalGitHub extends FakeGitHub {
 	readonly reviewDecisions = new Map<number, string | null>();
 	/** Repository-relative workflow paths marked disabled in GitHub Actions settings. */
 	readonly disabledWorkflows = new Set<string>();
+	/** Simulate an incomplete `/actions/workflows` response (`{"total_count":N,"workflows":[]}`). */
+	incompleteWorkflows = false;
 	private posted = 0;
 
 	constructor(override readonly bare: string) {
@@ -221,7 +223,10 @@ export class ExternalGitHub extends FakeGitHub {
 									state: this.disabledWorkflows.has(path) ? "disabled_manually" : "active",
 								};
 							});
-			return Response.json({ total_count: entries.length, workflows: entries });
+			return Response.json({
+				total_count: entries.length,
+				workflows: this.incompleteWorkflows ? [] : entries,
+			});
 		}
 
 		const answer = super.handle(url, init);

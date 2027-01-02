@@ -196,6 +196,8 @@ test("quest next --apply and quest pr land wait on unreported and pending option
 	expect(github.pulls).toMatchObject([{ draft: false, state: "open" }]);
 
 	// Before CI reports anything, `quest next`, `quest next --apply`, and `quest pr land` all refuse/wait.
+	// Even an incomplete `/actions/workflows` listing (`{"total_count":1,"workflows":[]}`) must keep expecting ci.yml.
+	github.incompleteWorkflows = true;
 	expect(await next()).toMatchObject([{ action: "wait", pr: url, head, reasons: [{ code: "checks_unreported" }] }]);
 	expect(await apply()).toMatchObject({
 		applied: [],
@@ -206,6 +208,7 @@ test("quest next --apply and quest pr land wait on unreported and pending option
 	expect(directUnreported.code).toBe(3);
 	expect(directUnreported.stderr).toContain(".github/workflows/ci.yml");
 	expect(github.pulls).toMatchObject([{ state: "open" }]);
+	github.incompleteWorkflows = false;
 
 	// An unrelated passing status (e.g. CLA) must NOT clear the expected `.github/workflows/ci.yml` workflow.
 	github.post(head, { context: "license/cla", state: "success" });

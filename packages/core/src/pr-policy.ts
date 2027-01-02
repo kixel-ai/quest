@@ -559,10 +559,10 @@ const sameHead = (head?: string, picked?: string) =>
 	head !== undefined && picked !== undefined && head.toLowerCase() === picked.toLowerCase();
 
 /**
- * Whether an unpicked landing must hold back because the base requires no check and no check beyond the head's own
- * review status has reported yet. `strict` (`cli_auto_enqueue` / `quest pr ready`) refuses whenever the base is
- * ungated, protecting repositories with external CI apps that have no GitHub workflow files; workflow-aware modes
- * (`triage` and `auto_land`) refuse only when the base's workflows are expected to run on this PR (`expectsPrChecks`).
+ * Whether an unpicked landing must hold back because the base requires no check and an expected PR workflow or any
+ * check beyond the head's own review status has not reported yet. Every mode refuses when `unreportedWorkflows` is
+ * non-empty; `strict` (`cli_auto_enqueue` / `quest pr ready`) additionally refuses whenever an ungated base has no
+ * reported check beyond `quest review`, protecting repositories with external CI apps that have no workflow files.
  */
 function unreportedChecks(
 	facts: Partial<Pick<LandFacts, "checks" | "gated" | "queued" | "unreportedWorkflows" | "parks" | "reviewOnHead">>,

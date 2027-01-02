@@ -26,7 +26,7 @@ import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
 import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
 import { GitHubGraphQLError, type GitHubReader, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
 import {
-	activeWorkflowPaths,
+	disabledWorkflowPaths,
 	fileTexts,
 	type headChanges,
 	headFiles,
@@ -83,8 +83,8 @@ export interface PullState {
 	reportedWorkflows: readonly string[];
 	/** Workflow file paths present in this PR head's own tree, when read to avoid waiting on newly added base workflows. */
 	headWorkflowPaths?: readonly string[];
-	/** Active workflow paths reported by GitHub Actions, or null when unavailable. */
-	activeWorkflows?: readonly string[] | null;
+	/** Workflow paths explicitly reported as disabled by GitHub Actions. */
+	disabledWorkflows?: readonly string[];
 	/** Why its base lands nothing without a maintainer's pick, or null when it does. */
 	optOut: string | null;
 	/** What makes its base require Conventional Commits PR titles, or null. */
@@ -381,15 +381,15 @@ export async function gather(
 		...options,
 		only,
 	};
-	let active: Promise<Set<string> | null> | undefined;
-	const activeWorkflows = () => (active ??= activeWorkflowPaths(reader, repository));
+	let disabled: Promise<Set<string>> | undefined;
+	const disabledWorkflows = () => (disabled ??= disabledWorkflowPaths(reader, repository));
 	// Ask the policy first. Tracking changes only the judge questions, never which gate needs a read.
 	await Promise.all(
 		facts.pulls.map(async (state) => {
 			const { sweep, pull, status } = state;
 			if (!status || !facts.push || (only && !only.includes(sweep.number))) return;
 			// On ungated, unqueued PRs with unreported expected workflows, exclude workflows absent from the head tree
-			// (added/renamed on base since the last push) and workflows disabled in GitHub Actions settings.
+			// (added/renamed on base since the last push) and workflows explicitly disabled in GitHub Actions settings.
 			if (!state.gated && !state.queued && state.workflowFiles.length > 0 && state.routine !== "park") {
 				const reported = new Set(state.reportedWorkflows);
 				const files = state.unswept?.length ? [...sweep.files, ...state.unswept] : sweep.files;
@@ -400,12 +400,12 @@ export async function gather(
 					files: state.unswept === null ? null : files,
 				}).filter((path) => !reported.has(path));
 				if (missing.length > 0) {
-					const [headPaths, activePaths] = await Promise.all([
+					const [headPaths, disabledPaths] = await Promise.all([
 						workflowPathsAt(reader, repository, status.head),
-						activeWorkflows(),
+						disabledWorkflows(),
 					]);
 					state.headWorkflowPaths = [...headPaths];
-					state.activeWorkflows = activePaths === null ? null : [...activePaths];
+					state.disabledWorkflows = [...disabledPaths];
 				}
 			}
 			const probe = () => classify(state, facts, true);

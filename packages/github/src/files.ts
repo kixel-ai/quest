@@ -499,23 +499,28 @@ export async function workflowPathsAt(
 }
 
 /**
- * Repository-relative paths of workflows GitHub Actions currently marks `active`, or null when the Actions workflows
- * endpoint is unavailable to this token (403/404). Disabled workflows are excluded so they never stall PR landing.
+ * Repository-relative paths of workflows GitHub Actions explicitly marks as not `active` (e.g. `disabled_manually`,
+ * `disabled_inactivity`). Returns an empty set when the endpoint is unavailable (403/404) or omits workflows so an
+ * incomplete listing never drops expected PR checks.
  */
-export async function activeWorkflowPaths(github: GitHubReader, repository: Repository): Promise<Set<string> | null> {
-	const active = new Set<string>();
+export async function disabledWorkflowPaths(
+	github: GitHubReader,
+	repository: Repository,
+): Promise<Set<string>> {
+	const disabled = new Set<string>();
 	let path: string | undefined = `${repositoryPath(repository)}/actions/workflows?per_page=100`;
 	while (path) {
 		const response = await github.request(path, { allow: [403, 404] });
-		if (response.status === 403 || response.status === 404) return null;
+		if (response.status === 403 || response.status === 404) return disabled;
 		const body = object(await response.json());
 		for (const row of array(body.workflows ?? [])) {
 			const file = typeof row.path === "string" ? row.path : "";
-			if (file !== "" && row.state === "active") active.add(file);
+			if (file !== "" && typeof row.state === "string" && row.state !== "" && row.state !== "active")
+				disabled.add(file);
 		}
 		path = link(response, "next");
 	}
-	return active;
+	return disabled;
 }
 
 /**

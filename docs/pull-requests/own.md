@@ -203,8 +203,9 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   queue, or turned off its auto-merge, even an agent: who meant to stop it
   cannot be told apart. No check failed. Any may still run when the base has a
   merge queue or `quest land`, and otherwise only those it requires, since
-  landing waits for no other. A base that requires none also needs one reported,
-  except for a `quest-park/*` PR.
+  landing waits for no other. A base that requires none also needs one reported
+  and every PR workflow expected for its files to have reported, except for a
+  `quest-park/*` PR.
 - A `quest review` of this exact head passed (`current` status; `diff-identical` and regenerated heads require `quest pr land`), except for a valid `quest-park/*` PR, which needs no review. When review coverage is required, it must attest that no
   [`Ask first` gate](../review.md) was tripped (under
   `[repo] decisions = "orchestrator"`, `trust_boundary` and `irreversible` gates still block here),

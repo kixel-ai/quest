@@ -36,7 +36,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { activeWorkflowPaths, baseWorkflows, headFiles, workflowPathsAt } from "@kixel-ai/quest-github/files";
+import { baseWorkflows, disabledWorkflowPaths, headFiles, workflowPathsAt } from "@kixel-ai/quest-github/files";
 import { type Snapshot, starterHeld } from "@kixel-ai/quest-github/hold";
 import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
@@ -229,14 +229,14 @@ async function inspect(labels: Labels, request: LandRequest, deps: GitHubDepende
 		};
 		const missing = expectedPrWorkflows(workflows, filter).filter((path) => !checkState.reportedWorkflows.has(path));
 		if (missing.length === 0) return [];
-		const [headPaths, activePaths] = await Promise.all([
+		const [headPaths, disabledPaths] = await Promise.all([
 			workflowPathsAt(labels.reader, pr, fresh.head),
-			activeWorkflowPaths(labels.reader, pr),
+			disabledWorkflowPaths(labels.reader, pr),
 		]);
 		return unreportedPrWorkflows(workflows, filter, {
 			reportedPaths: checkState.reportedWorkflows,
 			headPaths,
-			activePaths,
+			disabledPaths,
 		});
 	};
 	const recheckChecks = async (fresh: Snapshot) => {

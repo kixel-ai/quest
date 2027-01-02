@@ -19,9 +19,9 @@ import {
 	string,
 } from "@kixel-ai/quest-github/client";
 import {
-	activeWorkflowPaths,
 	baseWorkflows,
 	changedFile,
+	disabledWorkflowPaths,
 	headFiles,
 	workflowPathsAt,
 } from "@kixel-ai/quest-github/files";
@@ -130,11 +130,11 @@ async function enqueueFacts(
 		const reportedPaths = new Set(reportedWorkflows.get(pr.number) ?? []);
 		const missing = expectedPrWorkflows(workflows, filter).filter((path) => !reportedPaths.has(path));
 		if (missing.length > 0) {
-			const [headPaths, activePaths] = await Promise.all([
+			const [headPaths, disabledPaths] = await Promise.all([
 				workflowPathsAt(reader, pr, sha),
-				activeWorkflowPaths(reader, pr),
+				disabledWorkflowPaths(reader, pr),
 			]);
-			unreportedWorkflows = unreportedPrWorkflows(workflows, filter, { reportedPaths, headPaths, activePaths });
+			unreportedWorkflows = unreportedPrWorkflows(workflows, filter, { reportedPaths, headPaths, disabledPaths });
 		}
 	}
 	return {
