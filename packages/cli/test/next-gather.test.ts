@@ -545,6 +545,20 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	headChangesSpy.mockClear();
 	await naming(1);
 	expect(headChangesSpy).not.toHaveBeenCalled();
+
+	// An unreadable quest in one plan denies its exemption without losing the other PR's status.
+	const path = "quest/m0/new.md";
+	open[0]!.branch = "quest-plan/new";
+	sweeps[0]!.files = [path];
+	sweeps[0]!.changes = { [path]: "added" };
+	const texts = spyOn(files, "fileTexts").mockResolvedValue(new Map([[path, ">".repeat(2000)]]));
+	const plans = await naming(1, 4);
+	expect(texts).toHaveBeenCalledTimes(1);
+	expect(plans.pulls.map(({ sweep, routine, status }) => [sweep.number, routine, status !== null])).toEqual([
+		[1, null, true],
+		[4, null, true],
+	]);
+
 	await expect(
 		gather(
 			repo.path,
