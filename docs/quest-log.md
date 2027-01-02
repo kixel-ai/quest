@@ -303,12 +303,17 @@ GitHub deletes the quest's branch, and lands it only after that PR merges.
 quest start --base stable quest/m2/port-fix.md
 ```
 
-`--abort` deletes the branch, with a lease on its tip, and closes its PR, but
-only while the tip is still an empty commit on the branch its open PR targets
-(the `--base` branch when given, else the default branch), or on the parked commit it resumed. Once work is on the branch, hand
-the draft back instead: a `## Waiting` section in its body marks it as
+`--abort` deletes the remote branch, with a lease on its tip, and closes its
+PR, only while the tip is still an empty commit on the branch its open PR
+targets (the `--base` branch when given, else the default branch), or on the
+parked commit it resumed. It leaves any local branch and worktree in place for
+reuse or manual cleanup and prints what was deleted or closed remotely alongside
+any local branch and worktree kept. A later `quest start` on the same base or
+another `--base` reuses an untouched local checkout cleanly without discarding
+uncommitted edits or local commits. Once work is pushed to the remote branch,
+hand the draft back instead: a `## Waiting` section in its body marks it as
 waiting on the maintainer. After an abort that stopped partway, run it again:
-with the branch already gone, it closes the claim's draft PR.
+with the remote branch already gone, it closes the claim's draft PR.
 
 When the checkout fails, the claim stands and is still recorded as the
 session's. The error names the PR and how to continue or abort it.
