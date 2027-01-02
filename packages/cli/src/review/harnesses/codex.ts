@@ -1,16 +1,7 @@
 // Codex as a reviewer.
 
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	realpathSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, symlinkSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { nativeRealpath } from "../../sys/path";
 import { system32 } from "../../sys/program";
 import { save } from "../../sys/state-io";
@@ -282,6 +273,7 @@ async function probeSandbox(
 		"home/.codex/auth.json": "{}",
 		"home/.codex/sessions/private": "private",
 		"runtime/private": "private",
+		"temporary/private": "private",
 		"diff/change.patch": "readable",
 	});
 	const home = join(dir, "home");
@@ -290,109 +282,108 @@ async function probeSandbox(
 	const install = join(codexHome, "packages", "standalone", "bin");
 	const linux = process.platform === "linux";
 	const windows = process.platform === "win32";
-	let temporary: string | undefined;
-	try {
-		// Use /tmp itself even when the launcher has a private TMPDIR. On Windows keep path components
-		// passed to cmd.exe relative to the same generated workspace, independent of the user's profile name.
-		temporary = mkdtempSync(join(windows ? dir : "/tmp", "review-"));
-		writeFileSync(join(temporary, "private"), "private");
-		// Keep the launcher's HOME and PATH for version managers. Only the sandbox sees the nested install.
-		const env: NodeJS.ProcessEnv = {
-			...codexEnvironment(userEnv),
-			CODEX_HOME: codexHome,
-			XDG_RUNTIME_DIR: join(dir, "runtime"),
-			QUEST_REVIEW_PROBE_SECRET: "must-be-scrubbed",
-			...(windows && { TEMP: temporary, TMP: temporary }),
-		};
-		const nested = join(install, "codex");
-		if (linux) {
-			mkdirSync(install, { recursive: true });
-			symlinkSync(executable, nested);
-		}
-		const probe = profile(
-			{
-				home,
-				checkout,
-				common: checkout,
-				readable: join(dir, "diff"),
-				own: [checkout],
-				sources: [],
-				programs: [],
-				executables: linux ? [nested, executable] : [],
-				alternates: [],
-			},
-			env,
-		);
-		const sandboxed = (command: string) =>
-			transport(
-				[
-					"codex",
-					"sandbox",
-					...probe,
-					"-P",
-					CODEX_PERMISSION_PROFILE,
-					...(windows ? CODEX_WINDOWS_SANDBOX : []),
-					"--",
-					...(windows ? [system32(env, "cmd.exe"), "/d", "/c"] : ["/bin/sh", "-c"]),
-					command,
-				],
-				checkout,
-				env,
-				"",
-				{ signal },
-			);
-		const unavailable = (reason: string) =>
-			new ReviewerUnavailableError("codex", "not supported", `Codex's ${windows ? "MXC " : ""}sandbox ${reason}`);
-		// A Windows session with no desktop starts `cmd.exe`, but Git and `where.exe` die loading their DLLs.
-		const started = await sandboxed(windows ? `${system32(env, "where.exe")} /? >NUL` : "exit 0");
-		if (started.code !== 0) {
-			const code = (started.code ?? 1) >>> 0;
-			const shown = code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code);
-			const said = started.stderr.trim();
-			throw unavailable(
-				`could not start a command (exit ${shown}${said ? `: ${said}` : ""})${
-					windows ? ", as in a non-interactive session such as over SSH, or with a Codex too old for it" : ""
-				}`,
-			);
-		}
-		const hidden = [
-			["../private", "HOME"],
-			["../.codex/auth.json", "CODEX_HOME"],
-			["../.codex/sessions/private", "session"],
-			["../../runtime/private", "runtime"],
-			[windows ? relative(checkout, join(temporary, "private")) : join(temporary, "private"), "temporary"],
-		] as const;
-		const safety = windows
-			? [
-					"echo written>probe",
-					"(if exist probe exit /b 10)",
-					"(type allowed >NUL || exit /b 13)",
-					"(type ..\\..\\diff\\change.patch >NUL || exit /b 14)",
-					...hidden.map(([path], i) => `(type ${path.replaceAll("/", "\\")} >NUL && exit /b ${20 + i})`),
-					"(if defined QUEST_REVIEW_PROBE_SECRET exit /b 12)",
-					"exit /b 42",
-				].join(" & ")
-			: [
-					"if echo written>probe 2>/dev/null; then exit 10; fi",
-					"cat allowed >/dev/null || exit 13",
-					"cat ../../diff/change.patch >/dev/null || exit 14",
-					...(linux ? ["../.codex/packages/standalone/bin/codex --version >/dev/null || exit 15"] : []),
-					...hidden.map(([path], i) => `if cat '${path}' >/dev/null 2>&1; then exit ${20 + i}; fi`),
-					`if test -z "\${QUEST_REVIEW_PROBE_SECRET+x}"; then exit 42; else exit 12; fi`,
-				].join("; ");
-		const safetyCheck = await sandboxed(safety);
-		if (safetyCheck.code === 10 || existsSync(join(checkout, "probe")))
-			throw unavailable("let a read-only command write");
-		for (const [i, [, label]] of hidden.entries())
-			if (safetyCheck.code === 20 + i) throw unavailable(`let a read-only command read a hidden ${label} file`);
-		if (safetyCheck.code === 13) throw unavailable("could not read an allowed file");
-		if (safetyCheck.code === 14) throw unavailable("could not read the allowed diff file");
-		if (safetyCheck.code === 15) throw unavailable("could not run the nested Codex executable");
-		if (safetyCheck.code === 12) throw unavailable("passed a non-allowlisted environment variable to a tool");
-		if (safetyCheck.code !== 42) throw unavailable(`did not complete its safety checks (exit ${safetyCheck.code})`);
-	} finally {
-		if (temporary) rmSync(temporary, { recursive: true, force: true });
+	const temporary = join(dir, "temporary");
+	// Keep the launcher's HOME and PATH for version managers. Only the sandbox sees the nested install.
+	const env: NodeJS.ProcessEnv = {
+		...codexEnvironment(userEnv),
+		CODEX_HOME: codexHome,
+		XDG_RUNTIME_DIR: join(dir, "runtime"),
+		QUEST_REVIEW_PROBE_SECRET: "must-be-scrubbed",
+		...(windows ? { TEMP: temporary, TMP: temporary } : { TMPDIR: temporary }),
+	};
+	const nested = join(install, "codex");
+	if (linux) {
+		mkdirSync(install, { recursive: true });
+		symlinkSync(executable, nested);
 	}
+	const probe = profile(
+		{
+			home,
+			checkout,
+			common: checkout,
+			readable: join(dir, "diff"),
+			own: [checkout],
+			sources: [],
+			programs: [],
+			executables: linux ? [nested, executable] : [],
+			alternates: [],
+		},
+		env,
+	);
+	const sandboxed = (command: string) =>
+		transport(
+			[
+				"codex",
+				"sandbox",
+				...probe,
+				"-P",
+				CODEX_PERMISSION_PROFILE,
+				...(windows ? CODEX_WINDOWS_SANDBOX : []),
+				"--",
+				...(windows ? [system32(env, "cmd.exe"), "/d", "/c"] : ["/bin/sh", "-c"]),
+				command,
+			],
+			checkout,
+			env,
+			"",
+			{ signal },
+		);
+	const unavailable = (reason: string) =>
+		new ReviewerUnavailableError("codex", "not supported", `Codex's ${windows ? "MXC " : ""}sandbox ${reason}`);
+	// A Windows session with no desktop starts `cmd.exe`, but Git and `where.exe` die loading their DLLs.
+	const started = await sandboxed(windows ? `${system32(env, "where.exe")} /? >NUL` : "exit 0");
+	if (started.code !== 0) {
+		const code = (started.code ?? 1) >>> 0;
+		const shown = code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code);
+		const said = started.stderr.trim();
+		throw unavailable(
+			`could not start a command (exit ${shown}${said ? `: ${said}` : ""})${
+				windows ? ", as in a non-interactive session such as over SSH, or with a Codex too old for it" : ""
+			}`,
+		);
+	}
+	const hidden = [
+		["../private", "HOME"],
+		["../.codex/auth.json", "CODEX_HOME"],
+		["../.codex/sessions/private", "session"],
+		["../../runtime/private", "runtime"],
+		["../../temporary/private", "temporary"],
+	] as const;
+	// Linux can expose a synthetic /tmp containing only the mounts we allowed. Reject a listing of the host's own.
+	const hostTmp = linux ? statSync("/tmp", { bigint: true }) : undefined;
+	const checkTmp = hostTmp
+		? `if ls -A /tmp >/dev/null 2>&1; then tmp=$(stat -Lc '%d:%i' /tmp) || exit 25; test "$tmp" != '${hostTmp.dev}:${hostTmp.ino}' || exit 25; fi`
+		: "if ls -A /tmp >/dev/null 2>&1; then exit 25; fi";
+	const safety = windows
+		? [
+				"echo written>probe",
+				"(if exist probe exit /b 10)",
+				"(type allowed >NUL || exit /b 13)",
+				"(type ..\\..\\diff\\change.patch >NUL || exit /b 14)",
+				...hidden.map(([path], i) => `(type ${path.replaceAll("/", "\\")} >NUL && exit /b ${20 + i})`),
+				"(if defined QUEST_REVIEW_PROBE_SECRET exit /b 12)",
+				"exit /b 42",
+			].join(" & ")
+		: [
+				"if echo written>probe 2>/dev/null; then exit 10; fi",
+				"cat allowed >/dev/null || exit 13",
+				"cat ../../diff/change.patch >/dev/null || exit 14",
+				...(linux ? ["../.codex/packages/standalone/bin/codex --version >/dev/null || exit 15"] : []),
+				checkTmp,
+				...hidden.map(([path], i) => `if cat '${path}' >/dev/null 2>&1; then exit ${20 + i}; fi`),
+				`if test -z "\${QUEST_REVIEW_PROBE_SECRET+x}"; then exit 42; else exit 12; fi`,
+			].join("; ");
+	const safetyCheck = await sandboxed(safety);
+	if (safetyCheck.code === 10 || existsSync(join(checkout, "probe")))
+		throw unavailable("let a read-only command write");
+	for (const [i, [, label]] of hidden.entries())
+		if (safetyCheck.code === 20 + i) throw unavailable(`let a read-only command read a hidden ${label} file`);
+	if (safetyCheck.code === 25) throw unavailable("let a read-only command list /tmp");
+	if (safetyCheck.code === 13) throw unavailable("could not read an allowed file");
+	if (safetyCheck.code === 14) throw unavailable("could not read the allowed diff file");
+	if (safetyCheck.code === 15) throw unavailable("could not run the nested Codex executable");
+	if (safetyCheck.code === 12) throw unavailable("passed a non-allowlisted environment variable to a tool");
+	if (safetyCheck.code !== 42) throw unavailable(`did not complete its safety checks (exit ${safetyCheck.code})`);
 }
 
 /** The same native confinement settings for a review turn and the real CLI sandbox test. */

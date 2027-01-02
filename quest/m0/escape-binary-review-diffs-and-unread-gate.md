@@ -47,7 +47,3 @@ Decided 2027-01-02 (triage/orchestrator, `/quest-import` for `#3180`, refined af
 ## Closes
 
 - [kixel-ai/quest#3180](https://github.com/kixel-ai/quest/issues/3180) - review(agy): escape binary hunks in roundDiff change.patch / since.patch
-
-## Related
-
-- [Fix and simplify review log expiry, Antigravity /tmp sandbox around(), and macOS review test stall](/quest/m0/fix-review-log-expiry-and-agy-sandbox.md) - open PR `#3174` also edits `packages/cli/src/review/harnesses/agy.ts`, `packages/cli/src/review/review.ts`, and `packages/cli/test/review-agy.test.ts`; kept separate rather than folded

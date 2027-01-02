@@ -24,7 +24,7 @@ import { PICK_CLEARS } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
 import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
-import { GitHubGraphQLError, type GitHubReader, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
+import { GitHubGraphQLError, type GitHubReader, requirements } from "@kixel-ai/quest-github/client";
 import {
 	fileTexts,
 	type headChanges,
@@ -32,11 +32,11 @@ import {
 	namedPullFiles,
 	openPullFilesAndPulls,
 } from "@kixel-ai/quest-github/files";
-import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
+import { REVIEW_CONTEXT } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
-import type { ReviewAttempt } from "@kixel-ai/quest-protocol/pr-state";
 import { recordedStall } from "../../review/stall";
+import { stallSince } from "../../review/stall-since";
 import { git } from "../../sys/git";
 import { type PrStateDependencies, pullStates, type PullState as RecordedPull } from "../../telemetry/pr-state";
 import { type ClaimDependencies, held, same, type Upstream, upstreamTip } from "../claims";
@@ -303,7 +303,7 @@ export async function gather(
 				const attempts = recorded[index]?.progress.attempts ?? [];
 				const failing = status.get(number)!.checks.failing.some((check) => check.name === REVIEW_CONTEXT);
 				if (!failing || recordedStall(attempts) === null) return [number, null] as const;
-				return [number, await stallSince(reader, { ...repository, number }, attempts)] as const;
+				return [number, recordedStall(attempts, await stallSince(reader, { ...repository, number }))] as const;
 			}),
 		),
 	);
@@ -445,33 +445,6 @@ function fileState(
 		protectedPath,
 		repoDecisions,
 	};
-}
-
-/**
- * Why `attempts` on `pr` stalled since a writer last commented or a review last passed or was accepted, as `quest review`
- * counts it, or null. Attempts carry no time, so the failed review statuses set since say how many came after.
- */
-async function stallSince(
-	reader: GitHubReader,
-	pr: PullRequest,
-	attempts: readonly ReviewAttempt[],
-): Promise<string | null> {
-	const [comments, reviews] = await Promise.all([writerComments(reader, pr), reviewStatuses(reader, pr)]);
-	const last = comments.at(-1);
-	const told = last === undefined ? -Infinity : Date.parse(last.at);
-	// GraphQL names only each commit's newest status, so a commit reviewed since then lists every one it was given.
-	const lists = await Promise.all(
-		reviews
-			.filter(({ status }) => Date.parse(String(status.createdAt)) > told)
-			.map(({ oid }) => reader.all(`${repositoryPath(pr)}/commits/${oid}/statuses?per_page=100`)),
-	);
-	const set = lists
-		.flat()
-		.filter(({ context }) => context === REVIEW_CONTEXT)
-		.map(({ state, created_at }) => ({ state, at: Date.parse(String(created_at)) }));
-	const answered = Math.max(told, ...set.filter(({ state }) => state === "success").map(({ at }) => at));
-	if (answered === -Infinity) return recordedStall(attempts);
-	return recordedStall(attempts, set.filter(({ state, at }) => state === "failure" && at > answered).length);
 }
 
 /** The size of `path` under `prefix` on a non-default base, or null when absent or unsized. */
