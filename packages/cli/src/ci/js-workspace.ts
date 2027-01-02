@@ -3,7 +3,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, posix, relative, sep } from "node:path";
 import type { ManifestTask } from "@kixel-ai/quest-core/manifest-types";
-import { matches } from "@kixel-ai/quest-core/paths";
 import { isNpmPackageName } from "@kixel-ai/quest-protocol/unit-name";
 import type { WorkspaceMember } from "./task-cache";
 
@@ -14,7 +13,7 @@ export interface JsPackage extends WorkspaceMember {
 export interface JsWorkspace {
 	packages: JsPackage[];
 	dirs: string[];
-	forTask(task: Pick<ManifestTask, "inputs" | "unitInputs" | "unitScope" | "exclude">): JsPackage[];
+	forTask(task: Pick<ManifestTask, "unitScope">): JsPackage[];
 }
 
 const DEPENDENCIES = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] as const;
@@ -278,18 +277,7 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		packages,
 		dirs: [...all].sort(),
 		forTask(task) {
-			if (task.unitScope !== "package") return packages.map((member) => ({ ...member, dirs: [""] }));
-			const named = (patterns: readonly string[]) =>
-				files.filter(
-					(path) =>
-						patterns.some((pattern) => matches(pattern, path)) &&
-						!task.exclude.some((pattern) => matches(pattern, path)),
-				);
-			const common = named(task.inputs);
-			return packages.map((member) => ({
-				...member,
-				reads: [...new Set([...member.reads, ...common, ...named(task.unitInputs[member.name] ?? [])])].sort(),
-			}));
+			return task.unitScope === "package" ? packages : packages.map((member) => ({ ...member, dirs: [""] }));
 		},
 	};
 }

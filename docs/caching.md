@@ -189,9 +189,11 @@ The digest a pass is recorded under covers:
 - for a task that may run Cargo, the name and text of each Cargo configuration file, keyed by its origin at
   the repository root, its distance above the root, or its place in Cargo home. Quest does not follow `include`
   graphs or guess files named by compiler and linker arguments. An active `include`, a checkout-local path-valued
-  setting such as `linker`, `runner`, wrappers, `cainfo`, target JSON, `[patch]`, or `paths`, or a `rustflags` or
-  `rustdocflags` string containing `/`, `\`, `.`, or `@` leaves the task uncached. Portable configuration text
-  remains part of the key. A Cargo lockfile override also leaves the task uncached.
+  setting such as `linker`, `runner`, wrappers, `cainfo`, target JSON, `[patch]`, or `paths`, any non-empty
+  `rustc-flags` or `rustc-cdylib-link-arg`, or any `rustflags` or `rustdocflags` flag outside the explicit
+  non-path allowlist—whether in Cargo configuration or in Cargo environment variables (`RUSTFLAGS`,
+  `RUSTDOCFLAGS`, `CARGO_ENCODED_*`, `CARGO_BUILD_*`, `CARGO_TARGET_*`)—leaves the task uncached. Portable
+  configuration text remains part of the key. A Cargo lockfile override also leaves the task uncached.
 - for a Cargo workspace, the root `Cargo.toml`, complete `Cargo.lock`, each local package manifest, the selected crate
   directories and runtime path-dependency directories, `rust-toolchain.toml` or `rust-toolchain`, and `.config/nextest.toml`
   when present. A wrapper that runs Cargo must declare `inputs = ["Cargo.toml"]` so Quest can identify its configuration.
@@ -230,8 +232,7 @@ prints `<unit> <part> <hash>` for the digest and each part of it, with a line
 for each keyed variable (`variables:RUSTFLAGS`), `environment` or `--env`
 variable (`environment:NEXTEST_PROFILE`), and Cargo configuration file
 (`cargoConfig:home:config.toml`). Include files are never expanded. For an
-uncached configuration it prints the reason instead. Paths are not exposed,
-and special characters such as spaces are percent-encoded. For an uncached task the output gives `<unit> uncached <reason>`.
+uncached configuration it prints the reason instead. Paths are not exposed. For an uncached task the output gives `<unit> uncached <reason>`.
 When `after` differs, explain the tasks it runs after. Pass `--all`
 or the same `--unit`s, and the same `--env`s, on both, since a Cargo batch's digest covers its
 selection. It prints no value, but a short one can be guessed from its hash.

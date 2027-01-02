@@ -249,7 +249,7 @@ paths = ["packages/cache/", "packages/protocol/", "scripts/bun-run.test.ts"]
 run = "bun test scripts/bun-run.test.ts && bun run --cwd packages/cache test"
 
 # Run each package's test script against its dependency closure and the files it reads outside the workspace.
-# The Bun preload lives in test-support. The CLI and land share scripts/test.ts, which lists the server tests to skip.
+# The Bun preload lives in test-support. The CLI and land share scripts/test.ts, which ignores packages/server when scoped.
 [tests.test-packages]
 tags = ["test"]
 dev_shell = "test"
@@ -264,9 +264,10 @@ run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
 [tests.test-packages.unit_inputs]
 "@kixel-ai/quest-cli" = [
-	"scripts/test.ts", "packages/server/test/", ".claude/skills/", ".agents/skills/", "VISION.md",
+	"scripts/test.ts", ".claude/skills/", ".agents/skills/", "VISION.md",
 	"justfile", "quest.toml", "mise.toml", "mise.lock", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh",
 ]
+"@kixel-ai/quest-land" = ["scripts/test.ts"]
 
 # The server and end-to-end suites, which need ClickHouse from the server shell, remain a separate task so the other
 # six workspace packages do not hash or build that shell.
@@ -275,6 +276,9 @@ tags = ["test"]
 dev_shell = "server"
 tier = "gate"
 workspace = "js"
+unit_scope = "package"
+paths = ["packages/", "tests/e2e/"]
+exclude = ["packages/cache/"]
 inputs = ["packages/test-support/src/"]
 exclude_units = [
 	"@kixel-ai/quest-cli",
@@ -285,6 +289,9 @@ exclude_units = [
 	"@kixel-ai/quest-test-support",
 ]
 run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
+
+[tests.test-server-packages.unit_inputs]
+"@kixel-ai/quest-server" = ["design/theme/logo.svg", "justfile"]
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
 # that built quest there, runs it. Nix runs no gate test on Windows, so there `just check` and `just test` run its check

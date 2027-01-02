@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { scratchDir } from "../../packages/test-support/src/state";
 import { reconcileBackSync } from "./back-sync";
 import { script, served } from "./fixture";
-import { type Api, git } from "./github";
+import { type Api, git, HttpError } from "./github";
 import { backSync, changes, remote } from "./sync";
 
 const cwd = process.cwd();
@@ -224,11 +224,116 @@ test("a conflict resolution survives reruns until a new stable tip needs syncing
 	expect(writes.map(([path]) => path)).toEqual(["pulls", "pulls"]);
 });
 
+test("refetches quest-sync/* once on checkout-to-API skew and fails closed if skew persists", async () => {
+	const { request, run } = fake();
+	stable = commit("code", "release fix");
+	point("stable", stable);
+	expect(await run()).toBe("opened");
+	// A writer pushes a conflict resolution after checkout fetched origin.
+	git("switch", "-qc", backSync, stable);
+	git("merge", "--no-edit", "-X", "ours", main);
+	const resolved = git("rev-parse", "HEAD");
+	git("push", "-q", "origin", backSync);
+	// Rewind the local tracking ref to simulate the stale checkout snapshot before the writer pushed.
+	point(backSync, stable);
+	const skewed: Api = (path, body, method) => {
+		if (path.startsWith("pulls?state=open&base=main&"))
+			return Promise.resolve([{ number: 7, draft: false, head: { sha: resolved, repo: { full_name: repo } } }]);
+		return request(path, body, method);
+	};
+	expect(await reconcileBackSync(skewed, repo, stable, true)).toBe("nothing");
+	expect(git("-C", origin, "rev-parse", backSync)).toBe(resolved);
+
+	// Persistent disagreement after one refetch still fails closed.
+	const alwaysSkewed: Api = (path, body, method) => {
+		if (path.startsWith("pulls?state=open&base=main&"))
+			return Promise.resolve([{ number: 7, draft: false, head: { sha: "0".repeat(40), repo: { full_name: repo } } }]);
+		return request(path, body, method);
+	};
+	await expect(reconcileBackSync(alwaysSkewed, repo, stable, true)).rejects.toThrow("Sync PR and branch disagree");
+});
+
+test("treats post-loop HTTP 422 as a clean no-op when main already absorbed stable, and rethrows other 422s", async () => {
+	const { request } = fake();
+	git("push", "-q", "origin", `${main}:refs/heads/main`, `${stable}:refs/heads/stable`);
+	let currentMain = main;
+	const raceAbsorbed: Api = async (path, body, method) => {
+		if (path === "git/ref/heads/main") return { object: { sha: currentMain } };
+		if (path === "pulls" && body) {
+			// Main merges stable right after the reconciliation loop finishes and before POST pulls lands.
+			const mergedTree = git("-C", origin, "merge-tree", "--write-tree", main, stable);
+			const landed = git(
+				"-C",
+				origin,
+				"-c",
+				"user.name=Bot",
+				"-c",
+				"user.email=bot@example.org",
+				"commit-tree",
+				mergedTree,
+				"-p",
+				main,
+				"-p",
+				stable,
+				"-m",
+				"landed concurrently",
+			);
+			git("-C", origin, "update-ref", "refs/heads/main", landed);
+			currentMain = landed;
+			throw new HttpError(422, "pulls", '{"message":"No commits between main and quest-sync/stable-to-main"}');
+		}
+		return request(path, body, method);
+	};
+	expect(await reconcileBackSync(raceAbsorbed, repo, stable, true)).toBe("nothing");
+
+	// An unrelated 422 while main still differs from stable must not be swallowed.
+	git("-C", origin, "update-ref", "refs/heads/main", main);
+	point("main", main);
+	const real422: Api = async (path, body, method) => {
+		if (path === "pulls" && body) throw new HttpError(422, "pulls", '{"message":"Validation Failed"}');
+		return request(path, body, method);
+	};
+	await expect(reconcileBackSync(real422, repo, stable, true)).rejects.toThrow("HTTP 422");
+});
+
+test("bounds the main-chase loop when main keeps advancing", async () => {
+	const { request } = fake();
+	git("push", "-q", "origin", `${main}:refs/heads/main`, `${stable}:refs/heads/stable`);
+	let tip = main;
+	let step = 0;
+	const advancing: Api = async (path, body, method) => {
+		if (path === "git/ref/heads/main") {
+			step++;
+			const next = git(
+				"-C",
+				origin,
+				"-c",
+				"user.name=Bot",
+				"-c",
+				"user.email=bot@example.org",
+				"commit-tree",
+				`${main}^{tree}`,
+				"-p",
+				tip,
+				"-m",
+				`advance ${step}`,
+			);
+			git("-C", origin, "update-ref", "refs/heads/main", next);
+			tip = next;
+			return { object: { sha: next } };
+		}
+		return request(path, body, method);
+	};
+	await expect(reconcileBackSync(advancing, repo, stable, true, 3)).rejects.toThrow("main kept advancing");
+	expect(step).toBe(4);
+});
+
 test("the workflow entry point runs pinned code outside the repository with the enabled input", async () => {
 	const file = join(cwd, "scripts/nightly/back-sync.ts");
 	const workflow = readFileSync(join(cwd, ".github/workflows/back-sync.yml"), "utf8");
 	expect(workflow).toContain("default: true");
 	expect(workflow).toContain("github.ref_protected");
+	expect(workflow).toContain("workflows: write");
 	const env = {
 		...process.env,
 		GH_TOKEN: "fake",

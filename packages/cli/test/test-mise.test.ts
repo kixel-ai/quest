@@ -20,7 +20,7 @@ import { manifestProblems } from "../src/ci/manifest";
 import { miseEnvironment } from "../src/ci/mise";
 import { miseProblem } from "../src/ci/mise-problem";
 import { applyShellEnvironmentDelta } from "../src/ci/shell-delta-cache";
-import type { RootFile, TestOptions } from "../src/ci/test-exec";
+import type { RootFile, TestOptions } from "../src/ci/test-types";
 import { which } from "../src/sys/program";
 import { tempDir } from "./fixture";
 import { posix, quote, ran, remoteFixture, repository, runIn, SH, write } from "./test-shared";

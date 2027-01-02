@@ -23,29 +23,36 @@ export function remote(name: string) {
 }
 
 /** Require the open same-repository PR and its fetched branch to agree before either write. */
-export async function botBranch(request: Api, repo: string, branch: Branch) {
-	const base = branch === promotion ? "stable" : "main";
-	const tip = remote(branch);
-	const head = encodeURIComponent(`${repo.split("/")[0]}:${branch}`);
-	const pulls: Pull[] = [];
-	for await (const pr of pages<Pull>(request, `pulls?state=open&base=${base}&head=${head}`))
-		if (pr.head.repo.full_name === repo) pulls.push(pr);
-	const item = pulls[0];
-	const pull = item
-		? {
-				number: item.number,
-				draft: item.draft,
-				body: item.body,
-				head: { sha: item.head.sha, repo: { full_name: repo } },
-				auto_merge: !!item.auto_merge,
-			}
-		: null;
-	if (
-		pulls.length > 1 ||
-		(pull && (pull.head.sha !== tip || !Number.isSafeInteger(pull.number) || typeof pull.draft !== "boolean"))
-	)
-		throw new Error("Sync PR and branch disagree");
-	return { tip, pull };
+export async function botBranch(request: Api, repo: string, branch: Branch, { refetch = false } = {}) {
+	const read = async () => {
+		const base = branch === promotion ? "stable" : "main";
+		const tip = remote(branch);
+		const head = encodeURIComponent(`${repo.split("/")[0]}:${branch}`);
+		const pulls: Pull[] = [];
+		for await (const pr of pages<Pull>(request, `pulls?state=open&base=${base}&head=${head}`))
+			if (pr.head.repo.full_name === repo) pulls.push(pr);
+		const item = pulls[0];
+		const pull = item
+			? {
+					number: item.number,
+					draft: item.draft,
+					body: item.body,
+					head: { sha: item.head.sha, repo: { full_name: repo } },
+					auto_merge: !!item.auto_merge,
+				}
+			: null;
+		if (pulls.length > 1 || (pull && (!Number.isSafeInteger(pull.number) || typeof pull.draft !== "boolean")))
+			throw new Error("Sync PR and branch disagree");
+		return { tip, pull };
+	};
+	let found = await read();
+	if (found.pull && found.pull.head.sha !== found.tip) {
+		if (!refetch) throw new Error("Sync PR and branch disagree");
+		fetchSync();
+		found = await read();
+		if (found.pull && found.pull.head.sha !== found.tip) throw new Error("Sync PR and branch disagree");
+	}
+	return found;
 }
 
 /** Compare tree ids directly: even a gitlink hidden by the caller's diff settings counts. */
@@ -64,6 +71,19 @@ export function changes(base: string, source: string) {
 /** The workflow checks out without persisting credentials. */
 export function syncGit(...args: string[]) {
 	return git("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential", ...args);
+}
+
+/** Refresh quest-sync/* tracking refs (and any extra commits/refs) from origin with pruning. */
+export function fetchSync(...refs: string[]) {
+	syncGit(
+		"fetch",
+		"--quiet",
+		"--no-tags",
+		"--prune",
+		"origin",
+		...refs,
+		"+refs/heads/quest-sync/*:refs/remotes/origin/quest-sync/*",
+	);
 }
 
 export function pushSync(branch: Branch, id: string, previous: string | null) {

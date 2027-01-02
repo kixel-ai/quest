@@ -4,10 +4,9 @@ import { worktree } from "./failures";
 import { COMMAND_CPUS, gate, LIGHT_CPUS, LIGHT_MEMORY } from "./gate";
 import type { JsPackage } from "./js-workspace";
 import { isTestEntry } from "./task-cache";
-import type { TestIO } from "./test-exec";
-import type { Unit } from "./test-plan";
 import type { commands } from "./test-runtime";
 import { type Batch, canBackfill, type Scheduler } from "./test-scheduler";
+import type { TestIO, Unit } from "./test-types";
 import { leasedWorkers, workerShare } from "./test-workers";
 
 export function planBatch(units: Unit[], listed: string[] | null): Batch {

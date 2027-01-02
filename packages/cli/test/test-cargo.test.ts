@@ -9,7 +9,7 @@ import { readJunit } from "@kixel-ai/quest-core/ci-reports";
 import type { TaskResult } from "@kixel-ai/quest-protocol/task-cache";
 import { cargoConfigInputs } from "../src/ci/cargo-cache";
 import { nixSystem } from "../src/ci/nix-drv-cache";
-import type { TestOptions } from "../src/ci/test-exec";
+import type { TestOptions } from "../src/ci/test-types";
 import { tempDir } from "./fixture";
 import { cachedPasses, entered, metadata, posix, ran, repository, runIn, stubs, task, write } from "./test-shared";
 
