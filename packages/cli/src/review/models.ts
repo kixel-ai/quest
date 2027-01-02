@@ -208,6 +208,7 @@ function drawStart(split: NonNullable<Ladders["starts"][Size]>, path: string): M
 export function questWriters(
 	doc: Doc,
 	enroll = true,
+	env: NodeJS.ProcessEnv = process.env,
 ): {
 	role: QuestRole;
 	arm: Arm | null;
@@ -218,7 +219,7 @@ export function questWriters(
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
-	const { advice, draws, starts, writers } = ladders();
+	const { advice, draws, starts, writers } = ladders(env);
 	if (role === "advice") return { role, arm: null, cohort: null, models: advice[sized] };
 	const led = (entry: Model) => [entry, ...writers[sized].filter((each) => !sameEntry(each, entry))];
 	const split = starts[sized];

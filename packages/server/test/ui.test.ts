@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { ENDED_EXPERIMENTS, EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core/experiments";
+import { EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core/experiments";
+import { ENDED_EXPERIMENTS } from "../dashboards/experiments";
 import { pages } from "../dashboards/pages";
 import { type QueryId, queries } from "../dashboards/queries";
 import { exec, insert, rows } from "../src/shared/clickhouse";

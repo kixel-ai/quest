@@ -368,11 +368,18 @@ command did not list. It reads this JSON and prints that `fleet`:
 }
 ```
 
-`models` is `quest models <size> --json`'s list, `hosts` a quest's as
-`quest unblocked --json` prints it, and `action` is `dispatch_start`,
-`dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `reviewSize`, `twoSeats`, and each host's `error` are
-optional. Copy `reviewSize` (for `dispatch_iterate`, defaulting to M when omitted) and `twoSeats` from the action `quest next --json` prints, since without them
-a PR's review level or a guarded base's or contributor's two-seat requirement can misrank hosts. Extra fields (such as `routeCommand`) are ignored. A top-level
+For `dispatch_start`, take `models` from `quest unblocked --json` or
+`quest next --json` so a host's `writerStarts` split (or active writer A/B)
+leads the list; for `dispatch_iterate` or `dispatch_review`, `models` is
+`quest models <size> --json`'s list (`--pr <pr>` or `--role review`). `hosts`
+is a quest's as `quest unblocked --json` prints it, and `action` is
+`dispatch_start`, `dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `reviewSize`, `twoSeats`, and each host's `error` are
+optional. Copy `arm` and `cohort` whenever the dispatch drew a writer A/B
+assignment (omitting them loses the assignment), and copy `reviewSize` (for
+`dispatch_iterate`, defaulting to M when omitted) and `twoSeats` from the
+action `quest next --json` prints, since without them a PR's review level or a
+guarded base's or contributor's two-seat requirement can misrank hosts. Extra
+fields (such as `routeCommand`) are ignored. A top-level
 `"readOnlyReview": true` ranks a `dispatch_review` for
 [read-only review](pull-requests/next.md#send-reviews-to-other-hosts) on every host. It refuses a
 review whose `needsEdits` is true.

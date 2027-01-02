@@ -81,9 +81,19 @@ test("each entry carries the command its session records, every one with the PR'
 });
 
 test("a start kept out of the writer A/B records the cohort it was kept out of on every entry", () => {
-	const cohort = experiments.ENDED_EXPERIMENTS.find(({ id }) => id === "s-opus-effort-down")! as experiments.Experiment<
-		"A" | "B"
-	>;
+	const cohort: experiments.Experiment<"A" | "B"> = {
+		id: "s-opus-effort-down",
+		question: "opus-effort-down",
+		surface: "writer",
+		sizes: ["S"],
+		control: "A",
+		hashPrefix: "s-opus-effort-down",
+		start: "2026-12-25",
+		arms: [
+			{ arm: "B", share: 64, label: "Opus 5.6 low" },
+			{ arm: "A", share: 192, label: "Opus 5.6 medium" },
+		],
+	};
 	spyOn(experiments, "writerCohort").mockImplementation((size) => (size === "S" ? cohort : undefined));
 	const commands = (size: Size) =>
 		starts(tree({ "c.md": "\n## Role\n\n- advice\n" }, size))[0]!.models.map(({ routeCommand }) => routeCommand);

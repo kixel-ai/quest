@@ -6,7 +6,7 @@ import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { Argument, Option } from "commander";
 import type { Arm } from "../review/models";
 import { MODEL_ROLES, type Model, type ModelRole, model } from "../review/roles";
-import { passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
+import { entryArgument, passedEntry, type RouteOptions, routeLine } from "../telemetry/route-command";
 import { type Cli, DOCS, JsonOption, PR_ARGUMENT, UsageError } from "./cli";
 
 interface ModelsOptions {
@@ -15,6 +15,7 @@ interface ModelsOptions {
 	cohort?: string;
 	pr?: string;
 	route?: boolean;
+	lead?: Model;
 	passed?: RouteOptions["passed"];
 	json?: boolean;
 }
@@ -52,7 +53,8 @@ export function registerModels(cli: Cli): void {
 				"Prints harness, model, and effort per line, tab-separated; `quest schema models` " +
 				"prints the fields of --json. --route prints each entry's `quest records route` command instead, for the " +
 				"brief of the session that runs it, or adds it to the JSON as routeCommand. Name each entry you skip " +
-				"with --passed, which drops it and adds the flag to the commands below it.\n\n" +
+				"with --passed, which drops it and adds the flag to the commands below it; also pass --lead on a " +
+				"start whose size configures writerStarts or an active writer A/B.\n\n" +
 				"Exits 0 when done, and 2 for invalid arguments, an ended cohort included.\n\n" +
 				`${DOCS}/routing.md`,
 		)
@@ -65,6 +67,11 @@ export function registerModels(cli: Cli): void {
 		.addOption(new Option("--pr <pr>", `Rank for an iterate of this PR: ${PR_ARGUMENT}`).conflicts(["arm", "cohort"]))
 		.option("--route", "Print the command that records each entry's routing")
 		.option(
+			"--lead <harness/model/effort>",
+			"With --route, the entry a code start drew from writerStarts or an active writer A/B",
+			entryArgument,
+		)
+		.option(
 			"--passed <harness/model/effort=reason>",
 			"With --route, an entry skipped as missing, logged-out, or limited (repeatable)",
 			passedEntry,
@@ -72,6 +79,7 @@ export function registerModels(cli: Cli): void {
 		.addOption(new JsonOption(() => modelsOutput, "Print a JSON array"))
 		.action(async (size: Size, options: ModelsOptions) => {
 			const { claimDependencies, pulls } = await cli.forge();
+			const { writerCohort } = await import("@kixel-ai/quest-core/experiments");
 			const { currentRepository } = await import("../pr/claims");
 			const { iterateWriters } = await import("../pr/writers");
 			const { armEntry, ladders, sameEntry, WRITER_MODELS } = await import("../review/models");
@@ -86,35 +94,56 @@ export function registerModels(cli: Cli): void {
 					fetch,
 					warn,
 				});
-				return iterateWriters(size, state?.writers ?? null);
+				return iterateWriters(size, state?.writers ?? null, "code", process.env);
 			};
-			const { arm, cohort, passed = [] } = options;
+			const { arm, cohort, lead, passed = [] } = options;
 			if (passed.length && !options.route) throw new UsageError("--passed needs --route");
+			if (lead !== undefined && !options.route) throw new UsageError("--lead needs --route");
 			if (passed.length && arm !== undefined)
 				throw new UsageError("--arm prints only that entry, so --passed leaves none; drop --arm and --cohort");
+			if (lead !== undefined && arm !== undefined) throw new UsageError("--lead does not apply to --arm");
 			if ((options.arm === undefined) !== (options.cohort === undefined))
 				throw new UsageError("give --arm and --cohort together");
 			if (options.arm !== undefined && options.role !== "code")
 				throw new UsageError("--arm and --cohort apply only to --role code");
+			if (lead !== undefined && options.role !== "code") throw new UsageError("--lead applies only to --role code");
 			if (options.pr !== undefined && options.role === "review")
 				throw new UsageError("--pr does not apply to --role review");
+			if (lead !== undefined && options.pr !== undefined)
+				throw new UsageError("--lead applies only to starts, not --pr iterates");
+			const format = (entry: Routing["picked"]) => `${entry.harness}/${entry.model}/${entry.effort}`;
 			const show = (ranked: readonly Model[], led: { arm: Arm; cohort: string } | null) => {
 				const on = (list: readonly Routing["picked"][], entry: Routing["picked"]) =>
 					list.some((each) => sameEntry(each, entry));
-				const rank = (entry: Routing["picked"]) => ranked.findIndex((each) => sameEntry(each, entry));
-				// An arm's entry leads the list of the size its cohort enrolls, whether or not the size ranks it.
-				const arms = options.role === "code" ? Object.values(WRITER_MODELS).flatMap((each) => Object.values(each)) : [];
-				// So does a start split's, on starts alone: one skipped came before every entry left.
-				const split = options.role === "code" && options.pr === undefined ? (starts[size] ?? []) : [];
-				const place = (entry: Routing["picked"]) => (on(split, entry) ? -1 : rank(entry));
-				for (const entry of passed)
-					if (!on([...ranked, ...arms, ...split], entry))
+				const start = options.role === "code" && options.pr === undefined && arm === undefined;
+				const split = start ? (starts[size] ?? []) : [];
+				const activeCohort = start && draws.writer ? writerCohort(size) : undefined;
+				const arms = activeCohort ? Object.values(WRITER_MODELS[activeCohort.id] ?? {}) : [];
+				const leads = start ? [...split, ...arms, ...ranked.slice(0, 1)] : [];
+				if (lead !== undefined && !on(leads, lead))
+					throw new UsageError(`${format(lead)} cannot lead a ${options.role} start at ${size}`);
+				const effective = lead !== undefined ? [lead, ...ranked.filter((each) => !sameEntry(each, lead))] : ranked;
+				if (lead === undefined) {
+					for (const entry of passed)
+						if (!on([...ranked, ...split, ...arms], entry))
+							throw new UsageError(`${format(entry)} is not on the ${options.role} list at ${size}`);
+					if (passed.length > 0 && (split.length > 0 || arms.length > 0)) {
+						const source = split.length > 0 ? "writerStarts" : "an active writer A/B";
 						throw new UsageError(
-							`${entry.harness}/${entry.model}/${entry.effort} is not on the ${options.role} list at ${size}`,
+							`${size} code starts use ${source}; give --lead <harness/model/effort> with --passed so skipped entries stay in rank order`,
 						);
+					}
+				} else {
+					for (const entry of passed)
+						if (!on(effective, entry))
+							throw new UsageError(
+								`${format(entry)} is not on the ${options.role} list at ${size} led by ${format(lead)}`,
+							);
+				}
+				const rank = (entry: Routing["picked"]) => effective.findIndex((each) => sameEntry(each, entry));
 				const above = (entry: Model) =>
-					passed.filter((each) => place(each) < rank(entry)).sort((a, b) => place(a) - place(b));
-				const entries = ranked
+					passed.filter((each) => rank(each) < rank(entry)).sort((a, b) => rank(a) - rank(b));
+				const entries = effective
 					.filter((entry) => !on(passed, entry))
 					.map((entry) => {
 						return {
@@ -133,7 +162,7 @@ export function registerModels(cli: Cli): void {
 				for (const { harness, model, effort, arm, cohort, routeCommand } of entries as Infer<typeof modelsOutput>)
 					print(routeCommand ?? [harness, model, effort, ...(arm && cohort ? [arm, cohort] : [])].join("\t"));
 			};
-			const { writers, advice, reviews, starts } = ladders();
+			const { writers, advice, reviews, starts, draws } = ladders(process.env);
 			if (options.pr !== undefined) {
 				if (options.role === "advice") return show(advice[size], null);
 				return settle(iterating(options.pr, size), ({ arm, cohort, models }) =>

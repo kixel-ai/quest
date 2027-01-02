@@ -70,7 +70,7 @@ const routedModel = s.object({ ...model.shape, routeCommand: s.string() });
 /** One entry that can run a dispatch, with the command its session records the routing with. */
 export type RoutedModel = Infer<typeof routedModel>;
 
-/** A start leads with its writer A/B entry, an iterate keeps the arm for attribution, and a review has none. */
+/** A start leads with its host's `writerStarts` entry or its writer A/B entry, an iterate keeps the arm for attribution, and a review has none. */
 const routed = {
 	size: s.enum(SIZES),
 	arm: s.nullable(s.enum(ARMS)),

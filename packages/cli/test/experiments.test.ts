@@ -4,7 +4,6 @@ import { parse, SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import * as experiments from "@kixel-ai/quest-core/experiments";
 import {
 	drawExperiment,
-	ENDED_EXPERIMENTS,
 	EXCLUDED,
 	EXPERIMENTS,
 	type Experiment,
@@ -68,21 +67,16 @@ test("every first byte of its own prefixed hash decides each active draw", () =>
 	}
 });
 
-test("each running experiment hashes under its own prefix, while cohorts that drew without one keep none", () => {
+test("each running experiment hashes under its own non-empty prefix", () => {
 	const prefixes = EXPERIMENTS.map(({ hashPrefix }) => hashPrefix);
 	expect(prefixes).not.toContain("");
 	expect(new Set(prefixes).size).toBe(prefixes.length);
-	expect(ENDED_EXPERIMENTS.filter(({ hashPrefix }) => hashPrefix === "").map(({ id }) => id)).toEqual([
-		"m-opus-astra",
-		"l-opus-astra",
-		"xl-opus-astra",
-	]);
 });
 
-test("registry partitions each byte exactly once and every writer arm resolves to a model", () => {
-	const ids = [...EXPERIMENTS, ...ENDED_EXPERIMENTS].map((e) => e.id);
+test("active registry partitions each byte exactly once and every writer arm resolves to a model", () => {
+	const ids = EXPERIMENTS.map((e) => e.id);
 	expect(new Set(ids).size).toBe(ids.length);
-	for (const experiment of [...EXPERIMENTS, ...ENDED_EXPERIMENTS]) {
+	for (const experiment of EXPERIMENTS) {
 		const names = experiment.arms.map((a) => a.arm);
 		expect(new Set(names).size).toBe(names.length);
 		expect(names).toContain(experiment.control);
@@ -118,7 +112,19 @@ const misarmed = (cohorts: readonly Experiment[], arms: Readonly<Record<string, 
 test("every running writer experiment controls on its size's first built-in writer", () => {
 	expect(misarmed(WRITER_EXPERIMENTS, WRITER_MODELS)).toEqual([]);
 	// The inverted arms #3041 shipped, which this must refuse however few experiments run now.
-	const inverted = ENDED_EXPERIMENTS.filter(({ question }) => question === "astra-high-opus-high");
+	const inverted: Experiment[] = (["S", "M", "L", "XL"] as const).map((size) => ({
+		id: `${size.toLowerCase()}-astra-high-opus-high`,
+		question: "astra-high-opus-high",
+		surface: "writer",
+		sizes: [size],
+		control: "A",
+		hashPrefix: `${size.toLowerCase()}-astra-high-opus-high`,
+		start: "2027-01-01",
+		arms: [
+			{ arm: "B", share: 64, label: "Opus 5.6 high" },
+			{ arm: "A", share: 192, label: "Astra high start (+ Opus iterate)" },
+		],
+	}));
 	expect(inverted).toHaveLength(4);
 	const arms = (pick: (size: Size) => Record<"A" | "B", Model>) =>
 		Object.fromEntries(inverted.map(({ id, sizes }) => [id, pick(sizes[0]!)]));
@@ -191,25 +197,5 @@ test("each surface asks at most one question at a time", () => {
 		expect([...questions].length, `${surface} questions: ${[...questions].join(", ")}`).toBeLessThanOrEqual(1);
 	}
 	expect(EXPERIMENTS.filter((e: Experiment) => e.end !== undefined)).toEqual([]);
-	expect(ENDED_EXPERIMENTS.find(({ id }) => id === "review-m-single-opus")).toMatchObject({ end: "2026-12-27" });
-	expect(ENDED_EXPERIMENTS.find(({ id }) => id === "review-opus-medium")).toMatchObject({ end: "2027-01-01" });
-	for (const id of ["s-astra-opus", "m-astra-opus", "l-astra-opus", "xl-astra-opus"])
-		expect(ENDED_EXPERIMENTS.find((e) => e.id === id)).toMatchObject({ end: "2026-12-27" });
-	for (const id of ["s-astra-opus-base", "m-astra-opus-base", "l-astra-opus-base", "xl-astra-opus-base"])
-		expect(ENDED_EXPERIMENTS.find((e) => e.id === id)).toMatchObject({ end: "2026-12-28" });
-	for (const id of [
-		"s-astra-high-opus-base",
-		"m-astra-high-opus-base",
-		"l-astra-high-opus-base",
-		"xl-astra-high-opus-base",
-		"m-opus-xhigh",
-		"l-opus-xhigh",
-		"xl-opus-xhigh",
-		"s-astra-high-opus-high",
-		"m-astra-high-opus-high",
-		"l-astra-high-opus-high",
-		"xl-astra-high-opus-high",
-	])
-		expect(ENDED_EXPERIMENTS.find((e) => e.id === id)).toMatchObject({ end: "2027-01-01" });
 	expect(EXPERIMENTS.find(({ id }) => id === "review-opus-xhigh")).toEqual(REVIEW_OPUS_XHIGH);
 });
