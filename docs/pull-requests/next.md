@@ -130,8 +130,9 @@ it does not meet the `## Hosts` of the quest or an epic above it, or null;
 another host still may), `dependents`, `size`, `role`, `arm`,
 `cohort`, and `models`, each entry with the `routeCommand` its session runs before
 any work ([Headless agents](../routing.md#headless-agents)). `dispatch_iterate` adds
-`size`, `arm`, `cohort`, and `models` (no `role`), sized by [the work left on the PR](../routing.md#size-an-iterate).
-`dispatch_review` adds the same fields, with the PR's recorded `## Models` size
+`size`, `role`, `arm`, `cohort`, and `models`, sized by [the work left on the PR](../routing.md#size-an-iterate).
+Its optional `writer` preserves the PR's recorded arm and cohort even if the coordinator opts out.
+`dispatch_review` adds `size`, `arm`, `cohort`, and `models`, with the PR's recorded `## Models` size
 (M when absent), null arm and cohort, and `--role reviewing`, plus
 [`needsEdits`](#send-reviews-to-other-hosts). Any dispatch has
 [`twoSeats`](#choose-a-host) when two reviewers read it whatever its size. Its `models`
@@ -156,14 +157,21 @@ each 30 seconds, and adds a `fleet` to every `dispatch_*` action:
 {
   "ranked": [
     { "host": "builder", "ready": true, "load": 0.25, "entry": 1, "error": null,
+      "model": { "harness": "codex", "model": "gpt-6.3-astra", "effort": "high" },
       "routeCommand": "quest records route --size M --harness codex --model gpt-6.3-astra --effort high --role implementing --passed claude/claude-opus-5-6/high=limited" }
   ],
   "excluded": [{ "host": "mac", "why": "runs macos, not linux" }]
 }
 ```
 
-A host is excluded when it does not meet the quest's `## Hosts`, when none of the
-action's `models` can run there (its CLI is missing or logged out, or its quota is
+Use each ranked host's `model` and `routeCommand`. The action's `models` remain
+the coordinator's list in a read-only plan. A host can choose a model absent
+from that list. Starts use that host's split or writer experiment, iterates
+use its writers, advice uses its advice ladder, and reviews use its review ladder.
+Only models skipped on that host appear in its `--passed` flags.
+
+A host is excluded when it does not meet the quest's `## Hosts`, when none of its
+models can run there (its CLI is missing or logged out, or its quota is
 at 0%), or when a primary reviewer cannot be confined or too few reviewers are
 available. Starts check reviewer availability at the quest's size and reviews
 at the recorded PR size. Iterates check at M because their own size covers
@@ -181,7 +189,7 @@ that entry on every host sharing the account.
 Eligible hosts rank in the following order.
 
 1. `ready`, room for an agent now, in memory and CPUs, with no CPU pressure or sustained gate queue ([admission details](../gate.md#admit-agents));
-2. `entry`, the index of the first of the action's `models` that runs there;
+2. `entry`, the zero-based depth of the pick on that host's resolved list;
 3. quota headroom for that picked model: hosts reporting positive quota rank ahead of hosts with unknown quota, highest `headroomPerDay` first (falling back to `remainingPercent` when any quota-reporting host in that tier omits `headroomPerDay`, then `remainingPercent` on ties). Harnesses without per-host quota readings (such as shared gateways) keep `--hosts` order;
 4. the order given to `--hosts`.
 
@@ -273,8 +281,9 @@ Read all five arrays, including on exit 1.
   exact head. A `stale_blocked_draft` runs `quest pr park`.
   Planning PRs, on `quest-import/*` and `quest-plan/*` branches, never land here.
 - `dispatches` contains admitted work. Launch each `item` on `host` with
-  `item.models[entry]`, the dispatch's exact `routeCommand`, and its `env`
-  when present. Save each launched thread in `quest loop --save` with its PR
+  the dispatch's `model`, exact `routeCommand`, and `env` when present.
+  Here `item.models` is the admitted host's resolved list, so `item.models[entry]`
+  also names that model and command. Save each launched thread in `quest loop --save` with its PR
   URL or quest path as `target` before another round. Quest neither starts
   threads nor updates the checkpoint.
 - `deferred` names PRs that `--exclude` selects (`excluded`), which appear in no

@@ -7,7 +7,7 @@ import { ARMS } from "@kixel-ai/quest-core/record";
 import { checkedWait, gate } from "@kixel-ai/quest-core/unblocked";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { model } from "../../review/models";
-import { fleet, twoSeats } from "../fleet";
+import { assignment, fleet, twoSeats } from "../fleet";
 
 /** What a coordinator can do, in the order `quest next` lists them. */
 export const ACTIONS = [
@@ -92,7 +92,13 @@ const dispatches = [
 		...routed,
 	}),
 	// Its size is the work left on the PR, not its quest's.
-	s.object({ action: s.literal("dispatch_iterate"), ...common, ...routed }),
+	s.object({
+		action: s.literal("dispatch_iterate"),
+		...common,
+		role: s.enum(QUEST_ROLES),
+		writer: s.optional(assignment),
+		...routed,
+	}),
 	s.object({
 		action: s.literal("dispatch_start"),
 		...common,

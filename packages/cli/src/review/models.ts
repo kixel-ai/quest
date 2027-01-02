@@ -220,11 +220,21 @@ export function questWriters(
 	const role = questRole(doc);
 	const { advice, draws, starts, writers } = ladders();
 	if (role === "advice") return { role, arm: null, cohort: null, models: advice[sized] };
-	const led = (entry: Model) => [entry, ...writers[sized].filter((each) => !sameEntry(each, entry))];
-	const split = starts[sized];
-	if (split) return { role, arm: null, cohort: null, models: led(drawStart(split, doc.path)) };
-	const cohort = enroll && draws.writer ? writerCohort(sized) : undefined;
-	if (!cohort) return { role, arm: null, cohort: null, models: writers[sized] };
-	const arm = drawExperiment(cohort, doc.path);
-	return { role, arm, cohort: cohort.id, models: led(WRITER_MODELS[cohort.id]![arm]) };
+	return { role, ...startWriters(sized, doc.path, writers[sized], starts[sized], enroll && draws.writer) };
+}
+
+/** Resolve a code start against one host. An ad hoc dispatch without a quest path cannot draw a split or arm. */
+export function startWriters(
+	size: Size,
+	path: string | null,
+	writers: readonly Model[],
+	split: Ladders["starts"][Size],
+	enroll: boolean,
+) {
+	const led = (entry: Model) => [entry, ...writers.filter((each) => !sameEntry(each, entry))];
+	if (path && split) return { arm: null, cohort: null, models: led(drawStart(split, path)) };
+	const cohort = enroll && writerCohort(size);
+	if (!path || !cohort) return { arm: null, cohort: null, models: writers };
+	const arm = drawExperiment(cohort, path);
+	return { arm, cohort: cohort.id, models: led(WRITER_MODELS[cohort.id]![arm]) };
 }

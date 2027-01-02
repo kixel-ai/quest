@@ -3,12 +3,21 @@ import { HOST, type HostFacts } from "@kixel-ai/quest-core/doc";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { cachedReadiness, reviewerReadiness } from "../review/host";
 import { ladders } from "../review/models";
-import { reviewLadders } from "../review/models-config";
+import { reviewLadders, startLadders, writerLadders } from "../review/models-config";
 import { which } from "../sys/program";
 import { providerQuotaMap } from "../telemetry/provider-quota";
 import { probe, processAdmission } from "./admission";
 import { samplePressure } from "./gate";
 import { nativeOs } from "./manifest";
+
+/** The subset of a snapshot that supplies entries for shell commands. Older hosts only sent reviews. */
+export const probeLadders = s.object({
+	writers: s.optional(writerLadders),
+	writerStarts: s.optional(startLadders),
+	advice: s.optional(writerLadders),
+	drawsWriter: s.optional(s.boolean),
+	reviews: s.optional(reviewLadders),
+});
 
 /** What `quest admit --probe` and `quest gate status` print. */
 export const hostProbeOutput = s.object({
@@ -44,6 +53,7 @@ export const hostProbeOutput = s.object({
 	quota: s.optional(providerQuotaMap),
 	reviewers: reviewerReadiness,
 	/** The ladders `quest review` seats from there, its models.json included. */
+	...probeLadders.shape,
 	reviews: reviewLadders,
 });
 
@@ -60,11 +70,16 @@ export const localHost = (env: NodeJS.ProcessEnv): HostFacts => ({
 export async function hostProbe(env: NodeJS.ProcessEnv): Promise<HostProbe> {
 	const reviewers = await cachedReadiness(env);
 	const deps = processAdmission(env, () => {});
+	const { reviews, writers, starts, advice, draws } = ladders(env);
 	return {
 		printLease: true,
 		...localHost(env),
 		...probe(deps, await samplePressure(deps.host)),
 		reviewers,
-		reviews: ladders().reviews,
+		reviews,
+		writers,
+		writerStarts: starts,
+		advice,
+		drawsWriter: draws.writer,
 	};
 }

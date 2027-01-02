@@ -303,6 +303,11 @@ least 4 CPUs clears `load` in both cases.
 `quest gate status` prints the same snapshot, whose fields
 `quest schema gate status` prints.
 
+The snapshot includes this host's resolved `writers`, `writerStarts`, and `advice`
+by size. `drawsWriter` says whether it participates in built-in writer experiments.
+Older coordinators ignore those fields. When an older host omits them, a new
+coordinator uses its own writer list and assignment.
+
 `reviewers` says whether each reviewing CLI (`claude`, `codex`, `agy`) can run
 there, by the checks a round makes before its first turn, with no model call: a
 `state` of `ready`, `missing`, `logged-out`, `unsupported` (this host cannot
@@ -354,6 +359,13 @@ a guarded base's or contributor's PR can rank a host that seats one reviewer. Ex
 `"readOnlyReview": true` ranks a `dispatch_review` for
 [read-only review](pull-requests/next.md#send-reviews-to-other-hosts) on every host. It refuses a
 review whose `needsEdits` is true.
+
+Copy `work.quest` (the quest path) for a start so the host's split or experiment
+can draw its lead. Without a path, code starts use the host's ordinary writers.
+Copy `cleared` to keep cleared starts out of experiments, `role` for advice
+(default `code`), and an iterate's `writer` when present for PR attribution.
+Each ranked host's `model` identifies the pick. Its zero-based `entry` counts
+skipped models on that host and can be outside the supplied `work.models`.
 
 Before an ad-hoc dispatch, run `quest admit --try` on the target host. A `quest next --apply` dispatch is already admitted and carries its lease. On busy
 (exit 3), leave one `quest admit` waiting in the background there while

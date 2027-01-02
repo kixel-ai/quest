@@ -328,9 +328,8 @@ test("admission follows placement order and advances only past busy, even on a h
 				expect(ops.admit.mock.calls.map(([at]) => at.host)).toEqual(order.slice(0, first < 0 ? 3 : first + 1));
 				if (first < 0) expect(report.deferred).toEqual([{ target: start.quest!, reason: "busy" }]);
 				else if (results[first] === 0) {
-					expect(report.dispatches).toEqual([
-						{ item, host: order[first], entry: 0, routeCommand: start.models[0]!.routeCommand },
-					]);
+					const { routeCommand, ...model } = start.models[0]!;
+					expect(report.dispatches).toEqual([{ item, host: order[first], entry: 0, model, routeCommand }]);
 					expect(report.errors).toEqual([]);
 				} else {
 					expect(report.remaining).toEqual([item!]);
@@ -721,4 +720,29 @@ test("losing the loop mid-round keeps earlier receipts and never returns an excl
 	expect(report.errors).toMatchObject([{ stage: "loop", code: "refused", message: "lost loop" }]);
 	expect(report.applied).toMatchObject([{ stage: "land", pr: pr(2) }]);
 	expect(report.remaining.map((item) => item.pr)).toEqual([3, 5].map(pr));
+});
+
+test("every admitted dispatch agrees with the accepting host's ladder, even after a busy host and skips", async () => {
+	const lead = { harness: "claude", model: "remote-lead", effort: "medium" } as const;
+	const backup = { harness: "codex", model: "remote-backup", effort: "high" } as const;
+	for (const skip of [false, true]) {
+		const ops = operations();
+		ops.admit.mockResolvedValueOnce(false);
+		const host = probed("remote", {
+			writers: { S: [lead, backup] },
+			quota: skip ? { claude: { remainingPercent: 0, updatedAt: "2026-12-21T00:00:00Z" } } : {},
+		});
+		const report = await apply([start], ops, [local, host]);
+		expect(report.dispatches).toHaveLength(1);
+		const { item, model, entry, routeCommand } = report.dispatches[0]!;
+		expect(report.dispatches[0]!.host).toBe("remote");
+		expect(entry).toBe(skip ? 1 : 0);
+		expect(model).toEqual(skip ? backup : lead);
+		expect(item.models[entry]).toEqual({ ...model, routeCommand });
+		expect(item.models.map(({ model }) => model)).toEqual([lead.model, backup.model]);
+		expect(routeCommand).toBe(
+			`quest records route --size S --harness ${model.harness} --model ${model.model} --effort ${model.effort} --role implementing` +
+				(skip ? " --passed claude/remote-lead/medium=limited" : ""),
+		);
+	}
 });
