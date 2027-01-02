@@ -396,7 +396,7 @@ const LATE_SHARE = 1 / 4;
 
 /**
  * The memory `running` may yet take beyond what the host's available memory already shows. Past RAMP_MS, commands peak
- * at different times, so only LATE_PEAKS of them keep room for a whole peak. Over an hour on a 128-CPU host, long ones
+ * at different times, so only LATE_PEAKS of them keep room for a whole peak. Over an hour on a 128-CPU host, large ones
  * held more than half of what they reserved 3% of the time, and keeping it all left 265 of 353 GiB reserved but unused.
  */
 export function growth(running: Command[], now: number): number {
