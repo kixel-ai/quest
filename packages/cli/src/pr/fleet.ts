@@ -126,7 +126,7 @@ interface FleetDependencies {
 export function probeFleet(
 	hosts: readonly string[],
 	env: NodeJS.ProcessEnv,
-	deps: FleetDependencies = { local: hostProbe, remote: overSsh },
+	deps: FleetDependencies = { local: (e) => hostProbe(e, { sessionReadiness: false }), remote: overSsh },
 ): Promise<ProbedHost[]> {
 	return Promise.all(
 		hosts.map(async (host): Promise<ProbedHost> => {

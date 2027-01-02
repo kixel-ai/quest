@@ -21,6 +21,7 @@ import {
 	WINDOWS_SESSION_REFRESH_COOLDOWN_MS,
 	WINDOWS_SESSION_REFRESH_INTERVAL_MS,
 	windowsReadinessPath,
+	windowsSessionUser,
 	writeWindowsSessionReadiness,
 } from "../src/review/windows-readiness";
 import { tempDir } from "./fixture";
@@ -32,7 +33,6 @@ afterEach(() => {
 });
 
 const HOST = "WIN-WORKER";
-const USER = "win-worker\\alice";
 const ARCH = "x86_64";
 const BASE_NOW = 1_750_000_000_000;
 
@@ -58,7 +58,7 @@ function sampleFingerprint(dir: string, version = "codex-cli 0.180.0"): CodexFin
 	};
 }
 
-test("Windows session classification separates interactive desktop, OpenSSH, and Session 0 services", () => {
+test("Windows session classification separates interactive desktop, OpenSSH, Session 0, and unverified sessions", () => {
 	expect(isSshSession({ SSH_CONNECTION: "10.0.0.1 1234 10.0.0.2 22" }, "win32")).toBe(true);
 	expect(isSshSession({ ssh_client: "10.0.0.1 1234 22" }, "win32")).toBe(true);
 	expect(isSshSession({ SSH_TTY: "/dev/pts/0" }, "win32")).toBe(true);
@@ -67,73 +67,106 @@ test("Windows session classification separates interactive desktop, OpenSSH, and
 
 	expect(isServiceSession({ SESSIONNAME: "Services" }, "win32")).toBe(true);
 	expect(isServiceSession({ sessionname: "services" }, "win32")).toBe(true);
-	expect(isServiceSession({ SESSIONNAME: "Console" }, "win32")).toBe(false);
+	expect(isServiceSession({}, "win32", 0)).toBe(true);
+	expect(isServiceSession({ SESSIONNAME: "Console" }, "win32", 0)).toBe(true);
+	expect(isServiceSession({ SESSIONNAME: "Console" }, "win32", 1)).toBe(false);
 	expect(isServiceSession({ SESSIONNAME: "Services" }, "linux")).toBe(false);
 
-	expect(isInteractiveWindowsSession({ SESSIONNAME: "Console" }, "win32")).toBe(true);
-	expect(isInteractiveWindowsSession({ SESSIONNAME: "RDP-Tcp#0" }, "win32")).toBe(true);
-	expect(isInteractiveWindowsSession({}, "win32")).toBe(true);
-	expect(isInteractiveWindowsSession({ SSH_CONNECTION: "1 2 3 4" }, "win32")).toBe(false);
-	expect(isInteractiveWindowsSession({ SESSIONNAME: "Services" }, "win32")).toBe(false);
-	expect(isInteractiveWindowsSession({}, "darwin")).toBe(false);
+	// Verified interactive session IDs (> 0) pass even when a logon daemon omitted SESSIONNAME.
+	expect(isInteractiveWindowsSession({}, "win32", 1)).toBe(true);
+	expect(isInteractiveWindowsSession({ SESSIONNAME: "Console" }, "win32", 1)).toBe(true);
+	// Session 0 is rejected unconditionally, even if SESSIONNAME was forged.
+	expect(isInteractiveWindowsSession({ SESSIONNAME: "Console" }, "win32", 0)).toBe(false);
+	expect(isInteractiveWindowsSession({}, "win32", 0)).toBe(false);
+	// Without a verified OS session ID, absent SESSIONNAME fails closed (services/tasks leave it unset).
+	expect(isInteractiveWindowsSession({}, "win32", null)).toBe(false);
+	expect(isInteractiveWindowsSession({ SESSIONNAME: "Console" }, "win32", null)).toBe(true);
+	expect(isInteractiveWindowsSession({ SESSIONNAME: "RDP-Tcp#0" }, "win32", null)).toBe(true);
+	expect(isInteractiveWindowsSession({ SSH_CONNECTION: "1 2 3 4", SESSIONNAME: "Console" }, "win32", 1)).toBe(false);
+	expect(isInteractiveWindowsSession({ SESSIONNAME: "Services" }, "win32", 1)).toBe(false);
+	expect(isInteractiveWindowsSession({ SESSIONNAME: "Console" }, "darwin", 1)).toBe(false);
+
+	// User identity ignores USERDOMAIN so workgroup desktop (WIN-WORKER) and OpenSSH (WORKGROUP) match.
+	expect(windowsSessionUser({ USERNAME: "Alice", USERDOMAIN: "WIN-WORKER" }, "win32")).toBe("alice");
+	expect(windowsSessionUser({ USERNAME: "alice", USERDOMAIN: "WORKGROUP" }, "win32")).toBe("alice");
+	expect(windowsSessionUser({}, "win32", "DOMAIN\\Alice")).toBe("alice");
 });
 
-test("readWindowsSessionReadiness accepts fresh matching records and rejects every stale, forged, or mismatched one", () => {
+test("readWindowsSessionReadiness accepts fresh matching records across USERDOMAIN drift and rejects every stale, forged, or mismatched one", () => {
 	const root = tempDir();
 	const state = join(root, "state");
 	const env = winEnv(state);
+	const sshWorkgroupEnv = winEnv(state, { USERDOMAIN: "WORKGROUP", SSH_CONNECTION: "10.0.0.1 1234 10.0.0.2 22" });
 	const fp = sampleFingerprint(root);
-	const ctx = { platform: "win32" as const, host: HOST, arch: ARCH, now: BASE_NOW };
+	const ctx = { platform: "win32" as const, host: HOST, arch: ARCH, now: BASE_NOW, sessionId: 1 };
 
 	const written = writeWindowsSessionReadiness(env, fp, ctx);
 	expect(written.version).toBe(1);
+	expect(written.user).toBe("alice");
 	expect(written.expiresAt).toBe(BASE_NOW + WINDOWS_SESSION_READINESS_TTL_MS);
 
 	const recordPath = windowsReadinessPath(env, ctx)!;
+	expect(recordPath).toBe(windowsReadinessPath(sshWorkgroupEnv, ctx));
 	expect(existsSync(recordPath)).toBe(true);
 
-	// Valid well past the 5-minute READINESS_TTL_MS (idle Windows host for 2 hours).
+	// Valid well past the 5-minute READINESS_TTL_MS (idle Windows host for 2 hours), even when OpenSSH has USERDOMAIN=WORKGROUP.
 	expect(WINDOWS_SESSION_READINESS_TTL_MS).toBeGreaterThan(READINESS_TTL_MS);
 	const twoHoursLater = BASE_NOW + 2 * 60 * 60_000;
-	expect(readWindowsSessionReadiness(env, fp, { ...ctx, now: twoHoursLater })).toMatchObject({
+	expect(readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, now: twoHoursLater })).toMatchObject({
 		expiresAt: BASE_NOW + WINDOWS_SESSION_READINESS_TTL_MS,
 	});
 	expect(
-		readWindowsSessionReadiness(env, fp, { ...ctx, now: BASE_NOW + WINDOWS_SESSION_READINESS_TTL_MS - 1 }),
+		readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, now: BASE_NOW + WINDOWS_SESSION_READINESS_TTL_MS - 1 }),
 	).not.toBeNull();
 
 	// Expired at exact TTL boundary or past it.
-	expect(readWindowsSessionReadiness(env, fp, { ...ctx, now: BASE_NOW + WINDOWS_SESSION_READINESS_TTL_MS })).toBeNull();
+	expect(
+		readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, now: BASE_NOW + WINDOWS_SESSION_READINESS_TTL_MS }),
+	).toBeNull();
 
 	// Future-dated publishedAt (clock rollback or forged future timestamp).
-	expect(readWindowsSessionReadiness(env, fp, { ...ctx, now: BASE_NOW - 1 })).toBeNull();
+	expect(readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, now: BASE_NOW - 1 })).toBeNull();
 
 	// Mismatched host, user, arch, platform, reviewDir, version, executable, target, mtime, size.
-	expect(readWindowsSessionReadiness(env, fp, { ...ctx, host: "OTHER-HOST", now: twoHoursLater })).toBeNull();
+	expect(
+		readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, host: "OTHER-HOST", now: twoHoursLater }),
+	).toBeNull();
 	expect(
 		readWindowsSessionReadiness(winEnv(state, { USERNAME: "bob" }), fp, { ...ctx, now: twoHoursLater }),
 	).toBeNull();
-	expect(readWindowsSessionReadiness(env, fp, { ...ctx, arch: "aarch64", now: twoHoursLater })).toBeNull();
-	expect(readWindowsSessionReadiness(env, fp, { ...ctx, platform: "linux", now: twoHoursLater })).toBeNull();
+	expect(readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, arch: "aarch64", now: twoHoursLater })).toBeNull();
+	expect(
+		readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, platform: "linux", now: twoHoursLater }),
+	).toBeNull();
 	expect(
 		readWindowsSessionReadiness(winEnv(state, { QUEST_REVIEW_DIR: "C:\\reviews" }), fp, { ...ctx, now: twoHoursLater }),
 	).toBeNull();
 	expect(
-		readWindowsSessionReadiness(env, { ...fp, version: "codex-cli 0.181.0" }, { ...ctx, now: twoHoursLater }),
+		readWindowsSessionReadiness(
+			sshWorkgroupEnv,
+			{ ...fp, version: "codex-cli 0.181.0" },
+			{ ...ctx, now: twoHoursLater },
+		),
 	).toBeNull();
 	expect(
-		readWindowsSessionReadiness(env, { ...fp, mtimeMs: fp.mtimeMs + 1 }, { ...ctx, now: twoHoursLater }),
+		readWindowsSessionReadiness(sshWorkgroupEnv, { ...fp, mtimeMs: fp.mtimeMs + 1 }, { ...ctx, now: twoHoursLater }),
 	).toBeNull();
-	expect(readWindowsSessionReadiness(env, { ...fp, size: fp.size + 1 }, { ...ctx, now: twoHoursLater })).toBeNull();
 	expect(
-		readWindowsSessionReadiness(env, { ...fp, executable: join(root, "other.exe") }, { ...ctx, now: twoHoursLater }),
+		readWindowsSessionReadiness(sshWorkgroupEnv, { ...fp, size: fp.size + 1 }, { ...ctx, now: twoHoursLater }),
+	).toBeNull();
+	expect(
+		readWindowsSessionReadiness(
+			sshWorkgroupEnv,
+			{ ...fp, executable: join(root, "other.exe") },
+			{ ...ctx, now: twoHoursLater },
+		),
 	).toBeNull();
 
 	// Forged JSON mutations: each must count as no record (null).
 	const mutate = (patch: (raw: Record<string, unknown>) => unknown) => {
 		const copy = JSON.parse(JSON.stringify(written)) as Record<string, unknown>;
 		writeFileSync(recordPath, JSON.stringify(patch(copy)));
-		expect(readWindowsSessionReadiness(env, fp, { ...ctx, now: BASE_NOW + 1000 })).toBeNull();
+		expect(readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, now: BASE_NOW + 1000 })).toBeNull();
 	};
 	mutate((r) => ({ ...r, expiresAt: BASE_NOW + WINDOWS_SESSION_READINESS_TTL_MS * 10 })); // forged long TTL
 	mutate((r) => ({ ...r, expiresAt: BASE_NOW })); // expiresAt <= publishedAt
@@ -143,7 +176,7 @@ test("readWindowsSessionReadiness accepts fresh matching records and rejects eve
 	mutate((r) => ({ ...r, os: "linux" }));
 	mutate((r) => ({ ...r, session: { kind: "ssh", name: null } }));
 	mutate((r) => ({ ...r, host: "OTHER-HOST" })); // swapped file from another host
-	mutate((r) => ({ ...r, user: "win-worker\\bob" })); // swapped file from another user
+	mutate((r) => ({ ...r, user: "bob" })); // swapped file from another user
 	mutate((r) => ({
 		...r,
 		harnesses: { codex: { ...(r.harnesses as Record<string, object>).codex, state: "unsupported" } },
@@ -155,24 +188,24 @@ test("readWindowsSessionReadiness accepts fresh matching records and rejects eve
 
 	// Malformed JSON and oversized file (> 64 KiB).
 	writeFileSync(recordPath, "{truncated");
-	expect(readWindowsSessionReadiness(env, fp, { ...ctx, now: BASE_NOW + 1000 })).toBeNull();
+	expect(readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, now: BASE_NOW + 1000 })).toBeNull();
 	writeFileSync(recordPath, " ".repeat(70 * 1024));
-	expect(readWindowsSessionReadiness(env, fp, { ...ctx, now: BASE_NOW + 1000 })).toBeNull();
+	expect(readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, now: BASE_NOW + 1000 })).toBeNull();
 
 	// Restore valid record, then test symlink and permissive-mode rejections (POSIX permissions check).
 	writeWindowsSessionReadiness(env, fp, ctx);
 	if (process.platform !== "win32") {
 		chmodSync(recordPath, 0o666);
-		expect(readWindowsSessionReadiness(env, fp, { ...ctx, now: BASE_NOW + 1000 })).toBeNull();
+		expect(readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, now: BASE_NOW + 1000 })).toBeNull();
 		chmodSync(recordPath, 0o600);
-		expect(readWindowsSessionReadiness(env, fp, { ...ctx, now: BASE_NOW + 1000 })).not.toBeNull();
+		expect(readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, now: BASE_NOW + 1000 })).not.toBeNull();
 
 		// Symlinked record file is rejected on read AND refused on write.
 		const targetFile = join(root, "forged.json");
 		writeFileSync(targetFile, readFileSync(recordPath, "utf8"));
 		rmSync(recordPath);
 		symlinkSync(targetFile, recordPath);
-		expect(readWindowsSessionReadiness(env, fp, { ...ctx, now: BASE_NOW + 1000 })).toBeNull();
+		expect(readWindowsSessionReadiness(sshWorkgroupEnv, fp, { ...ctx, now: BASE_NOW + 1000 })).toBeNull();
 		expect(() => writeWindowsSessionReadiness(env, fp, ctx)).toThrow("non-regular file");
 		// Clearing never unlinks a symlink target or follows symlinks.
 		clearWindowsSessionReadiness(env, ctx);
@@ -192,7 +225,7 @@ test("shim-backed Codex fingerprint tracks both shim mtime and resolved target m
 		size: 4096,
 		executableMtimeMs: 1_749_998_000_000,
 	};
-	const ctx = { platform: "win32" as const, host: HOST, arch: ARCH, now: BASE_NOW };
+	const ctx = { platform: "win32" as const, host: HOST, arch: ARCH, now: BASE_NOW, sessionId: 1 };
 	writeWindowsSessionReadiness(env, shimFp, ctx);
 	expect(readWindowsSessionReadiness(env, shimFp, { ...ctx, now: BASE_NOW + 10_000 })).not.toBeNull();
 	expect(
@@ -207,7 +240,7 @@ test("shim-backed Codex fingerprint tracks both shim mtime and resolved target m
 	).toBeNull();
 });
 
-test("publishing refuses non-Windows, SSH, and Session 0 environments, and CLI rejects --publish without --probe", async () => {
+test("publishing refuses non-Windows, SSH, Session 0, and unverified sessions, and CLI rejects --publish without --probe", async () => {
 	const root = tempDir();
 	const state = join(root, "state");
 	const fp = sampleFingerprint(root);
@@ -215,10 +248,32 @@ test("publishing refuses non-Windows, SSH, and Session 0 environments, and CLI r
 		"--publish is only supported in an interactive Windows desktop session",
 	);
 	expect(() =>
-		writeWindowsSessionReadiness(winEnv(state, { SSH_CONNECTION: "1 2 3 4" }), fp, { platform: "win32", host: HOST }),
+		writeWindowsSessionReadiness(winEnv(state, { SSH_CONNECTION: "1 2 3 4" }), fp, {
+			platform: "win32",
+			host: HOST,
+			sessionId: 1,
+		}),
 	).toThrow("cannot publish Windows session readiness from an SSH or non-interactive session");
 	expect(() =>
-		writeWindowsSessionReadiness(winEnv(state, { SESSIONNAME: "Services" }), fp, { platform: "win32", host: HOST }),
+		writeWindowsSessionReadiness(winEnv(state, { SESSIONNAME: "Services" }), fp, {
+			platform: "win32",
+			host: HOST,
+			sessionId: 1,
+		}),
+	).toThrow("cannot publish Windows session readiness from an SSH or non-interactive session");
+	expect(() =>
+		writeWindowsSessionReadiness(winEnv(state, { SESSIONNAME: "Console" }), fp, {
+			platform: "win32",
+			host: HOST,
+			sessionId: 0,
+		}),
+	).toThrow("cannot publish Windows session readiness from an SSH or non-interactive session");
+	expect(() =>
+		writeWindowsSessionReadiness(winEnv(state, { SESSIONNAME: undefined }), fp, {
+			platform: "win32",
+			host: HOST,
+			sessionId: null,
+		}),
 	).toThrow("cannot publish Windows session readiness from an SSH or non-interactive session");
 
 	const stderr: string[] = [];
@@ -231,7 +286,7 @@ test("publishing refuses non-Windows, SSH, and Session 0 environments, and CLI r
 });
 
 fakes(
-	"end-to-end Windows desktop publish, idle SSH readiness, upgrade/logout invalidation, and un-reprovisioned host compatibility",
+	"end-to-end Windows desktop publish, no-MXC SSH probes across USERDOMAIN drift, live invalidation, local isolation, and un-reprovisioned compatibility",
 	async () => {
 		const s = setup();
 		const home = dirname(s.repo);
@@ -246,100 +301,166 @@ fakes(
 			XDG_STATE_HOME: state,
 			XDG_RUNTIME_DIR: join(home, "run"),
 			USERNAME: "alice",
-			USERDOMAIN: HOST,
 		};
 		const common = {
 			platform: "win32" as const,
 			host: HOST,
-			user: USER,
 			arch: ARCH,
 			transport: inProcess,
 			resolveExecutable: () => codexBin,
 		};
-		const desktopEnv = { ...baseEnv, SESSIONNAME: "Console" };
-		const sshEnv = { ...baseEnv, SSH_CONNECTION: "10.0.0.1 40000 10.0.0.2 22" };
+		// Deliberately give desktop and OpenSSH different USERDOMAIN values (real Win32-OpenSSH workgroup behavior)
+		// without injecting `user:` so user resolution is tested end to end.
+		const desktopEnv = { ...baseEnv, USERDOMAIN: HOST, SESSIONNAME: "Console" };
+		const sshEnv = { ...baseEnv, USERDOMAIN: "WORKGROUP", SSH_CONNECTION: "10.0.0.1 40000 10.0.0.2 22" };
 
-		// 1. Expand-step compatibility: an un-reprovisioned Windows host (no published record) over SSH with MXC exit 66
-		//    reports `unsupported` (never `missing`), and fleet.ts still admits it during transition.
+		// 1. Expand-step compatibility: an un-reprovisioned Windows host (no published record) probed over SSH reports
+		//    `unsupported` (never `missing`), NEVER launches codexSandbox over SSH, and fleet.ts still admits it.
 		stubEnv("FAKE_SANDBOX", "broken");
 		const unprovisioned = await cachedReadiness(sshEnv, { ...common, now: BASE_NOW });
 		expect(unprovisioned.codex).toEqual({
 			state: "unsupported",
-			error: expect.stringContaining("could not start a command"),
+			error: expect.stringContaining("quest admit --probe --publish"),
 		});
+		expect(s.probes()).toHaveLength(0);
+		// Missing Codex over SSH still reports `missing`, never `unsupported`.
+		const missingCodex = await cachedReadiness(sshEnv, {
+			...common,
+			refresh: true,
+			now: BASE_NOW,
+			resolveExecutable: () => undefined,
+		});
+		expect(missingCodex.codex?.state).toBe("missing");
+		expect(s.probes()).toHaveLength(0);
 		const [unprovisionedPlacement] = rankFleet(starts(tree({ "m.md": "" }, "M")), [
 			probed("win-old", { os: "windows", reviewers: { ...all, ...unprovisioned } }),
 		]);
 		expect(unprovisionedPlacement!.fleet!.ranked.map((r) => r.host)).toEqual(["win-old"]);
 
-		// 2. Interactive Windows desktop publishes session-native readiness (live codexSandbox passes).
+		// 2. Interactive Windows desktop publishes session-native readiness (live codexSandbox runs and passes).
 		stubEnv("FAKE_SANDBOX", undefined);
-		const published = await cachedReadiness(desktopEnv, { ...common, publish: true, refresh: true, now: BASE_NOW });
+		const published = await cachedReadiness(desktopEnv, {
+			...common,
+			publish: true,
+			refresh: true,
+			sessionId: 1,
+			now: BASE_NOW,
+		});
 		expect(published.codex).toEqual({ state: "ready" });
+		const desktopProbeCount = s.probes().length;
+		expect(desktopProbeCount).toBeGreaterThan(0);
 
-		// 3. Idle for 2 hours (> 5-min READINESS_TTL_MS): SSH probe with broken SSH MXC still reports `codex: ready`
-		//    by reading the session-native record AND verifying live binary fingerprint + login status.
+		// 3. Idle for 2 hours (> 5-min READINESS_TTL_MS): SSH probe with USERDOMAIN=WORKGROUP and broken SSH MXC
+		//    reports `codex: ready` without running codexSandbox over SSH, and fleet.ts admits it cleanly.
 		stubEnv("FAKE_SANDBOX", "broken");
 		const idleNow = BASE_NOW + 2 * 60 * 60_000;
 		const sshReady = await cachedReadiness(sshEnv, { ...common, now: idleNow });
 		expect(sshReady.codex).toEqual({ state: "ready" });
+		expect(s.probes()).toHaveLength(desktopProbeCount);
 		const [provisionedPlacement] = rankFleet(starts(tree({ "m.md": "" }, "M")), [
 			probed("win-new", { os: "windows", reviewers: { ...all, ...sshReady } }),
 		]);
 		expect(provisionedPlacement!.fleet!.ranked.map((r) => r.host)).toEqual(["win-new"]);
 
-		// 4. Actual `prepare("codex", ...)` (as `quest review` runs it) NEVER skips `codexSandbox` even with a published record.
+		// 4. Local placement inside Windows OpenSSH (`sessionReadiness: false`, as `fleet.ts` uses for `local`) does NOT
+		//    inherit the desktop's readiness record and excludes `local` for M+ work.
+		const localSsh = await cachedReadiness(sshEnv, { ...common, sessionReadiness: false, now: idleNow });
+		expect(localSsh.codex?.state).toBe("unsupported");
+		const probesAfterLocal = s.probes().length;
+		expect(probesAfterLocal).toBeGreaterThan(desktopProbeCount);
+		const [localPlacement] = rankFleet(starts(tree({ "m.md": "" }, "M")), [
+			probed("local", { os: "windows", reviewers: { ...all, ...localSsh } }),
+		]);
+		expect(localPlacement!.fleet!.ranked).toEqual([]);
+
+		// 5. Actual `prepare("codex", ...)` (as `quest review` runs it) NEVER skips `codexSandbox` even with a published record.
 		await expect(prepare("codex", s.repo, sshEnv, { transport: inProcess })).rejects.toBeInstanceOf(
 			ReviewerUnavailableError,
 		);
+		const probesAfterReview = s.probes().length;
 
-		// 5. Logging out invalidates SSH readiness on the next probe even while the session-native record is fresh.
+		// 6. Ordinary SSH probes (NO `refresh: true`!) immediately observe logout and Codex version/mtime upgrades
+		//    without waiting 5 minutes and without launching codexSandbox over SSH.
 		stubEnv("FAKE_LOGGED_OUT", "1");
-		const loggedOut = await cachedReadiness(sshEnv, { ...common, refresh: true, now: idleNow + 1000 });
+		const loggedOut = await cachedReadiness(sshEnv, { ...common, now: idleNow + 1000 });
 		expect(loggedOut.codex).toEqual({
 			state: "logged-out",
 			error: expect.stringContaining("codex is not logged in"),
 		});
+		expect(s.probes()).toHaveLength(probesAfterReview);
 		stubEnv("FAKE_LOGGED_OUT", undefined);
 
-		// 6. Codex upgrade changes binary version or mtime -> immediately invalidates BOTH session record and 5-min cache!
-		const reloginNow = idleNow + READINESS_TTL_MS + 1000;
-		expect((await cachedReadiness(sshEnv, { ...common, now: reloginNow })).codex).toEqual({ state: "ready" });
+		// Restoring login is observed immediately on the next ordinary SSH probe.
+		expect((await cachedReadiness(sshEnv, { ...common, now: idleNow + 2000 })).codex).toEqual({ state: "ready" });
+
+		// Version change (even with identical file mtime/size, as with a stable launcher) invalidates immediately!
 		stubEnv("FAKE_CODEX_VERSION", "codex-cli 0.181.0");
-		const afterVersionUpgrade = await cachedReadiness(sshEnv, { ...common, refresh: true, now: reloginNow + 1000 });
+		const afterVersionUpgrade = await cachedReadiness(sshEnv, { ...common, now: idleNow + 3000 });
 		expect(afterVersionUpgrade.codex?.state).toBe("unsupported");
+		expect(s.probes()).toHaveLength(probesAfterReview);
 		stubEnv("FAKE_CODEX_VERSION", undefined);
 
-		// Re-hit cache with matching version, then touch codex binary mtime -> cache invalidates immediately without refresh!
-		expect((await cachedReadiness(sshEnv, { ...common, refresh: true, now: reloginNow + 2000 })).codex).toEqual({
-			state: "ready",
-		});
-		const bumped = new Date((reloginNow + 3000) / 1000);
+		// Binary mtime change invalidates immediately on an ordinary SSH probe too.
+		expect((await cachedReadiness(sshEnv, { ...common, now: idleNow + 4000 })).codex).toEqual({ state: "ready" });
+		const bumped = new Date((idleNow + 5000) / 1000);
 		utimesSync(codexBin, bumped, bumped);
-		expect((await cachedReadiness(sshEnv, { ...common, now: reloginNow + 3000 })).codex?.state).toBe("unsupported");
+		expect((await cachedReadiness(sshEnv, { ...common, now: idleNow + 5000 })).codex?.state).toBe("unsupported");
+		expect(s.probes()).toHaveLength(probesAfterReview);
 
-		// 7. Re-publish after upgrade, verify 5-minute cache caps its expiry at the session record's `expiresAt`.
+		// 7. Re-publish after upgrade, and verify expiry is enforced immediately even inside the 5-min cache window.
 		stubEnv("FAKE_SANDBOX", undefined);
-		const republishNow = reloginNow + 4000;
-		expect((await cachedReadiness(desktopEnv, { ...common, publish: true, now: republishNow })).codex).toEqual({
-			state: "ready",
-		});
+		const republishNow = idleNow + 6000;
+		expect(
+			(await cachedReadiness(desktopEnv, { ...common, publish: true, sessionId: 1, now: republishNow })).codex,
+		).toEqual({ state: "ready" });
 		stubEnv("FAKE_SANDBOX", "broken");
 		const nearExpiry = republishNow + WINDOWS_SESSION_READINESS_TTL_MS - 60_000;
 		expect((await cachedReadiness(sshEnv, { ...common, now: nearExpiry })).codex).toEqual({ state: "ready" });
-		// 61 seconds later: still inside 5-minute READINESS_TTL_MS from `nearExpiry`, but past session `expiresAt`!
 		expect((await cachedReadiness(sshEnv, { ...common, now: nearExpiry + 61_000 })).codex?.state).toBe("unsupported");
 
-		// 8. Interactive `--publish` clears any existing stale record if Codex stops passing live `codexSandbox`.
+		// 8. Passive/non-desktop or logged-out probes NEVER delete a valid desktop record; only explicit `--publish`
+		//    from a verified desktop session clears it when Codex is unsupported or missing.
 		stubEnv("FAKE_SANDBOX", undefined);
-		expect((await cachedReadiness(desktopEnv, { ...common, publish: true, now: republishNow })).codex).toEqual({
-			state: "ready",
+		expect(
+			(await cachedReadiness(desktopEnv, { ...common, publish: true, sessionId: 1, now: republishNow })).codex,
+		).toEqual({ state: "ready" });
+		const recordPath = windowsReadinessPath(desktopEnv, common)!;
+		expect(existsSync(recordPath)).toBe(true);
+
+		// Passive probe in Session 0 or logged-out desktop profile leaves the valid desktop record intact.
+		stubEnv("FAKE_SANDBOX", "broken");
+		await cachedReadiness(
+			{ ...baseEnv, USERDOMAIN: HOST, SESSIONNAME: undefined },
+			{ ...common, refresh: true, sessionId: 0, now: republishNow + 500 },
+		);
+		expect(existsSync(recordPath)).toBe(true);
+		stubEnv("FAKE_SANDBOX", undefined);
+		stubEnv("FAKE_LOGGED_OUT", "1");
+		await cachedReadiness(
+			{ ...desktopEnv, CODEX_HOME: join(home, "other-codex") },
+			{ ...common, refresh: true, sessionId: 1, now: republishNow + 600 },
+		);
+		expect(existsSync(recordPath)).toBe(true);
+		// Explicit --publish when only logged out warns but keeps the valid MXC sandbox record.
+		const logoutWarnings: string[] = [];
+		await cachedReadiness(desktopEnv, {
+			...common,
+			publish: true,
+			sessionId: 1,
+			now: republishNow + 700,
+			warn: (line) => logoutWarnings.push(line),
 		});
+		expect(logoutWarnings).toEqual([expect.stringContaining("codex is logged-out")]);
+		expect(existsSync(recordPath)).toBe(true);
+		stubEnv("FAKE_LOGGED_OUT", undefined);
+
+		// Explicit --publish when live codexSandbox fails DOES clear the stale record and warns.
 		const warnings: string[] = [];
 		stubEnv("FAKE_SANDBOX", "broken");
 		const brokenDesktop = await cachedReadiness(desktopEnv, {
 			...common,
 			publish: true,
+			sessionId: 1,
 			now: republishNow + 1000,
 			warn: (line) => warnings.push(line),
 		});
@@ -347,60 +468,110 @@ fakes(
 		expect(warnings).toEqual([
 			expect.stringContaining("did not publish Windows session readiness: codex is unsupported"),
 		]);
-		expect(existsSync(windowsReadinessPath(desktopEnv, common)!)).toBe(false);
+		expect(existsSync(recordPath)).toBe(false);
 	},
 );
 
-test("maybeRefreshWindowsReadiness throttles interactive background refreshes and never runs over SSH or recursively", () => {
+test("maybeRefreshWindowsReadiness refreshes immediately on Codex install/upgrade and throttles unchanged runs", () => {
 	const root = tempDir();
 	const state = join(root, "state");
 	const env = winEnv(state);
-	const fp = sampleFingerprint(root);
+	const exe = join(root, "codex.exe");
+	writeFileSync(exe, "binary-v1");
+	const mtime1 = new Date(1_749_999_000_000);
+	utimesSync(exe, mtime1, mtime1);
+	const fp: CodexFingerprint = {
+		executable: exe,
+		target: exe,
+		version: "codex-cli 0.180.0",
+		mtimeMs: 1_749_999_000_000,
+		size: 9,
+	};
 	const launched: { command: string[]; env: NodeJS.ProcessEnv }[] = [];
 	const launcher = (command: [string, ...string[]], childEnv: NodeJS.ProcessEnv) =>
 		launched.push({ command, env: childEnv });
 	const entry = ["C:\\quest\\quest.exe", "C:\\quest\\quest.exe"];
-	const ctx = { platform: "win32" as const, host: HOST, arch: ARCH, launcher };
+	let installedExe: string | undefined = exe;
+	const ctx = {
+		platform: "win32" as const,
+		host: HOST,
+		arch: ARCH,
+		sessionId: 1,
+		resolveExecutable: () => installedExe,
+		launcher,
+	};
 
-	// Never runs outside Windows, over SSH, in Session 0, or recursively when QUEST_READINESS_PUBLISHING=1.
+	// Never runs outside Windows, over SSH, in Session 0, in an unverified session, or recursively.
 	expect(maybeRefreshWindowsReadiness(env, entry, { ...ctx, platform: "darwin", now: BASE_NOW })).toBe(false);
 	expect(
 		maybeRefreshWindowsReadiness(winEnv(state, { SSH_CONNECTION: "1 2 3 4" }), entry, { ...ctx, now: BASE_NOW }),
 	).toBe(false);
+	expect(maybeRefreshWindowsReadiness(env, entry, { ...ctx, sessionId: 0, now: BASE_NOW })).toBe(false);
 	expect(
-		maybeRefreshWindowsReadiness(winEnv(state, { SESSIONNAME: "Services" }), entry, { ...ctx, now: BASE_NOW }),
+		maybeRefreshWindowsReadiness(winEnv(state, { SESSIONNAME: undefined }), entry, {
+			...ctx,
+			sessionId: null,
+			now: BASE_NOW,
+		}),
 	).toBe(false);
 	expect(
 		maybeRefreshWindowsReadiness(winEnv(state, { QUEST_READINESS_PUBLISHING: "1" }), entry, { ...ctx, now: BASE_NOW }),
 	).toBe(false);
 	expect(launched).toHaveLength(0);
 
-	// Missing record triggers one background `admit --probe --publish` with recursion guard.
-	expect(maybeRefreshWindowsReadiness(env, entry, { ...ctx, now: BASE_NOW })).toBe(true);
+	// Absent Codex does not launch or burn a cooldown stamp; installing Codex immediately triggers refresh.
+	installedExe = undefined;
+	expect(maybeRefreshWindowsReadiness(env, entry, { ...ctx, now: BASE_NOW })).toBe(false);
+	expect(launched).toHaveLength(0);
+	installedExe = exe;
+	expect(maybeRefreshWindowsReadiness(env, entry, { ...ctx, now: BASE_NOW + 1000 })).toBe(true);
 	expect(launched).toHaveLength(1);
 	expect(launched[0]!.command.slice(-3)).toEqual(["admit", "--probe", "--publish"]);
 	expect(launched[0]!.env.QUEST_READINESS_PUBLISHING).toBe("1");
 
-	// Within cooldown, does not respawn even if no record was written.
-	expect(
-		maybeRefreshWindowsReadiness(env, entry, { ...ctx, now: BASE_NOW + WINDOWS_SESSION_REFRESH_COOLDOWN_MS - 1 }),
-	).toBe(false);
-	expect(launched).toHaveLength(1);
-
-	// Once a fresh record exists, skips refresh until WINDOWS_SESSION_REFRESH_INTERVAL_MS elapses.
-	writeWindowsSessionReadiness(env, fp, { platform: "win32", host: HOST, arch: ARCH, now: BASE_NOW });
+	// Within cooldown for the same unchanged binary, does not respawn even if no record was written yet.
 	expect(
 		maybeRefreshWindowsReadiness(env, entry, {
 			...ctx,
-			now: BASE_NOW + WINDOWS_SESSION_REFRESH_INTERVAL_MS - 1,
+			now: BASE_NOW + 1000 + WINDOWS_SESSION_REFRESH_COOLDOWN_MS - 1,
 		}),
 	).toBe(false);
 	expect(launched).toHaveLength(1);
 
-	// Past refresh interval (and past cooldown), triggers another background refresh.
-	const staleAt = BASE_NOW + WINDOWS_SESSION_REFRESH_INTERVAL_MS + 1;
-	const stamp = join(state, "quest", "readiness");
-	expect(existsSync(stamp)).toBe(true);
-	expect(maybeRefreshWindowsReadiness(env, entry, { ...ctx, now: staleAt })).toBe(true);
+	// Once a fresh matching record exists, skips refresh until WINDOWS_SESSION_REFRESH_INTERVAL_MS elapses.
+	writeWindowsSessionReadiness(env, fp, {
+		platform: "win32",
+		host: HOST,
+		arch: ARCH,
+		sessionId: 1,
+		now: BASE_NOW + 2000,
+	});
+	expect(
+		maybeRefreshWindowsReadiness(env, entry, {
+			...ctx,
+			now: BASE_NOW + 2000 + WINDOWS_SESSION_REFRESH_INTERVAL_MS - 1,
+		}),
+	).toBe(false);
+	expect(launched).toHaveLength(1);
+
+	// Upgrading Codex (changed binary mtime/size) triggers refresh IMMEDIATELY, bypassing both refresh interval and cooldown!
+	writeFileSync(exe, "binary-v2-upgraded");
+	const mtime2 = new Date(1_750_000_003_000);
+	utimesSync(exe, mtime2, mtime2);
+	expect(maybeRefreshWindowsReadiness(env, entry, { ...ctx, now: BASE_NOW + 3000 })).toBe(true);
 	expect(launched).toHaveLength(2);
+
+	// Past refresh interval for an unchanged matching record, triggers another background refresh.
+	writeWindowsSessionReadiness(
+		env,
+		{ ...fp, version: "codex-cli 0.181.0", mtimeMs: 1_750_000_003_000, size: 18 },
+		{ platform: "win32", host: HOST, arch: ARCH, sessionId: 1, now: BASE_NOW + 4000 },
+	);
+	expect(
+		maybeRefreshWindowsReadiness(env, entry, {
+			...ctx,
+			now: BASE_NOW + 4000 + WINDOWS_SESSION_REFRESH_INTERVAL_MS + 1,
+		}),
+	).toBe(true);
+	expect(launched).toHaveLength(3);
 });

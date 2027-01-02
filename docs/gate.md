@@ -301,13 +301,16 @@ with an `error` for all but `ready`. `reviews` holds the ladders `quest review` 
 host's [`models.json`](routing.md#configure-a-hosts-models) included, and an invalid one fails the probe. A check is reused for five minutes, kept
 under `$XDG_STATE_HOME/quest/readiness` by the environment that decides it, so an
 SSH session and a desktop one never answer for each other. On Windows,
-`quest admit --probe --publish` (run from an interactive desktop session, or
-refreshed automatically by interactive `quest` runs) publishes a 6-hour
-session-native Codex MXC sandbox readiness record keyed on host, user,
-OS/architecture, `QUEST_REVIEW_DIR`, and the live `codex` binary path, version,
-mtime, and size; Windows OpenSSH probes read a fresh, matching record to satisfy
-the MXC sandbox check while still running live binary and login checks, and
-treat any unreadable, expired, or mismatched record as absent. A CLI that does not
+`quest admit --probe --publish` (run from a verified interactive desktop
+session, or refreshed automatically by interactive `quest` runs) publishes a
+6-hour session-native Codex MXC sandbox readiness record keyed on host, Windows
+username, OS/architecture, `QUEST_REVIEW_DIR`, and the live `codex` binary path,
+version, mtime, and size; remote Windows OpenSSH probes read a fresh, matching
+record instead of launching MXC inside OpenSSH and revalidate binary identity,
+version, and login status on every probe (treating any unreadable, expired, or
+mismatched record as absent, reporting `unsupported` for an installed Codex
+without starting MXC). Local `quest next` probes still test the current session
+live. A CLI that does not
 answer within 15 seconds is `unavailable`, which is never kept. Delete that directory to
 check again at once.
 

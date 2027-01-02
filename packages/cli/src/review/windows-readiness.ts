@@ -3,11 +3,12 @@
 // Codex's MXC sandbox cannot start commands inside a Windows OpenSSH session (exit 66), even though it works in the
 // host's interactive desktop/worker session where dispatched tasks actually run. An interactive Windows session
 // publishes a local readiness record under the user's private state directory (`$XDG_STATE_HOME/quest/readiness`),
-// bound to the host, Windows user, OS/arch, review directory, and the exact Codex binary path, target, version,
+// bound to the host, Windows username, OS/arch, review directory, and the exact Codex binary path, target, version,
 // mtime, and size. An OpenSSH `quest admit --probe` consumes that record ONLY to satisfy the MXC sandbox check while
 // still verifying live binary presence, fingerprint match, route/gateway rules, and `codex login status`. Actual
-// `quest review` runs always execute `codexSandbox` live and never consume this record.
+// `quest review` runs and local `quest next` probes always execute `codexSandbox` live and never consume this record.
 
+import { dlopen, ptr } from "bun:ffi";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, rmSync, type Stats, statSync, writeFileSync } from "node:fs";
@@ -28,10 +29,13 @@ import { run, type Transport } from "./process";
  */
 export const WINDOWS_SESSION_READINESS_TTL_MS = 6 * 60 * 60_000;
 
-/** How often interactive Windows `quest` runs trigger a background readiness refresh. */
-export const WINDOWS_SESSION_REFRESH_INTERVAL_MS = 30 * 60_000;
+/**
+ * How often interactive Windows `quest` runs re-publish an unchanged Codex installation in the background (5 minutes,
+ * matching `READINESS_TTL_MS`). Binary installation, upgrade, or metadata changes bypass this interval immediately.
+ */
+export const WINDOWS_SESSION_REFRESH_INTERVAL_MS = 5 * 60_000;
 
-/** Minimum gap between background refresh attempts so a host without Codex does not respawn on every command. */
+/** Minimum gap between failed background refresh attempts for the same unchanged binary signature. */
 export const WINDOWS_SESSION_REFRESH_COOLDOWN_MS = 5 * 60_000;
 
 /** Upper bound on a readiness file before reading, preventing oversized/corrupt files from stalling probes. */
@@ -93,6 +97,8 @@ export interface WindowsSessionContext {
 	arch?: string;
 	now?: number;
 	ttlMs?: number;
+	/** Native Windows Terminal Services session ID (`0` = Session 0 service/task, `>= 1` = interactive logon, `null` = unavailable). */
+	sessionId?: number | null;
 }
 
 /** Read an environment variable, case-insensitively on Windows. */
@@ -100,6 +106,30 @@ function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platfor
 	if (platform !== "win32") return env[name];
 	const upper = name.toUpperCase();
 	return Object.entries(env).find(([key]) => key.toUpperCase() === upper)?.[1];
+}
+
+/** Query the current Windows process's Terminal Services session ID (`0` for Session 0, `>= 1` for interactive logons). */
+function nativeWindowsSessionId(): number | null {
+	if (process.platform !== "win32") return null;
+	try {
+		const kernel = dlopen("kernel32.dll", {
+			ProcessIdToSessionId: { args: ["u32", "ptr"], returns: "i32" },
+		});
+		try {
+			const session = new Uint32Array(1);
+			return kernel.symbols.ProcessIdToSessionId(process.pid, ptr(session)) ? (session[0] ?? null) : null;
+		} finally {
+			kernel.close();
+		}
+	} catch {
+		return null;
+	}
+}
+
+/** Resolve the Windows session ID: injected value, else native kernel32 query on Windows, else null. */
+function resolveSessionId(platform: NodeJS.Platform, sessionId?: number | null): number | null {
+	if (sessionId !== undefined) return sessionId;
+	return platform === "win32" && process.platform === "win32" ? nativeWindowsSessionId() : null;
 }
 
 /** Whether `env` represents an SSH session (OpenSSH sets SSH_CONNECTION, SSH_CLIENT, or SSH_TTY). */
@@ -110,18 +140,34 @@ export function isSshSession(env: NodeJS.ProcessEnv, platform: NodeJS.Platform =
 	});
 }
 
-/** Whether `env` is Windows Session 0 (`SESSIONNAME=Services`), which cannot start MXC either. */
-export function isServiceSession(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): boolean {
+/** Whether the current Windows process is in Session 0 (service / non-interactive scheduled task). */
+export function isServiceSession(
+	env: NodeJS.ProcessEnv,
+	platform: NodeJS.Platform = process.platform,
+	sessionId?: number | null,
+): boolean {
 	if (platform !== "win32") return false;
+	if (resolveSessionId(platform, sessionId) === 0) return true;
 	return envValue(env, "SESSIONNAME", platform)?.trim().toLowerCase() === "services";
 }
 
-/** Whether `env` is an interactive (non-SSH, non-Session-0) Windows desktop/worker session. */
+/**
+ * Whether `env` is a verified interactive (non-SSH, non-Session-0) Windows desktop/worker session.
+ * When the OS session ID is available, requires `sessionId > 0` (rejecting Session 0 even if `SESSIONNAME` is forged,
+ * while accepting logon-started desktop daemons whose `SESSIONNAME` was cleared). When unavailable, fails closed unless
+ * `SESSIONNAME` explicitly names a non-`Services` desktop session (e.g. `Console` or `RDP-Tcp#0`).
+ */
 export function isInteractiveWindowsSession(
 	env: NodeJS.ProcessEnv,
 	platform: NodeJS.Platform = process.platform,
+	sessionId?: number | null,
 ): boolean {
-	return platform === "win32" && !isSshSession(env, platform) && !isServiceSession(env, platform);
+	if (platform !== "win32" || isSshSession(env, platform)) return false;
+	if (envValue(env, "SESSIONNAME", platform)?.trim().toLowerCase() === "services") return false;
+	const id = resolveSessionId(platform, sessionId);
+	if (id !== null) return id > 0;
+	const name = envValue(env, "SESSIONNAME", platform)?.trim();
+	return name !== undefined && name !== "";
 }
 
 /** Canonical host architecture matching `localHost().arch`. */
@@ -141,21 +187,31 @@ function normalizeReviewDir(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): 
 	return dir ? normalizeWindowsPath(dir) : null;
 }
 
-/** Current OS user identity for binding readiness records, normalized to lowercase, or null when unknown. */
+/** Strip any leading `DOMAIN\` prefix and normalize a Windows account name to lowercase. */
+function canonicalUsername(raw: string | null | undefined): string | null {
+	if (raw === undefined || raw === null) return null;
+	const trimmed = raw.trim();
+	if (trimmed === "") return null;
+	const slash = trimmed.lastIndexOf("\\");
+	const account = (slash >= 0 ? trimmed.slice(slash + 1) : trimmed).trim();
+	return account === "" ? null : account.toLowerCase();
+}
+
+/**
+ * Current OS account name for binding readiness records, independent of `USERDOMAIN` (Win32-OpenSSH often reports
+ * `USERDOMAIN=WORKGROUP` while the desktop session reports the machine name; host is bound separately and `%USERPROFILE%`
+ * already isolates user state directories). On native Windows, prefers the OS token's `userInfo().username`.
+ */
 export function windowsSessionUser(
 	env: NodeJS.ProcessEnv,
 	platform: NodeJS.Platform = process.platform,
 	override?: string,
 ): string | null {
-	if (override !== undefined) {
-		const trimmed = override.trim();
-		return trimmed === "" ? null : trimmed.toLowerCase();
+	if (override !== undefined) return canonicalUsername(override);
+	if (platform === "win32" && process.platform === "win32") {
+		return canonicalUsername(safeUsername()) ?? canonicalUsername(envValue(env, "USERNAME", platform));
 	}
-	const username = envValue(env, "USERNAME", platform)?.trim() || safeUsername();
-	if (!username) return null;
-	const domain = envValue(env, "USERDOMAIN", platform)?.trim();
-	if (domain && domain.toLowerCase() !== username.toLowerCase()) return `${domain}\\${username}`.toLowerCase();
-	return username.toLowerCase();
+	return canonicalUsername(envValue(env, "USERNAME", platform)) ?? canonicalUsername(safeUsername());
 }
 
 function safeUsername(): string | null {
@@ -307,6 +363,31 @@ export async function probeCodexFingerprint(
 	return { ...binary, version };
 }
 
+/** Stable signature for comparing live `statCodexBinary` metadata against a published record or cooldown stamp. */
+function binarySignature(binary: Omit<CodexFingerprint, "version">): string {
+	return JSON.stringify([
+		normalizeWindowsPath(binary.executable),
+		normalizeWindowsPath(binary.target),
+		binary.mtimeMs,
+		binary.size,
+		binary.executableMtimeMs ?? null,
+	]);
+}
+
+/** Whether a published record's binary metadata still matches the live installed Codex binary. */
+function matchesBinaryStat(
+	codex: WindowsSessionReadiness["harnesses"]["codex"],
+	binary: Omit<CodexFingerprint, "version">,
+): boolean {
+	if (normalizeWindowsPath(codex.executable) !== normalizeWindowsPath(binary.executable)) return false;
+	if (normalizeWindowsPath(codex.target) !== normalizeWindowsPath(binary.target)) return false;
+	if (!Number.isFinite(codex.mtimeMs) || codex.mtimeMs !== binary.mtimeMs) return false;
+	if (codex.size !== binary.size) return false;
+	const shim = normalizeWindowsPath(binary.executable) !== normalizeWindowsPath(binary.target);
+	if (shim) return codex.executableMtimeMs !== undefined && codex.executableMtimeMs === binary.executableMtimeMs;
+	return codex.executableMtimeMs === undefined;
+}
+
 /** Verify a local state directory or file is not a symlink and, on POSIX, is owned by this user and not group/world-writable. */
 function safeLocalStat(path: string, expected: "dir" | "file"): Stats | null {
 	let st: Stats;
@@ -365,13 +446,13 @@ function matchesIdentityAndFreshness(
 	if (expectedHost === "" || expectedUser === null || expectedArch === "") return false;
 	if (record.version !== 1 || record.os !== "windows" || record.session.kind !== "interactive") return false;
 	if (record.host.trim().toLowerCase() !== expectedHost) return false;
-	if (record.user.trim().toLowerCase() !== expectedUser) return false;
+	if (canonicalUsername(record.user) !== expectedUser) return false;
 	if (record.arch.trim() !== expectedArch) return false;
 	const expectedReviewDir = normalizeReviewDir(env, platform);
 	const recordedReviewDir = record.reviewDir === null ? null : normalizeWindowsPath(record.reviewDir);
 	if (recordedReviewDir !== expectedReviewDir) return false;
 	if (!Number.isSafeInteger(record.publishedAt) || !Number.isSafeInteger(record.expiresAt)) return false;
-	if (record.publishedAt > now) return false;
+	if (record.publishedAt < 0 || record.publishedAt > now) return false;
 	if (now - record.publishedAt >= ttlMs) return false;
 	if (record.expiresAt <= record.publishedAt) return false;
 	if (record.expiresAt > record.publishedAt + ttlMs) return false;
@@ -396,22 +477,13 @@ export function readWindowsSessionReadiness(
 	const codex = record.harnesses.codex;
 	if (codex.state !== "ready" || codex.sandbox !== "mxc") return null;
 	if (codex.version.trim() === "" || codex.version !== fingerprint.version) return null;
-	if (normalizeWindowsPath(codex.executable) !== normalizeWindowsPath(fingerprint.executable)) return null;
-	if (normalizeWindowsPath(codex.target) !== normalizeWindowsPath(fingerprint.target)) return null;
-	if (!Number.isFinite(codex.mtimeMs) || codex.mtimeMs !== fingerprint.mtimeMs) return null;
-	if (codex.size !== fingerprint.size) return null;
-	const shim = normalizeWindowsPath(fingerprint.executable) !== normalizeWindowsPath(fingerprint.target);
-	if (shim) {
-		if (codex.executableMtimeMs === undefined || codex.executableMtimeMs !== fingerprint.executableMtimeMs) return null;
-	} else if (codex.executableMtimeMs !== undefined) {
-		return null;
-	}
+	if (!matchesBinaryStat(codex, fingerprint)) return null;
 	return { record, expiresAt: record.expiresAt };
 }
 
 /**
  * Publish a session-native Windows readiness record after `codexSandbox` succeeded in an interactive Windows session.
- * Refuses to write from SSH or Session 0, or into a symlinked directory/file.
+ * Refuses to write from SSH, Session 0, or an unverified session, or into a symlinked directory/file.
  */
 export function writeWindowsSessionReadiness(
 	env: NodeJS.ProcessEnv,
@@ -423,10 +495,11 @@ export function writeWindowsSessionReadiness(
 		arch = normalizedArch(),
 		now = Date.now(),
 		ttlMs = WINDOWS_SESSION_READINESS_TTL_MS,
+		sessionId,
 	}: WindowsSessionContext = {},
 ): WindowsSessionReadiness {
 	if (platform !== "win32") throw new Error("--publish is only supported in an interactive Windows desktop session");
-	if (!isInteractiveWindowsSession(env, platform))
+	if (!isInteractiveWindowsSession(env, platform, sessionId))
 		throw new Error(
 			"cannot publish Windows session readiness from an SSH or non-interactive session; " +
 				"run `quest admit --probe --publish` in an interactive Windows desktop session",
@@ -487,45 +560,11 @@ export function clearWindowsSessionReadiness(env: NodeJS.ProcessEnv, context: Wi
 }
 
 /**
- * Fast stat-only stamp for `cachedReadiness`'s 5-minute cache on Windows SSH, so updating/deleting the published
- * session record or upgrading/uninstalling Codex invalidates the short probe cache immediately.
- */
-export function windowsSshCacheStamp(
-	env: NodeJS.ProcessEnv,
-	{
-		platform = process.platform,
-		host = hostname(),
-		user,
-		resolveExecutable,
-		resolveTarget,
-		stat = statSync,
-	}: WindowsSessionContext & {
-		resolveExecutable?: (env: NodeJS.ProcessEnv) => string | undefined;
-		resolveTarget?: (executable: string, env: NodeJS.ProcessEnv) => string | null;
-		stat?: typeof statSync;
-	} = {},
-): unknown {
-	const recordPath = windowsReadinessPath(env, { platform, host, user });
-	const recordStat = recordPath === null ? null : safeLocalStat(recordPath, "file");
-	const binary = statCodexBinary(env, { platform, resolveExecutable, resolveTarget, stat });
-	return [
-		recordStat === null ? null : [Math.trunc(recordStat.mtimeMs), recordStat.size],
-		binary === null
-			? null
-			: [
-					normalizeWindowsPath(binary.executable),
-					normalizeWindowsPath(binary.target),
-					binary.mtimeMs,
-					binary.size,
-					binary.executableMtimeMs ?? null,
-				],
-	];
-}
-
-/**
- * Trigger a throttled background `quest admit --probe --publish` on interactive Windows `quest` runs whenever the
- * session-native readiness record is missing or older than {@link WINDOWS_SESSION_REFRESH_INTERVAL_MS}. Fast O(1)
- * check; never throws and never runs over SSH or Session 0.
+ * Trigger a background `quest admit --probe --publish` on interactive Windows `quest` runs whenever Codex is installed
+ * and the session-native readiness record is missing, mismatched with the live Codex binary (installed, upgraded, or
+ * switched launcher), or older than {@link WINDOWS_SESSION_REFRESH_INTERVAL_MS}. Binary changes bypass the attempt
+ * cooldown immediately so upgrades publish on the very next interactive run. Never throws and never runs over SSH,
+ * Session 0, or an unverified session.
  */
 export function maybeRefreshWindowsReadiness(
 	env: NodeJS.ProcessEnv,
@@ -536,22 +575,33 @@ export function maybeRefreshWindowsReadiness(
 		user,
 		arch = normalizedArch(),
 		now = Date.now(),
+		sessionId,
 		refreshIntervalMs = WINDOWS_SESSION_REFRESH_INTERVAL_MS,
 		cooldownMs = WINDOWS_SESSION_REFRESH_COOLDOWN_MS,
+		resolveExecutable,
+		resolveTarget,
+		stat = statSync,
 		launcher,
 	}: WindowsSessionContext & {
 		refreshIntervalMs?: number;
 		cooldownMs?: number;
+		resolveExecutable?: (env: NodeJS.ProcessEnv) => string | undefined;
+		resolveTarget?: (executable: string, env: NodeJS.ProcessEnv) => string | null;
+		stat?: typeof statSync;
 		launcher?: (command: [string, ...string[]], childEnv: NodeJS.ProcessEnv) => void;
 	} = {},
 ): boolean {
-	if (!isInteractiveWindowsSession(env, platform)) return false;
+	if (!isInteractiveWindowsSession(env, platform, sessionId)) return false;
 	if (envValue(env, PUBLISHING_ENV, platform) === "1") return false;
-	const context: WindowsSessionContext = { platform, host, user, arch, now };
+	const binary = statCodexBinary(env, { platform, resolveExecutable, resolveTarget, stat });
+	if (binary === null) return false;
+	const signature = binarySignature(binary);
+	const context: WindowsSessionContext = { platform, host, user, arch, now, sessionId };
 	const loaded = loadVerifiedRecord(env, context);
 	if (
 		loaded !== null &&
 		matchesIdentityAndFreshness(loaded.record, env, context) &&
+		matchesBinaryStat(loaded.record.harnesses.codex, binary) &&
 		now - loaded.record.publishedAt < refreshIntervalMs
 	) {
 		return false;
@@ -559,20 +609,25 @@ export function maybeRefreshWindowsReadiness(
 	const stamp = refreshStampPath(env, context);
 	if (stamp === null) return false;
 	const stampStat = safeLocalStat(stamp, "file");
-	if (stampStat !== null && stampStat.size <= 64) {
-		let stampedAt = stampStat.mtimeMs;
+	if (stampStat !== null && stampStat.size <= 4096) {
 		try {
-			const parsed = Number(readFileSync(stamp, "utf8").trim());
-			if (Number.isFinite(parsed)) stampedAt = parsed;
+			const parsed = JSON.parse(readFileSync(stamp, "utf8")) as { at?: unknown; signature?: unknown };
+			if (
+				typeof parsed.at === "number" &&
+				Number.isFinite(parsed.at) &&
+				parsed.signature === signature &&
+				now - parsed.at >= 0 &&
+				now - parsed.at < cooldownMs
+			) {
+				return false;
+			}
 		} catch {
-			// Fall back to mtime.
+			// Malformed stamp: proceed with refresh.
 		}
-		const age = now - stampedAt;
-		if (age >= 0 && age < cooldownMs) return false;
 	}
 	try {
 		privateDirectory(logDirectory("readiness", env));
-		writeFileSync(stamp, `${Math.trunc(now)}\n`, { mode: 0o600 });
+		writeFileSync(stamp, `${JSON.stringify({ at: Math.trunc(now), signature })}\n`, { mode: 0o600 });
 	} catch {
 		return false;
 	}

@@ -124,9 +124,10 @@ interactive Windows desktop/worker session can still run Codex reviews.
 
 To advertise interactive Codex readiness to SSH probes (`quest admit --probe`),
 run `quest admit --probe --publish` inside the interactive Windows desktop
-session (interactive `quest` runs also refresh it in the background at most once
-every 30 minutes). For idle worker hosts, schedule a user-session task at logon
-and hourly (`Run only when user is logged on`):
+session (interactive `quest` runs also refresh it in the background when Codex
+is installed or upgraded, and every 5 minutes while unchanged). For idle worker
+hosts, schedule a user-session task at logon and hourly (`Run only when user is
+logged on`):
 
 ```powershell
 quest admit --probe --publish
@@ -134,14 +135,17 @@ quest admit --probe --publish
 
 The published record lives in the user's private state directory
 (`$XDG_STATE_HOME/quest/readiness/windows-session-v1-*.json`, defaulting to
-`%USERPROFILE%\.local\state\quest\readiness`) and is valid for 6 hours. Only an
-interactive (non-SSH, non-Session-0) Windows session running as that user writes
-it, after live `codexSandbox` succeeds. SSH probes consume it only when the
-record is fresh and matches host, user, OS/architecture, `QUEST_REVIEW_DIR`, and
-the live `codex` executable, resolved shim target, `codex --version`, mtime, and
-size—and still verify live `codex login status` and routing rules. Unreadable,
-symlinked, expired, future-dated, or mismatched records count as no record, and
-actual `quest review` runs always execute `codexSandbox` live.
+`%USERPROFILE%\.local\state\quest\readiness`) and is valid for 6 hours. Only a
+verified interactive (non-SSH, non-Session-0) Windows session running as that
+user writes it, after live `codexSandbox` succeeds. Remote SSH probes consume it
+instead of launching MXC inside OpenSSH when the record is fresh and matches
+host, Windows username, OS/architecture, `QUEST_REVIEW_DIR`, and the live
+`codex` executable, resolved shim target, `codex --version`, mtime, and size—and
+still verify live `codex login status` and routing rules on every probe.
+Unreadable, symlinked, expired, future-dated, or mismatched records count as no
+record (reporting `unsupported` without starting MXC over SSH), and local
+`quest next` probes and actual `quest review` runs always execute `codexSandbox`
+live.
 
 Quest always passes over Antigravity on Windows, where nobody has tested its
 rules. A review reports an outage if the remaining models cannot fill its
