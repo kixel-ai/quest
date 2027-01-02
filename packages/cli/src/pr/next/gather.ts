@@ -92,7 +92,7 @@ export interface PullState {
 	destructiveMigration?: string | null;
 	/** Why its change to a workflow, an action, or the code owners needs a person's pick, or null. */
 	protectedPath?: string | null;
-	/** Why the root manifest's decision owner or review policy changed, or null. */
+	/** Why a protected `[repo]` policy key in the root `quest.toml` changed or could not be read, or null. */
 	repoDecisions?: string | null;
 }
 

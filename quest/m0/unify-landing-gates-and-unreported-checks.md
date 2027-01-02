@@ -8,7 +8,7 @@ Eliminate landing-mode drift across `cli_auto_enqueue` (`quest pr ready`), `tria
 - Enforce `[repo] auto_merge = false` (`optOut`) and `changes_requested` in `auto_land` (`packages/cli/src/pr/land-flow.ts:169,509-519` and `packages/core/src/pr-policy.ts:643-664`), closing the direct `quest pr land` bypass on opt-out repos and unapproved `CHANGES_REQUESTED` PRs.
 - Strengthen `packages/core/test/pr-policy-model.test.ts:456-470` to prove bidirectional consistency on every shared gate across `cli_auto_enqueue`, `triage`, and `auto_land`.
 
-Non-goals: reorganizing `INSTRUCTIONS` directories (handled in `/quest/m0/consolidate-governance-policy-boundaries.md`) or changing `queue_tick` merge-queue behavior beyond keeping it consistent with shared gates.
+Non-goals: reorganizing `INSTRUCTIONS` directories (handled in `/quest/m1/move-governance-guards-into-policy-dirs.md`) or changing `queue_tick` merge-queue behavior beyond keeping it consistent with shared gates.
 
 ## Plan
 
@@ -31,7 +31,3 @@ Amended 2027-01-02 (maintainer, `/quest-plan` PR audit): ✅ derive `cli_auto_en
 ## Closes
 
 - [kixel-ai/quest#3121](https://github.com/kixel-ai/quest/issues/3121) - `quest next --apply` merges a head with no checks yet, where `quest pr ready` holds back
-
-## Related
-
-- [Consolidate governance guards into protected policy directories and guard all `[repo]` keys](/quest/m0/consolidate-governance-policy-boundaries.md) - sibling trust-boundary quest

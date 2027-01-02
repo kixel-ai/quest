@@ -2,7 +2,6 @@
 
 import type { EditableSection } from "@kixel-ai/quest-core/pr-body";
 import { type Command, InvalidArgumentError } from "commander";
-import { envSessions } from "../../sys/session";
 import { type Cli, PR_ARGUMENT, UsageError, WRITE_EXITS } from "../cli";
 import { bodyOptions, bodyText } from "./body";
 
@@ -44,9 +43,8 @@ export function registerEdit(cli: Cli, parent: Command): void {
 				throw new UsageError("--section needs --body or --body-file");
 			if (change.title === null && change.body === null) throw new UsageError("pass --title, --body, or --body-file");
 			const { located } = await forge();
-			const allowGovernanceBypass = envSessions(process.env).length === 0 || process.env.QUEST_USER_ASKED === "1";
 			settle(
-				located(value).then(({ pull, writes }) => writes.edit(pull, change, { allowGovernanceBypass })),
+				located(value).then(({ pull, writes }) => writes.edit(pull, change, { validate: true })),
 				() => undefined,
 			);
 		},

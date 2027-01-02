@@ -1,7 +1,9 @@
 // The one landing policy: what each mode refuses, in which order, and that no two modes disagree on a shared gate.
+
 import { expect, test } from "bun:test";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";
-
+import { repoDecisionsChanged } from "../src/manifest-decisions";
+import { instructionReason } from "../src/paths";
 import { handBackWaits } from "../src/pr-body";
 import { settlesReview } from "../src/pr-body-policy";
 import {
@@ -611,13 +613,36 @@ test("a workflow, an action, or the code owners land only by a person's pick of 
 	expect(codes(triage({ protectedPath: "it changes more files than GitHub lists" }))).toEqual(["protected_path"]);
 });
 
-test("routine quest.toml edits land, and no orchestrator decision clears one to who decides or how reviews are seated", () => {
+test("routine quest.toml edits land, and no orchestrator decision clears a protected [repo] policy key change", () => {
+	const file = (text: string) => ({ kind: "file" as const, text });
+	const base = file("[repo]\n");
+	for (const routine of [
+		'[repo]\ncache = ["cargo"]\n',
+		'[repo]\ntask_cache = "public"\n',
+		'[repo]\ninvalidate_all = ["flake.lock"]\n',
+		'[repo]\nshell = ["flake.nix"]\n',
+	]) {
+		const repoDecisions = repoDecisionsChanged(base, file(routine));
+		expect(repoDecisions, routine).toBeNull();
+		expect(triage({ repoDecisions }, ["quest.toml"]).action).toBe("merge_candidate");
+		expect(enqueue({ repoDecisions }, ["quest.toml"]).action).toBe("land");
+	}
 	for (const path of ["quest.toml", "app/quest.toml"]) {
 		expect(triage({}, [path]).action).toBe("merge_candidate");
 		expect(enqueue({}, [path]).action).toBe("land");
 	}
 	const body = `${LISTED}\n## Decisions\n\n- Orchestrator: \`quest.toml:2\` the guard goes\n- Maintainer: a\n`;
-	for (const repoDecisions of ["it changes [repo] decisions", "it changes [repo] review"])
+	const protectedManifests = [
+		'[repo]\ndecisions = "orchestrator"\n',
+		'[repo]\nreview = "guarded"\n',
+		"[repo]\nauto_merge = false\n",
+		'[repo]\nmerge = "develop"\n',
+		'[repo]\nstable = "release"\n',
+		"[repo]\nconventional_titles = false\n",
+	];
+	for (const text of protectedManifests) {
+		const repoDecisions = repoDecisionsChanged(base, file(text));
+		expect(repoDecisions, text).not.toBeNull();
 		for (const given of [
 			{},
 			{ body: body.replace(LISTED, "") },
@@ -636,6 +661,7 @@ test("routine quest.toml edits land, and no orchestrator decision clears one to 
 				expect(land(mode, { ...facts, picked: HEAD, manualPick: true }).action).toBe("land");
 			}
 		}
+	}
 });
 
 test("only a review of its own diff guards a path that was edited since", () => {
@@ -660,12 +686,36 @@ test("agent rules, skills, and context require a human pick in triage, ready, an
 		".claude/skills/a/SKILL.md",
 		".codex/rules/a.md",
 		"docs/REVIEW.md",
+		"packages/core/src/policy/guard.ts",
+		"packages/github/src/policy/guard.ts",
+		"packages/cli/src/policy/guard.ts",
+		"packages/land/src/policy/guard.ts",
+		"packages/cli/src/pr/body.ts",
+		"packages/core/src/pr-body.ts",
+		"packages/cli/src/commands/arguments.ts",
+		"packages/cli/src/commands/hook.ts",
+		"packages/core/src/init.ts",
+		"packages/cli/src/quest/setup.ts",
+		"packages/cli/src/review/routing.ts",
+		"packages/cli/src/sys/session.ts",
+		"packages/cli/src/sys/user-config.ts",
+		"packages/cli/src/quest/codex-hooks.ts",
+		"packages/github/src/permission.ts",
 	]) {
-		const triaged = triage({}, [path]);
-		expect(triaged).toMatchObject({ action: "ask_human", decidable: false });
-		expect(codes(triaged)).toEqual(["agent_rules"]);
-		expect(triaged.judge).toEqual([]);
-		expect(codes(enqueue({}, [path]))).toEqual(["agent_rules"]);
+		const triaged = triage({ orchestratorDecisions: true }, [path]);
+		expect(triaged, path).toMatchObject({ action: "ask_human", decidable: false });
+		expect(codes(triaged), path).toEqual(["agent_rules"]);
+		expect(triaged.judge, path).toEqual([]);
+		expect(codes(enqueue({ orchestratorDecisions: true }, [path])), path).toEqual(["agent_rules"]);
+		const agentRules = instructionReason([path]);
+		expect(agentRules, path).not.toBeNull();
+		for (const mode of ["auto_land", "queue_tick"] as const) {
+			expect(
+				codes(land(mode, { orchestratorDecisions: true, exempt: true, landPick: true, agentRules })),
+				path,
+			).toEqual(["agent_rules"]);
+			expect(land(mode, { agentRules, picked: HEAD, manualPick: true }).action, path).toBe("land");
+		}
 	}
 	// Untracked docs under docs/ skip untracked_feature, while docs/REVIEW.md still carries it.
 	expect(triage({ tracked: false }, ["docs/guide.md"]).judge).not.toContain("untracked_feature");
@@ -1235,7 +1285,7 @@ test("a pick clears only what a person decides by making it", () => {
 	expect(pickNeeded({ ...clean, ...given, trusted: true })).toEqual([]);
 });
 
-test("only a quest.toml [repo] decisions edit needs a manual pick", () => {
+test("a repo_decisions blocker requires a manual pick in auto_land and queue_tick", () => {
 	for (const mode of ["auto_land", "queue_tick"] as const) {
 		expect(codes(land(mode, { repoDecisions: "it changes [repo] decisions in quest.toml" }))).toEqual([
 			"repo_decisions",

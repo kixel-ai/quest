@@ -137,7 +137,7 @@ and [`quest-land`](../merge-queue.md), its recovery included, refuse it, and
 | Refusal | The PR |
 | --- | --- |
 | `protected_path` | changes a file under `.github/workflows/` or `.github/actions/`, or a `CODEOWNERS` GitHub reads (root, `.github/`, or `docs/`) |
-| `repo_decisions` | changes `[repo] decisions` or `[repo] review` in the root `quest.toml`, or leaves either unreadable. Other `quest.toml` edits need no pick |
+| `repo_decisions` | changes `[repo] decisions`, `review`, `auto_merge`, `merge`, `stable`, or `conventional_titles` in the root `quest.toml`, or leaves any of them unreadable. Routine `quest.toml` edits (`cache`, `task_cache`, `invalidate_all`, `shell`, tasks) need no pick |
 | `agent_rules` | changes agent instructions, skills, or context, or Quest's own hook, prompt, and landing-gate sources (`INSTRUCTIONS` in `packages/core/src/paths.ts`) |
 | `quest_drop` | [drops a quest unfinished](#dropped-quests) |
 | `destructive_migration` | drops or truncates stored data in a migration, or has one whose diff GitHub omits |
@@ -218,8 +218,9 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   review lock, requested change, signal, or review thread the base requires
   resolved.
 - It trips no [file gate](#file-gates): it changes no `.github/workflows/`,
-  `.github/actions/`, `CODEOWNERS`, `[repo] decisions` or `[repo] review` in
-  `quest.toml`, or agent instructions, skills, or context (`AGENTS.md`,
+  `.github/actions/`, `CODEOWNERS`, `[repo] decisions`, `review`, `auto_merge`,
+  `merge`, `stable`, or `conventional_titles` in `quest.toml`, or agent
+  instructions, skills, or context (`AGENTS.md`,
   `CLAUDE.md`, `GEMINI.md`, `REVIEW.md`, `VISION.md`, `SKILL.md`, `AGENTS.override.md`,
   `.claude/settings.json`, `.claude/settings.local.json`, `.claude/`, `.agents/`, `.codex/`, and `.gemini/`
   rule/skill directories, `packages/cli/assets/{CONTEXT.md,context/,skills/}`, or a

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import {
 	changesCodeowners,
+	INSTRUCTIONS,
 	instructionHits,
 	instructionReason,
 	matches,
@@ -182,9 +183,95 @@ test("protects extracted gate modules while leaving their large callers routine"
 		expect(instructionHits([path]), path).toEqual([path]);
 	for (const path of [
 		"packages/core/src/manifest-parse.ts",
-		"packages/core/src/pr-body.ts",
 		"packages/land/src/land.ts",
 		"packages/github/src/signals.ts",
+		"packages/cli/src/commands/pr/edit.ts",
 	])
 		expect(instructionHits([path]), path).toEqual([]);
+});
+
+test("INSTRUCTIONS only widens protection over main and guards policy/ globs and all trust-boundary files", () => {
+	const PREVIOUS_INSTRUCTIONS = [
+		"**/AGENTS.md",
+		"**/CLAUDE.md",
+		"**/GEMINI.md",
+		"**/REVIEW.md",
+		"**/VISION.md",
+		"**/SKILL.md",
+		"**/AGENTS.override.md",
+		"**/.claude/settings.json",
+		"**/.claude/settings.local.json",
+		...[".claude", ".agents"].flatMap((dir) =>
+			["rules", "repo-rules", "skills", "agents", "commands"].map((kind) => `**/${dir}/${kind}/`),
+		),
+		...[".codex", ".gemini"].flatMap((dir) => ["rules", "skills", "agents"].map((kind) => `**/${dir}/${kind}/`)),
+		"packages/cli/assets/CONTEXT.md",
+		"packages/cli/assets/context/",
+		"packages/cli/assets/skills/",
+		"packages/core/src/paths.ts",
+		"packages/core/src/pr-policy.ts",
+		"packages/core/src/manifest-decisions.ts",
+		"packages/core/src/land-pick.ts",
+		"packages/core/src/command.ts",
+		"packages/core/src/wrappers.ts",
+		"packages/core/src/cmd.ts",
+		"packages/core/src/pr-body-policy.ts",
+		"packages/cli/src/pr/landing-gates.ts",
+		"packages/cli/src/quest/github-writes.ts",
+		"packages/land/src/land-gates.ts",
+		"packages/github/src/review-trust.ts",
+		"packages/github/src/signal-gates.ts",
+		"packages/cli/src/quest/context.ts",
+		"packages/cli/src/quest/rules.ts",
+		"packages/cli/src/quest/command-input.ts",
+		"packages/cli/src/quest/directory.ts",
+		"packages/cli/src/quest/skills.ts",
+		"packages/cli/src/quest/hooks/",
+		"packages/cli/src/review/prompt.ts",
+		"docs/context.md",
+		"docs/vision.md",
+	];
+	// Nothing protected on main may be removed or renamed away during the expand phase.
+	for (const pattern of PREVIOUS_INSTRUCTIONS) {
+		expect(INSTRUCTIONS, `missing pre-existing pattern: ${pattern}`).toContain(pattern);
+	}
+	const ADDED_POLICY_GLOBS = [
+		"packages/core/src/policy/",
+		"packages/github/src/policy/",
+		"packages/cli/src/policy/",
+		"packages/land/src/policy/",
+	];
+	const ADDED_TRUST_FILES = [
+		"packages/cli/src/pr/body.ts",
+		"packages/core/src/pr-body.ts",
+		"packages/cli/src/commands/arguments.ts",
+		"packages/cli/src/commands/hook.ts",
+		"packages/core/src/init.ts",
+		"packages/cli/src/quest/setup.ts",
+		"packages/cli/src/review/routing.ts",
+		"packages/cli/src/sys/session.ts",
+		"packages/cli/src/sys/user-config.ts",
+		"packages/cli/src/quest/codex-hooks.ts",
+		"packages/github/src/permission.ts",
+	];
+	for (const pattern of [...ADDED_POLICY_GLOBS, ...ADDED_TRUST_FILES]) {
+		expect(INSTRUCTIONS, `missing added pattern: ${pattern}`).toContain(pattern);
+		expect(PREVIOUS_INSTRUCTIONS).not.toContain(pattern);
+	}
+	expect(INSTRUCTIONS.length).toBe(PREVIOUS_INSTRUCTIONS.length + ADDED_POLICY_GLOBS.length + ADDED_TRUST_FILES.length);
+	// Every new policy/ glob protects direct and nested files, without matching sibling names.
+	for (const glob of ADDED_POLICY_GLOBS) {
+		const direct = `${glob}guard.ts`;
+		const nested = `${glob}sub/guard.ts`;
+		expect(instructionHits([direct]), direct).toEqual([direct]);
+		expect(instructionReason(["src/a.ts", direct]), direct).toBe(`it changes ${direct}, which steers agents`);
+		expect(instructionHits([nested]), nested).toEqual([nested]);
+		const stem = glob.slice(0, -1);
+		expect(instructionHits([`${stem}.ts`, `${stem}-other/guard.ts`]), stem).toEqual([]);
+	}
+	// Every newly added trust-boundary file trips agent_rules directly.
+	for (const path of ADDED_TRUST_FILES) {
+		expect(instructionHits([path]), path).toEqual([path]);
+		expect(instructionReason(["src/a.ts", path]), path).toBe(`it changes ${path}, which steers agents`);
+	}
 });
