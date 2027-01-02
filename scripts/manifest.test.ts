@@ -260,9 +260,25 @@ function auditExternalReads(
 	for (const match of text.matchAll(/new URL\(\s*["'`]([^"'`${}]+)["'`]\s*,\s*import\.meta\.url\s*\)/g))
 		checkTarget(match[1]!);
 	for (const match of text.matchAll(
-		/(?:join|resolve)\(\s*import\.meta\.(?:dir|dirname)\s*,\s*["'`]([^"'`${}]+)["'`](?:\s*,\s*["'`]([^"'`${}]+)["'`])?\s*\)/g,
-	))
-		checkTarget(match[2] ? posix.join(match[1]!, match[2]!) : match[1]!);
+		/(?:join|resolve)\(\s*import\.meta\.(?:dir|dirname)\s*,\s*["'`]([^"'`${}]+)["'`]\s*(?:,\s*([^)\n]+))?\)/g,
+	)) {
+		const base = match[1]!;
+		const tail = match[2]?.trim();
+		if (tail === undefined) {
+			checkTarget(base);
+			continue;
+		}
+		const literal = /^["'`]([^"'`${}]+)["'`]$/.exec(tail);
+		if (literal !== null) {
+			checkTarget(posix.join(base, literal[1]!));
+			continue;
+		}
+		const resolvedBase = relative(root, resolve(fileDir, base)).split(sep).join("/");
+		if (resolvedBase === memberDir || resolvedBase.startsWith(`${memberDir}/`)) continue;
+		sawDynamicRoot = true;
+		if (audited === undefined)
+			missing.push(`${label} (${file}) joins dynamic path onto ${base} without an audited entry`);
+	}
 
 	// Interpolated template literals escaping the package directory fail closed unless explicitly audited.
 	for (const match of text.matchAll(
@@ -355,6 +371,16 @@ test("the repo-root read guard catches undeclared ROOT joins, new root variables
 			"packages/cli/test/new.test.ts",
 			// biome-ignore lint/suspicious/noTemplateCurlyInString: synthetic source code passed to the static guard
 			"readFileSync(new URL(`../../../docs/${name}`, import.meta.url));\n",
+			cli.member.dir,
+			cli.member.dirs,
+			cli.keyed,
+		).length,
+	).toBeGreaterThan(0);
+	expect(
+		auditExternalReads(
+			"cli",
+			"packages/cli/test/new.test.ts",
+			'readFileSync(join(import.meta.dirname, "../../..", name));\n',
 			cli.member.dir,
 			cli.member.dirs,
 			cli.keyed,

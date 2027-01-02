@@ -116,3 +116,58 @@ test.if(posix)("bare relative Cargo flag and path environment variables fail clo
 		"cached (hit) plain",
 	);
 });
+
+test.if(posix)(
+	"Cargo cache bypass preserves caller flags across setup/producers without stripping caller env on unrelated bypasses",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"Cargo.toml": "[workspace]\nmembers = []\n",
+			"quest.toml": [
+				'[setup.prep]\ninputs = ["Cargo.toml"]\nrun = \'echo "prep flags=$RUSTFLAGS db=$DATABASE_URL"\'\n',
+				'[tests.build]\ntier = "pr"\nafter = ["prep"]\ninputs = ["Cargo.toml"]\nrun = \'echo "build flags=$RUSTFLAGS db=$DATABASE_URL"\'\n',
+				'[tests.cargo]\ntier = "pr"\nafter = ["build"]\ninputs = ["Cargo.toml"]\nrun = \'echo "cargo flags=$RUSTFLAGS db=$DATABASE_URL"\'\n',
+				"[setup.host_prep]\nnix = false\nrun = 'echo \"host_prep db=$DATABASE_URL\"'\n",
+				'[tests.after_host]\ntier = "pr"\nafter = ["host_prep"]\nrun = \'echo "after_host db=$DATABASE_URL"\'\n',
+				'[tests.uses_base]\ntier = "pr"\nrun = \'echo "uses_base base=$QUEST_BASE db=$DATABASE_URL"\'\n',
+			].join("\n"),
+		});
+		const env = {
+			XDG_CACHE_HOME: tempDir(),
+			DATABASE_URL: "postgres://local",
+			RUSTFLAGS: "-D warnings -L libs",
+		};
+
+		// Setup step, uncached producer test, and dependent cached test all receive caller's RUSTFLAGS and DATABASE_URL.
+		const chain = await runIn(dir, { only: ["cargo"], all: true, cache: true }, env);
+		expect(chain.code, chain.stderr).toBe(0);
+		expect(chain.stderr).toContain("quest: cargo is not cached, since");
+		expect(ran(chain)).toEqual([
+			"build | build flags=-D warnings -L libs db=postgres://local",
+			"cargo | cargo flags=-D warnings -L libs db=postgres://local",
+			"prep  | prep flags=-D warnings -L libs db=postgres://local",
+		]);
+
+		// Unrelated uncached reasons (after a host step, or reading $QUEST_BASE) still keep the caller's environment.
+		const hostAfter = await runIn(
+			dir,
+			{ only: ["after_host"], all: true, cache: true },
+			{ XDG_CACHE_HOME: tempDir(), DATABASE_URL: "postgres://local" },
+		);
+		expect(hostAfter.code, hostAfter.stderr).toBe(0);
+		expect(hostAfter.stderr).toContain("after_host is not cached, since it runs after host_prep");
+		expect(ran(hostAfter)).toEqual([
+			"after_host | after_host db=postgres://local",
+			"host_prep  | host_prep db=postgres://local",
+		]);
+
+		const baseTask = await runIn(
+			dir,
+			{ only: ["uses_base"], all: true, cache: true },
+			{ XDG_CACHE_HOME: tempDir(), DATABASE_URL: "postgres://local" },
+		);
+		expect(baseTask.code, baseTask.stderr).toBe(0);
+		expect(baseTask.stderr).toContain("uses_base is not cached, since its run reads QUEST_TIER or QUEST_BASE");
+		expect(ran(baseTask)).toEqual(["uses_base | uses_base base= db=postgres://local"]);
+	},
+);

@@ -135,7 +135,7 @@ export function testKeys(
 		group: Unit[],
 		files: TreeFile[],
 		prior: Map<Unit, string | null>,
-	): { digest: string; material: KeyMaterial } | { uncached: string } => {
+	): { digest: string; material: KeyMaterial } | { uncached: string; cargoRejected?: true } => {
 		const { task, member } = group[0]!;
 		const unkeyed = unkeyedRun(task);
 		if (unkeyed !== null) return { uncached: unkeyed };
@@ -217,11 +217,11 @@ export function testKeys(
 			: null;
 		const cargoConfig =
 			cargoEnv !== null ? cargoConfigs(top, cargoEnv, files === tree.files ? cargoHomes : undefined) : [];
-		if ("uncached" in cargoConfig) return cargoConfig;
+		if ("uncached" in cargoConfig) return { ...cargoConfig, cargoRejected: true };
 		const cargoProblem = cargoConfigInputs(top, cargoConfig);
-		if ("uncached" in cargoProblem) return cargoProblem;
+		if ("uncached" in cargoProblem) return { ...cargoProblem, cargoRejected: true };
 		const cargoEnvProblem = cargoEnv !== null ? cargoEnvInputs(top, cargoEnv) : null;
-		if (cargoEnvProblem !== null) return cargoEnvProblem;
+		if (cargoEnvProblem !== null) return { ...cargoEnvProblem, cargoRejected: true };
 		const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 		if (uncachedBefore !== undefined)
 			return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
@@ -262,12 +262,13 @@ export function testKeys(
 	};
 	const digests = new Map<Unit, string | null>();
 	const cached: Unit[][] = [];
-	const keyedBypass = new Set<Unit>();
+	const preserveOverrides = new Set<Unit>();
 	for (const group of cacheGroups) {
 		const key = digestOf(group, tree.files, digests);
 		for (const unit of group) {
 			unit.digest = "digest" in key ? key.digest : null;
 			digests.set(unit, unit.digest);
+			if ("uncached" in key && key.cargoRejected) preserveOverrides.add(unit);
 		}
 		const { task } = group[0]!;
 		if (task.name === explained) {
@@ -285,16 +286,15 @@ export function testKeys(
 		}
 		if (!task.cache) continue;
 		if ("uncached" in key) {
-			for (const unit of group) {
-				io.stderr(`quest: ${unit.name} is not cached, since ${key.uncached}\n`);
-				// Preserve the captured shell + caller overrides when caching is bypassed (e.g. non-portable RUSTFLAGS),
-				// so the unkeyed shell delta does not clobber caller flags while pass lookup and upload stay disabled.
-				if (shells.has(shellOf(task)!)) keyedBypass.add(unit);
-			}
+			for (const unit of group) io.stderr(`quest: ${unit.name} is not cached, since ${key.uncached}\n`);
 			continue;
 		}
 		cached.push(group);
 	}
+	// A setup step or producer that a Cargo-rejected unit runs after must also see the caller's compiler overrides.
+	for (const unit of [...units].reverse())
+		if ([...preserveOverrides].some((each) => unitProducers.get(each)!.has(unit.task.name)))
+			preserveOverrides.add(unit);
 	/** Why a unit's inputs no longer match its digest, including its prerequisites' inputs. */
 	const changedSince = (unit: Unit, files: TreeFile[]): string | null => {
 		const fresh = new Map<Unit, string | null>();
@@ -311,7 +311,7 @@ export function testKeys(
 		return null;
 	};
 
-	return { cached, keyedBypass, current: () => current(top, tree), changedSince };
+	return { cached, preserveOverrides, current: () => current(top, tree), changedSince };
 }
 /**
  * The working tree as it stands, for checking a batch's passes against the digests the run's start read: each

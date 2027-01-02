@@ -264,7 +264,7 @@ export async function discoverTools(
 		...argv,
 	];
 
-	return { shells, taskEnv, miseCallers, direct, inShell, deltas, callers, bash, nixProgram, shimFirst };
+	return { shells, taskEnv, overrides, miseCallers, direct, inShell, deltas, callers, bash, nixProgram, shimFirst };
 }
 export type Tools = Awaited<ReturnType<typeof discoverTools>>;
 export function discoverWorkspaces(
@@ -386,8 +386,10 @@ export function commands(
 	omitSetup: (unit: Unit) => boolean,
 	quest: NodeJS.ProcessEnv,
 	attributed: boolean,
+	preserveOverrides: ReadonlySet<Unit> = new Set(),
 ) {
-	const { shells, taskEnv, miseCallers, direct, inShell, deltas, callers, bash, nixProgram, shimFirst } = tools;
+	const { shells, taskEnv, overrides, miseCallers, direct, inShell, deltas, callers, bash, nixProgram, shimFirst } =
+		tools;
 	// Unkeyed units keep the caller's environment. Reuse a matching entered shell or captured delta
 	// when available, otherwise let Nix enter this particular shell. Resolve programs before starting tasks.
 	type Runtime = { env: NodeJS.ProcessEnv } & ({ bash: string } | { develop: string });
@@ -414,9 +416,16 @@ export function commands(
 		}
 	}
 	// A batch runs keyed when any of its units is, so every pass it records ran in the environment its digest names.
+	// When caching was bypassed for Cargo config/env reasons, stay unkeyed (preserving the caller's environment) while
+	// keeping the caller's keyed overrides (such as RUSTFLAGS) on top of the dev shell delta.
+	const needsOverrides = (batch: Unit[]) => batch.some((unit) => preserveOverrides.has(unit));
 	const runtimeOf = (batch: Unit[]): Runtime => {
 		const { task } = batch[0]!;
-		if (!batch.some((unit) => keyed.has(unit))) return unkeyed.get(shellOf(task))!;
+		if (!batch.some((unit) => keyed.has(unit))) {
+			const runtime = unkeyed.get(shellOf(task))!;
+			if ("develop" in runtime || !needsOverrides(batch)) return runtime;
+			return { ...runtime, env: { ...runtime.env, ...overrides } };
+		}
 		const { env, bash } = shells.get(shellOf(task)!)!;
 		return { env: { ...env, ...Object.fromEntries(variables(taskEnv, task.pass)) }, bash };
 	};
@@ -451,7 +460,12 @@ export function commands(
 		if (!("develop" in runtime)) return [...(process.platform === "win32" ? [] : launch), runtime.bash, ...script];
 		// `envOf` stripped the caller's CI, but the dev shell may set it again.
 		const unset = task.ci ? [] : ["env", "-u", "CI"];
-		return inShell(runtime.develop, [...unset, ...launch, "bash", ...script]);
+		const callerOverrides = Object.entries(overrides).filter(([name]) => task.ci || !isCi(name));
+		const overridden =
+			needsOverrides(batch) && callerOverrides.length > 0
+				? ["env", ...callerOverrides.map(([name, value]) => `${name}=${value}`)]
+				: [];
+		return inShell(runtime.develop, [...unset, ...overridden, ...launch, "bash", ...script]);
 	};
 
 	return { runtimeOf, envOf, width, command };

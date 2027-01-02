@@ -288,7 +288,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (explained !== undefined) return 0;
 	const { hits, remoteCache } = await lookupPasses(top, manifest, policy, cache, keys?.cached ?? [], io);
 
-	const graph = schedulePlan(options, plan, hits, keys?.keyedBypass);
+	const graph = schedulePlan(options, plan, hits);
 	const { keyed, omitSetup, scheduled } = graph;
 	// Each unit's environment: the caller's, or for a keyed unit only the variables its digest names or that carry
 	// no result, so a flag such as RUSTFLAGS never reaches a task whose pass is replayed without it.
@@ -297,7 +297,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	quest.QUEST_GATE_CONTEXT = gateContext(io.env);
 	if (base !== null) quest.QUEST_BASE = base;
 
-	const launch = commands(top, tools, units, keyed, omitSetup, quest, attributed);
+	const launch = commands(top, tools, units, keyed, omitSetup, quest, attributed, keys?.preserveOverrides);
 
 	// A directory this run creates, so no other run's or earlier run's report passes for this one's, and nothing
 	// else is touched; creating it is atomic, so two runs cannot share it.
