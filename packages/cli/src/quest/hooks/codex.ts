@@ -84,7 +84,12 @@ export function codexRoute(
 	{ env, entry }: HookDependencies,
 ) {
 	try {
-		const [route, more] = routeCalls(command, syntax);
+		const routes = routeCalls(command, syntax).filter(({ argv }) => {
+			const stop = argv.indexOf("--");
+			const options = stop === -1 ? argv : argv.slice(0, stop);
+			return !options.some((arg) => arg === "--help" || arg === "-h");
+		});
+		const [route, more] = routes;
 		if (!route) return undefined;
 		if (more || route.end === null || !literalRoute(command, route.argv, syntax))
 			throw new Error(

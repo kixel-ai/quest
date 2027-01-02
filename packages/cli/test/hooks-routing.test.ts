@@ -224,7 +224,6 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 		`${command} --claude-session parent`,
 		`${command} --harness claude`,
 		`${command} --arm B`,
-		`${command} --help`,
 	])
 		expect(JSON.parse(run(invalid)).hookSpecificOutput.permissionDecision).toBe("deny");
 	expect(run(`echo ${command}`)).toBe("");
@@ -381,7 +380,6 @@ test.each(["linux", "win32"] as const)("Codex denies every compound route withou
 			`pwsh -Command '${route}'`,
 			`echo "$(${route})"`,
 			`env TEST=value ${route}`,
-			`${route} --help`,
 			`${route} --role $(echo planning)`,
 			`${route} --role $role`,
 			`${route} --role "$role"`,
@@ -415,4 +413,43 @@ test.each(["linux", "win32"] as const)("Codex denies every compound route withou
 			);
 	}
 	expect(readRole(deps.env, "codex", "child")).toBeNull();
+});
+
+test("Codex lets quest records route --help/-h pass through while denying non-help forms (#3150)", () => {
+	const cwd = checkout(`${REFERENCE_LINE}\n`);
+	const deps = { ...sampled(), codex: true };
+	const run = (command: string) =>
+		hook(
+			{
+				hook_event_name: "PreToolUse",
+				cwd,
+				session_id: "child",
+				tool_name: "Bash",
+				tool_input: { command },
+			},
+			deps,
+		);
+	for (const helpCmd of [
+		"quest records route --help",
+		"quest records route -h",
+		"quest records route --size M --help",
+		"bun run --silent quest records route --help",
+		"quest --root . records route --help",
+		"quest records route --help | head",
+	])
+		expect(run(helpCmd), helpCmd).toBe("");
+	expect(readRouting(deps.env, "codex", "child")).toBeNull();
+	// Guarded forms around `--help` stay denied.
+	for (const denied of [
+		"quest records route -- --help",
+		"quest records route --role implementing && quest records route --help",
+	])
+		expect(JSON.parse(run(denied)).hookSpecificOutput.permissionDecision, denied).toBe("deny");
+	// Normal routing interception stays intact.
+	expect(JSON.parse(run("quest records route --role implementing")).hookSpecificOutput).toEqual({
+		hookEventName: "PreToolUse",
+		permissionDecision: "allow",
+		updatedInput: { command: "echo 'Quest recorded session routing.'" },
+	});
+	expect(readRole(deps.env, "codex", "child")).toBe("implementing");
 });

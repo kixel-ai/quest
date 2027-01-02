@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { simpleCommands } from "@kixel-ai/quest-core/command";
 import { programName } from "@kixel-ai/quest-core/wrappers";
 import * as fc from "fast-check";
-import { broken, pinPush, RULES, reachedRoot } from "../src/quest/rules";
+import { broken, RULES, reachedRoot } from "../src/quest/rules";
 import { tempDir } from "./fixture";
 import { hostileWord, lines } from "./shell-grammar";
 import { type Invocation, type Oracle, oracleShell, startOracle } from "./shell-oracle";
@@ -151,10 +151,8 @@ for (const syntax of ["posix", "powershell"] as const) {
 		let guarded = 0;
 		await fc.assert(
 			fc.asyncProperty(lines(syntax, "mixed"), async (command) => {
-				// The shell gets a push the hook can rewrite with its refspec filled in.
-				const given = pinPush(command, oracle.outside, syntax)?.command ?? command;
-				const calls = await oracle.run(given, oracle.outside);
-				const expected = new Set(calls.flatMap((call) => violated(call, given, syntax)));
+				const calls = await oracle.run(command, oracle.outside);
+				const expected = new Set(calls.flatMap((call) => violated(call, command, syntax)));
 				if (expected.size) guarded++;
 				const found = check(command, oracle.outside);
 				expect(
@@ -201,82 +199,6 @@ for (const syntax of ["posix", "powershell"] as const) {
 			),
 			runs(150),
 		);
-	});
-
-	differential("a pinned push reaches git as its explicit refspec, and moves nothing after it", async (oracle) => {
-		const asked = syntax === "posix" ? "QUEST_USER_ASKED=1 " : "$env:QUEST_USER_ASKED = '1'; ";
-		const after = fc.oneof(
-			fc.constantFrom(
-				"",
-				" 2>&1",
-				' 2> "$(echo err)"',
-				" # git push",
-				"\n",
-				"\r\n",
-				syntax === "posix" ? " | xargs echo" : " | Out-Null",
-			),
-			fc.tuple(fc.constantFrom("; ", " && ", "\n", "\r\n", ";"), lines(syntax, "mixed")).map((parts) => parts.join("")),
-		);
-		const push = fc
-			.tuple(
-				fc.constantFrom("", " ", asked),
-				fc.constantFrom("git push", "git  push", "git\tpush"),
-				fc.constantFrom("", " -u", " -q --no-verify"),
-				fc.constantFrom("", " origin", " origin HEAD", " origin feature", " origin other", " origin 'feature'"),
-				fc.constantFrom("", "", " -v", " \\\n HEAD"),
-				after,
-			)
-			.map((parts) => parts.join(""));
-		let ran = 0;
-		const branch = execFileSync("git", ["-C", oracle.quest, "symbolic-ref", "--quiet", "--short", "HEAD"], {
-			encoding: "utf8",
-		}).trim();
-		await fc.assert(
-			fc.asyncProperty(push, async (command) => {
-				const pinned = pinPush(command, oracle.quest, syntax);
-				if (pinned === null) return;
-				const before = await oracle.run(command, oracle.quest);
-				const now = await oracle.run(pinned.command, oracle.quest);
-				// A line the shell refuses, such as one with a bad command after the push, runs nothing either way.
-				if (now.length === 0) return expect(before, JSON.stringify(command)).toEqual([]);
-				ran++;
-				const beforePushes = before.filter(({ program, args }) => program === "git" && args[0] === "push");
-				const nowPushes = now.filter(({ program, args }) => program === "git" && args[0] === "push");
-				expect(nowPushes.length, JSON.stringify(command)).toBe(beforePushes.length);
-				for (const [index, original] of beforePushes.entries()) {
-					const rewritten = nowPushes[index]!;
-					if (original.args.some((arg) => arg.includes(":")))
-						expect(rewritten.args, JSON.stringify(command)).toEqual(original.args);
-					else {
-						if (rewritten.args.join("\0") === original.args.join("\0")) continue;
-						const positional = original.args.slice(1).filter((arg) => !arg.startsWith("-"));
-						const target = positional.length > 1 ? positional.at(-1) : branch;
-						const expectedBranch = target === "HEAD" || target === undefined ? branch : target;
-						expect(
-							rewritten.args.filter((arg) => arg.startsWith("-") && !arg.includes(":")),
-							JSON.stringify(command),
-						).toEqual(original.args.filter((arg) => arg.startsWith("-") && !arg.includes(":")));
-						expect(rewritten.args, JSON.stringify(command)).toContain(
-							`refs/heads/${expectedBranch}:refs/heads/${expectedBranch}`,
-						);
-					}
-				}
-				expect(
-					now
-						.filter(({ program, args }) => program !== "git" || args[0] !== "push")
-						.map((call) => JSON.stringify(call))
-						.sort(),
-					JSON.stringify(command),
-				).toEqual(
-					before
-						.filter(({ program, args }) => program !== "git" || args[0] !== "push")
-						.map((call) => JSON.stringify(call))
-						.sort(),
-				);
-			}),
-			runs(120),
-		);
-		expect(ran).toBeGreaterThan(runs(120).numRuns / 4);
 	});
 
 	differential("a call made inside a checkout using Quest is traced to it", async (oracle) => {

@@ -41,42 +41,64 @@ test("PreToolUse denies a call that breaks a checked rule, only where the reposi
 	expect(() => hook({ hook_event_name: "PreToolUse", cwd }, deps)).toThrow("tool_name");
 });
 
-test("PreToolUse gives a leading push its refspec in Claude Code and Codex, and Antigravity runs it as is", () => {
+test("PreToolUse denies bare pushes across Claude Code, Codex, and Antigravity with exact explicit refspecs", () => {
 	const root = initRepository();
 	writeFileSync(join(root, "AGENTS.md"), `${REFERENCE_LINE}\n`);
 	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/a"]);
 	const deps = sampled();
-	const pushed = "git push origin refs/heads/a:refs/heads/a";
 	const run = (command: string, codex = false) => {
 		const tool_input = { command, description: "Push" };
 		const call = { hook_event_name: "PreToolUse", cwd: root, session_id: "s1", tool_name: "Bash", tool_input };
 		return JSON.parse(hook(call, { ...deps, codex, platform: "linux" })).hookSpecificOutput;
 	};
-	const updatedInput = { command: pushed, description: "Push" };
-	// Claude Code keeps asking its own permission; Codex refuses a rewrite without an allow.
-	expect(run("git push")).toEqual({ hookEventName: "PreToolUse", updatedInput });
-	expect(run("git push", true)).toEqual({ hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput });
-	expect(run("git push && quest records route").updatedInput.command).toBe(
-		`${pushed} && quest records route --claude-session 's1'`,
-	);
+	const expected = `${RULES.refspec} Run \`git push origin refs/heads/a:refs/heads/a\`.`;
+	expect(run("git push")).toEqual({
+		hookEventName: "PreToolUse",
+		permissionDecision: "deny",
+		permissionDecisionReason: expected,
+	});
+	expect(run("git push", true)).toEqual({
+		hookEventName: "PreToolUse",
+		permissionDecision: "deny",
+		permissionDecisionReason: expected,
+	});
+	expect(agyDenial(agyHook(agyInput(root, "run_command", { CommandLine: "git push" })))).toBe(expected);
+	expect(run("git push && quest records route").permissionDecision).toBe("deny");
 	expect(run("git push && quest records route", true).permissionDecision).toBe("deny");
 	expect(run("git push && quest --root . records route --help", true).permissionDecision).toBe("deny");
 	expect(run("quest.exe records route --role implementing && git push", true).permissionDecision).toBe("deny");
-	expect(agyHook(agyInput(root, "run_command", { CommandLine: "git push" }))).toBe("");
-	// On the default branch, every harness denies it until the user asks.
+	// An explicit refspec push passes cleanly in every harness, with no command rewrite.
+	const explicit = "git push origin refs/heads/a:refs/heads/a";
+	for (const codex of [false, true])
+		expect(
+			hook(
+				{
+					hook_event_name: "PreToolUse",
+					cwd: root,
+					session_id: "s1",
+					tool_name: "Bash",
+					tool_input: { command: explicit },
+				},
+				{ ...deps, codex, platform: "linux" },
+			),
+		).toBe("");
+	expect(agyHook(agyInput(root, "run_command", { CommandLine: explicit }))).toBe("");
+	// On the default branch, every harness denies bare pushes with both refspec and base, and keeps refspec even when asked.
 	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/main"]);
 	const reason = run("git push").permissionDecisionReason;
-	expect(reason).toStartWith(RULES.base);
+	expect(reason).toBe(`${RULES.refspec}\n${askable(RULES.base)}`);
 	expect(run("git push", true).permissionDecisionReason).toBe(reason);
 	expect(agyDenial(agyHook(agyInput(root, "run_command", { CommandLine: "git push" })))).toBe(
 		process.platform === "win32" ? reason.replace(USER_ASKED, POWERSHELL_USER_ASKED) : reason,
 	);
-	expect(run(`${USER_ASKED} git push`).updatedInput.command).toBe(
-		`${USER_ASKED} git push origin refs/heads/main:refs/heads/main`,
-	);
+	expect(run(`${USER_ASKED} git push`)).toEqual({
+		hookEventName: "PreToolUse",
+		permissionDecision: "deny",
+		permissionDecisionReason: `${RULES.refspec} Run \`git push origin refs/heads/main:refs/heads/main\`.`,
+	});
 });
 
-test("PreToolUse rewrites safe chained pushes from inside and outside a checkout, while Antigravity denies", () => {
+test("PreToolUse denies chained bare pushes from inside and outside a checkout with explicit refspecs", () => {
 	const root = initRepository();
 	writeFileSync(join(root, "AGENTS.md"), `${REFERENCE_LINE}\n`);
 	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/a"]);
@@ -85,7 +107,9 @@ test("PreToolUse rewrites safe chained pushes from inside and outside a checkout
 	const inside = JSON.parse(
 		hook({ hook_event_name: "PreToolUse", cwd: root, tool_name: "Bash", tool_input: { command } }, deps),
 	).hookSpecificOutput;
-	expect(inside.updatedInput.command).toContain("refs/heads/feature:refs/heads/feature");
+	expect(inside.permissionDecision).toBe("deny");
+	expect(inside.permissionDecisionReason).toContain("refs/heads/feature:refs/heads/feature");
+	expect(inside).not.toHaveProperty("updatedInput");
 	const outside = tempDir();
 	const reached = JSON.parse(
 		hook(
@@ -98,9 +122,11 @@ test("PreToolUse rewrites safe chained pushes from inside and outside a checkout
 			deps,
 		),
 	).hookSpecificOutput;
-	expect(reached.updatedInput.command).toContain("refs/heads/a:refs/heads/a");
+	expect(reached.permissionDecision).toBe("deny");
+	expect(reached.permissionDecisionReason).toContain("refs/heads/a:refs/heads/a");
+	expect(reached).not.toHaveProperty("updatedInput");
 	expect(agyDenial(agyHook(agyInput(root, "run_command", { CommandLine: "git push && git push" })))).toContain(
-		"refspec",
+		"refs/heads/a:refs/heads/a",
 	);
 	const stackOutside = tempDir();
 	const stack = hook(
@@ -151,7 +177,7 @@ test.each([
 	["Claude Code's PowerShell tool", "PowerShell", {}],
 	["Codex on native Windows", "Bash", { codex: true, platform: "win32" }],
 ] as const)(
-	"PreToolUse reads PowerShell from %s: rules, override, and the leading push's refspec",
+	"PreToolUse reads PowerShell from %s: rules, override, and deny-only explicit refspecs",
 	(_, tool_name, at) => {
 		const root = initRepository();
 		writeFileSync(join(root, "AGENTS.md"), `${REFERENCE_LINE}\n`);
@@ -164,14 +190,18 @@ test.each([
 			const output = hook(call, deps);
 			return output === "" ? null : JSON.parse(output).hookSpecificOutput;
 		};
-		const allow = "codex" in at ? { permissionDecision: "allow" } : {};
-		const pushed = "push origin refs/heads/a:refs/heads/a";
-		for (const [command, pinned] of [
-			["git push\r\ngh pr view\r\n", `git ${pushed}\r\ngh pr view\r\n`],
-			["GIT.EXE push -u origin HEAD; ls", "GIT.EXE push -u origin refs/heads/a:refs/heads/a; ls"],
-			["$env:QUEST_DRAFT_CHECKPOINT = '1'\r\ngit push\r\n", `$env:QUEST_DRAFT_CHECKPOINT = '1'\r\ngit ${pushed}\r\n`],
-		] as const)
-			expect(run(command)).toEqual({ hookEventName: "PreToolUse", ...allow, updatedInput: { command: pinned } });
+		const expected = `${RULES.refspec} Run \`git push origin refs/heads/a:refs/heads/a\`.`;
+		for (const command of [
+			"git push\r\ngh pr view\r\n",
+			"GIT.EXE push -u origin HEAD; ls",
+			"$env:QUEST_DRAFT_CHECKPOINT = '1'\r\ngit push\r\n",
+		])
+			expect(run(command)).toEqual({
+				hookEventName: "PreToolUse",
+				permissionDecision: "deny",
+				permissionDecisionReason: expected,
+			});
+		expect(run("git push origin refs/heads/a:refs/heads/a\r\ngh pr view\r\n")).toBeNull();
 		const denied = run("git rebase main\r\n");
 		expect(denied.permissionDecision).toBe("deny");
 		expect(denied.permissionDecisionReason).toBe(
@@ -508,6 +538,9 @@ test("PreToolUse checks a command that reaches into a Quest repository from outs
 	for (const command of [
 		`git -C ${quest} rebase main`,
 		`git --config-env key=NAME -C${quest} rebase main`,
+		`env -C ${quest} git rebase main`,
+		`sudo -D ${quest} git rebase main`,
+		`bun -C ${quest} run quest pr land 1 ${"a1".repeat(20)} --pick`,
 		`pwsh -c 'Set-Location ${quest}; git rebase main'`,
 		`cmd /c git -C${quest} rebase main`,
 		`git -C ${dirname(quest)} -C deep rebase main`,

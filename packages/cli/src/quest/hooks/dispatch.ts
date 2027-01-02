@@ -1,13 +1,12 @@
 // `quest hook` for Claude Code and Codex: one case per event.
 
-import { existsSync } from "node:fs";
 import { readSessionStart, readStarted, saveSessionStart } from "../../review/routing";
 import { version } from "../../sys/version";
 import { isCachedRunawaySession } from "../../telemetry/health";
-import { queue, TranscriptNotFoundError, transcriptStart } from "../../telemetry/queue";
+import { queue, TranscriptNotFoundError } from "../../telemetry/queue";
 import { cachedStale } from "../../telemetry/release";
 import { languageContext, repositoryContext } from "../context";
-import { attended, broken, callSyntax, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
+import { attended, broken, callSyntax, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
 import { CLAUDE_DELEGATE, CLAUDE_TOOL_CALL, claudeRoute } from "./claude";
@@ -36,8 +35,7 @@ const BLOCK_ON_TASKS =
  * and the primary language packs for the manifests at the checkout's root.
  * PreToolUse denies a tool call that breaks a rule `broken` checks, giving the
  * rule as the reason, even from outside such a repository when the call reaches
- * into one (see `reachedRoot`), and rewrites a `git push` that `pinPush` reads to name its
- * refspec. Stop and SubagentStop refuse to end the turn while a gate or wait
+ * into one (see `reachedRoot`). Stop and SubagentStop refuse to end the turn while a gate or wait
  * the agent started runs in the background, except in an attended session's
  * Stop (see `runningTasks`).
  */
@@ -49,6 +47,8 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 	switch (event) {
 		case "SessionStart":
 		case "SubagentStart": {
+			const root = questRoot(value.cwd);
+			if (root === null) return "";
 			const harness = deps.codex === true ? "codex" : "claude";
 			let lifecycleNotice: string | undefined;
 			if (!deps.codex && event === "SessionStart" && typeof value.session_id === "string")
@@ -57,8 +57,6 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 				} catch (error) {
 					lifecycleNotice = `quest: cannot keep that Claude session's start marker: ${error instanceof Error ? error.message : String(error)}`;
 				}
-			const root = questRoot(value.cwd);
-			if (root === null) return "";
 			// The rules load even when the stub comparison cannot read the checkout, such as a symlink loop.
 			let note = "";
 			try {
@@ -146,21 +144,15 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					return deny(`Cannot check this command: ${error instanceof Error ? error.message : String(error)}`);
 				}
 			}
-			// Routing names the caller even outside a Quest checkout. Check the original command before
-			// allowing a pinned push, so a routing call combined with a push is always denied.
+			// Routing names the caller even outside a Quest checkout.
 			const { command } = value.tool_input;
-			if ((value.tool_name === "Bash" || value.tool_name === "PowerShell") && typeof command === "string") {
-				if (deps.codex) {
-					const route = codexRoute(value, command, syntax, inside ? null : value.cwd, deps);
-					if (route) return respond(route);
-				}
-				const pinned = inside || reached !== null ? pinPush(command, value.cwd, syntax) : null;
-				if (pinned) {
-					const input = { ...value.tool_input, command: pinned.command };
-					// Codex takes a rewrite only beside an allow, which skips none of its own approvals.
-					if (deps.codex) return respond({ permissionDecision: "allow", updatedInput: input });
-					return respond(claudeRoute({ ...value, tool_input: input }) ?? { updatedInput: input });
-				}
+			if (
+				deps.codex &&
+				(value.tool_name === "Bash" || value.tool_name === "PowerShell") &&
+				typeof command === "string"
+			) {
+				const route = codexRoute(value, command, syntax, inside ? null : value.cwd, deps);
+				if (route) return respond(route);
 			}
 			return deps.codex ? respond(undefined) : respond(claudeRoute(value));
 		}
@@ -216,13 +208,6 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	const quiet = value.hook_event_name === "SessionEnd";
 	let notices: string[];
 	try {
-		if (
-			quiet &&
-			harness === "claude" &&
-			readSessionStart(deps.env, harness, session) !== null &&
-			!existsSync(transcript)
-		)
-			transcriptStart(harness, transcript);
 		const queued = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env, { quiet, entry: deps.entry });
 		notices = queued.notices;
 		if (queued.queued) deps.flush?.();

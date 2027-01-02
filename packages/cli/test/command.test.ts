@@ -44,6 +44,34 @@ test("shell wrappers keep their script after shell options", () => {
 	expect(unwrap(["env", "-vS", "git push"]).argv).toEqual(["git", "push"]);
 	expect(unwrap(["env", "-iSgit push"]).argv).toEqual(["git", "push"]);
 	expect(unwrap(["bun", "--silent", "run", "quest", "pr", "land"]).argv).toEqual(["quest", "pr", "land"]);
+	expect(unwrap(["env", "-C", "/tmp", "git", "clone", "url", "."])).toEqual({
+		argv: ["git", "clone", "url", "."],
+		dirs: ["/tmp"],
+	});
+	expect(unwrap(["env", "--chdir=/tmp", "-S", "git clone url ."])).toEqual({
+		argv: ["git", "clone", "url", "."],
+		dirs: ["/tmp"],
+	});
+	expect(unwrap(["env", "-C", "/tmp", "-S", "-C /var git clone url ."])).toEqual({
+		argv: ["git", "clone", "url", "."],
+		dirs: ["/var"],
+	});
+	expect(unwrap(["sudo", "-D", "/tmp", "git", "clone", "url", "."])).toEqual({
+		argv: ["git", "clone", "url", "."],
+		dirs: ["/tmp"],
+	});
+	expect(unwrap(["sudo", "-C", "3", "git", "status"])).toEqual({
+		argv: ["git", "status"],
+		dirs: [],
+	});
+	expect(unwrap(["bun", "-C", "/repo", "run", "--silent", "quest", "check"])).toEqual({
+		argv: ["quest", "check"],
+		dirs: ["/repo"],
+	});
+	expect(unwrap(["bun", "run", "--cwd=/repo", "quest", "check"])).toEqual({
+		argv: ["quest", "check"],
+		dirs: ["/repo"],
+	});
 });
 
 // Each form ran its script on Windows 11, in PowerShell 7 or Windows PowerShell 5.1.
