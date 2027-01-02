@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { SKILL_DIRS } from "@kixel-ai/quest-core/init";
+import { PREFIX, RETIRED_SKILLS, SKILL_DIRS } from "@kixel-ai/quest-core/init";
 import { ACTIONS } from "../src/pr/next/action";
 import { CONTEXT_PACKS, contextPack, contextPacks, NESTED_MAX_CHARS } from "../src/quest/context";
 import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
@@ -27,6 +27,17 @@ test("installed skill names and descriptions fit the catalog budget", () => {
 test("skills are sorted and unique", () => {
 	const names = SKILLS.map((skill) => skill.name);
 	expect(names).toEqual([...new Set(names)].sort());
+});
+
+test("retired skill names are prefixed, sorted, and disjoint from shipped skills", () => {
+	const shipped = new Set(SKILLS.map((skill) => skill.installed));
+	const retired = [...RETIRED_SKILLS];
+	expect(retired.length).toBeGreaterThan(0);
+	expect(retired).toEqual([...retired].sort());
+	for (const name of retired) {
+		expect(name.startsWith(PREFIX)).toBe(true);
+		expect(shipped.has(name), `${name} is both shipped and in RETIRED_SKILLS`).toBe(false);
+	}
 });
 
 /**

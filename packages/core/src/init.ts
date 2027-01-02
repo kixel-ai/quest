@@ -12,6 +12,26 @@
 export const PREFIX = "quest-";
 
 /**
+ * Installed `quest-*` skill names known to have been retired. `planInit`
+ * deletes only these when absent from `stubs`, so an older Quest leaves
+ * unrecognized stubs from a newer release untouched.
+ */
+export const RETIRED_SKILLS: ReadonlySet<string> = new Set([
+	"quest-advice",
+	"quest-advise",
+	"quest-complete",
+	"quest-convert",
+	"quest-delete",
+	"quest-export",
+	"quest-grill",
+	"quest-ready",
+	"quest-recurring",
+	"quest-spawn",
+	"quest-takeover",
+	"quest-unblock",
+]);
+
+/**
  * Marks Quest's line in the root agent instructions, so a repository can
  * reword the rest of it without init adding another.
  */
@@ -144,7 +164,10 @@ export function planInit(
 	);
 	const current = new Set(stubs.map((skill) => skill.installed));
 	const retired = dirs.flatMap(({ skills }) =>
-		installedStubs(repo, skills).filter((dir) => !current.has(dir.slice(dir.lastIndexOf("/") + 1))),
+		installedStubs(repo, skills).filter((dir) => {
+			const name = dir.slice(dir.lastIndexOf("/") + 1);
+			return RETIRED_SKILLS.has(name) && !current.has(name);
+		}),
 	);
 	const readme = "quest/README.md";
 	checkPath(repo, readme, "file");
@@ -230,7 +253,7 @@ function isStub(repo: Checkout, path: string, installed: string): boolean {
 
 /**
  * The skill directories under `skills` that hold a Quest stub of any version,
- * including skills this version no longer ships. Quest writes neither links
+ * including skills this version does not ship. Quest writes neither links
  * nor other files there, so it skips symlinks.
  */
 export function installedStubs(repo: Checkout, skills: string): string[] {
