@@ -6,15 +6,20 @@ import { hostCaller, isoTime, logHostRun } from "../telemetry/host-runs";
 import { type ProviderQuotaMap, readProviderQuota } from "../telemetry/provider-quota";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
 import {
+	backfillLimit,
 	COMMAND_CPUS,
 	commandMemory,
 	committedMemory,
 	type Host,
+	headFitsWithoutBackfills,
 	memorySaturated,
+	type Pressure,
 	reserved,
 	SETTLE_MS,
+	samplePressure,
 	sustainedSaturated,
 	thisHost,
+	withHostSample,
 } from "./gate";
 import { commands, type Lease, LeaseLedger, occupies, PENDING_MS } from "./lease-ledger";
 
@@ -36,6 +41,8 @@ export interface AdmissionDependencies {
 	ledger: LeaseLedger;
 	/** How often a waiting coordinator checks again. */
 	poll?: number;
+	/** Throw if the caller disconnected while sampling or claiming. */
+	checkCaller?(): void;
 	/** A line for the user. */
 	notice(text: string): void;
 	/** Record a wait, with what held it longest, when this caller opted in to host metrics. */
@@ -45,43 +52,91 @@ export interface AdmissionDependencies {
 }
 
 /** Read current capacity without claiming any. */
-export function probe(deps: AdmissionDependencies) {
-	const result = capacity(deps.host, deps.ledger.leases(), deps.ledger.now());
+export function probe(deps: AdmissionDependencies, pressure = deps.host.pressure()) {
+	const result = capacity(deps.host, deps.ledger.leases(), deps.ledger.now(), pressure);
 	const quota = deps.quota?.();
 	return quota !== undefined && Object.keys(quota).length > 0 ? { ...result, quota } : result;
 }
 
 /**
- * Queued commands that can start beside `running` without waiting for a running command to finish: priority waiters
- * (which bypass the CPU budget) plus the FIFO prefix of non-priority waiters whose CPUs fit in `freeCpus`. Waiters
- * further back cannot run concurrently with `running`, so counting their memory alongside `running` double-counts the
- * same CPU slots.
+ * Committed memory (in bytes) of queued commands that can start beside `running` without waiting for a running
+ * command to finish: priority waiters (which bypass the CPU budget while claiming free CPUs ahead of normal waiters),
+ * the FIFO prefix of non-priority waiters fitting in remaining CPUs and memory, and up to `backfillLimit(cpuBudget)`
+ * queued light commands (less those already backfilled) that can pass a blocked non-priority head. Queued memory is
+ * capped at remaining headroom so memory-blocked waiters do not create false deficits.
  */
-function admissibleQueued(queued: Lease[], freeCpus: number, cpuBudget: number): Lease[] {
+function admissibleQueuedMemory(
+	host: Pick<Host, "cpuBudget" | "idleFloor">,
+	queued: Lease[],
+	running: Lease[],
+	total: number,
+	available: number,
+): number {
+	const { cpuBudget } = host;
 	const cpusOf = ({ cpus }: Lease) => Math.min(cpus, cpuBudget);
+	const memoryOf = ({ predictedBytes }: Lease) => Math.min(predictedBytes, total);
 	const ordered = [...queued].sort((a, b) => Number(b.priority) - Number(a.priority) || a.seq - b.seq);
-	let remaining = freeCpus;
-	const fitting: Lease[] = [];
+	let remainingCpus = Math.max(0, cpuBudget - running.reduce((sum, lease) => sum + cpusOf(lease), 0));
+	let remainingMemory = Math.max(0, available - committedMemory(total, running, []));
+	let backfillSlots = Math.max(0, backfillLimit(cpuBudget) - running.filter(({ backfilled }) => backfilled).length);
+	const startedAhead: Lease[] = [];
+	let committed = 0;
+	let priorityBlocked = false;
 	let normalBlocked = false;
+	let headPriority = false;
+	let lightBlocked = false;
 	for (const lease of ordered) {
+		const cpus = cpusOf(lease);
+		const memory = memoryOf(lease);
 		if (lease.priority) {
-			fitting.push(lease);
+			remainingCpus = Math.max(0, remainingCpus - cpus);
+			if (priorityBlocked) continue;
+			if (memory <= remainingMemory) {
+				remainingMemory -= memory;
+				committed += memory;
+				startedAhead.push({ ...lease, backfilled: false, currentRssBytes: 0 });
+			} else {
+				committed += remainingMemory;
+				remainingMemory = 0;
+				priorityBlocked = true;
+				normalBlocked = true;
+				headPriority = true;
+			}
 			continue;
 		}
-		if (normalBlocked) continue;
-		const cpus = cpusOf(lease);
-		if (cpus <= remaining) {
-			remaining -= cpus;
-			fitting.push(lease);
+		if (!normalBlocked) {
+			if (cpus <= remainingCpus && memory <= remainingMemory) {
+				remainingCpus -= cpus;
+				remainingMemory -= memory;
+				committed += memory;
+				startedAhead.push({ ...lease, backfilled: false, currentRssBytes: 0 });
+			} else {
+				normalBlocked = true;
+				if (cpus <= remainingCpus) {
+					committed += remainingMemory;
+					remainingMemory = 0;
+				} else if (headFitsWithoutBackfills(host, lease, [...running, ...startedAhead], total, available)) {
+					// Matches schedule()/backfills(): stop admitting light backfills once the head fits without them.
+					lightBlocked = true;
+				}
+			}
+			continue;
+		}
+		if (headPriority || !lease.light || lightBlocked || backfillSlots <= 0) continue;
+		if (cpus <= remainingCpus && memory <= remainingMemory) {
+			backfillSlots--;
+			remainingCpus -= cpus;
+			remainingMemory -= memory;
+			committed += memory;
 		} else {
-			normalBlocked = true;
+			lightBlocked = true;
 		}
 	}
-	return fitting;
+	return committed;
 }
 
 /** Room for one more agent beside `leases`. */
-function capacity(host: Host, leases: Lease[], now: number) {
+function capacity(host: Host, leases: Lease[], now: number, pressure: Pressure | null) {
 	const { total, available } = host.memory();
 	const need = commandMemory(total);
 	const agents = leases.filter(({ kind }) => kind === "agent");
@@ -101,11 +156,11 @@ function capacity(host: Host, leases: Lease[], now: number) {
 	const runningCpu = cpusOf(runningLeases);
 	const queuedCpu = cpusOf(queuedLeases);
 	const pendingCpu = Math.round(share * COMMAND_CPUS);
-	const freeCpus = Math.max(0, budget - runningLeases.reduce((sum, { cpus }) => sum + Math.min(cpus, budget), 0));
 	const headroom =
 		available -
 		Math.round(share * need) -
-		committedMemory(total, runningLeases, admissibleQueued(queuedLeases, freeCpus, budget));
+		committedMemory(total, runningLeases, []) -
+		admissibleQueuedMemory(host, queuedLeases, runningLeases, total, available);
 	const cpu = {
 		budget,
 		running,
@@ -113,11 +168,11 @@ function capacity(host: Host, leases: Lease[], now: number) {
 		queued,
 		queuedCpu,
 		backlog: runningCpu + queuedCpu + pendingCpu >= budget || sustainedQueue,
-		pressure: host.pressure(),
+		pressure,
 	};
 	const memory =
 		!memorySaturated(host.memoryPressure?.() ?? null) && ((!host.idleFloor && leases.length === 0) || headroom >= need);
-	const load = sustainedSaturated(cpu.pressure, settlingActive);
+	const load = sustainedSaturated(cpu.pressure, budget, settlingActive);
 	const reason = !memory ? "memory" : load ? "load" : cpu.backlog ? "queue" : null;
 	return { memory: { total, available, need, headroom }, pending, cpu, ready: reason === null, reason } as const;
 }
@@ -139,14 +194,31 @@ export async function admit(
 	const waited: GateWaited = { load: 0, memory: 0, queue: 0 };
 	const shown = new Set<WaitReason>();
 	let longest: WaitReason = "memory";
+	let lease: string | undefined;
 	try {
 		for (;;) {
 			signal.throwIfAborted();
-			const claimed = ledger.claimAgent(
-				{ cpus: COMMAND_CPUS, predictedBytes: commandMemory(host.memory().total) },
-				(leases, now) => capacity(host, leases, now).reason,
+			const pressure = await samplePressure(host, signal);
+			signal.throwIfAborted();
+			const claimed = withHostSample(
+				ledger,
+				host,
+				(sampled, preLeases, now) => {
+					capacity(sampled, preLeases, now, pressure);
+				},
+				(sampled, cap, sample) => {
+					deps.checkCaller?.();
+					return ledger.claimAgent(
+						{ cpus: COMMAND_CPUS, predictedBytes: commandMemory(sampled.memory().total) },
+						(leases, now) => capacity(sampled, cap(leases), now, pressure).reason,
+						sample,
+					);
+				},
 			);
-			if ("id" in claimed) return claimed.id;
+			if ("id" in claimed) {
+				lease = claimed.id;
+				return lease;
+			}
 			const { reason } = claimed;
 			if (tryOnly) {
 				deps.notice(`busy (${reason})`);
@@ -167,7 +239,15 @@ export async function admit(
 			}
 		}
 	} finally {
-		if (shown.size > 0) await deps.waited?.(started, ledger.now(), longest);
+		// The caller cannot release an ID it never received, even if reporting the wait fails.
+		let success = false;
+		try {
+			if (lease) deps.checkCaller?.();
+			if (shown.size > 0) await deps.waited?.(started, ledger.now(), longest);
+			success = true;
+		} finally {
+			if (lease && !success) ledger.release(lease);
+		}
 	}
 }
 

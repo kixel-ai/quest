@@ -32,11 +32,13 @@ import {
 	hold,
 	ids,
 	outermost,
+	queue,
 	quote,
 	REFUSES,
 	type Run,
 	running,
 	STALLED,
+	start,
 	stopped,
 	testHost,
 	testLedger,
@@ -628,6 +630,18 @@ describe.skipIf(process.platform === "win32")("Quest's own subcommands that need
 		}
 	});
 
+	test("only an explicit deadline on quest test tells its tasks that the run is bounded", async () => {
+		stubs('test "$QUEST_GATE_BOUNDED" = 1 && exit 3; exit 4');
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			expect(await gate(["quest", "test"], { timeout: HOUR })).toBe(3);
+			expect(await gate(["quest", "test"])).toBe(4);
+			expect(await gate(["quest", "check"], { timeout: HOUR })).toBe(4);
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
 	test("stop at an explicit deadline, or the default one unless nested", async () => {
 		stubs("exec sleep 1000");
 		const standard = 55 * 60_000;
@@ -695,6 +709,85 @@ test("a gate tells its command its lease, and one whose enclosing lease is gone 
 		{ id: process.env.QUEST_GATE_LEASE, cpus: 4 },
 		{ parentId: process.env.QUEST_GATE_LEASE, inheritsParent: true, cpus: 6 },
 	]);
+});
+
+test("a gate exports QUEST_GATE_CPUS for outermost, nested, sibling, and ungated runs", async () => {
+	const dir = tempDir();
+	const out = join(dir, "cpus");
+	const capture = `require("node:fs").writeFileSync(${JSON.stringify(out)}, process.env.QUEST_GATE_CPUS ?? "unset")`;
+	const readCpus = async (options: Parameters<typeof gate>[1]) => {
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			expect(await gate([process.execPath, "-e", capture], options)).toBe(0);
+			return readFileSync(out, "utf8");
+		} finally {
+			stderr.mockRestore();
+		}
+	};
+
+	// Outermost: default, light, explicit, clamped to host budget, and overwriting stale caller env.
+	outermost();
+	stubEnv("QUEST_GATE_CPUS", "99");
+	expect(await readCpus({ host: testHost() })).toBe(String(COMMAND_CPUS));
+	expect(await readCpus({ host: testHost(), memory: LIGHT_MEMORY })).toBe(String(LIGHT_CPUS));
+	expect(await readCpus({ host: testHost(), cpus: 6 })).toBe("6");
+	expect(await readCpus({ host: testHost({ commands: 2 }), cpus: 12 })).toBe("8");
+
+	// Nested inheriting parent: keeps a larger outer reservation and raises a smaller one, clamped to host budget.
+	outermost();
+	const ledger = testLedger(undefined, process.env.XDG_STATE_HOME);
+	const largeOuter = hold(ledger, { cpus: 12 });
+	stubEnv("QUEST_GATE_LEASE", largeOuter);
+	stubEnv("QUEST_GATE_CPUS", "99");
+	expect(await readCpus({ host: testHost({ commands: 4 }) })).toBe("12");
+	expect(await readCpus({ host: testHost({ commands: 2 }) })).toBe("8");
+
+	const smallOuter = hold(ledger, { cpus: 4 });
+	stubEnv("QUEST_GATE_LEASE", smallOuter);
+	expect(await readCpus({ host: testHost({ commands: 4 }), cpus: 8 })).toBe("8");
+
+	// Multi-level nested inheritance keeps the max across the enclosing chain.
+	const middle = queue(ledger, { parentId: largeOuter, cpus: 4 });
+	start(ledger, middle, true);
+	stubEnv("QUEST_GATE_LEASE", middle);
+	expect(await readCpus({ host: testHost({ commands: 4 }), cpus: 6 })).toBe("12");
+
+	// Concurrent sibling nested gate (inheritsParent=false) gets its own reservation, not the parent's.
+	ledger.release(smallOuter);
+	stubEnv("QUEST_GATE_LEASE", largeOuter);
+	stubEnv("QUEST_GATE_CPUS", "12");
+	expect(await readCpus({ host: testHost({ commands: 4 }) })).toBe(String(COMMAND_CPUS));
+	expect(await readCpus({ host: testHost({ commands: 5 }), cpus: 6 })).toBe("6");
+
+	// Ungated subcommand acquires no lease and passes through any enclosing QUEST_GATE_CPUS untouched.
+	writeFileSync(
+		join(dir, "package.json"),
+		JSON.stringify({ scripts: { quest: `${JSON.stringify(process.execPath)} -e ${JSON.stringify(capture)}` } }),
+	);
+	const readUngated = async (cpus?: string) => {
+		outermost();
+		stubEnv("QUEST_GATE_CPUS", cpus);
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			const code = await gate([process.execPath, "run", "--silent", "quest", "check"], {
+				run: {
+					cwd: dir,
+					env: process.env,
+					cancel: canceller(),
+					output: () => {},
+					say: (text) => void process.stderr.write(text),
+					admitted: () => ({}),
+					tree: () => null,
+				},
+			});
+			expect(code).toBe(0);
+			return readFileSync(out, "utf8");
+		} finally {
+			stderr.mockRestore();
+		}
+	};
+	expect(await readUngated(undefined)).toBe("unset");
+	expect(await readUngated("12")).toBe("12");
 });
 
 test("gate refuses reservations that are not positive counts and sizes", async () => {

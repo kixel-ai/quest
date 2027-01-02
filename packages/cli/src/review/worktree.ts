@@ -1,14 +1,15 @@
 // A reviewer borrows Git objects from the caller, never its repository configuration or working files.
 
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { git } from "../sys/git";
 import { nativeRealpath } from "../sys/path";
-import { alive } from "../sys/program";
+import { alive } from "../sys/supervise";
 import { remoteGit, worktreeEnvironment } from "./base";
 import { ReviewRefusal } from "./errors";
 import { emptyTree } from "./history";
-import { withScratch } from "./scratch";
+import { fetchScope, withScratch } from "./scratch";
 
 /** The remotes a partial clone fetches its missing objects from. */
 const promisors = (root: string) =>
@@ -120,9 +121,18 @@ export async function isolatedSnapshot<T>(
 
 /** Delete the private refs that killed fetches left in this clone. */
 export function reapRefs(root: string): void {
-	const refs = git(root, ["for-each-ref", "--format=%(refname)", "refs/quest/base", "refs/quest/fetch"]);
+	const scope = fetchScope();
+	const refs = git(root, [
+		"for-each-ref",
+		"--format=%(refname)",
+		`refs/quest/base/${scope}`,
+		`refs/quest/fetch/${scope}`,
+	]);
 	for (const ref of refs.split("\n")) {
-		const pid = Number(/^refs\/quest\/(?:base|fetch)\/(\d+)(?:-|$)/.exec(ref)?.[1]);
-		if (pid && !alive(pid)) git(root, ["update-ref", "-d", ref], { hooks: false });
+		const pid = Number(
+			/^refs\/quest\/(?:base|fetch)\/[0-9a-f]{16}\/(\d+)-[a-z0-9-]+(?:\/(?:base|head))?$/.exec(ref)?.[1],
+		);
+		if (Number.isSafeInteger(pid) && pid > 0 && !alive({ host: hostname(), pid }))
+			git(root, ["update-ref", "-d", ref], { hooks: false });
 	}
 }

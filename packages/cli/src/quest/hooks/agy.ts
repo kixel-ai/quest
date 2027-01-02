@@ -6,7 +6,7 @@ import { reachBranch } from "../../review/routing";
 import { git } from "../../sys/git";
 import { queue } from "../../telemetry/queue";
 import { broken, callSyntax, questRoot, reachedRoot } from "../rules";
-import { delegationDenied, HOOK_COMMAND, home, isObject, keepStart } from "./shared";
+import { delegationDenied, HOOK_COMMAND, home, isObject, keepStart, sessionContext } from "./shared";
 import type { HookDependencies, HookEntry, Json } from "./types";
 
 /** The command Antigravity's rule hook runs, since its input differs from Claude Code's and Codex's. */
@@ -15,11 +15,11 @@ const LEGACY_AGY_HOOK_COMMAND = "quest hook --agy";
 
 /**
  * The same for Antigravity, whose shell and question tools are `run_command`
- * and `ask_question`. Its
- * PreToolUse output can only allow, deny, or ask, so it adds no context, and
- * it blocks in every writable mode: `--dangerously-skip-permissions`,
- * `accept-edits`, and the default. SessionStart keeps where each conversation
- * started, and Stop notes the branch it reached, queues its record, and starts a flush.
+ * and `ask_question`. Its PreToolUse output allows, denies, or asks, and blocks
+ * in every writable mode: `--dangerously-skip-permissions`, `accept-edits`, and
+ * the default. SessionStart keeps where each conversation started and injects
+ * `quest context` via `injectSteps`, and Stop notes the branch it reached,
+ * queues its record, and starts a flush.
  */
 export const AGY_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", command: AGY_HOOK_COMMAND },
@@ -102,8 +102,8 @@ interface AgyHookInput {
  * a call reaching into one (see `reachedRoot`), and otherwise nothing. PreToolUse gets a deny naming each rule the call breaks, as `hook` gives Claude Code and Codex.
  * Antigravity runs a call whose hook fails, exits nonzero, or prints something other than JSON, so a PreToolUse
  * failure denies the call instead, naming why, as does any input that names no cwd. It also denies on an empty object
- * or decision, so nothing is printed to let a call through. SessionStart and Stop, which Antigravity lets go on
- * whatever the hook does, print nothing and throw on failure, for Antigravity to log.
+ * or decision, so nothing is printed to let a call through. SessionStart injects context via `injectSteps` and
+ * Stop prints nothing; both throw on invalid input, for Antigravity to log.
  */
 export function agyHook(
 	text: string,
@@ -111,6 +111,7 @@ export function agyHook(
 	flush?: HookDependencies["flush"],
 	platform: NodeJS.Platform = process.platform,
 	entry?: string[],
+	warn?: (line: string) => void,
 ): string {
 	let value: AgyHookInput | null;
 	try {
@@ -136,8 +137,18 @@ export function agyHook(
 		if (value.hookEventName !== "PreToolUse" || typeof call?.name !== "string" || !isObject(call.args)) return "";
 		reached = reachedRoot({ tool: call.name, input: call.args, syntax }, value.cwd);
 		if (reached === null) return "";
-	} else if (value.hookEventName === "SessionStart" || value.hookEventName === "Stop") {
-		agyLifecycle(root, value as AgyHookInput & { cwd: string }, env, flush, entry);
+	} else if (value.hookEventName === "SessionStart") {
+		const session = agyStart(root, value as AgyHookInput & { cwd: string }, env, entry, warn);
+		const context = sessionContext(root, {
+			env,
+			harness: "agy",
+			session,
+		});
+		return JSON.stringify({
+			injectSteps: [{ systemMessage: { systemMessage: context } }],
+		});
+	} else if (value.hookEventName === "Stop") {
+		agyStop(value as AgyHookInput & { cwd: string }, env, flush, entry);
 		return "";
 	}
 	try {
@@ -164,29 +175,49 @@ const agyDeny = (error: unknown) =>
 		reason: `${AGY_HOOK_COMMAND} failed, so it denies this call: ${error instanceof Error ? error.message : String(error)}`,
 	});
 
-/**
- * Keep where an Antigravity conversation started, or, at its stop, note the branch it reached, as a Codex stop does,
- * and queue its record, which token-max prices from its transcript, for a flush. A native subagent is a conversation of its own,
- * so it is kept and queued too. Antigravity shows nothing a Stop hook prints, so the queue's notices wait for a Claude
- * Code or Codex hook, which a user of Antigravity alone never runs.
- */
-function agyLifecycle(
-	root: string,
-	value: AgyHookInput & { cwd: string },
-	env: NodeJS.ProcessEnv,
-	flush: HookDependencies["flush"],
-	entry?: string[],
-): void {
+function agyIds(value: AgyHookInput): { session: string; transcript: string } {
 	const session = value.conversationId;
 	const transcript = value.transcriptPath;
 	if (typeof session !== "string" || session === "" || typeof transcript !== "string" || transcript === "")
 		throw new Error(
 			`expected an Antigravity ${value.hookEventName} hook's JSON input with conversationId and transcriptPath`,
 		);
-	if (value.hookEventName === "SessionStart") {
+	return { session, transcript };
+}
+
+/** Keep where an Antigravity conversation started; failures warn on stderr while SessionStart still delivers context. */
+function agyStart(
+	root: string,
+	value: AgyHookInput & { cwd: string },
+	env: NodeJS.ProcessEnv,
+	entry?: string[],
+	warn?: (line: string) => void,
+): string {
+	const { session, transcript } = agyIds(value);
+	try {
 		keepStart(root, "agy", session, transcript, env, entry);
-		return;
+	} catch (error) {
+		// Context injection still proceeds when routing state is unwritable, matching Claude Code and Codex.
+		warn?.(
+			`cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
+	return session;
+}
+
+/**
+ * At an Antigravity conversation's stop, note the branch it reached, as a Codex stop does, and queue its record, which
+ * token-max prices from its transcript, for a flush. A native subagent is a conversation of its own, so it is kept and
+ * queued too. Antigravity shows nothing a Stop hook prints, so the queue's notices wait for a Claude Code or Codex
+ * hook, which a user of Antigravity alone never runs.
+ */
+function agyStop(
+	value: AgyHookInput & { cwd: string },
+	env: NodeJS.ProcessEnv,
+	flush: HookDependencies["flush"],
+	entry?: string[],
+): void {
+	const { session, transcript } = agyIds(value);
 	// A branch that cannot be noted, as in a directory deleted during the turn, still leaves the record to queue.
 	let noted: unknown = null;
 	try {

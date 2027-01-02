@@ -12,6 +12,15 @@ export const sessionName = `multiIf(mapContains(names, id), names[id], holders[r
 /** Cap the sum of model charges at the session's recorded total. */
 export const spendScale = "if(recorded > cost, cost / recorded, 1) AS scale";
 
+/** Each cost part bills one pool. Unattributed agy dollars bill neither, but invalidate both pools' hourly fits. */
+export function subscriptionPools(period: "daily" | "hourly") {
+	const unnamed = period === "hourly" ? "['gemini', 'antigravity_claude_gpt']" : "[]";
+	return `multiIf(harness IN ('codex', 'claude', 'grok'), [harness],
+		harness = 'agy', multiIf(tupleElement(part, 1) IS NULL, ${unnamed},
+			startsWith(tupleElement(part, 1), 'gemini'), ['gemini'], ['antigravity_claude_gpt']),
+		[])`;
+}
+
 /** Both consumers choose their own activity window, ranking and limit. */
 export const openPullSpend = `WITH (SELECT names FROM v_repository_lookup) AS names,
 	(SELECT holders FROM v_repository_lookup) AS holders,

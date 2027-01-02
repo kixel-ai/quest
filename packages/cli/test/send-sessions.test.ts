@@ -635,11 +635,11 @@ test("an Antigravity conversation its hooks kept is sent on its branch from toke
 			JSON.stringify({ conversationId, workspacePaths: [root], transcriptPath: path, hookEventName, cwd: root }),
 			env,
 		);
-	expect(event("SessionStart")).toBe("");
+	expect(JSON.parse(event("SessionStart")).injectSteps).toHaveLength(1);
 	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "quest/m0/a"]);
 	expect(event("Stop")).toBe("");
 	// A native subagent is a conversation of its own, with hooks of its own.
-	expect(event("SessionStart", "child")).toBe("");
+	expect(JSON.parse(event("SessionStart", "child")).injectSteps).toHaveLength(1);
 	expect(event("Stop", "child")).toBe("");
 	const routing: Routing = {
 		size: "L",

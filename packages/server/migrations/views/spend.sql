@@ -98,8 +98,8 @@ COMMENT 'Subscription quota readings per seat window with positive burn since th
 -- realized seat $ (each seat's monthly price prorated over the day's calendar month, counted once per seat and split
 -- over the pools it supplies by their weekly burn, evenly on a day with none), and the API list-price $ of sessions on
 -- the pool's harness (agy split by model family). Sessions name no seat, so the join is pool-wide. An unpriced seat
--- leaves the pool's $ NULL rather than partial, as does an agy session's cost its models leave unattributed for API $
--- completeness. `coverage` is the share of the day's five-minute ticks with a weekly reading of the pool's seats.
+-- leaves the pool's $ NULL. An agy session with unattributed cost marks only the pools its named parts reach
+-- incomplete. A wholly unnamed session reaches neither. `coverage` is the share of five-minute ticks with a reading.
 CREATE OR REPLACE VIEW v_subscription_cost AS
 WITH
 	weekly AS (
@@ -122,9 +122,7 @@ WITH
 	),
 	api AS (
 		SELECT toDate(start) AS day,
-			multiIf(harness != 'agy', harness,
-				startsWith(ifNull(tupleElement(part, 1), ''), 'gemini'), 'gemini',
-				tupleElement(part, 1) IS NOT NULL, 'antigravity_claude_gpt', '') AS pool,
+			arrayJoin({{subscriptionPools}}) AS pool,
 			sum(tupleElement(part, 2)) AS api_usd, min(complete) AS api_complete
 		FROM (
 			WITH arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, {{spendScale}}
@@ -134,7 +132,6 @@ WITH
 			FROM v_priced_sessions WHERE harness IN ('codex', 'claude', 'agy', 'grok')
 		) ARRAY JOIN parts AS part
 		GROUP BY day, pool
-		HAVING pool != ''
 	)
 SELECT p.day AS day, provider, p.pool AS pool, count() AS accounts, sum(burn) AS weekly_burn_percent,
 	if(count(capacity) = count(), sum(ifNull(capacity, 0)), NULL) AS capacity_usd,

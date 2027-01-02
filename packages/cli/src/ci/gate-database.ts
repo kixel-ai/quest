@@ -7,8 +7,21 @@ import { lockedSync } from "../sys/state-io";
 const codeOf = (error: unknown) => String((error as { code?: unknown }).code);
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const corrupt = (error: unknown) => /^SQLITE_(CORRUPT|NOTADB)/.test(codeOf(error));
+const busy = (error: unknown) => /^SQLITE_BUSY(?:_|$)/.test(codeOf(error));
 /** Whether the open file is no longer the one at its path. */
 const replaced = (error: unknown) => ["SQLITE_IOERR_VNODE", "SQLITE_READONLY_DBMOVED"].includes(codeOf(error));
+
+/** Per-attempt SQLite busy wait, short enough for `run()` to retry with jitter without hiding a long lock. */
+const BUSY_TIMEOUT_MS = 500;
+/** Total wall-clock retry budget for transient SQLite contention before failing loudly. */
+const BUSY_BUDGET_MS = 5_000;
+const pause = (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Bounded jittered retry delay in milliseconds for transient SQLite contention. */
+export function busyBackoff(attempt: number, random = Math.random): number {
+	const base = Math.min(200, 10 * 2 ** Math.min(attempt, 5));
+	return Math.max(1, Math.round(base * (0.5 + random())));
+}
 
 /** A private WAL database, opened on first use and reopened if another process replaces it. */
 export abstract class GateDatabase {
@@ -36,15 +49,37 @@ export abstract class GateDatabase {
 		open?.database.close();
 	};
 
-	/** `action`'s result, retried once on a new connection when the file was moved, or was damaged and set aside. */
+	/**
+	 * `action`'s result, retrying bounded jittered backoff on transient `SQLITE_BUSY*` contention,
+	 * and once on a new connection when the file was moved or damaged and set aside.
+	 */
 	protected run<T>(action: (database: Database) => T): T {
-		try {
-			return action(this.#connect());
-		} catch (error) {
-			if (corrupt(error)) this.#quarantine(error);
-			else if (replaced(error)) this.#disconnect();
-			else throw error;
-			return action(this.#connect());
+		const deadline = performance.now() + BUSY_BUDGET_MS;
+		let attempt = 0;
+		let recovered = false;
+		for (;;) {
+			try {
+				return action(this.#connect());
+			} catch (error) {
+				if (!recovered && corrupt(error)) {
+					recovered = true;
+					this.#quarantine(error);
+					continue;
+				}
+				if (!recovered && replaced(error)) {
+					recovered = true;
+					this.#disconnect();
+					continue;
+				}
+				if (busy(error)) {
+					const remaining = deadline - performance.now();
+					if (remaining > 0) {
+						pause(Math.min(remaining, busyBackoff(attempt++)));
+						continue;
+					}
+				}
+				throw error;
+			}
 		}
 	}
 
@@ -76,7 +111,7 @@ export abstract class GateDatabase {
 			throw error;
 		}
 		try {
-			database.run("PRAGMA busy_timeout = 5000");
+			database.run(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
 			database.run("PRAGMA synchronous = NORMAL");
 			const version = database.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
 			if (version === this.version) return database;

@@ -5,7 +5,7 @@ import { COMMAND_CPUS, gate, LIGHT_CPUS, LIGHT_MEMORY } from "./gate";
 import type { JsPackage } from "./js-workspace";
 import { isTestEntry } from "./task-cache";
 import type { commands } from "./test-runtime";
-import type { Batch, Scheduler } from "./test-scheduler";
+import { type Batch, canBackfill, type Scheduler } from "./test-scheduler";
 import type { TestIO, Unit } from "./test-types";
 import { leasedWorkers, workerShare } from "./test-workers";
 
@@ -98,7 +98,7 @@ function prefixed(
 	};
 }
 
-/** Run one batch. Admission releases the waiter before the command completes. A heavy one first waits for `turn`. */
+/** Run one batch. Admission releases the waiter before the command completes. A heavy one first waits for its turn. */
 export async function runBatch(
 	top: string,
 	io: TestIO,
@@ -106,7 +106,7 @@ export async function runBatch(
 	queued: Batch,
 	cancel: Canceller,
 	workers: number | undefined,
-	turn: Promise<void> | undefined,
+	onHeavy: () => Promise<void> | undefined,
 	onAdmit: () => Scheduler,
 	request: () => void,
 ) {
@@ -129,12 +129,7 @@ export async function runBatch(
 		run: {
 			cwd: top,
 			env,
-			heavy: () => {
-				// Sizing happens before gate's first await. A learned peak can move this request into the heavy queue,
-				// leaving the light slot free for the next one to ask.
-				queued.backfill = false;
-				return turn;
-			},
+			heavy: () => onHeavy(),
 			...(process.platform === "win32" && !("develop" in runtime) ? { childEnv: task.environment } : {}),
 			cancel,
 			tree: () => worktree(top),
@@ -151,7 +146,9 @@ export async function runBatch(
 				if (grant) queued.cpus = grant.grantedCpus;
 				const state = onAdmit();
 				const { admitted } = state;
-				const pending = [...state.waiting, ...state.ready];
+				const pending = [...state.waiting, ...state.ready].map((batch) =>
+					canBackfill(state, batch) === batch.backfill ? batch : { ...batch, backfill: false },
+				);
 				const share =
 					workers === undefined
 						? leasedWorkers(

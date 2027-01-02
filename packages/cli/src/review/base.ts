@@ -8,6 +8,8 @@ import { ReviewFailure, ReviewInputError } from "./errors";
 import { pinOf } from "./pins";
 import { ABORT_GRACE_MS } from "./process";
 import { gitNull } from "./sandbox-env";
+import { fetchScope } from "./scratch";
+import { recordReadablePull } from "./state";
 import type { ReviewOptions } from "./types";
 
 /** `env` for the review directory, where no shell launched should source a hook from the calling shell. */
@@ -95,7 +97,7 @@ export async function fetchBase(
 		ref = `origin/${match[1]}`;
 	}
 	const { remote, branch } = parseBase(context, ref);
-	const pinned = `refs/quest/base/${process.pid}-${randomUUID()}`;
+	const pinned = `refs/quest/base/${fetchScope()}/${process.pid}-${randomUUID()}`;
 	// A fetch that fails on the tracking ref can still have written the private one, so cleanup covers the fetch.
 	try {
 		await remoteGit(
@@ -127,7 +129,7 @@ export async function fetchPull(
 	const { root } = context;
 	const { remote, branch } = parseBase(context, pull.ref);
 	git(root, ["check-ref-format", `refs/heads/${branch}`]);
-	const pin = `refs/quest/fetch/${process.pid}-${randomUUID()}`;
+	const pin = `refs/quest/fetch/${fetchScope()}/${process.pid}-${randomUUID()}`;
 	const flags = Object.entries(NO_HOOKS).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
 	const local = (...args: string[]) => git(root, [...flags, ...args]);
 	try {
@@ -155,8 +157,10 @@ export async function fetchPull(
 				"head changed, rerun",
 				`PR ${pull.number} moved: GitHub named ${pull.head}, fetched ${head}; review it again`,
 			);
-		local("update-ref", pinOf(pull, head), head);
-		local("update-ref", `refs/quest/pr/${pull.number}`, head);
+		await recordReadablePull(local("rev-parse", "--path-format=absolute", "--git-common-dir"), pull, signal, () => {
+			local("update-ref", pinOf(pull, head), head);
+			local("update-ref", `refs/quest/pr/${pull.number}`, head);
+		});
 		return { ref: pull.ref, sha };
 	} finally {
 		local("update-ref", "-d", `${pin}/base`);

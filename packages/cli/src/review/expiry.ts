@@ -1,106 +1,136 @@
-// A clone can drop a merged PR's log once no continuing review can reach it.
+// A clone can drop a retired PR's log once no continuing review can reach it.
 
-import { existsSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../sys/git";
 import { acquire, Busy, unlock } from "../sys/state-io";
-import { parseState, sessionPath } from "./state";
-import { type PostedOn, type PullState, pullKey, samePull } from "./types";
-import { digest, record } from "./values";
+import { CLOCK } from "./missing";
+import { parseRecords, sessionPath } from "./state";
+import { type PostedOn, pullKey, samePull, seatKey } from "./types";
 
-// Two weeks for older binaries sharing this clone to finish with formats v3 cannot resume (#3106).
-const LEGACY_MS = 14 * 24 * 60 * 60 * 1000;
+// Two weeks for older binaries sharing this clone to finish with obsolete layouts (#3106).
+export const LEGACY_MS = 14 * 24 * 60 * 60 * 1000;
 
 interface Saved {
 	heads: string[];
-	id?: string;
-	continuedFrom?: string;
+	parent?: string;
 	pull?: PostedOn;
-	last?: string;
+	targets?: string[];
 	legacy?: boolean;
-	pins?: { head: string; pull: PostedOn }[];
 }
 
-/** Verify the PR against the filename, in either of the store's two namespaces. */
-function owned(common: string, path: string, pull: PostedOn) {
-	return (
-		/^[\w-]+\/[\w.-]+$/.test(pull.repository) &&
-		[false, true].some((own) => path === sessionPath(common, pullKey(pull), own))
-	);
+/** Track only the floor, the preceding PR and heads a seat may resume. Do not replay findings or outcomes. */
+function metadata(common: string, path: string, own: boolean, value: unknown, aged: boolean): Saved {
+	let pull: PostedOn | undefined;
+	let parent: PostedOn | undefined;
+	let floor: string | undefined;
+	let branch: string | undefined;
+	const seats = new Map<string, string>();
+	const records = parseRecords(value);
+	for (const row of records) {
+		if (row.kind === "posted" || row.kind === "externalSettled") continue;
+		if (row.kind === "reset") {
+			seats.clear();
+			continue;
+		}
+		if (row.kind !== "accept") {
+			const { round } = row;
+			if (row.kind === "round") branch = row.round.branch;
+			if (round.seat === undefined && !row.alone) {
+				const spare = row.unneeded;
+				for (const key of seats.keys()) if (!spare || key !== `${spare.harness} ${spare.seat}`) seats.delete(key);
+			}
+			seats.set(seatKey(round), round.head);
+			if (round.seat !== undefined) continue;
+			floor = round.head;
+		} else floor = row.moved?.head ?? row.head;
+		if (row.pull) {
+			if (pull && !samePull(pull, row.pull)) parent = pull;
+			pull = row.pull;
+		}
+	}
+	const last = records.at(-1)!;
+	if (!floor || last.kind === "reset" || last.kind === "externalSettled") throw new Error("incomplete review");
+	const heads = [floor, ...seats.values()];
+	const key = pull ? pullKey(pull) : branch;
+	const flat = !own && key !== undefined && path === sessionPath(common, `own:${key}`);
+	// A replacement protects the predecessor in the same layout, even if that log has since advanced.
+	const previous = parent && sessionPath(common, (flat ? "own:" : "") + pullKey(parent), own);
+	if (pull && !/^[\w-]+\/[\w.-]+$/.test(pull.repository)) return { heads, parent: previous };
+	// No current store resumes flat own logs. Only their age, locks and remaining references matter.
+	if (!pull || flat) return { heads, parent: previous, legacy: flat && aged };
+	const owned = path === sessionPath(common, pullKey(pull), own);
+	return { heads, parent: previous, pull: owned ? pull : undefined };
 }
 
-/** Before #3103 pins named only a SHA. Take ownership evidence from a snapshot's floor or a log's own rounds,
- * never from arbitrary SHAs mentioned in the file (base, merge base, findings, or a different PR's history). */
-function legacyPins(common: string, path: string, value: unknown) {
-	const current = path.replace(/(?:\.v2)?\.json$/, ".v3.json");
-	return (Array.isArray(value) ? value : [value]).flatMap((item) => {
-		const row = record(item);
-		const round = row?.kind === "round" || row?.kind === "stamp";
-		const entry = record(round ? row.round : row?.floor);
-		const head = entry?.head;
-		const at = record(round ? row.pull : entry?.pull);
-		const repository = at?.repository;
-		const number = at?.number;
-		if (
-			typeof head !== "string" ||
-			typeof repository !== "string" ||
-			typeof number !== "number" ||
-			!Number.isSafeInteger(number) ||
-			number < 1
-		)
-			return [];
-		const pull = { repository, number };
-		if (!owned(common, current, pull)) return [];
-		const pins = [{ head, pull }];
-		// Snapshot rounds name no PR of their own. After a replacement they could belong to its predecessor.
-		if (!round && row?.continuedFrom === undefined && Array.isArray(row?.sessions)) {
-			for (const session of row.sessions) {
-				const saved = record(session);
-				const posted = record(saved?.posted);
-				if (posted && (posted.repository !== repository || posted.number !== number)) continue;
-				const rounds = Array.isArray(saved?.rounds) ? saved.rounds : [];
-				for (const review of [...rounds, saved?.last]) {
-					const sha = record(review)?.head;
-					if (typeof sha === "string") pins.push({ head: sha, pull });
-				}
+/** Unknown files and checkpoints still protect every object they mention. */
+function read(common: string, name: string, path: string, own: boolean, aged: boolean): Saved {
+	const text = readFileSync(path, "utf8");
+	try {
+		if (name.endsWith(".v3.json")) return metadata(common, path, own, JSON.parse(text), aged);
+		if (/^[0-9a-f]{16}\.v3\.json\.last$/.test(name)) {
+			const key: unknown = JSON.parse(text);
+			if (typeof key === "string" && /^pr:[\w-]+\/[\w.-]+#[1-9]\d*$/.test(key)) {
+				const targets = [sessionPath(common, key, own)];
+				// An older binary may still have a flat own pointer. It can never point into the new directory.
+				if (!own) targets.push(sessionPath(common, `own:${key}`));
+				return { heads: [], targets };
 			}
 		}
-		return pins;
-	});
+	} catch {
+		// An unreadable log cannot establish ownership.
+	}
+	return {
+		heads: text.match(/\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/g) ?? [],
+		legacy: !own && aged && /^[0-9a-f]{16}(?:\.v2)?\.json(?:\.last)?$/.test(name),
+	};
 }
 
-/** Only the store's exact filenames are candidates. Checkpoints and unknown formats still protect their heads. */
-function read(common: string, name: string, path: string): Saved {
-	const text = readFileSync(path, "utf8");
-	const legacy =
-		/^[0-9a-f]{16}(?:\.v2)?\.json(?:\.last)?$/.test(name) && Date.now() - statSync(path).mtimeMs > LEGACY_MS;
-	const mentioned = () => text.match(/\b[0-9a-f]{40}(?:[0-9a-f]{24})?\b/g) ?? [];
-	try {
-		const value: unknown = JSON.parse(text);
-		if (legacy) return { heads: mentioned(), legacy, pins: legacyPins(common, path, value) };
-		if (/^[0-9a-f]{16}\.v3\.json\.last$/.test(name))
-			return { heads: [], last: typeof value === "string" ? value : undefined };
-		const { sessions, floor, records, continuedFrom } = parseState(value);
-		const heads = [floor.head, ...sessions.map(({ last }) => last.head)];
-		if (!/^[0-9a-f]{16}\.v3\.json$/.test(name)) return { heads };
-		const pull = floor.pull;
-		return {
-			heads,
-			id: digest(JSON.stringify(records)),
-			continuedFrom,
-			pull: pull && owned(common, path, pull) ? pull : undefined,
-		};
-	} catch {
-		return { heads: mentioned(), legacy };
+type Files = Map<string, Saved & { version: string }>;
+
+function versionOf(stat: import("node:fs").BigIntStats) {
+	return [stat.dev, stat.ino, stat.size, stat.ctimeNs, stat.mtimeNs].join(":");
+}
+
+/** Writers replace files atomically. Reuse unchanged metadata on the locked scan after the forge call. */
+function scan(common: string, before?: Files) {
+	const files: Files = new Map();
+	const clocks = new Set<string>();
+	for (const own of [false, true]) {
+		const dir = join(common, "quest", "review", own ? "own" : "");
+		if (!existsSync(dir)) continue;
+		for (const entry of readdirSync(dir, { withFileTypes: true })) {
+			if (!entry.isFile()) continue;
+			const path = join(dir, entry.name);
+			if (!own && entry.name.endsWith(CLOCK) && /^[0-9a-f]{16}\.v3\.json$/.test(entry.name.slice(0, -CLOCK.length))) {
+				clocks.add(path.slice(0, -CLOCK.length));
+				continue;
+			}
+			try {
+				const stat = statSync(path, { bigint: true });
+				const version = versionOf(stat);
+				const prior = before?.get(path);
+				files.set(
+					path,
+					prior?.version === version
+						? prior
+						: { version, ...read(common, entry.name, path, own, Date.now() - Number(stat.mtimeMs) > LEGACY_MS) },
+				);
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+		}
 	}
+	return { files, clocks };
 }
 
 /** sessionBranch can key a checkout by its local name or by branch.<local>.merge, even without a tracking ref. */
 function liveBranches(root: string, common: string) {
 	const branches = new Set(git(root, ["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"]).split("\n"));
-	const paths = new Map<string, boolean>();
+	const paths = new Set<string>();
 	const add = (branch: string) => {
-		for (const own of [false, true]) paths.set(`${sessionPath(common, branch, own)}.last`, own);
+		for (const own of [false, true]) paths.add(`${sessionPath(common, branch, own)}.last`);
+		paths.add(`${sessionPath(common, `own:${branch}`)}.last`);
 	};
 	for (const branch of branches) add(branch);
 	const merges = git(root, ["config", "-z", "--get-regexp", "^branch\\..*\\.merge$"]);
@@ -124,6 +154,39 @@ function tryLock(lock: string) {
 	}
 }
 
+/** Lock even absent logs, including a pin left behind by a review that died before its first save. */
+export function lockLogs(paths: string[]) {
+	const locks = new Map<string, string>();
+	const release = () => {
+		for (const [lock, token] of locks) unlock(lock, token);
+	};
+	try {
+		for (const path of paths) {
+			const lock = lockOf(path);
+			if (locks.has(lock)) continue;
+			const token = tryLock(lock);
+			if (!token) {
+				release();
+				return;
+			}
+			locks.set(lock, token);
+		}
+		return release;
+	} catch (error) {
+		release();
+		throw error;
+	}
+}
+
+export function pullLogs(common: string, key: string) {
+	return [sessionPath(common, key), sessionPath(common, key, true), sessionPath(common, `own:${key}`)];
+}
+
+export function lockPull(common: string, key: string) {
+	mkdirSync(join(common, "quest", "review", "own"), { recursive: true });
+	return lockLogs(pullLogs(common, key));
+}
+
 /** A crashed review can leave its lock behind. Let the store reclaim it before deciding the log is busy. */
 function available(path: string) {
 	const lock = lockOf(path);
@@ -134,96 +197,85 @@ function available(path: string) {
 	return true;
 }
 
-/**
- * Plan once assuming every candidate merged, then again under lock with the actual answers. In either case the
- * retained files determine which heads a next round would diff against, including each session's own last head.
- */
-export function expiryPlan(root: string, common: string, eligible: (path: string, file: Saved) => boolean = available) {
-	const dir = join(common, "quest", "review");
-	const files = new Map<string, Saved>();
+const logOf = (path: string) => path.replace(/\.v3\.(?:seats\.json|shown)$/, ".v3.json");
+
+/** First assume all candidates merged. Under lock, changed, newly arrived and busy files are roots too. */
+export function expiryPlan(
+	root: string,
+	common: string,
+	before?: Files,
+	eligible: (path: string, file: Saved) => boolean = available,
+) {
+	const { files, clocks } = scan(common, before);
 	const remove = new Map<string, Saved>();
 	const heads = new Set<string>();
-	const owners = new Map<string, PostedOn | null>();
-	if (!existsSync(dir)) return { remove, heads, owners };
-	for (const entry of readdirSync(dir, { withFileTypes: true })) {
-		if (!entry.isFile()) continue;
-		const path = join(dir, entry.name);
-		try {
-			files.set(path, read(common, entry.name, path));
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-		}
-	}
-	const live = [...files.values()].some((file) => file.last) ? liveBranches(root, common) : new Map<string, boolean>();
-	const stale = new Map<string, string>();
-	const protectedPaths = new Set<string>();
-	for (const [path, file] of files) {
-		if (!file.last) continue;
-		const own = live.get(path);
-		if (own !== undefined) protectedPaths.add(sessionPath(common, file.last, own));
-		else if (eligible(path, file)) stale.set(path, file.last);
-		// A locked branch can still be using either namespace. Its digest alone doesn't say which.
-		else for (const own of [false, true]) protectedPaths.add(sessionPath(common, file.last, own));
-	}
-
-	const byDigest = new Map<string, string[]>();
+	const live = [...files.values()].some((file) => file.targets) ? liveBranches(root, common) : new Set<string>();
 	const keep = new Set<string>();
 	for (const [path, file] of files) {
-		if (file.id) {
-			const paths = byDigest.get(file.id) ?? [];
-			paths.push(path);
-			byDigest.set(file.id, paths);
+		if (file.targets) {
+			if (live.has(path) || !eligible(path, file)) for (const target of file.targets) keep.add(target);
+			else remove.set(path, file);
 		}
-		if ((file.pull || file.legacy) && !protectedPaths.has(path) && eligible(path, file)) remove.set(path, file);
-		else if (file.continuedFrom) keep.add(file.continuedFrom);
+		if ((file.pull || file.legacy) && eligible(path, file)) remove.set(path, file);
+		else if (file.parent) keep.add(file.parent);
+		if (before && before.get(path) !== file && logOf(path) !== path) keep.add(logOf(path));
 	}
-	// Iterating a Set visits newly added predecessors, once each, including across a chain of merged PRs.
-	for (const id of keep) {
-		for (const path of byDigest.get(id) ?? []) {
-			remove.delete(path);
-			const parent = files.get(path)!.continuedFrom;
-			if (parent) keep.add(parent);
-		}
+	// Iterating a Set visits newly added predecessors once each.
+	for (const path of keep) {
+		remove.delete(path);
+		const parent = files.get(path)?.parent;
+		if (parent) keep.add(parent);
 	}
-	for (const [path, key] of stale) {
-		if ([false, true].some((own) => remove.has(sessionPath(common, key, own)))) remove.set(path, files.get(path)!);
+	for (const [path, file] of remove) {
+		if (file.targets?.some((target) => files.has(target) && !remove.has(target))) remove.delete(path);
 	}
 	for (const [path, file] of files) {
-		// A checkpoint and finding list belong to the same locked PR as their log.
-		const log = path.replace(/\.v3\.(?:seats\.json|shown)$/, ".v3.json");
-		if (log !== path && remove.get(log)?.pull) remove.set(path, file);
-		if (!remove.has(path)) {
-			for (const head of file.heads) heads.add(head);
-			continue;
-		}
-		for (const { head, pull } of file.pins ?? []) {
-			const prior = owners.get(head);
-			owners.set(head, prior === undefined || (prior && samePull(prior, pull)) ? pull : null);
-		}
+		const log = logOf(path);
+		if (log !== path && remove.has(log)) remove.set(path, file);
+		if (!remove.has(path)) for (const head of file.heads) heads.add(head);
 	}
-	return { remove, heads, owners };
+	return { files, remove, heads, clocks };
 }
 
-/** Never wait for a review, or hold any lock over a forge call. A writer also locks the PR it continues. */
-export function expire(root: string, common: string, candidates: Map<string, Saved>, states: Map<string, PullState>) {
+/** Retired PRs are locked by the caller. Recheck reachability with their branch pointers locked too. */
+export function expire(
+	root: string,
+	common: string,
+	plan: ReturnType<typeof expiryPlan>,
+	retired: ReadonlySet<string>,
+) {
+	// A retired PR's three locks also cover its pre-move flat log.
+	const held = new Set([...retired].flatMap((key) => pullLogs(common, key)));
 	const locks = new Map<string, string>();
 	try {
-		for (const [path, { pull, legacy, last }] of candidates) {
-			if (pull ? states.get(pullKey(pull)) !== "MERGED" : !legacy && !last) continue;
+		for (const [path, { legacy, targets }] of plan.remove) {
+			if (!legacy && !targets) continue;
 			const lock = lockOf(path);
-			if (locks.has(lock)) continue;
+			if (held.has(path) || locks.has(lock)) continue;
 			const token = tryLock(lock);
 			if (token) locks.set(lock, token);
 		}
-		// A review may have saved a new log or a pointer while we asked the forge. Rebuild the graph with every
-		// changed, newly arrived or busy file as a root, after taking all the locks needed for the deletions.
-		const plan = expiryPlan(root, common, (path, file) => {
-			if (file.pull && states.get(pullKey(file.pull)) !== "MERGED") return false;
-			const before = candidates.get(path);
-			return locks.has(lockOf(path)) && before !== undefined && before.id === file.id && before.last === file.last;
-		});
-		for (const path of plan.remove.keys()) unlinkSync(path);
-		return plan;
+		const kept = expiryPlan(
+			root,
+			common,
+			plan.files,
+			(path, file) => plan.remove.get(path) === file && (held.has(path) || locks.has(lockOf(path))),
+		);
+		for (const path of kept.remove.keys()) unlinkSync(path);
+		// Ref deletion reacquires only one PR's locks. A new log or checkpoint in that gap wins.
+		return {
+			heads: kept.heads,
+			changed(key: string) {
+				for (const path of pullLogs(common, key)) {
+					const prefix = path.slice(0, -".json".length);
+					for (const file of [path, `${prefix}.seats.json`, `${prefix}.shown`]) {
+						const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+						if (stat && (kept.remove.has(file) || kept.files.get(file)?.version !== versionOf(stat))) return true;
+					}
+				}
+				return false;
+			},
+		};
 	} finally {
 		for (const [lock, token] of locks) unlock(lock, token);
 	}

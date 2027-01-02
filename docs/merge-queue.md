@@ -96,13 +96,26 @@ failed attempts at least a minute apart. A GitHub outage (a 5xx, a rate limit
 or a failed connection) is retried every minute and never counts as one.
 
 The watcher also files the merge branch's red release-gating
-suites, keeping its state in `red.json`. Each pass ignores cancelled and skipped runs, then reads the newest completed
-`schedule` run of each workflow on the merge branch from the last week, and
-each failed attempt it has not read before: the `quest: <unit> failed` lines
-in its failed jobs' logs, mapped to the `quest.toml` tests of the revision it
-ran, name the failing suites, with the tests their output or junit reports
-name, a workspace task's output naming its task. Only a test that gates a
-release counts, so a `weekly` test, one setting
+suites, keeping its state in `red.json`. Each pass reads the last week's
+`schedule` runs on the merge branch in one listing, ignores cancelled and
+skipped completed runs, and inspects the newest non-cancelled, non-skipped
+completed run of each workflow when it failed (plus any previously tracked
+in-progress attempt that finishes failed), alongside the newest `in_progress`
+run of each workflow (bounding job polls of in-progress runs by `updated_at`
+changes and a five-minute fallback interval):
+each completed failed job not yet read maps its `quest: <unit> failed` log
+lines to the `quest.toml` tests of the revision it ran, naming the failing
+suites and the tests their output or junit reports name, a workspace task's
+output naming its task. Because failed jobs are inspected before a run finishes,
+a scheduled job running a release-gating suite must not rely on job-level
+`continue-on-error`. A late-completing failed job is suppressed only when its
+`(os, arch)` is unambiguously identified (from `quest: suite-result v1` or
+explicit job/manifest constraints) and a newer completed run of the same
+workflow on a strict descendant commit that is an ancestor of the base already
+verified a green pass on that same `(suite, os, arch)` with no failing,
+unattributed, or cancelled sibling job on a compatible platform; path touches
+and inconclusive runs still file. Only a test that gates
+a release counts, so a `weekly` test, one setting
 `release_gate = false`, a manual run, and another branch's file nothing. For
 each suite it commits `quest/<milestone>/red/<suite>.md` in the base's first
 milestone in path order from a fixed template, listing the failing units and
@@ -114,9 +127,9 @@ rebuilds the open filing's commit in place, or opens one filing updating the
 quest already on the base, rewriting only its two lists so a coordinator's
 size, notes, and links stay; a quest no longer listing them in that form is
 said and left alone. A green run deletes nothing: a fix or a maintainer
-deletes the quest. Each run attempt is read once, so a restart, or a rescan
+deletes the quest. Each job and completed run attempt is read once, so a restart, or a rescan
 after a maintainer deleted the quest, files nothing again, while a rerun's
-failed attempt or a later failed run does. A run listing GitHub refuses fails
+failed attempt or a later failed run does. A run or job listing GitHub refuses fails
 the pass loudly; a revision whose `quest.toml` does not parse, a job log
 GitHub no longer keeps, or a failed job that reports no unit, such as one
 failing in its setup, is said once and files nothing for it.
