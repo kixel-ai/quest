@@ -249,6 +249,7 @@ test("INSTRUCTIONS only widens protection over main and guards policy/ globs and
 		"packages/core/src/init.ts",
 		"packages/cli/src/quest/setup.ts",
 		"packages/cli/src/review/routing.ts",
+		"packages/cli/src/sys/session.ts",
 		"packages/cli/src/sys/user-config.ts",
 		"packages/cli/src/quest/codex-hooks.ts",
 		"packages/github/src/permission.ts",

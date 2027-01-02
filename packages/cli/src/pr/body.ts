@@ -1,7 +1,7 @@
 // Editing part of a PR's body while other sessions edit the rest of it.
 import { type PullRequest, Refusal } from "@kixel-ai/quest-core/forge";
 import { type EditableSection, validatePrBodyWrite } from "@kixel-ai/quest-core/pr-body";
-import { type GitHub, GitHubReader, object, string } from "@kixel-ai/quest-github/client";
+import { type GitHub, GitHubReader, type ObjectValue, object, string } from "@kixel-ai/quest-github/client";
 
 import { envSessions } from "../sys/session";
 
@@ -61,6 +61,19 @@ function revisions(edits: unknown): { id: string; text: Revision }[] {
 	});
 }
 
+function restMeta(row: ObjectValue): PatchMeta {
+	const base = row.base !== null && typeof row.base === "object" ? object(row.base) : undefined;
+	const head = row.head !== null && typeof row.head === "object" ? object(row.head) : undefined;
+	return {
+		state: typeof row.state === "string" ? row.state.toLowerCase() : undefined,
+		base: { ref: typeof base?.ref === "string" ? base.ref : undefined },
+		head: {
+			ref: typeof head?.ref === "string" ? head.ref : undefined,
+			sha: typeof head?.sha === "string" ? head.sha : undefined,
+		},
+	};
+}
+
 /**
  * Write `body` over the PR's, last read as `before`, and return its ID, what it replaced and whether it is still live. A replaced
  * revision that has since been deleted counts as `before`, since its text can neither be kept nor told apart.
@@ -72,15 +85,24 @@ async function restBodyUpdate(
 	before: string,
 	body: string,
 	previous: string | null,
+	verifyMeta?: (meta: PatchMeta) => void | Promise<void>,
 ): Promise<{ replaced: string; live: boolean; id: string }> {
 	const path = `/repos/${encodeURIComponent(pull.owner)}/${encodeURIComponent(pull.repo)}/pulls/${pull.number}`;
+	const readRow = async () => object(await (await reader.request(path)).json());
 	await github.request(path, {
 		method: "PATCH",
 		body: { body },
 		repeat: async () => {
-			const row = object(await (await reader.request(path)).json());
-			return (row.body === null ? "" : row.body) === body ? Response.json(row) : undefined;
+			const row = await readRow();
+			if ((row.body === null ? "" : row.body) === body) return Response.json(row);
+			await verifyMeta?.(restMeta(row));
+			return undefined;
 		},
+		...(verifyMeta && {
+			resend: async () => {
+				await verifyMeta(restMeta(await readRow()));
+			},
+		}),
 	});
 	// A rollback can have exactly the same text as an older edit. Only search above the revision we read.
 	const published = async () => {
@@ -113,6 +135,7 @@ export async function patchBody(
 	edit: (body: string, initial: string) => string,
 	reader: GitHubReader = github,
 	beforeWrite?: (edited: string, before: string, meta: PatchMeta) => void | Promise<void>,
+	verifyMeta?: (meta: PatchMeta) => void | Promise<void>,
 ): Promise<string> {
 	const read = reader === github ? new GitHubReader(github.deps) : reader;
 	const data = await read.graphql(BODY_TARGET, { owner: pull.owner, repo: pull.repo, number: pull.number });
@@ -133,8 +156,9 @@ export async function patchBody(
 	if (typeof body !== "string") throw new Error("GitHub returned a pull request without a body");
 	const edited = edit(body, body);
 	if (edited === body) return body;
+	await verifyMeta?.(meta);
 	await beforeWrite?.(edited, body, meta);
-	const written = await restBodyUpdate(github, read, pull, body, edited, previous);
+	const written = await restBodyUpdate(github, read, pull, body, edited, previous, verifyMeta);
 	if (written.replaced === body) return edited;
 	const overlapped = new Error(
 		`several sessions edited the body of ${pull.owner}/${pull.repo}#${pull.number} at once, so one of their edits may be missing; compare it with the PR's edit history and add back what is gone`,
@@ -150,7 +174,7 @@ export async function patchBody(
 		throw error;
 	}
 	if (both === edited) return both;
-	const rewritten = await restBodyUpdate(github, read, pull, edited, both, written.id);
+	const rewritten = await restBodyUpdate(github, read, pull, edited, both, written.id, verifyMeta);
 	if (rewritten.replaced !== edited) throw overlapped;
 	return both;
 }

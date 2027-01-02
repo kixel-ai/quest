@@ -166,6 +166,7 @@ export const INSTRUCTIONS: readonly string[] = [
 	"packages/cli/src/quest/setup.ts",
 	"packages/cli/src/quest/codex-hooks.ts",
 	"packages/cli/src/review/routing.ts",
+	"packages/cli/src/sys/session.ts",
 	"packages/cli/src/sys/user-config.ts",
 	"packages/land/src/land-gates.ts",
 	"packages/github/src/review-trust.ts",

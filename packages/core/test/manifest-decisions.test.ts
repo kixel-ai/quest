@@ -125,11 +125,25 @@ test("repoDecisionsChanged guards every protected [repo] key and fails closed on
 		}
 	}
 
-	// Malformed TOML, symlinks, and non-table [repo] fail closed across all protected keys.
-	for (const head of [file("not = ["), file("repo = 1\n"), file("[[repo]]\n"), { kind: "link" as const }]) {
-		const reason = repoDecisionsChanged(guarded, head);
-		expect(reason).toContain("[repo] decisions (unreadable before or after) and [repo] review");
-		for (const key of PROTECTED_REPO_KEYS) expect(reason).toContain(`[repo] ${key} (unreadable before or after)`);
+	// Malformed TOML, symlinks, and non-table [repo] (including TOML dates/datetimes) fail closed on either side.
+	for (const malformed of [
+		file("not = ["),
+		file("repo = 1\n"),
+		file("[[repo]]\n"),
+		file("repo = 2026-01-01\n"),
+		file("repo = 2026-01-01T00:00:00Z\n"),
+		{ kind: "link" as const },
+	]) {
+		for (const [base, head] of [
+			[guarded, malformed],
+			[malformed, guarded],
+			[file("[repo]\n"), malformed],
+			[malformed, file("[repo]\n")],
+		] as const) {
+			const reason = repoDecisionsChanged(base, head);
+			expect(reason).toContain("[repo] decisions (unreadable before or after) and [repo] review");
+			for (const key of PROTECTED_REPO_KEYS) expect(reason).toContain(`[repo] ${key} (unreadable before or after)`);
+		}
 	}
 
 	// Spelling out defaults changes nothing.
@@ -186,7 +200,20 @@ test("reviewGuard guards on the setting or on a manifest that may hide it, and n
 		expect(guard(text), text).toBeNull();
 	expect(guard('[repo]\nreview = "guarded"')).toBe('the base\'s quest.toml sets [repo] review = "guarded"');
 	const malformed = "the base's quest.toml is malformed or sets an unknown [repo] review";
-	for (const text of ["not = [", "repo = 1", "[[repo]]", '[repo]\nreview = "strict"', "[repo]\nreview = true"])
+	for (const text of [
+		"not = [",
+		"repo = 1",
+		"[[repo]]",
+		"repo = 2026-01-01",
+		"repo = 2026-01-01T00:00:00Z",
+		'[repo]\nreview = "strict"',
+		"[repo]\nreview = true",
+	]) {
 		expect(guard(text), text).toBe(malformed);
+		expect(
+			orchestratorDecisions((path) => (path === "quest.toml" ? { kind: "file", text } : null)),
+			text,
+		).toBe(false);
+	}
 	expect(reviewGuard(() => ({ kind: "link" }))).toBe(malformed);
 });

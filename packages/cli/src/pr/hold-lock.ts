@@ -203,7 +203,7 @@ async function claim(
 		if (!ours) throw new Error(`added ${ACTIVE_LABEL} to ${snapshot.url}, but its timeline does not show it`);
 	}
 	// Verify write permission unconditionally before contesting, including crash-restarts resuming a pending claim.
-	await labels.requireWriter();
+	await labels.requireWriter(true);
 	const { id: token, time } = ours;
 	const won = await labels.contest(token, nonce, time);
 	// Read after the claims: a hold released before they were read has already taken its label off.
@@ -553,13 +553,23 @@ export class Labels {
 		return `${repositoryPath(this.pr)}/issues`;
 	}
 
-	/** Triage can add the label but cannot win its claim. Refuse before leaving a label nobody owns. */
-	async requireWriter(): Promise<void> {
+	/**
+	 * Triage can add the label but cannot win its claim. Refuse before leaving a label nobody owns. Once the label is
+	 * already on the PR, an unreadable lookup throws a plain `Error` so the pending local record survives for retry.
+	 */
+	async requireWriter(labeled = false): Promise<void> {
 		const login = await this.commenter();
 		const access = await permission(this.github, this.pr, login);
-		if ("unreadable" in access) throw new Refusal(`cannot read the permission of ${login}: ${access.unreadable}`);
+		if ("unreadable" in access) {
+			const message = `cannot read the permission of ${login}: ${access.unreadable}`;
+			throw labeled ? new Error(message) : new Refusal(message);
+		}
 		if (access.kind !== "write")
-			throw new Refusal(`${login} needs write permission to take a PR hold. Use a personal token with write access`);
+			throw new Refusal(
+				labeled
+					? `${login} needs write permission to take a PR hold (${ACTIVE_LABEL} is still on the PR). Use a personal token with write access`
+					: `${login} needs write permission to take a PR hold. Use a personal token with write access`,
+			);
 	}
 
 	private async writer(login: string): Promise<boolean> {

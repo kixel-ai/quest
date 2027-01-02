@@ -697,6 +697,7 @@ test("agent rules, skills, and context require a human pick in triage, ready, an
 		"packages/core/src/init.ts",
 		"packages/cli/src/quest/setup.ts",
 		"packages/cli/src/review/routing.ts",
+		"packages/cli/src/sys/session.ts",
 		"packages/cli/src/sys/user-config.ts",
 		"packages/cli/src/quest/codex-hooks.ts",
 		"packages/github/src/permission.ts",
@@ -1284,7 +1285,7 @@ test("a pick clears only what a person decides by making it", () => {
 	expect(pickNeeded({ ...clean, ...given, trusted: true })).toEqual([]);
 });
 
-test("only a quest.toml [repo] decisions edit needs a manual pick", () => {
+test("a repo_decisions blocker requires a manual pick in auto_land and queue_tick", () => {
 	for (const mode of ["auto_land", "queue_tick"] as const) {
 		expect(codes(land(mode, { repoDecisions: "it changes [repo] decisions in quest.toml" }))).toEqual([
 			"repo_decisions",

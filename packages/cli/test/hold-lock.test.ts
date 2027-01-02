@@ -163,7 +163,7 @@ test.each(["add", "claim", "takeover", "remove", "release"] as const)(
 );
 
 test("crash-restart with revoked write permission fails fast without posting a claim comment or polling", async () => {
-	for (const revoked of ["triage", "read", "forbidden"] as const) {
+	for (const revoked of ["triage", "read"] as const) {
 		const pull = new FakePull();
 		pull.permissions.set("writer", "write");
 		const token = pull.label(ACTIVE_LABEL)!;
@@ -177,8 +177,7 @@ test("crash-restart with revoked write permission fails fast without posting a c
 				saved = null;
 			},
 		};
-		if (revoked === "forbidden") pull.forbidden.add("writer");
-		else pull.permissions.set("writer", revoked);
+		pull.permissions.set("writer", revoked);
 		let slept = 0;
 		const base = pull.deps();
 		const deps: GitHubDependencies = {
@@ -193,15 +192,53 @@ test("crash-restart with revoked write permission fails fast without posting a c
 			(caught: unknown) => caught,
 		);
 		expect(error, revoked).toBeInstanceOf(Refusal);
-		expect((error as Refusal).message, revoked).toContain(
-			revoked === "forbidden" ? "cannot read the permission of writer" : "needs write permission",
-		);
+		expect((error as Refusal).message, revoked).toContain("needs write permission");
+		expect((error as Refusal).message, revoked).toContain(ACTIVE_LABEL);
 		expect(slept, revoked).toBe(0);
 		expect(pull.comments, revoked).toEqual([]);
 		expect(record.read(), revoked).toBeNull();
 		expect(pull.labels, revoked).toEqual([ACTIVE_LABEL]);
 		expect(pull.events.at(-1)?.id).toBe(token);
 	}
+	// An unreadable (403) permission lookup after labeling keeps the pending record so a retry can finish claiming.
+	const pull = new FakePull();
+	pull.permissions.set("writer", "write");
+	const token = pull.label(ACTIVE_LABEL)!;
+	let saved: SessionHold | null = { token: null, nonce: "pending-nonce", after: null, handedOff: false };
+	const record: SessionRecord = {
+		read: () => saved,
+		save: (hold) => {
+			saved = hold;
+		},
+		drop: () => {
+			saved = null;
+		},
+	};
+	pull.forbidden.add("writer");
+	let slept = 0;
+	const base = pull.deps();
+	const deps: GitHubDependencies = {
+		...base,
+		quota: "fail",
+		sleep: async () => {
+			slept++;
+		},
+	};
+	const error = await take(PR, null, deps, { record }).then(
+		() => undefined,
+		(caught: unknown) => caught,
+	);
+	expect(error).toBeInstanceOf(Error);
+	expect(error).not.toBeInstanceOf(Refusal);
+	expect((error as Error).message).toContain("cannot read the permission of writer");
+	expect(slept).toBe(0);
+	expect(pull.comments).toEqual([]);
+	expect(record.read()?.nonce).toBe("pending-nonce");
+	// Once the transient 403 clears, retrying finishes the claim and owns the label.
+	pull.forbidden.clear();
+	const hold = await take(PR, null, deps, { record });
+	expect(hold).toEqual({ label: ACTIVE_LABEL, token });
+	expect(record.read()?.token).toBe(token);
 });
 
 test("concurrent non-writer/triage claim comments and revoked-permission restarts never break mutual exclusion", async () => {

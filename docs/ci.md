@@ -3,7 +3,10 @@
 A repository declares its CI tests, the setup steps they need, and its caching
 in a root `quest.toml`, and `quest test` runs the tests a change affects, in
 place of a dispatch script of its own. Interactive development recipes stay in
-the `justfile`.
+the `justfile`. Changing any of `[repo]`'s six policy keys (`decisions`,
+`review`, `auto_merge`, `merge`, `stable`, `conventional_titles`) requires a
+person's pick (see [file gates](pull-requests/own.md#file-gates)); routine
+cache, shell, and task edits do not.
 
 ```toml
 [repo]

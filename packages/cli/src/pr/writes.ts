@@ -181,7 +181,6 @@ export class GitHubWrites {
 			(body) => patchPrBody(body, ops),
 			reader,
 			async (_edited, _before, meta) => {
-				await verify?.(meta);
 				const text = ops
 					.flatMap((op) => {
 						switch (op.op) {
@@ -201,6 +200,7 @@ export class GitHubWrites {
 					.join("\n");
 				await this.#closingGuard(pull, issueReferences(text, `${pull.owner}/${pull.repo}`, true), meta);
 			},
+			verify,
 		);
 	}
 

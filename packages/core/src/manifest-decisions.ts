@@ -41,13 +41,14 @@ type RepoTable = { ok: true; table: Record<string, unknown> } | { ok: false };
 type SettingResult<T> = { ok: true; value: T } | { ok: false };
 type SettingValue = string | boolean | null;
 
-/** Parse `[repo]` from `source`, failing closed on symlinks, malformed TOML, or a non-table `repo`. */
+/** Parse `[repo]` from `source`, failing closed on symlinks, malformed TOML, or a non-table `repo` (including dates). */
 function repoTable(source: DecisionSource): RepoTable {
 	if (source === null) return { ok: true, table: {} };
 	if (source.kind !== "file") return { ok: false };
 	try {
 		const { repo = {} } = parseToml(source.text);
-		if (typeof repo !== "object" || repo === null || Array.isArray(repo)) return { ok: false };
+		if (typeof repo !== "object" || repo === null || Object.getPrototypeOf(repo) !== Object.prototype)
+			return { ok: false };
 		return { ok: true, table: repo as Record<string, unknown> };
 	} catch (error) {
 		if (error instanceof TomlError) return { ok: false };

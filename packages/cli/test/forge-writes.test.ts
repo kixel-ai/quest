@@ -353,10 +353,13 @@ describe("quest pr decide and caused-by", () => {
 			decides = "maintainer",
 			baseRef = "main",
 			bodyTargetBaseRef = baseRef as string | null,
+			patchStatusThenRetargetTo = null as { status: number; baseRef: string } | null,
 		} = {},
 	) {
 		const comments: string[] = [];
 		let writes = 0;
+		let currentBase = baseRef;
+		let injectedPatchFailure = false;
 		const edits = [body];
 		stubEnv("GH_TOKEN", "token");
 		stubEnv("CODEX_THREAD_ID", agent ? "agent" : undefined);
@@ -370,9 +373,14 @@ describe("quest pr decide and caused-by", () => {
 					body,
 					title: "title",
 					state: "open",
-					base: { ref: baseRef, repo: { full_name: "example/project" } },
+					base: { ref: currentBase, repo: { full_name: "example/project" } },
 				});
 			if (url.pathname === "/repos/example/project/pulls/3" && method === "PATCH") {
+				if (patchStatusThenRetargetTo && !injectedPatchFailure) {
+					injectedPatchFailure = true;
+					currentBase = patchStatusThenRetargetTo.baseRef;
+					return Response.json({ message: "retry" }, { status: patchStatusThenRetargetTo.status });
+				}
 				writes++;
 				const race = races.shift();
 				if (race !== undefined) edits.unshift(body + race);
@@ -684,6 +692,15 @@ describe("quest pr decide and caused-by", () => {
 			});
 			expect(missingBase).toMatchObject({ code: 1, writes: 0, body });
 			expect(missingBase.stderr).toContain("without base.ref");
+
+			// A retarget during a transient PATCH retry (502/429) refuses before resending the PATCH.
+			const retargetedOnRetry = await run(body, args, {
+				...orchestrator,
+				baseRef: "sandbox",
+				patchStatusThenRetargetTo: { status: 502, baseRef: "main" },
+			});
+			expect(retargetedOnRetry).toMatchObject({ code: 3, writes: 0, body });
+			expect(retargetedOnRetry.stderr).toContain("changed from sandbox to main");
 		});
 
 		test("needs --text for an entry citing what ## Review flags, through either flag", async () => {
