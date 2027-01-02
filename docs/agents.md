@@ -35,7 +35,7 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 The [getting started guide](getting-started.md) covers what happens next.
 
 `quest context` prints the rules agents follow in every task with the checkout's
-primary language packs, `quest context <pack...>`
+primary language packs and nested `AGENTS.md` index, `quest context <pack...>`
 prints on-demand topic packs (`--list` lists them), `quest vision` prints the shared
 engineering direction followed by the repository's optional root `VISION.md`, and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
@@ -84,18 +84,25 @@ prompt-cache TTL, without the agent passing a timeout or backgrounding it.
 It also loads the rules once. The repository's `Quests: ` line has agents run
 `quest context` before any work, which costs a turn and is summarized away
 when the session compacts. Instead, `quest setup` installs a `SessionStart`
-hook (startup, resume, clear, and compact), `Stop`, `SubagentStop`, and
-`SessionEnd` hooks for Claude Code and Codex, plus a Claude Code
-`SubagentStart` hook, each running `quest hook` (`quest hook --harness codex`
-for Codex). On session or subagent start, `quest hook` adds `quest context` in a
-repository whose root `AGENTS.md` or `CLAUDE.md` has the `Quests: ` line (or one
-naming `` `quest context` ``), and nothing elsewhere. It also adds:
+hook for Claude Code, Codex (startup, resume, clear, and compact), and
+Antigravity (`agy`), `Stop` hooks for all three, `SubagentStop` and `SessionEnd`
+hooks for Claude Code and Codex, plus a Claude Code `SubagentStart` hook, each
+running `quest hook` (`--harness codex` / `--harness agy`). On session or
+subagent start, `quest hook` adds `quest context` in a repository whose root
+`AGENTS.md` or `CLAUDE.md` has the `Quests: ` line (or one naming
+`` `quest context` ``), and nothing elsewhere (using `additionalContext` on
+Claude Code/Codex and `injectSteps` on Antigravity). It also adds:
 
 - primary language packs for manifests at the checkout root (`rust` for
   `Cargo.toml`, `ts` for `package.json` or `tsconfig.json`, `python` for
-  `pyproject.toml`, and `nix` for `flake.nix`), in one hook output well under
-  Claude Code's 10,000-character limit (Codex holds them in full via
-  `additionalContextLimit`; agents print other packs with `quest context <pack>`);
+  `pyproject.toml`, `rattle` for `snek.toml`, and `nix` for `flake.nix`), in
+  one hook output well under Claude Code's 10,000-character limit (Codex holds
+  them in full via `additionalContextLimit`; agents print other packs with
+  `quest context <pack>`);
+- a compact one-line-per-file index of any tracked or unignored nested
+  `AGENTS.md` files in the checkout via `git ls-files` (skipping gitignored
+  paths, submodules, and symlinks, capped at 1,800 characters with zero
+  per-edit hooks);
 - repository decision-mode context when `quest.toml` sets
   `[repo] decisions = "orchestrator"`;
 - Codex shell polling guidance (`yield_time_ms`), runaway-session rotation
@@ -220,14 +227,15 @@ loop or function, which can run after a later command checks out another branch.
 Antigravity gets this `PreToolUse` check, running `quest hook --harness agy` on
 its `run_command`, `ask_question`, and `call_mcp_tool` calls. Only T3 delegation
 is checked inside `call_mcp_tool`. All three harnesses check T3’s `delegate_task`
-both directly and through `tool_call`. Antigravity's
-hook output can only allow, deny, or ask. It blocks in every writable
-mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
-hook fails, so `quest hook --harness agy` denies the call instead, naming why; only a
+both directly and through `tool_call`. Antigravity's `PreToolUse` hook output
+allows, denies, or asks, and blocks in every writable mode,
+`--dangerously-skip-permissions` included. Antigravity runs a call whose hook
+fails, so `quest hook --harness agy` denies the call instead, naming why; only a
 `quest` missing from its `PATH` lets calls through unchecked. Its `SessionStart`
-and `Stop` hooks keep where each conversation started and the branch it
-reached, and queue its record, which `token-max` prices from the
-conversation's transcript.
+hook keeps where each conversation started and injects `quest context`, primary
+language packs, the nested `AGENTS.md` index, and repository context via
+`injectSteps`; its `Stop` hook notes the branch it reached and queues its
+record, which `token-max` prices from the conversation's transcript.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
 while a gated command (other than `quest gate status`), `quest test`, or `quest wait` (other

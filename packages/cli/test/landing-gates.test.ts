@@ -37,6 +37,30 @@ test("the file gates follow both ends of a rename and fail closed without its so
 	expect([routine.protectedPath, needsFilePick(routine, false)]).toEqual([null, false]);
 });
 
+test("an unreadable quest cannot exempt a parking PR from review", async () => {
+	const pr = { owner: "o", repo: "r", number: 1, base: "main" };
+	const sha = "a".repeat(40);
+	const old = "b".repeat(40);
+	const repo = { id: 1 };
+	const github = {
+		request: async (url: string) =>
+			Response.json(
+				url.endsWith("/pulls/1")
+					? {
+							base: { repo, ref: "main" },
+							head: { repo, ref: "quest-park/a", sha },
+							body: `Supersedes: #2 (head ${old})`,
+						}
+					: { head: { repo, ref: "quest/m0/a", sha: old }, state: "open", draft: true },
+			),
+		graphql: async (_query: string, { f0 }: { f0: string }) => ({
+			repository: { f0: { text: f0.startsWith(sha) ? ">".repeat(2000) : "# [S] Work" } },
+		}),
+	} as never;
+	const files = [{ filename: "quest/m0/a.md", status: "modified" }];
+	expect(await exempt(github, pr, { sha, at: "main", files }, null, false)).toBe("not_exempt");
+});
+
 test("no exemption covers a change to a workflow, an action, or the code owners", async () => {
 	const pr = { owner: "o", repo: "r", number: 1, base: "main" } as never;
 	// The caller's own filing is otherwise exempt before anything is read.

@@ -1,11 +1,12 @@
 // The review sessions a clone keeps for a branch or PR between runs.
 
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { parse, SchemaError, s } from "@kixel-ai/quest-protocol/schema";
 import { acquire, save, unlock, waiting } from "../sys/state-io";
 import { ReviewInputError } from "./errors";
 import { descends } from "./history";
+import { CLOCK, clearMissing } from "./missing";
 import { type ReducedState, type RoundRecord, reduceRounds, roundRecord } from "./reducer";
 import type { Seated } from "./seats";
 import { type PostedOn, pullKey, type ReviewDependencies, type ReviewResult, round, samePull } from "./types";
@@ -50,7 +51,7 @@ export const landedFor = async (
 
 /** Versioned, since quests of several releases share a clone: each reads and locks only the files of its own format. */
 export const sessionPath = (common: string, key: string, own = false) =>
-	join(common, "quest", "review", `${digest(own ? `own:${key}` : key)}.v3.json`);
+	join(common, "quest", "review", own ? "own" : "", `${digest(key)}.v3.json`);
 
 /** The most recent checkout review on a branch, even after its PR opened. */
 export function sessionFile(common: string, branch: string, own = false) {
@@ -120,6 +121,25 @@ async function lockAll(
 	}
 }
 
+/** --if-needed can find an open PR without ever opening its store. Publish a named fetch's pin under the same lock. */
+export async function recordReadablePull(
+	common: string,
+	pull: PostedOn,
+	signal: AbortSignal | undefined,
+	publish?: () => void,
+) {
+	const path = sessionPath(common, pullKey(pull));
+	if (!publish && !existsSync(path + CLOCK)) return;
+	mkdirSync(dirname(path), { recursive: true });
+	const release = await lockAll([path], `the review of ${pull.repository}#${pull.number}`, { signal });
+	try {
+		clearMissing(path);
+		publish?.();
+	} finally {
+		release();
+	}
+}
+
 /**
  * Lock and read a branch's or PR's saved reviews. Direct PR reviews never consult or claim the local branch. A checkout
  * can also continue a previous PR's work, subject to the ancestry and merge checks in holds and landedFor.
@@ -135,8 +155,8 @@ export async function openStore(
 		...waits
 	}: { own?: boolean; fresh?: boolean; isolated: boolean; signal?: AbortSignal; warn?(text: string): void },
 ): Promise<ReviewStore> {
-	mkdirSync(join(common, "quest", "review"), { recursive: true });
 	const local = sessionPath(common, branch, own);
+	mkdirSync(dirname(local), { recursive: true });
 	const path = pull ? sessionPath(common, pullKey(pull), own) : local;
 	const resource = `the review of ${pull ? `${pull.repository}#${pull.number}` : branch}`;
 	const locks = [await lockAll([isolated ? path : local], resource, waits)];
@@ -150,6 +170,10 @@ export async function openStore(
 		// each other.
 		const others = isolated ? [] : [path, last];
 		locks.push(await lockAll(others.filter((each) => each !== local).sort(), resource, waits));
+		// The two namespaces share a clock. Cleanup cannot start one while either log is locked.
+		const reset = (log: string) => clearMissing(join(common, "quest", "review", basename(log)));
+		if (pull) reset(path);
+		if (!isolated && last !== local && last !== path) reset(last);
 		const exactLoaded = loadState(path, fresh);
 		const exact = exactLoaded.state;
 		let unreadable = exactLoaded.unreadable;
@@ -236,10 +260,12 @@ function load(path: string): unknown {
 	}
 }
 
+export const parseRecords = (value: unknown) => parse(s.array(roundRecord, { min: 1 }), value, "review log");
+
 /** Old mutable snapshots cannot authorize a replay. An explicit reset still checks the PR's recorded findings. */
 export function parseState(value: unknown): ReducedState {
 	try {
-		return reduceRounds(parse(s.array(roundRecord, { min: 1 }), value, "review log"));
+		return reduceRounds(parseRecords(value));
 	} catch (error) {
 		throw error instanceof SchemaError ? new ReviewInputError(`${error.message}; pass --new`) : error;
 	}

@@ -11,6 +11,7 @@ import * as status from "@kixel-ai/quest-github/status";
 import type { ClaimDependencies, Upstream } from "../src/pr/claims";
 import { gather } from "../src/pr/next/gather";
 import { nextLine } from "../src/pr/next/render";
+import { git } from "../src/sys/git";
 import type { PrStateDependencies, PullState as RecordedPull } from "../src/telemetry/pr-state";
 import { TODAY, Tree, tempDir } from "./fixture";
 import {
@@ -545,6 +546,20 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 	headChangesSpy.mockClear();
 	await naming(1);
 	expect(headChangesSpy).not.toHaveBeenCalled();
+
+	// An unreadable quest in one plan denies its exemption without losing the other PR's status.
+	const path = "quest/m0/new.md";
+	open[0]!.branch = "quest-plan/new";
+	sweeps[0]!.files = [path];
+	sweeps[0]!.changes = { [path]: "added" };
+	const texts = spyOn(files, "fileTexts").mockResolvedValue(new Map([[path, ">".repeat(2000)]]));
+	const plans = await naming(1, 4);
+	expect(texts).toHaveBeenCalledTimes(1);
+	expect(plans.pulls.map(({ sweep, routine, status }) => [sweep.number, routine, status !== null])).toEqual([
+		[1, null, true],
+		[4, null, true],
+	]);
+
 	await expect(
 		gather(
 			repo.path,
@@ -565,4 +580,90 @@ test("gather reads a status only for PRs the sweep leaves open, and the base's o
 			{} as never,
 		),
 	).rejects.toThrow("not on GitHub");
+});
+
+test("gather reads a non-default base PR's quest size from that base tip rather than the default branch", async () => {
+	const repo = Tree.committed();
+	const release = commit(repo.path, { "quest/m0/a.md": "# [M] Release quest\n\n## Goal\n\nWork.\n" });
+	git(repo.path, ["update-ref", "refs/heads/release", release]);
+	git(repo.path, ["remote", "add", "origin", repo.path]);
+	const main = commit(repo.path, { "quest/m0/a.md": "# [S] Main quest\n\n## Goal\n\nWork.\n" });
+	const sweeps = [
+		pull({ sweep: { base: "release" } }, 1).sweep,
+		pull({ sweep: { base: "release" } }, 2).sweep,
+		pull({ sweep: { base: "main" } }, 3).sweep,
+	];
+	const open = [
+		{ number: 1, branch: "quest/m0/a", base: "release" },
+		{ number: 2, branch: "quest/m0/only-on-main", base: "release" },
+		{ number: 3, branch: "quest/m0/a", base: "main" },
+	].map(({ number, branch, base }) => ({
+		number,
+		title: "fix: work",
+		sha: HEAD,
+		url: `https://github.com/o/r/pull/${number}`,
+		branch,
+		base,
+		head: "o/r",
+		draft: false,
+		created: 0,
+		updated: 0,
+		handedBack: false,
+		body: "",
+	}));
+	spyOn(files, "openPullFilesAndPulls").mockResolvedValue({
+		files: sweeps,
+		pulls: open.map((each) => ({ pull: each, author: "writer" })),
+	});
+	spyOn(github, "held").mockResolvedValue({ claims: [], landed: new Map() });
+	spyOn(status, "pullRequestStatuses").mockImplementation(async (pulls) =>
+		pulls.map(({ number }) => pull({ mergeable: "conflicting" }, number).status!),
+	);
+	const client = {
+		viewer: async () => "writer",
+		all: async () => [],
+		request: async (path: string) =>
+			new Response(JSON.stringify(path.includes("/rules/branches/") ? [] : { protected: false })),
+		graphql: async () => ({ repository: {} }),
+	};
+	const repository = { owner: "o", repo: "r" };
+	const up = {
+		git: "origin",
+		push: "origin",
+		github: {
+			client,
+			repository,
+			repositoryId: 9,
+			head: repository,
+			defaultBranch: "main",
+			push: true,
+			prefix: "",
+		},
+	} as unknown as Upstream;
+	const found = await gather(
+		repo.path,
+		up,
+		{ base: main, branches: new Map(), docs: tree({ "a.md": "", "only-on-main.md": "" }, "S") },
+		{ afk: false, today: TODAY, now: Date.parse(LATER), host: facts().host, only: null },
+		{
+			reader: async () => client,
+			warn: () => {},
+			env: { XDG_CONFIG_HOME: tempDir() },
+			fetch: async () => new Response("{}"),
+		} as unknown as ClaimDependencies & PrStateDependencies,
+	);
+	expect(found.pulls.map(({ sweep, baseQuestSize }) => [sweep.number, baseQuestSize])).toEqual([
+		[1, "M"],
+		[2, null],
+		[3, undefined],
+	]);
+	expect(
+		plan(found)
+			.filter(({ pr }) => pr !== null)
+			.map((item) => [item.pr, item.action === "dispatch_iterate" && item.reviewSize]),
+	).toEqual([
+		["https://github.com/o/r/pull/1", "M"],
+		["https://github.com/o/r/pull/2", "M"],
+		["https://github.com/o/r/pull/3", "S"],
+	]);
 });

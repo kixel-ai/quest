@@ -2,11 +2,17 @@
 
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { REFERENCE_LINE } from "@kixel-ai/quest-core/init";
 import { stubEnv } from "@kixel-ai/quest-test-support/stubs";
-import { CONTEXT_PACKS, contextPacks, repositoryContext } from "../src/quest/context";
+import {
+	CONTEXT_PACKS,
+	contextPacks,
+	NESTED_MAX_CHARS,
+	nestedInstructionsContext,
+	repositoryContext,
+} from "../src/quest/context";
 import { agyHook } from "../src/quest/hooks/agy";
 import { CODEX_POLL_RULE } from "../src/quest/hooks/codex";
 import { hook, LOADED_NOTE } from "../src/quest/hooks/dispatch";
@@ -81,12 +87,106 @@ test.each(["SessionStart", "SubagentStart"])(
 	},
 );
 
-test("the rules and every primary language pack together fit Claude Code's per-hook context cap", () => {
+test("the rules, every primary language pack, and a maxed nested index together fit Claude Code's per-hook cap", () => {
 	// The stub note's longest form, as a checkout with drifted stubs adds it.
 	const note = 450;
+	const orchestrator = 600;
 	const languages = CONTEXT_PACKS.filter((pack) => pack.manifests).map((pack) => pack.name);
-	expect(languages).toEqual(["nix", "python", "rust", "ts"]);
-	expect(LOADED_NOTE.length + CONTEXT.length + note + 1 + contextPacks(languages).length).toBeLessThan(CONTEXT_LIMIT);
+	expect(languages).toEqual(["nix", "python", "rattle", "rust", "ts"]);
+	expect(
+		LOADED_NOTE.length +
+			CONTEXT.length +
+			note +
+			1 +
+			CODEX_POLL_RULE.length +
+			1 +
+			contextPacks(languages).length +
+			1 +
+			NESTED_MAX_CHARS +
+			1 +
+			orchestrator,
+	).toBeLessThan(CONTEXT_LIMIT);
+});
+
+test("nestedInstructionsContext indexes tracked/unignored AGENTS.md via git ls-files and skips non-repos, gitignored dirs, submodules, and symlinks", () => {
+	// Outside a Git checkout (e.g. $HOME or /), never walk the filesystem.
+	const nonRepo = tempDir();
+	mkdirSync(join(nonRepo, "some-project"), { recursive: true });
+	writeFileSync(join(nonRepo, "some-project", "AGENTS.md"), "Unrelated repo.\n");
+	expect(nestedInstructionsContext(nonRepo)).toBe("");
+
+	const root = initRepository();
+	writeFileSync(join(root, ".gitignore"), "venv/\nnode_modules/\ntarget/\n.worktrees/\n");
+	writeFileSync(join(root, "AGENTS.md"), `# Root\n\n${REFERENCE_LINE}\n`);
+	expect(nestedInstructionsContext(root)).toBe("");
+
+	// Frontmatter description/summary wins over body prose; multi-line HTML comments and empty keys fall through.
+	mkdirSync(join(root, ".github"), { recursive: true });
+	writeFileSync(join(root, ".github", "AGENTS.md"), "<!--\nGenerated header\n-->\n\nWorkflow rules.\n");
+	mkdirSync(join(root, "app"), { recursive: true });
+	writeFileSync(
+		join(root, "app", "AGENTS.md"),
+		"---\ndescription: Svelte 5 dashboard UI and browser checks\n---\n\n# App\n\nLonger body.\n",
+	);
+	mkdirSync(join(root, "deep", "a", "b", "c", "d", "e"), { recursive: true });
+	writeFileSync(
+		join(root, "deep", "a", "b", "c", "d", "e", "AGENTS.md"),
+		"---\ndescription:\npaths: deep/**\n---\n\nDeep tree beyond depth 5.\n",
+	);
+	mkdirSync(join(root, "emoji"), { recursive: true });
+	writeFileSync(join(root, "emoji", "AGENTS.md"), `${"x".repeat(118)}🚀 trailing text that exceeds 120 chars\n`);
+	mkdirSync(join(root, "rs", "edge"), { recursive: true });
+	writeFileSync(join(root, "rs", "AGENTS.md"), "# Rust\n\n- Workspace crates and migrations.\n");
+	writeFileSync(join(root, "rs", "edge", "AGENTS.md"), "Relay node: auth, gateways, and VOD.\n");
+
+	// Ignored third-party / build trees must never enter instructions (including gitignored Python venvs).
+	for (const skip of ["venv/lib/python3.12/site-packages/pkg", ".worktrees/x", "node_modules/pkg", "target/debug"]) {
+		mkdirSync(join(root, skip), { recursive: true });
+		writeFileSync(join(root, skip, "AGENTS.md"), "Should not appear.\n");
+	}
+	// Nested Git repository / submodule must never leak its AGENTS.md into the parent checkout.
+	const subRepo = join(root, "moq");
+	mkdirSync(join(subRepo, "rs"), { recursive: true });
+	execFileSync("git", ["-C", subRepo, "init", "-q"]);
+	writeFileSync(join(subRepo, "AGENTS.md"), "Submodule root.\n");
+	writeFileSync(join(subRepo, "rs", "AGENTS.md"), "Submodule nested.\n");
+	const outside = tempDir();
+	writeFileSync(join(outside, "AGENTS.md"), "Escaped secret.\n");
+	mkdirSync(join(root, "linked-file"), { recursive: true });
+	try {
+		symlinkSync(join(outside, "AGENTS.md"), join(root, "linked-file", "AGENTS.md"));
+		symlinkSync(outside, join(root, "linked-dir"), "dir");
+	} catch {
+		// Unprivileged Windows without Developer Mode cannot create symlinks; skip symlink check there.
+	}
+
+	const index = nestedInstructionsContext(root);
+	expect(Buffer.from(index, "utf8").toString("utf8")).toBe(index);
+	expect(index).toBe(
+		[
+			"## Nested AGENTS.md",
+			"",
+			"Read matching files before editing under their directory:",
+			"- `.github/AGENTS.md` — Workflow rules.",
+			"- `app/AGENTS.md` — Svelte 5 dashboard UI and browser checks",
+			"- `deep/a/b/c/d/e/AGENTS.md` — Deep tree beyond depth 5.",
+			`- \`emoji/AGENTS.md\` — ${"x".repeat(118)}🚀…`,
+			"- `rs/AGENTS.md` — Workspace crates and migrations.",
+			"- `rs/edge/AGENTS.md` — Relay node: auth, gateways, and VOD.",
+			"",
+		].join("\n"),
+	);
+
+	// Cap total size cleanly with an overflow line when a repo has many nested AGENTS.md files.
+	const huge = initRepository();
+	for (let i = 0; i < 35; i++) {
+		const sub = join(huge, `pkg-${String(i).padStart(2, "0")}`);
+		mkdirSync(sub, { recursive: true });
+		writeFileSync(join(sub, "AGENTS.md"), `${"Long scope description ".repeat(6)}for package ${i}.\n`);
+	}
+	const capped = nestedInstructionsContext(huge);
+	expect(capped.length).toBeLessThanOrEqual(NESTED_MAX_CHARS);
+	expect(capped).toMatch(/- … \(\+\d+ more; search for AGENTS\.md\)\n$/);
 });
 
 test("a new session or subagent keeps its origin's GitHub repositories and branch while its transcript stays", () => {
@@ -257,12 +357,46 @@ test("an Antigravity conversation keeps where it started and notes each branch i
 			JSON.stringify({ conversationId: "c1", transcriptPath: transcript, hookEventName, cwd: root, ...extra }),
 			env,
 		);
-	expect(event("SessionStart")).toBe("");
+	expect(JSON.parse(event("SessionStart"))).toEqual({
+		injectSteps: [{ systemMessage: { systemMessage: LOADED_NOTE + CONTEXT } }],
+	});
 	expect(readStarted(env, "agy", "c1")).toEqual({
 		origin: "acme/proj",
 		repositories: ["acme/proj"],
 		branch: "t3code/start",
 	});
+	// Antigravity SessionStart also delivers language packs, nested AGENTS.md index, and orchestrator context,
+	// and still injects rules even when routing state cannot be persisted.
+	writeFileSync(join(root, "snek.toml"), "");
+	writeFileSync(join(root, "quest.toml"), '[repo]\ndecisions = "orchestrator"\n');
+	mkdirSync(join(root, "rattle"), { recursive: true });
+	writeFileSync(join(root, "rattle", "AGENTS.md"), "Rattle cores.\n");
+	const unwritable = { XDG_STATE_HOME: tempDir() };
+	mkdirSync(join(unwritable.XDG_STATE_HOME, "quest"));
+	writeFileSync(join(unwritable.XDG_STATE_HOME, "quest", "started"), "");
+	const agyWarnings: string[] = [];
+	const agyRich = JSON.parse(
+		agyHook(
+			JSON.stringify({
+				conversationId: "c-rich",
+				transcriptPath: transcript,
+				hookEventName: "SessionStart",
+				cwd: root,
+			}),
+			unwritable,
+			undefined,
+			process.platform,
+			undefined,
+			(line) => agyWarnings.push(line),
+		),
+	) as { injectSteps: [{ systemMessage: { systemMessage: string } }] };
+	expect(agyWarnings).toHaveLength(1);
+	expect(agyWarnings[0]).toContain("cannot keep where this session started");
+	expect(agyRich.injectSteps[0].systemMessage.systemMessage).toBe(
+		[LOADED_NOTE + CONTEXT, contextPacks(["rattle"]), nestedInstructionsContext(root), repositoryContext(root)].join(
+			"\n",
+		),
+	);
 	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "quest/m0/a"]);
 	// Signed in nowhere, the stop queues nothing, and says so only where a hook's output is shown.
 	expect(event("Stop", { terminationReason: "NO_TOOL_CALL" })).toBe("");
@@ -293,6 +427,8 @@ test("an Antigravity conversation keeps where it started and notes each branch i
 
 test("quest context prints the rules for a hookless harness, lists its packs, and prints them by name", async () => {
 	const root = tempDir();
+	mkdirSync(join(root, "unrelated"), { recursive: true });
+	writeFileSync(join(root, "unrelated", "AGENTS.md"), "Must not be scanned outside a Git checkout.\n");
 	expect((await run("--root", root, "context")).stdout).toBe(`${CONTEXT}\n${CHECKED_CONTEXT}`);
 	const list = (await run("--root", root, "context", "--list")).stdout;
 	expect(list).toContain("pr - Pull request hygiene");
@@ -310,15 +446,21 @@ test.each([
 	["package.json", "ts"],
 	["flake.nix", "nix"],
 	["pyproject.toml", "python"],
+	["snek.toml", "rattle"],
 ])(
 	"quest context adds the language pack for %s at the checkout's root, from any directory in it",
 	async (file, pack) => {
 		stubEnv("CLAUDE_PID", undefined);
-		const deep = checkout(null);
-		const root = dirname(dirname(deep));
+		const root = initRepository();
+		const deep = join(root, "a", "b");
+		mkdirSync(deep, { recursive: true });
 		writeFileSync(join(root, file), "");
 		writeFileSync(join(root, "quest.toml"), '[repo]\ndecisions = "orchestrator"\n');
-		const expected = `${CONTEXT}\n${CHECKED_CONTEXT}\n${contextPacks([pack])}\n${repositoryContext(root)}\n`;
+		mkdirSync(join(root, "sub"), { recursive: true });
+		writeFileSync(join(root, "sub", "AGENTS.md"), "Subtree rules.\n");
+		const nested = nestedInstructionsContext(root);
+		expect(nested).toContain("`sub/AGENTS.md` — Subtree rules.");
+		const expected = `${CONTEXT}\n${CHECKED_CONTEXT}\n${contextPacks([pack])}\n${nested}\n${repositoryContext(root)}\n`;
 		expect(repositoryContext(root)).toContain("orchestrator decisions");
 		for (const dir of [root, deep]) expect((await run("--root", dir, "context")).stdout).toBe(expected);
 	},

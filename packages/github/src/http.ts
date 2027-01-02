@@ -212,6 +212,8 @@ export class GitHubGraphQLError extends Error {
 		messages: string[],
 		/** Where the credential it ran with came from. */
 		readonly source?: CredentialSource,
+		/** Only for pure NOT_FOUND replies. A nullable batch must still verify each path and every requested field. */
+		readonly notFound?: { data: unknown; paths: unknown[] },
 	) {
 		super(
 			`GitHub GraphQL error: ${messages.join("; ")}${types.some((type) => type && ACCESS_ERRORS.has(type)) ? using(source) : ""}`,
@@ -767,6 +769,9 @@ export class GitHubReader {
 					errors.map((error) => (typeof error.type === "string" ? error.type : undefined)),
 					errors.map((error) => String(error.message)),
 					sources.get(response),
+					errors.length && errors.every((error) => error.type === "NOT_FOUND")
+						? { data: body.data, paths: errors.map((error) => error.path) }
+						: undefined,
 				);
 			onAttempt?.("refused");
 			const limit = primaryLimit(response.headers);

@@ -690,7 +690,14 @@ describe("start on GitHub", () => {
 		expect(pull!.state).toBe("open");
 
 		pull!.head.sha = sha;
-		expect(await abortQuest(work, ONE, "origin", deps(github))).toEqual({ branch: BRANCH, closed: [pull!.html_url] });
+		expect(await abortQuest(work, ONE, "origin", deps(github))).toEqual({
+			branch: BRANCH,
+			remote: "origin",
+			deleted: false,
+			closed: [pull!.html_url],
+			localBranch: true,
+			worktree: worktreeOf(work),
+		});
 		expect(pull!.state).toBe("closed");
 		await expect(abortQuest(work, ONE, "origin", deps(github))).rejects.toThrow("no branch");
 	});
@@ -714,7 +721,14 @@ describe("start on GitHub", () => {
 		await expect(start(other, github)).rejects.toThrow(Refusal);
 
 		const released = await abortQuest(work, ONE, "origin", deps(github));
-		expect(released).toEqual({ branch: BRANCH, closed: [started.url] });
+		expect(released).toEqual({
+			branch: BRANCH,
+			remote: "origin",
+			deleted: true,
+			closed: [started.url],
+			localBranch: true,
+			worktree: worktreeOf(work),
+		});
 		expect(github.pulls[0].state).toBe("closed");
 		expect(tip(forkBare)).toBe("");
 	});
@@ -883,6 +897,215 @@ describe("start on GitHub", () => {
 		await expect(abortQuest(work, ONE, "origin", deps(github))).rejects.toThrow(Refusal);
 		expect(tip(bare)).toBe(git(worktree!, "rev-parse", "HEAD"));
 	});
+
+	test("abort via CLI omits remote deletion when the remote branch is already gone and only closes the draft PR", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		stubEnv("GH_TOKEN", "token");
+		stubGlobal("fetch", github.deps().fetch);
+		try {
+			const started = await cli("--root", work, "start", ONE);
+			expect(started.code, started.stderr).toBe(0);
+			const [pull] = github.pulls;
+			pull!.head.sha = git(work, "rev-parse", BRANCH);
+			git(bare, "update-ref", "-d", `refs/heads/${BRANCH}`);
+			expect(await cli("--root", work, "start", "--abort", ONE)).toEqual({
+				code: 0,
+				stdout:
+					`closed ${pull!.html_url}\n` +
+					`kept local branch ${BRANCH} in ${worktreeOf(work)} (stays for reuse or manual cleanup)\n`,
+				stderr: "",
+			});
+			expect(pull!.state).toBe("closed");
+		} finally {
+			unstubAllEnvs();
+			unstubAllGlobals();
+		}
+	});
+
+	test("same-base start -> abort -> start reuses the untouched linked worktree cleanly with no warning", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const first = await start(work, github);
+		const wt = first.worktree!;
+		await abortQuest(work, ONE, "origin", deps(github));
+
+		// Re-starting from the main checkout reuses the linked worktree cleanly.
+		const warnings: string[] = [];
+		const second = await start(work, github, warnings);
+		expect(warnings).toEqual([]);
+		expect(realpathSync.native(second.worktree!)).toBe(realpathSync.native(wt));
+		expect(second.sha).not.toBe(first.sha);
+		expect(git(wt, "rev-parse", "HEAD")).toBe(second.sha);
+		expect(git(wt, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+
+		// Advance main, abort, and re-start from inside the linked worktree itself.
+		land(work, { "notes.txt": "upstream advance\n" });
+		await abortQuest(wt, ONE, "origin", deps(github));
+		const innerWarnings: string[] = [];
+		const third = await start(wt, github, innerWarnings);
+		expect(innerWarnings).toEqual([]);
+		expect(third.worktree).toBeNull();
+		expect(git(wt, "rev-parse", "HEAD")).toBe(third.sha);
+		expect(readFileSync(join(wt, "notes.txt"), "utf8").replaceAll("\r\n", "\n")).toBe("upstream advance\n");
+	});
+
+	test("same-base start -> abort -> start reuses a direct checkout and a local-only branch cleanly", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		git(work, "switch", "-q", "-c", "other");
+		const first = await start(work, github);
+		expect(first.worktree).toBeNull();
+		expect(git(work, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+
+		const released = await abortQuest(work, ONE, "origin", deps(github));
+		expect(released).toEqual({
+			branch: BRANCH,
+			remote: "origin",
+			deleted: true,
+			closed: [first.url],
+			localBranch: true,
+			worktree: realpathSync.native(work),
+		});
+
+		// Re-starting while still on the quest branch reuses it with no divergence warning.
+		const warnings: string[] = [];
+		const second = await start(work, github, warnings);
+		expect(warnings).toEqual([]);
+		expect(second.worktree).toBeNull();
+		expect(git(work, "rev-parse", "HEAD")).toBe(second.sha);
+
+		// Switching off the quest branch leaves only the local ref; re-starting still restarts it cleanly.
+		await abortQuest(work, ONE, "origin", deps(github));
+		git(work, "switch", "-q", "other");
+		const refOnlyWarnings: string[] = [];
+		const third = await start(work, github, refOnlyWarnings);
+		expect(refOnlyWarnings).toEqual([]);
+		expect(third.worktree).toBeNull();
+		expect(git(work, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
+		expect(git(work, "rev-parse", "HEAD")).toBe(third.sha);
+	});
+
+	test("abort and same-base restart preserve uncommitted changes and refuse before pushing on conflict", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+		const first = await start(work, github);
+		const wt = first.worktree!;
+
+		// Staged edit, unstaged edit, and untracked file in the linked worktree.
+		const tracked = git(wt, "ls-files").split("\n")[0]!;
+		const original = readFileSync(join(wt, tracked), "utf8");
+		writeFileSync(join(wt, tracked), `${original}staged\n`);
+		git(wt, "add", tracked);
+		writeFileSync(join(wt, tracked), `${original}staged\nunstaged\n`);
+		writeFileSync(join(wt, "scratch.txt"), "keep me\n");
+
+		await abortQuest(work, ONE, "origin", deps(github));
+		expect(readFileSync(join(wt, "scratch.txt"), "utf8")).toBe("keep me\n");
+		expect(readFileSync(join(wt, tracked), "utf8")).toBe(`${original}staged\nunstaged\n`);
+		expect(git(wt, "diff", "--cached", "--name-only")).toBe(tracked);
+
+		// Same-base restart keeps staged, unstaged, and untracked edits intact with zero warnings.
+		const warnings: string[] = [];
+		const second = await start(work, github, warnings);
+		expect(warnings).toEqual([]);
+		expect(git(wt, "rev-parse", "HEAD")).toBe(second.sha);
+		expect(readFileSync(join(wt, "scratch.txt"), "utf8")).toBe("keep me\n");
+		expect(readFileSync(join(wt, tracked), "utf8")).toBe(`${original}staged\nunstaged\n`);
+		expect(git(wt, "diff", "--cached", "--name-only")).toBe(tracked);
+
+		// If main modifies the same file, restart refuses before pushing rather than overwriting local edits.
+		await abortQuest(work, ONE, "origin", deps(github));
+		land(work, { [tracked]: "upstream change\n" });
+		await expect(start(work, github)).rejects.toThrow();
+		expect(tip(bare)).toBe("");
+		expect(github.open_("example/project")).toEqual([]);
+		expect(readFileSync(join(wt, tracked), "utf8")).toBe(`${original}staged\nunstaged\n`);
+	});
+
+	test("abort and restart never discard unpushed local commits, non-claim empty commits, or amended claims", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+
+		// 1. Unpushed real commit on top of the claim.
+		const first = await start(work, github);
+		const wt = first.worktree!;
+		appendFileSync(join(wt, ONE), "\nUnpushed local commit.\n");
+		git(wt, "commit", "-q", "-m", "local work", "--", ONE);
+		const localCommit = git(wt, "rev-parse", "HEAD");
+		await abortQuest(work, ONE, "origin", deps(github));
+		expect(git(wt, "rev-parse", "HEAD")).toBe(localCommit);
+		const warnings: string[] = [];
+		const second = await start(work, github, warnings);
+		expect(git(wt, "rev-parse", "HEAD")).toBe(localCommit);
+		expect(warnings.join("\n")).toContain("has diverged from the claim commit");
+		expect(warnings.join("\n")).toContain(second.sha);
+
+		// 2. Non-claim empty commit on top of the claim.
+		await abortQuest(work, ONE, "origin", deps(github));
+		git(wt, "reset", "--hard", "-q", first.sha);
+		git(wt, "commit", "-q", "--allow-empty", "-m", "user empty commit");
+		const emptyTip = git(wt, "rev-parse", "HEAD");
+		const emptyWarnings: string[] = [];
+		await start(work, github, emptyWarnings);
+		expect(git(wt, "rev-parse", "HEAD")).toBe(emptyTip);
+		expect(emptyWarnings.join("\n")).toContain("has diverged from the claim commit");
+
+		// 3. Amended claim commit carrying file changes (still has Quest-Claim trailer, different tree).
+		await abortQuest(work, ONE, "origin", deps(github));
+		git(wt, "reset", "--hard", "-q", first.sha);
+		appendFileSync(join(wt, ONE), "\nAmended onto claim.\n");
+		git(wt, "commit", "-q", "--amend", "--no-edit", "--", ONE);
+		const amendedTip = git(wt, "rev-parse", "HEAD");
+		const amendedWarnings: string[] = [];
+		await start(work, github, amendedWarnings);
+		expect(git(wt, "rev-parse", "HEAD")).toBe(amendedTip);
+		expect(amendedWarnings.join("\n")).toContain("has diverged from the claim commit");
+	});
+
+	test("parked claim start -> abort -> start reuses cleanly while parked, and preserves local parked commits if parked branch vanishes", async () => {
+		const bare = upstream();
+		const github = new FakeGitHub();
+		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+
+		// Create a parked commit and reference it in the quest.
+		git(work, "switch", "-q", "-c", "parked-seed");
+		appendFileSync(join(work, ONE), "\nParked work.\n");
+		git(work, "commit", "-q", "-m", "parked work", "--", ONE);
+		const parkedSha = git(work, "rev-parse", "HEAD");
+		const parkedBranch = "parked/m0/epic/one";
+		git(work, "push", "-q", "origin", `HEAD:refs/heads/${parkedBranch}`);
+		git(work, "switch", "-q", "main");
+		land(work, {
+			[ONE]: `${readFileSync(join(work, ONE), "utf8")}\n## Plan\n\nParked: ${parkedBranch} @ ${parkedSha}\n`,
+		});
+
+		const first = await start(work, github);
+		const wt = first.worktree!;
+		expect(git(wt, "rev-parse", "HEAD^")).toBe(parkedSha);
+		await abortQuest(work, ONE, "origin", deps(github));
+		expect(tip(bare, parkedBranch)).toBe(parkedSha);
+
+		// Re-starting while parked/* still matches reuses wt cleanly with no divergence warning.
+		const warnings: string[] = [];
+		const second = await start(work, github, warnings);
+		expect(warnings.filter((w) => w.includes("diverged") || w.includes("earlier attempt"))).toEqual([]);
+		expect(git(wt, "rev-parse", "HEAD")).toBe(second.sha);
+		expect(git(wt, "rev-parse", "HEAD^")).toBe(parkedSha);
+
+		// If the remote parked/* branch disappears after abort, do not discard the local parked commits on restart.
+		await abortQuest(work, ONE, "origin", deps(github));
+		git(bare, "update-ref", "-d", `refs/heads/${parkedBranch}`);
+		const missingWarnings: string[] = [];
+		await start(work, github, missingWarnings);
+		expect(git(wt, "rev-parse", "HEAD")).toBe(second.sha);
+		expect(missingWarnings.join("\n")).toContain("has diverged from the claim commit");
+	});
 });
 
 describe("start on a remote at Kixel Quest", () => {
@@ -1005,16 +1228,52 @@ describe("start on another forge", () => {
 		expect(git(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/")).toBe(`main\n${blocker}`);
 	});
 
-	test("releases the claim", async () => {
+	test("releases the claim and reports remote deletion separately from retained local state", async () => {
 		const { bare, work } = plain();
 		await cli("--root", work, "start", ONE);
+		const wt = worktreeOf(work);
 		expect(await cli("--root", work, "start", "--abort", ONE)).toEqual({
 			code: 0,
-			stdout: `deleted ${BRANCH}\n`,
+			stdout:
+				`deleted ${BRANCH} on origin\n` + `kept local branch ${BRANCH} in ${wt} (stays for reuse or manual cleanup)\n`,
 			stderr: "",
 		});
 		expect(tip(bare)).toBe("");
+		// Local branch and linked worktree remain intact.
+		expect(existsSync(wt)).toBe(true);
+		expect(git(wt, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
 		expect((await cli("--root", work, "start", "--abort", ONE)).code).toBe(1);
+
+		// When only the local branch exists (no linked worktree checked out on it), report only the branch.
+		git(work, "worktree", "remove", wt);
+		const restarted = await cli("--root", work, "start", ONE);
+		expect(restarted.code, restarted.stderr).toBe(0);
+		git(work, "worktree", "remove", wt);
+		expect(await cli("--root", work, "start", "--abort", ONE)).toEqual({
+			code: 0,
+			stdout: `deleted ${BRANCH} on origin\nkept local branch ${BRANCH} (stays for reuse or manual cleanup)\n`,
+			stderr: "",
+		});
+
+		// When the linked worktree directory vanished without pruning, do not report the missing path as retained.
+		await cli("--root", work, "start", ONE);
+		rmSync(wt, { recursive: true });
+		expect(await cli("--root", work, "start", "--abort", ONE)).toEqual({
+			code: 0,
+			stdout: `deleted ${BRANCH} on origin\nkept local branch ${BRANCH} (stays for reuse or manual cleanup)\n`,
+			stderr: "",
+		});
+		git(work, "worktree", "prune");
+
+		// When neither local branch nor worktree exists (e.g. aborted from another clone), omit the local line.
+		const other = clone(bare);
+		git(other, "remote", "rename", "origin", "upstream");
+		await cli("--root", work, "start", ONE);
+		expect(await cli("--root", other, "start", "--abort", "--remote", "upstream", ONE)).toEqual({
+			code: 0,
+			stdout: `deleted ${BRANCH} on upstream\n`,
+			stderr: "",
+		});
 	});
 
 	test("unblocked --unclaimed drops held quests and lists them on stderr", async () => {
@@ -1466,7 +1725,11 @@ describe("start --base on GitHub", () => {
 		// Without --base, release reads the branch the claim builds on from its open PR.
 		expect(await abortQuest(work, ONE, "origin", deps(github))).toEqual({
 			branch: BRANCH,
+			remote: "origin",
+			deleted: true,
 			closed: [started.url],
+			localBranch: true,
+			worktree: worktreeOf(work),
 		});
 		expect(tip(bare)).toBe("");
 	});
@@ -1503,6 +1766,14 @@ describe("start --base on GitHub", () => {
 		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
 		expect(git(bare, "rev-parse", `${started.sha}^@`)).toBe(release);
 		expect(() => git(work, "merge-base", "--is-ancestor", trunk, BRANCH)).toThrow();
+
+		// Retrying the released --base claim on the same --base also restarts cleanly with zero warnings.
+		await abortQuest(work, ONE, "origin", deps(github));
+		const sameBaseWarnings: string[] = [];
+		const retried = await start(work, github, sameBaseWarnings, ONE, "release");
+		expect(sameBaseWarnings).toEqual([]);
+		expect(git(work, "rev-parse", BRANCH)).toBe(retried.sha);
+		expect(git(bare, "rev-parse", `${retried.sha}^@`)).toBe(release);
 	});
 
 	test("fails on a base branch the upstream lacks before pushing a claim", async () => {

@@ -264,6 +264,18 @@ test("init adds no second reference beside one that lost its marker", () => {
 const READY_STUB =
 	"---\nname: quest-ready\ndescription: Mark a draft PR ready for review, wait for an automated review, then decide whether to merge.\n---\n\nRun `quest skill ready` and follow its output.\nIf `quest` is not installed, follow https://github.com/kixelated/quest/blob/main/SETUP.md first.\n";
 
+/** The stub an earlier release installed for `/quest-advice`, before it was retired. */
+const ADVICE_STUB =
+	"---\nname: quest-advice\ndescription: Use for adversarial advice on a stuck branch.\n---\n\nRun `quest skill advice` and follow its output.\nIf `quest` is not installed, follow https://github.com/kixel-ai/quest/blob/main/SETUP.md first.\n";
+
+/** A valid pointer stub for a skill added by a newer Quest release. */
+const FUTURE_POINTER_STUB =
+	"---\nname: quest-future\ndescription: A skill shipped by a newer version of Quest.\n---\n\nRun `quest skill future` and follow its output.\nIf `quest` is not installed, follow https://github.com/kixel-ai/quest/blob/main/SETUP.md first.\n";
+
+/** A valid Claude Code inline stub for a skill added by a newer Quest release. */
+const FUTURE_INLINE_STUB =
+	'---\nname: quest-future\ndescription: A skill shipped by a newer version of Quest.\nallowed-tools: Bash(quest skill future) PowerShell(quest skill future)\n---\n\n!`quest skill future; echo "install quest if that failed"`\n';
+
 /** A current skill's stub as an earlier release wrote it, with another description and setup link. */
 const OLD_IMPORT_STUB =
 	"---\nname: quest-import\ndescription: Audit outstanding quests for disagreements, then resolve them with /quest-plan.\n---\n\nRun `quest skill import` and follow its output.\nIf `quest` is not installed, follow https://github.com/kixelated/quest/blob/main/SETUP.md first.\n";
@@ -299,6 +311,38 @@ test("init removes stubs of retired skills and refreshes older stubs of current 
 		imported.stubs[".agents/skills"].replaceAll("\n", "\r\n"),
 	);
 	expect(init(dir)).toEqual([]);
+});
+
+test("init preserves unrecognized stubs from newer releases while still deleting known retired stubs", () => {
+	const dir = tempDir();
+	write(dir, ".claude/skills/quest-future/SKILL.md", FUTURE_INLINE_STUB);
+	write(dir, ".agents/skills/quest-future/SKILL.md", FUTURE_POINTER_STUB);
+
+	// Initial install beside a newer release's stubs keeps them untouched.
+	const initial = init(dir);
+	expect(initial).not.toContain(".claude/skills/quest-future/SKILL.md");
+	expect(initial).not.toContain(".agents/skills/quest-future/SKILL.md");
+	expect(read(dir, ".claude/skills/quest-future/SKILL.md")).toBe(FUTURE_INLINE_STUB);
+	expect(read(dir, ".agents/skills/quest-future/SKILL.md")).toBe(FUTURE_POINTER_STUB);
+	expect(stubFindings(checkout(dir))).toEqual([]);
+
+	// Re-running init deletes known retired stubs and still leaves unrecognized future stubs alone.
+	write(dir, ".claude/skills/quest-advice/SKILL.md", ADVICE_STUB);
+	write(dir, ".agents/skills/quest-advice/SKILL.md", ADVICE_STUB);
+	expect(init(dir)).toEqual([".claude/skills/quest-advice/SKILL.md", ".agents/skills/quest-advice/SKILL.md"]);
+	expect(existsSync(join(dir, ".claude/skills/quest-advice"))).toBe(false);
+	expect(existsSync(join(dir, ".agents/skills/quest-advice"))).toBe(false);
+	expect(read(dir, ".claude/skills/quest-future/SKILL.md")).toBe(FUTURE_INLINE_STUB);
+	expect(read(dir, ".agents/skills/quest-future/SKILL.md")).toBe(FUTURE_POINTER_STUB);
+	expect(init(dir)).toEqual([]);
+	expect(stubFindings(checkout(dir))).toEqual([]);
+
+	// Uninstall still removes unrecognized valid Quest stubs along with current ones.
+	const removed = uninstall(dir);
+	expect(removed).toContain(".claude/skills/quest-future/SKILL.md");
+	expect(removed).toContain(".agents/skills/quest-future/SKILL.md");
+	expect(existsSync(join(dir, ".claude"))).toBe(false);
+	expect(existsSync(join(dir, ".agents"))).toBe(false);
 });
 
 test.skipIf(process.platform === "win32")("init leaves a linked older stub of a current skill", () => {

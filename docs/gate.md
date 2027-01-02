@@ -27,8 +27,14 @@ those checks, so `quest test` prints a reminder when it sees that wrapper
 on a run. Queries such as `--json` print no reminder.
 
 Arguments, working directory, environment, terminal streams, and the exit
-status pass through. Quest never loads the working directory's `.env` files, as
-Bun otherwise would, so a repository's `.env.development` cannot override the
+status pass through. Quest sets `QUEST_GATE_CPUS` inside the admitted command's
+environment to its effective reserved CPU count (clamped to the host's CPU
+budget), overwriting any value from the caller. Expand it inside the command
+rather than in the caller's shell, for example
+`quest gate --cpus 8 sh -c 'make -j"$QUEST_GATE_CPUS"'`, so `-j`, `--jobs`, or
+`--threads` receives the admitted count instead of expanding empty before the
+gate runs. Quest never loads the working directory's `.env` files, as Bun
+otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given.
 
 A nested gate, inside an already admitted command, runs on that command's
@@ -36,7 +42,11 @@ reservation, at once, one at a time. Any beside it, such as the tasks of a
 `quest test` in the pre-push hook of a gated `git push`, waits for room of its
 own, or until the one before it ends, so a full host still makes progress. A
 nested command that declares more than the one around it raises that reservation
-while it runs.
+while it runs. A nested gate that inherits its enclosing reservation gets the
+enclosing holder's effective `QUEST_GATE_CPUS` (keeping a larger outer count or
+raising a smaller one, clamped to the host's CPU budget); a concurrent sibling
+that takes its own reservation gets its own count. Ungated subcommands acquire
+no lease and pass through any enclosing `QUEST_GATE_CPUS` unchanged.
 
 `--tail <lines>` holds the command's output and prints its last lines once it
 exits, keeping its status, which `| tail` would lose.
@@ -51,7 +61,8 @@ ssh -S none host 'cd <dir> && exec quest gate cargo test'
 With cmd.exe or PowerShell, run plain `quest gate` as the session's last
 command. The local SSH client runs outside the gate. If the SSH server leaves
 the gate's parent running after disconnect, the deadline still bounds the
-remote command. For an ungated `quest test`, pass `--timeout` to set that deadline.
+remote command. [Agent admission](#admit-agents) also watches for SSH disconnects.
+For an ungated `quest test`, pass `--timeout` to set that deadline.
 
 ## Reservations
 
@@ -59,7 +70,12 @@ Each command reserves CPUs and memory from its start to its end. The defaults
 are 4 CPUs and the smaller of 4 GiB or a quarter of the host's memory. A learned
 peak can raise the memory reservation. Use these options to set either reservation explicitly.
 
-- `--cpus <count>` sets the CPUs. It does not limit what the command may use.
+- `--cpus <count>` sets the CPUs and exports the effective reserved count as
+  `QUEST_GATE_CPUS` inside the command (a nested gate inheriting a larger outer
+  reservation sees that larger count). It does not limit what the command may
+  use; expand `$QUEST_GATE_CPUS` inside the command—for example
+  `quest gate --cpus 8 sh -c 'make -j"$QUEST_GATE_CPUS"'`—when a tool would
+  otherwise size itself to the whole host.
 - `--memory <size>` sets the most memory it will use, with a unit: `K`, `M`, `G`,
   and `T`, or `KiB` to `TiB`, are powers of 1024, and `KB` to `TB` of 1000. A
   command that declares at most 1 GiB reserves 1 CPU by default, and is light
@@ -69,7 +85,9 @@ In [`quest test`](ci.md), a task's `cpus` and `memory` do the same.
 Declared `cpus` also sets its automatic `QUEST_WORKERS`, even above the JS
 cap of 24. On Linux, automatic Bun commands use that cap, including
 non-workspace script tasks. This count respects host and caller CPU limits and
-scales down proportionally on overcommit. A
+scales down proportionally on overcommit. `QUEST_GATE_CPUS` stays the task's
+effective reserved CPU count, while `QUEST_WORKERS` is `quest test`'s worker
+share (including idle surplus and overcommit scaling). A
 `phase = "fast"` test, or a small JavaScript suite with at most 16 test files, is
 light without declaring anything, unless it is a Cargo workspace task or uses the
 `mbx` cache.
@@ -125,12 +143,18 @@ Commands start first come, first served, once all hold:
   `some` in the `memory.pressure` of the cgroup gated commands run in, or
   without one, in `/proc/pressure/memory`.
 - **The CPUs are not saturated**, whatever saturates them, such as builds inside
-  the Nix daemon or a CI guest. On Linux that is some task waiting for a CPU for
-  40% of the last 10 seconds, or 15% of both the last 10 and 60 (PSI `some` in
-  `/proc/pressure/cpu`). On macOS it is a load average per CPU of 2 over the last
+  the Nix daemon or a CI guest. On Linux, the host has room if at least 10%
+  of CPU time is idle and that adds up to at least 4 CPUs (one default
+  command). With less room, PSI `some` in `/proc/pressure/cpu` must show a task
+  waiting for a CPU for 40% of the last 10 seconds or 15% of both the last
+  10 and 60. A gate seeing stalls on entry measures idle time (including I/O
+  wait) across its first poll interval using `/proc/stat`. Tasks pinned to
+  one CPU can stall while others sit idle.
+  On macOS saturation means a load average per CPU of 2 over the last
   minute, or 1.5 over both the last one and five. Windows, and Linux without PSI,
   skip this check. Once pressure eases, waiting commands start in order, 10
-  seconds apart, until the longer average is below its level too.
+  seconds apart, until the longer average is below its level too or Linux shows
+  room again.
 
 A command with none running or waiting ahead needs neither free CPUs nor calm
 ones, and only the memory one reserves by default, whatever it declares, so a
@@ -179,7 +203,9 @@ compiles ahead of lower-priority builds.
 
 A command gets 55 minutes from admission, or what `--timeout` allows. A nested
 gate or an ungated `quest test` has a deadline only when given one. This lets
-each test task wait for room before its own 55 minutes begin.
+each test task wait for room before its own 55 minutes begin. A `--timeout` on
+the gate around `quest test` bounds the whole run instead, and its tasks then
+have no default of their own.
 Gate exits 124 once it expires, and
 also passes through a 124 the command returns. At expiry, or when the gate's
 parent exits, the gate asks the command to stop and kills what remains two
@@ -264,18 +290,22 @@ and known subcommand alone, and records when it was queued, admitted, and done, 
 ## Admit agents
 
 `quest admit --probe` prints a read-only JSON snapshot without reserving
-anything or waiting. It reports `os`, `arch`, `nix` (on PATH outside Windows),
+anything or joining the queue. It reports `os`, `arch`, `nix` (on PATH outside Windows),
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need`, and `headroom`, which is `available` minus pending agent shares,
 the reservations of queued commands that can start beside the running ones
-(priority waiters plus the FIFO prefix fitting in remaining CPUs), and the part
-of running commands’ reservations they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
+(priority waiters, which still consume free CPUs ahead of normal waiters, the
+FIFO prefix fitting in remaining CPUs and memory, and up to `backfillLimit`
+queued light tasks behind a blocked non-priority head, capped at remaining
+headroom), and the part of running commands’ reservations they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
 reserve, `runningCpu` and `queuedCpu`, the `budget` those are
 held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
 decaying CPU reservations reach `budget`, or any command has waited in the queue
 for at least 10 seconds), and `pressure`: Linux's stall percentages
 `avg10` and `avg60`, macOS's load averages per CPU `load1` and `load5`, or null
-where neither exists.
+where neither exists. When either Linux average reaches 15%, the probe also
+reports `idlePercent` over a 250 ms sample. Older probes omit it. Ranking
+uses each host’s own `ready` verdict.
 
 `printLease: true` advertises support for `--print-lease`. Omit that flag
 when the field is missing, as on older hosts.
@@ -285,10 +315,12 @@ too little headroom or memory stalls, `load` for CPU pressure, or `queue` for
 a backlog, in that order. A ready probe reports `reason: null`.
 
 On Linux, `load` requires both `avg10` and `avg60` at least 15%, so a brief
-spike alone does not delay an agent. On macOS, it requires `load1` at least 2
-or both `load1` and `load5` at least 1.5. While the gate spaces queued commands
-10 seconds apart to let CPU pressure settle, `avg60` at least 15% or `load5`
-at least 1.5 keeps `reason` at `load` even if the shorter average dips.
+spike alone does not delay an agent. On macOS,
+it requires `load1` at least 2 or both `load1` and `load5` at least 1.5. While the
+gate spaces queued commands 10 seconds apart to let CPU pressure settle,
+`avg60` at least 15% or `load5` at least 1.5 keeps `reason` at `load` even
+if the shorter average dips. On Linux, at least 10% idle time spanning at
+least 4 CPUs clears `load` in both cases.
 
 `quest gate status` prints the same snapshot, whose fields
 `quest schema gate status` prints.
@@ -341,16 +373,35 @@ For `dispatch_start`, take `models` from `quest unblocked --json` or
 leads the list; for `dispatch_iterate` or `dispatch_review`, `models` is
 `quest models <size> --json`'s list (`--pr <pr>` or `--role review`). `hosts`
 is a quest's as `quest unblocked --json` prints it, and `action` is
-`dispatch_start`, `dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `twoSeats`, and each host's `error` are
-optional, though you should copy `arm` and `cohort` whenever the dispatch drew a writer A/B assignment (omitting them loses the assignment) and copy `twoSeats` from the action `quest next --json` prints, since without it
-a guarded base's or contributor's PR can rank a host that seats one reviewer. Extra fields (such as `routeCommand`) are ignored. A top-level
+`dispatch_start`, `dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `reviewSize`, `twoSeats`, and each host's `error` are
+optional. Copy `arm` and `cohort` whenever the dispatch drew a writer A/B
+assignment (omitting them loses the assignment), and copy `reviewSize` (for
+`dispatch_iterate`, defaulting to M when omitted) and `twoSeats` from the
+action `quest next --json` prints, since without them a PR's review level or a
+guarded base's or contributor's two-seat requirement can misrank hosts. Extra
+fields (such as `routeCommand`) are ignored. A top-level
 `"readOnlyReview": true` ranks a `dispatch_review` for
 [read-only review](pull-requests/next.md#send-reviews-to-other-hosts) on every host. It refuses a
 review whose `needsEdits` is true.
 
 Before an ad-hoc dispatch, run `quest admit --try` on the target host. A `quest next --apply` dispatch is already admitted and carries its lease. On busy
 (exit 3), leave one `quest admit` waiting in the background there while
-other work continues. Each success admits one dispatch, which stays `pending` for
+other work continues. Use the harness's background command so the launching
+shell stays alive. A shell that exits after admission starts cancels the wait,
+so avoid shell `&` and `nohup`. A parent already gone at startup is undetectable.
+
+On Linux and macOS, admission watches the reader of stdout when stdout is a
+pipe or socket, or the reader of stderr when only stderr is one. With both
+redirected to files, only process checks apply. Admission also watches for
+the non-PTY OpenSSH session process or Tailscale SSH helper exiting, even
+through a shell wrapper. It detects a Tailscale helper moving to PID 1 after
+startup, since the helper can keep both pipes open. Stdin may be closed from the start (`ssh -n`).
+A detected disconnect cancels admission with status 143. If the disconnect
+races a claim or writing the lease ID fails, admission releases the claim,
+including with `--try`. A successful write cannot confirm that the remote
+caller received the ID.
+
+Each success admits one dispatch, which stays `pending` for
 five minutes, about as long as an agent takes to start its first build, and
 reserves one command's memory and 4 CPUs that shrink linearly to
 nothing over them. Admission waits for the CPUs not to be saturated, free CPUs

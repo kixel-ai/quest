@@ -128,7 +128,7 @@ function askAboutPark(
 	why: string,
 	afk: boolean,
 ): NextAction {
-	const { size, arm, cohort, models, fleet, twoSeats, ...common } = item;
+	const { size, reviewSize, arm, cohort, models, fleet, twoSeats, ...common } = item;
 	return {
 		...common,
 		action: "ask_human",

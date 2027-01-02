@@ -10,6 +10,8 @@ import {
 	abort,
 	admit,
 	ask,
+	canBackfill,
+	demote,
 	enqueue,
 	finish,
 	nextJob,
@@ -110,17 +112,27 @@ after=${JSON.stringify(after[i])}
 					}
 					const before = state.waiting.length;
 					for (let next = ask(state); next !== state; next = ask(state)) {
-						expect(next.waiting.slice(0, -1)).toEqual([...state.waiting]);
+						const added = next.waiting.filter((b) => !state.waiting.includes(b));
+						expect(added).toHaveLength(1);
+						const asked = added[0]!;
+						// Either waiting was empty, a light batch took the light slot, or a heavy batch took the empty heavy slot.
+						const hadHeavy = state.waiting.some((b) => !canBackfill(state, b));
+						const hadLight = state.waiting.some((b) => canBackfill(state, b));
+						expect(state.waiting.length === 0 || (canBackfill(state, asked) ? !hadLight : !hadHeavy)).toBe(true);
 						state = next;
-						const asked = state.waiting.at(-1)!;
-						// Only one that could backfill asks beside another.
-						expect(state.waiting.length === 1 || asked.backfill).toBe(true);
-						if (nodes[units.indexOf(asked.units[0]!)]!.peaks) asked.backfill = false;
+						const originalBackfill = asked.backfill;
+						if (nodes[units.indexOf(asked.units[0]!)]!.peaks) state = demote(state, asked);
+						// Pure transition: never mutates the Batch object in place.
+						expect(asked.backfill).toBe(originalBackfill);
 					}
 					// A light request is always the last, and the only one.
-					expect(state.waiting.slice(0, -1).some((b) => b.backfill)).toBe(false);
-					// Nothing that may ask is left behind, and nothing asked beside a light request already out.
-					if (!state.waiting.at(-1)?.backfill) expect(state.ready.some((b) => b.backfill)).toBe(false);
+					expect(state.waiting.slice(0, -1).some((b) => canBackfill(state, b))).toBe(false);
+					// Nothing that may ask is left behind: a free light slot pulls any ready light batch, and a free heavy slot
+					// pulls a heavy batch at the head of ready.
+					if (!state.waiting.some((b) => canBackfill(state, b)))
+						expect(state.ready.some((b) => canBackfill(state, b))).toBe(false);
+					if (!state.waiting.some((b) => !canBackfill(state, b)))
+						expect(state.ready[0] === undefined || canBackfill(state, state.ready[0])).toBe(true);
 					if (!state.waiting.length) expect(state.ready).toHaveLength(0);
 					if (before > state.waiting.length) throw new Error("asking dropped a request");
 					expect(new Set([...state.admitted, ...state.ready, ...state.waiting].flatMap((b) => b.units))).toEqual(
@@ -136,7 +148,7 @@ after=${JSON.stringify(after[i])}
 					const choice = choices[step++] ?? 0;
 					if (step > 2 * nodes.length) throw new Error("no progress");
 					// The host holds a lease only for the first heavy request and the light one.
-					const held = state.waiting.filter((b, i) => i === 0 || b.backfill);
+					const held = state.waiting.filter((b, i) => i === 0 || canBackfill(state, b));
 					if (held.length && !stopped && (state.admitted.length === 0 || choice % 2 === 0)) {
 						state = admit(state, held[(choice >> 1) % held.length]!);
 						continue;
@@ -204,3 +216,103 @@ test.if(posix)(
 		}
 	},
 );
+
+test("demote is pure, unblocks the next light batch across async yield boundaries, and allows H2 to claim its heavy slot beside Q1", async () => {
+	// 1. Pure scheduler reducer: H2 asks beside Q1 when only Q1 is waiting and H2 heads ready; Q2 still precedes H2.
+	const parsed = parseQuestManifest(
+		[
+			'[tests.h1]\ntier="pr"\nrun="x"\ncpus=4\nphase="main"\n',
+			'[tests.h2]\ntier="pr"\nrun="x"\ncpus=4\nphase="main"\n',
+			'[tests.q1]\ntier="pr"\nrun="x"\ncpus=1\nphase="fast"\n',
+			'[tests.q2]\ntier="pr"\nrun="x"\ncpus=1\nphase="fast"\n',
+		].join(""),
+	);
+	if (!parsed.ok) throw new Error(parsed.problems.join("\n"));
+	const byName = new Map(
+		parsed.manifest.tasks.map((t) => [
+			t.name,
+			planBatch([{ task: t, name: t.name, member: null, digest: null }], null),
+		]),
+	);
+	const [h1, h2, q1, q2] = [byName.get("h1")!, byName.get("h2")!, byName.get("q1")!, byName.get("q2")!];
+
+	let s = scheduler(false);
+	for (const b of [h1, h2, q1]) s = enqueue(s, b);
+	// ready = [q1, h1, h2]
+	s = ask(s);
+	expect(s.waiting).toEqual([q1]);
+	// Only q1 is waiting and h1 is at the front of ready -> h1 claims the heavy waiter slot ahead of q1.
+	s = ask(s);
+	expect(s.waiting).toEqual([h1, q1]);
+	// Admit h1 while q1 still waits -> h2 claims the heavy waiter slot beside q1.
+	s = admit(s, h1);
+	expect(s.waiting).toEqual([q1]);
+	s = ask(s);
+	expect(s.waiting).toEqual([h2, q1]);
+
+	// Pure demote does not mutate q1.backfill or the prior scheduler state.
+	const beforeDemote = s;
+	const afterDemote = demote(beforeDemote, q1);
+	expect(q1.backfill).toBe(true);
+	expect(canBackfill(beforeDemote, q1)).toBe(true);
+	expect(canBackfill(afterDemote, q1)).toBe(false);
+	// Now q2 can take the freed light slot.
+	const withQ2 = ask(enqueue(afterDemote, q2));
+	expect(withQ2.waiting).toEqual([h2, q1, q2]);
+
+	// 2. Async yield before heavy() still unblocks the next light batch without waiting for the heavy batch.
+	const dir = repository({
+		"quest.toml":
+			task("prepare", "true", 'phase = "fast"') +
+			task("build", "true") +
+			task("profiled", "true", 'phase = "fast"\nafter = ["prepare"]') +
+			task("quick", "true", 'phase = "fast"\nafter = ["prepare"]'),
+	});
+	let releaseBuild!: () => void;
+	const buildGate = new Promise<void>((resolve) => {
+		releaseBuild = resolve;
+	});
+	const asked: string[] = [];
+	const order: string[] = [];
+	const result = await runIn(
+		dir,
+		{ all: true, phases: false },
+		admittedEnv(),
+		undefined,
+		undefined,
+		undefined,
+		async (_, options) => {
+			const name = options!.profileKey!.slice("task:".length);
+			asked.push(name);
+			if (name === "prepare") {
+				options!.run!.admitted();
+				order.push(name);
+				return 0;
+			}
+			if (name === "build") {
+				await buildGate;
+				options!.run!.admitted();
+				order.push(name);
+				return 0;
+			}
+			if (name === "profiled") {
+				// Yield asynchronously BEFORE calling heavy() (simulating async work/retry before sizing).
+				await new Promise((resolve) => setTimeout(resolve, 10));
+				const turn = options!.run!.heavy?.();
+				expect(turn).toBeDefined();
+				await turn;
+				options!.run!.admitted();
+				order.push(name);
+				return 0;
+			}
+			// `quick` must be requested while `build` is still held, proving async demotion invoked request()!
+			options!.run!.admitted();
+			order.push(name);
+			releaseBuild();
+			return 0;
+		},
+	);
+	expect(result.code, result.stderr).toBe(0);
+	expect(asked).toEqual(["prepare", "build", "profiled", "quick"]);
+	expect(order).toEqual(["prepare", "quick", "build", "profiled"]);
+});

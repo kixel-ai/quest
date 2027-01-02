@@ -8,7 +8,7 @@
 // [--days 28]` prints JSON.
 
 import { QUERY_PATH } from "@kixel-ai/quest-protocol/query";
-import { spendScale } from "../src/shared/spend";
+import { spendScale, subscriptionPools } from "../src/shared/spend";
 
 /** One pool-hour as {@link hourlySql} returns it. */
 export interface Hour {
@@ -77,8 +77,7 @@ export function hourlySql(days: number): string {
 		SELECT pool, hour, model, api_usd, tokens, complete
 		FROM (
 			SELECT harness, complete, tupleElement(part, 1) AS model,
-				arrayJoin(multiIf(harness IN ('codex', 'claude'), [harness], model IS NULL, ['gemini', 'antigravity_claude_gpt'],
-					startsWith(model, 'gemini'), ['gemini'], ['antigravity_claude_gpt'])) AS pool,
+				arrayJoin(${subscriptionPools("hourly")}) AS pool,
 				arrayJoin(arrayMap(i -> toStartOfHour(start) + toIntervalHour(i),
 					range(toUInt32(dateDiff('hour', toStartOfHour(start), toStartOfHour(end)) + 1)))) AS hour,
 				greatest(start, hour) AS lo, least(end, hour + INTERVAL 1 HOUR) AS hi,

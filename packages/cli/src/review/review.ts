@@ -142,13 +142,6 @@ export async function review(
 	reapRefs(checkout);
 
 	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	// Only a named PR pins its head. Cleaning up after others never costs this one its review.
-	if (selected && deps.pullStates && accept === undefined)
-		await prunePins(checkout, common, deps.pullStates).catch((error: Error) => {
-			if (signal?.aborted) throw error;
-			deps.warn?.(`could not clean up saved reviews: ${error.message}`);
-		});
-
 	// The reviewer's sandbox has no network, so the base is fetched first, and the size is read from it.
 	const base = selected ? await fetchPull(context, selected, signal) : await fetchBase(context, options.base, signal);
 	const { branch: baseBranch } = parseBase(context, base.ref);
@@ -174,6 +167,7 @@ export async function review(
 		signal,
 		warn: deps.warn,
 	});
+	let committed: unknown;
 	try {
 		// The target may have changed while another review held it, which no reviewer should be paid to learn.
 		requireCommitted();
@@ -195,10 +189,16 @@ export async function review(
 		// The PR may have closed meanwhile, and another review dropped the pin before any saved one named it.
 		if (selected && accept === undefined)
 			git(checkout, ["update-ref", pinOf(selected, selected.head), selected.head], { hooks: false });
-		return await commit(result, store);
+		committed = await commit(result, store);
 	} finally {
 		store.release();
 	}
+	// Cleanup never holds this review's locks across forge reads or another PR's ref deletions.
+	if (deps.pullStates && accept === undefined && !signal?.aborted)
+		await prunePins(checkout, common, deps.pullStates).catch((error: Error) => {
+			deps.warn?.(`could not clean up saved reviews: ${error.message}`);
+		});
+	return committed;
 }
 
 /**
@@ -761,7 +761,7 @@ async function stallOf(
 	if (run.pull !== undefined && deps.stallSince !== undefined && stalled(streak) !== null) {
 		// GitHub refusing its statuses leaves this clone's own count.
 		const failures = await deps.stallSince(run.pull).catch(() => null);
-		if (failures !== null) return stalled(streak, failures + 1);
+		if (failures !== null) return stalled(streak, failures === undefined ? undefined : failures + 1);
 	}
 	const answered = Math.max(state.acceptedAt ?? -Infinity, told);
 	return stalled(streak, answered === -Infinity ? undefined : Math.max(1, local(answered)));

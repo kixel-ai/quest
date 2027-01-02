@@ -1,12 +1,15 @@
 // The quests the watcher files for red suites and failing landing checks.
 
 import { describe, expect, test } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { configure, GIT_SETTINGS, readRemote, tempDir } from "@kixel-ai/quest-cli/test/fixture";
 import { parseQuestManifest } from "@kixel-ai/quest-core/manifest-parse";
 import { GitHub } from "@kixel-ai/quest-github/client";
+import { pinned } from "@kixel-ai/quest-github/land";
 import { zip } from "@kixel-ai/quest-test-support/zip";
 import { privateRepository } from "../src/land-daemon";
-import type { Recovery } from "../src/land-recovery";
+import { advanceRemovals, type Recovery } from "../src/land-recovery";
 import { watchPass } from "../src/land-watch";
 import { parseLandingReport, readLanding } from "../src/land-watch-landing";
 import {
@@ -865,6 +868,993 @@ describe("the watcher's red suites", () => {
 		]);
 		expect(github.pulls).toHaveLength(1);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+	});
+
+	test("fast failed jobs in an in-progress run file promptly, bound repeat polls, and merge later failures cleanly", async () => {
+		const { repo, state, context, github } = setup();
+		const base = repo.main();
+		const run: Run = {
+			id: 10,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: base,
+			html_url: "https://github.com/upstream/project/actions/runs/10",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(10),
+			updated_at: at(12),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: 100, name: "fast", status: "completed", conclusion: "failure", log: red("fast-fail") },
+				{ id: 101, name: "slow", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		github.runs.push(run);
+		github.now = Date.parse(at(12));
+
+		// Pass 1: fast job fails while slow job is still running -> filed promptly.
+		const first = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const pull = github.pulls.find((item) => item.number === 2)!;
+		expect(pull).toBeDefined();
+		const head1 = git(repo.origin, "rev-parse", `refs/heads/${pull.branch}`);
+		expect(first).toEqual([`red file unit ${head1}: fast-fail, unit:packages/core`, "red filed unit 2"]);
+		expect(readRed(state).handled).toEqual({});
+
+		// Pass 2 (+1m, updated_at unchanged): skipped completely, 0 /jobs and 0 /logs requests.
+		github.now = Date.parse(at(13));
+		github.requests.length = 0;
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: base },
+				state,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([]);
+		expect(github.requests).toEqual(["GET /repos/upstream/project/actions/runs"]);
+
+		// Pass 3 (+2m, updated_at changed, no new failure): polls /jobs once, 0 /logs requests, no re-filing.
+		github.now = Date.parse(at(14));
+		run.updated_at = at(14);
+		github.requests.length = 0;
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: base },
+				state,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([]);
+		expect(github.requests).toEqual([
+			"GET /repos/upstream/project/actions/runs",
+			"GET /repos/upstream/project/actions/runs/10/jobs",
+		]);
+
+		// Pass 4 (+6m after last poll, updated_at unchanged): fallback interval polls /jobs once, 0 /logs requests.
+		github.now = Date.parse(at(20));
+		github.requests.length = 0;
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: base },
+				state,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([]);
+		expect(github.requests).toEqual([
+			"GET /repos/upstream/project/actions/runs",
+			"GET /repos/upstream/project/actions/runs/10/jobs",
+		]);
+
+		// Pass 5: slow job fails later in the same run (and a third job stays running) -> only slow job log fetched, merged cleanly.
+		pull.queued = undefined;
+		github.now = Date.parse(at(21));
+		run.updated_at = at(21);
+		run.jobs[1] = { id: 101, name: "slow", status: "completed", conclusion: "failure", log: red("slow-fail") };
+		run.jobs.push({ id: 102, name: "prove", status: "in_progress", conclusion: null, log: "" });
+		github.requests.length = 0;
+		const second = await watchPass(REPOSITORY, { state }, deps(github), context);
+		const head2 = git(repo.origin, "rev-parse", `refs/heads/${pull.branch}`);
+		expect(second).toEqual([`red update unit ${head2}: slow-fail`, "red filed unit 2"]);
+		expect(github.requests.filter((req) => req.includes("/logs"))).toEqual([
+			"GET /repos/upstream/project/actions/jobs/101/logs",
+		]);
+		const quest = git(repo.origin, "show", `${head2}:quest/m0/red/unit.md`);
+		expect(quest).toContain("- `fast-fail`\n- `slow-fail`\n- `unit:packages/core`");
+		expect(quest).toContain(
+			`- [Nightly run 10 attempt 1](https://github.com/upstream/project/actions/runs/10) at \`${base}\`: [fast](https://github.com/upstream/project/actions/runs/10/job/100), [slow](https://github.com/upstream/project/actions/runs/10/job/101)`,
+		);
+		expect(github.pulls).toHaveLength(2);
+
+		// Pass 6: run finishes with prove passing -> no log fetches, run marked handled, tracking cleaned up.
+		github.now = Date.parse(at(25));
+		run.updated_at = at(25);
+		run.status = "completed";
+		run.conclusion = "failure";
+		run.jobs[2] = { id: 102, name: "prove", status: "completed", conclusion: "success", log: "quest: ran unit" };
+		github.requests.length = 0;
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: base },
+				state,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([]);
+		expect(github.requests.filter((req) => req.includes("/logs"))).toEqual([]);
+		expect(readRed(state).handled).toEqual({ "10:1": at(10) });
+
+		// Pass 7: completed and handled run requires only the runs listing.
+		github.now = Date.parse(at(26));
+		github.requests.length = 0;
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: base },
+				state,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([]);
+		expect(github.requests).toEqual(["GET /repos/upstream/project/actions/runs"]);
+	});
+
+	test("upgrades cleanly mid-run with legacy handled entries and rolls back safely to an older daemon", async () => {
+		const { repo, state, context, github } = setup();
+		const base = repo.main();
+		// Pre-populate red.json as written by an older daemon: only handled (<run_id>:<attempt>), filings, automations.
+		writeFileSync(join(state, "red.json"), JSON.stringify({ handled: { "9:1": at(9) }, filings: [], automations: [] }));
+		const legacyDone = scheduled(9, base, { lint: "quest: lint failed" });
+		const inProgress: Run = {
+			id: 10,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: base,
+			html_url: "https://github.com/upstream/project/actions/runs/10",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(10),
+			updated_at: at(11),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: 100, name: "fast", status: "completed", conclusion: "failure", log: red("fast-fail") },
+				{ id: 101, name: "slow", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		github.runs.push(legacyDone, inProgress);
+		github.now = Date.parse(at(11));
+
+		// Upgraded daemon with no new failures yet skips legacy handled 9:1 completely (no /runs/9/ requests).
+		inProgress.jobs[0] = { id: 100, name: "fast", status: "in_progress", conclusion: null, log: "" };
+		github.requests.length = 0;
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: base },
+				state,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([]);
+		expect(github.requests.some((req) => req.includes("/runs/9/"))).toBe(false);
+
+		// Once 10:1's fast job fails, upgraded daemon files unit promptly without re-filing legacy 9:1's lint failure.
+		inProgress.updated_at = at(12);
+		inProgress.jobs[0] = { id: 100, name: "fast", status: "completed", conclusion: "failure", log: red("fast-fail") };
+		github.now = Date.parse(at(12));
+		const upgraded = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: base },
+			state,
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(upgraded).toEqual([expect.stringMatching(/^red file unit [0-9a-f]{40}: fast-fail, unit:packages\/core$/)]);
+		expect(readRed(state).filings.map((f) => f.suite)).toEqual(["unit"]);
+
+		// Simulate an older daemon reading the new red.json after rollback: it only reads handled, filings, automations.
+		const raw = JSON.parse(readFileSync(join(state, "red.json"), "utf8")) as Record<string, unknown>;
+		expect(raw.handled).toEqual({ "9:1": at(9) });
+		expect(Array.isArray(raw.filings)).toBe(true);
+		expect(Array.isArray(raw.automations)).toBe(true);
+		const oldDaemonState = {
+			handled: (raw.handled as Record<string, string>) ?? {},
+			filings: (raw.filings as unknown[]) ?? [],
+			automations: (raw.automations as unknown[]) ?? [],
+		};
+		// Every handled key uses <run_id>:<attempt> and an ISO timestamp so the older daemon's pruner works untouched.
+		for (const [key, value] of Object.entries(oldDaemonState.handled)) {
+			expect(key).toMatch(/^\d+:\d+$/);
+			expect(Number.isFinite(Date.parse(value))).toBe(true);
+		}
+		writeFileSync(join(state, "red.json"), JSON.stringify(oldDaemonState));
+
+		// When run 10 completes under the rolled-back daemon (without handledJobs/inProgress), unit is not refiled and
+		// a late-failing lint job is still filed.
+		inProgress.status = "completed";
+		inProgress.conclusion = "failure";
+		inProgress.jobs[1] = {
+			id: 101,
+			name: "slow",
+			status: "completed",
+			conclusion: "failure",
+			log: "quest: lint failed",
+		};
+		github.now = Date.parse(at(20));
+		const afterRollback = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: base },
+			state,
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(afterRollback).toEqual([expect.stringMatching(/^red file lint [0-9a-f]{40}: lint$/)]);
+		expect(readRed(state).handled).toEqual({ "9:1": at(9), "10:1": at(10) });
+		expect(
+			readRed(state)
+				.filings.map((f) => f.suite)
+				.sort(),
+		).toEqual(["lint", "unit"]);
+	});
+
+	test("added GitHub requests per pass stay bounded by workflows with an in-progress run", async () => {
+		const { repo, state, context, github } = setup();
+		const base = repo.main();
+		const scan = () =>
+			scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: base },
+				state,
+				context,
+				github.now,
+				async () => true,
+			);
+
+		// 0 workflows in progress -> 1 request (runs listing only, 0 added).
+		github.now = Date.parse(at(10));
+		github.requests.length = 0;
+		expect(await scan()).toEqual([]);
+		expect(github.requests).toEqual(["GET /repos/upstream/project/actions/runs"]);
+
+		// 2 workflows in progress (workflow 1 has 2 concurrent in-progress runs; only the newest is polled).
+		const inProg = (id: number, workflow_id: number, created: string, updated: string): Run => ({
+			id,
+			name: `WF ${workflow_id}`,
+			event: "schedule",
+			head_branch: "main",
+			head_sha: base,
+			html_url: `https://github.com/upstream/project/actions/runs/${id}`,
+			run_attempt: 1,
+			workflow_id,
+			created_at: created,
+			updated_at: updated,
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: id * 10, name: "a", status: "in_progress", conclusion: null, log: "" },
+				{ id: id * 10 + 1, name: "b", status: "queued", conclusion: null, log: "" },
+			],
+		});
+		const wf1Older = inProg(10, 1, at(8), at(9));
+		const wf1Newer = inProg(11, 1, at(10), at(10));
+		const wf2 = inProg(12, 2, at(10), at(10));
+		github.runs.push(wf1Older, wf1Newer, wf2);
+
+		// First sighting: 1 runs list + 2 jobs lists (1 per in-progress workflow).
+		github.now = Date.parse(at(11));
+		github.requests.length = 0;
+		expect(await scan()).toEqual([]);
+		expect(github.requests.filter((r) => r.endsWith("/jobs")).sort()).toEqual([
+			"GET /repos/upstream/project/actions/runs/11/jobs",
+			"GET /repos/upstream/project/actions/runs/12/jobs",
+		]);
+		expect(github.requests).toHaveLength(3);
+
+		// Quiet pass (+1m, updated_at unchanged): 0 added requests.
+		github.now = Date.parse(at(12));
+		github.requests.length = 0;
+		expect(await scan()).toEqual([]);
+		expect(github.requests).toEqual(["GET /repos/upstream/project/actions/runs"]);
+
+		// Only workflow 1 updated_at changes -> +1 jobs request.
+		github.now = Date.parse(at(13));
+		wf1Newer.updated_at = at(13);
+		github.requests.length = 0;
+		expect(await scan()).toEqual([]);
+		expect(github.requests).toEqual([
+			"GET /repos/upstream/project/actions/runs",
+			"GET /repos/upstream/project/actions/runs/11/jobs",
+		]);
+	});
+
+	test("suppresses a late-completing failure only on a verified newer green pass on an ancestor of base, never on path touches or inconclusive runs", async () => {
+		const manifest = `${RED_MANIFEST.replace(
+			'[tests.unit]\ntier = "gate"\nrun = "true"',
+			'[tests.unit]\ntier = "gate"\npaths = ["code.txt"]\nrun = "true"',
+		)}`;
+		const { repo, state, context, github, land } = setup({ "quest.toml": manifest });
+		const badSha = repo.main();
+		// Commit touching unit's paths, but with NO verified green run -> must still file!
+		const touchedSha = repo.pull(2, { "code.txt": "maybe fixed\n" });
+		land(touchedSha);
+		const run10: Run = {
+			id: 10,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: badSha,
+			html_url: "https://github.com/upstream/project/actions/runs/10",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(10),
+			updated_at: at(15),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: 100, name: "linux / x64", status: "completed", conclusion: "failure", log: red("stale-maybe") },
+				{ id: 101, name: "prove", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		// Also include an inconclusive newer run (skipped unit) and a cancelled newer run on touchedSha.
+		const inconclusive = scheduled(11, touchedSha, { "linux / x64": null });
+		inconclusive.jobs[0]!.log = "quest: skipped unit as unchanged\n";
+		const cancelled: Run = { ...scheduled(12, touchedSha, { "linux / x64": null }), conclusion: "cancelled" };
+		cancelled.jobs[0]!.log = "quest: ran unit\n";
+		// And a newer run on the SAME badSha passing (a flake, not a fix) must NOT suppress!
+		const sameShaGreen = scheduled(13, badSha, { "linux / x64": null });
+		sameShaGreen.jobs[0]!.log = "quest: ran unit\n";
+		github.runs.push(run10, inconclusive, cancelled, sameShaGreen);
+		github.now = Date.parse(at(16));
+
+		const filed = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: touchedSha },
+			state,
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(filed).toEqual([expect.stringMatching(/^red file unit [0-9a-f]{40}: stale-maybe, unit:packages\/core$/)]);
+
+		// Now test verified suppression on a fresh state with a real newer green pass on an ancestor of base.
+		const state2 = tempDir();
+		const fixedSha = repo.pull(3, { "code.txt": "actually fixed\n" });
+		land(fixedSha);
+		const laterTip = repo.pull(4, { "other.txt": "later commit\n" });
+		land(laterTip);
+		const greenRun = scheduled(14, fixedSha, { "linux / x64": null });
+		greenRun.jobs[0]!.log = "quest: ran unit\nquest: unit passed\n";
+		const lateMultiPlatform: Run = {
+			id: 15,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: badSha,
+			html_url: "https://github.com/upstream/project/actions/runs/15",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(10),
+			updated_at: at(11),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: 150, name: "linux / x64", status: "in_progress", conclusion: null, log: "" },
+				{ id: 151, name: "windows / x64", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		github.runs = [lateMultiPlatform];
+		github.now = Date.parse(at(11));
+		// Daemon tracks run 15 while in progress before the newer green run completes.
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: badSha },
+				state2,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([]);
+
+		// Run 14 completes green on fixedSha (ancestor of laterTip), then run 15 finishes late on both platforms.
+		lateMultiPlatform.status = "completed";
+		lateMultiPlatform.conclusion = "failure";
+		lateMultiPlatform.updated_at = at(18);
+		lateMultiPlatform.jobs = [
+			{ id: 150, name: "linux / x64", status: "completed", conclusion: "failure", log: red("linux-old") },
+			{ id: 151, name: "windows / x64", status: "completed", conclusion: "failure", log: red("windows-live") },
+		];
+		github.runs = [lateMultiPlatform, greenRun];
+		github.now = Date.parse(at(20));
+
+		const result = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: laterTip },
+			state2,
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(result).toContain(
+			`red suppressed unit linux/x64 https://github.com/upstream/project/actions/runs/15: passed at ${fixedSha}`,
+		);
+		expect(result).toContainEqual(
+			expect.stringMatching(/^red file unit [0-9a-f]{40}: unit:packages\/core, windows-live$/),
+		);
+		const head = readRed(state2).filings[0]!.head;
+		const text = git(context.root, "show", `${head}:quest/m0/red/unit.md`);
+		expect(text).toContain("windows-live");
+		expect(text).not.toContain("linux-old");
+
+		// Suppression and newer green runs never delete an existing red/<suite>.md on main.
+		land(repo.pull(5, { "quest/m0/red/unit.md": `${text}\n` }));
+		const existingBase = repo.main();
+		const lateAllSuppressed: Run = {
+			id: 16,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: badSha,
+			html_url: "https://github.com/upstream/project/actions/runs/16",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(10),
+			updated_at: at(22),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: 160, name: "linux / x64", status: "completed", conclusion: "failure", log: red("linux-late-only") },
+				{ id: 161, name: "prove", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		github.runs = [lateAllSuppressed, greenRun];
+		github.now = Date.parse(at(22));
+		const suppressed = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: existingBase },
+			tempDir(),
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(suppressed).toEqual([
+			`red suppressed unit linux/x64 https://github.com/upstream/project/actions/runs/16: passed at ${fixedSha}`,
+		]);
+		expect(git(repo.origin, "cat-file", "-t", "refs/heads/main:quest/m0/red/unit.md")).toBe("blob");
+	});
+
+	test("transient 404 log lag while in progress retries without dropping, and cancelled runs clean up tracking", async () => {
+		const { repo, state, context, github } = setup();
+		const base = repo.main();
+		const run: Run = {
+			id: 10,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: base,
+			html_url: "https://github.com/upstream/project/actions/runs/10",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(10),
+			updated_at: at(11),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: 100, name: "fast", status: "completed", conclusion: "failure", log: undefined },
+				{ id: 101, name: "slow", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		github.runs.push(run);
+		github.now = Date.parse(at(11));
+
+		// Job 100's log temporarily returns 404 while run 10 is still in progress -> not dropped or marked handled.
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: base },
+				state,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([]);
+
+		// Once log upload finishes and poll interval elapses, job 100 is read and filed.
+		run.jobs[0]!.log = red("delayed-log");
+		github.now = Date.parse(at(17));
+		const filed = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: base },
+			state,
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(filed).toEqual([expect.stringMatching(/^red file unit [0-9a-f]{40}: delayed-log, unit:packages\/core$/)]);
+
+		// If the run is later cancelled, in-progress tracking entries are cleaned up while keeping the filing.
+		run.status = "completed";
+		run.conclusion = "cancelled";
+		github.now = Date.parse(at(20));
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: base },
+				state,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([]);
+		const stored = JSON.parse(readFileSync(join(state, "red.json"), "utf8")) as Record<string, unknown>;
+		expect(stored.inProgress).toBeUndefined();
+		expect(stored.handledJobs).toBeUndefined();
+		expect(readRed(state).filings.map((f) => f.suite)).toEqual(["unit"]);
+	});
+
+	test("transient job or log read errors on an in-progress run fail loud and retry without dropping failures", async () => {
+		const { repo, state, context, github } = setup();
+		const base = repo.main();
+		const run: Run = {
+			id: 10,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: base,
+			html_url: "https://github.com/upstream/project/actions/runs/10",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(10),
+			updated_at: at(11),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: 100, name: "fast", status: "completed", conclusion: "failure", log: red("must-not-drop") },
+				{ id: 101, name: "slow", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		github.runs.push(run);
+		github.now = Date.parse(at(11));
+
+		const upstreamDeps = deps(github);
+		let failLogs = true;
+		const flakyDeps = {
+			...upstreamDeps,
+			fetch: (async (input, init) => {
+				if (failLogs && String(input).endsWith("/jobs/100/logs")) return new Response("error", { status: 500 });
+				return upstreamDeps.fetch(input, init);
+			}) as typeof fetch,
+		};
+
+		// First pass fails loud and does not record the job or polling checkpoint.
+		const failed = await watchPass(REPOSITORY, { state }, flakyDeps, context);
+		expect(failed).toEqual([expect.stringMatching(/^red unread: /)]);
+		expect(readRed(state).handled).toEqual({});
+
+		// Next pass succeeds and files the failure immediately even without updated_at changing.
+		failLogs = false;
+		const recovered = await watchPass(REPOSITORY, { state }, flakyDeps, context);
+		expect(recovered).toEqual([
+			expect.stringMatching(/^red file unit [0-9a-f]{40}: must-not-drop, unit:packages\/core$/),
+			"red filed unit 2",
+		]);
+	});
+
+	test("updating an open red filing on the own queue replaces the stale auto-merge pin for the new head", async () => {
+		const { repo, state, context, github } = setup();
+		const base = repo.main();
+		const run: Run = {
+			id: 10,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: base,
+			html_url: "https://github.com/upstream/project/actions/runs/10",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(10),
+			updated_at: at(11),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: 100, name: "fast", status: "completed", conclusion: "failure", log: red("fast-fail") },
+				{ id: 101, name: "slow", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		github.runs.push(run);
+		github.now = Date.parse(at(11));
+
+		const ownQueue = { kind: "own", method: "squash" } as const;
+		const first = await advanceRemovals(
+			"upstream/project",
+			{ ref: "main", sha: base },
+			state,
+			context,
+			deps(github),
+			ownQueue,
+		);
+		const pull = github.pulls.find((item) => item.number === 2)!;
+		const head1 = git(repo.origin, "rev-parse", `refs/heads/${pull.branch}`);
+		expect(first).toEqual([`red file unit ${head1}: fast-fail, unit:packages/core`, "red filed unit 2"]);
+		expect(pinned(pull.arm!.commitBody)).toBe(head1);
+
+		// A later failure updates the filing in place while GitHub keeps auto-merge enabled with head1's pin.
+		run.updated_at = at(15);
+		run.jobs[1] = { id: 101, name: "slow", status: "completed", conclusion: "failure", log: red("slow-fail") };
+		github.now = Date.parse(at(15));
+		const second = await advanceRemovals(
+			"upstream/project",
+			{ ref: "main", sha: base },
+			state,
+			context,
+			deps(github),
+			ownQueue,
+		);
+		const head2 = git(repo.origin, "rev-parse", `refs/heads/${pull.branch}`);
+		expect(head2).not.toBe(head1);
+		expect(second).toEqual([`red update unit ${head2}: slow-fail`, "red filed unit 2"]);
+		expect(github.mutations).toEqual([
+			`enablePullRequestAutoMerge 2 ${head1}`,
+			"disablePullRequestAutoMerge 2",
+			`enablePullRequestAutoMerge 2 ${head2}`,
+		]);
+		expect(pinned(pull.arm!.commitBody)).toBe(head2);
+	});
+
+	test("suppression requires unambiguous platform identity and rejects runs with unattributed sibling failures", async () => {
+		const { repo, state, context, github, land } = setup();
+		const badSha = repo.main();
+		const fixedSha = repo.pull(2, { "code.txt": "fixed\n" });
+		land(fixedSha);
+		const resultLine = (status: string, os: string, arch: string) =>
+			`quest: suite-result v1 ${JSON.stringify({ suite: "unit", status, os, arch })}`;
+
+		// Ambiguous job name "linux-cache" with ARM64 failure must NOT be suppressed by x64 pass.
+		const armFailRun: Run = {
+			id: 10,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: badSha,
+			html_url: "https://github.com/upstream/project/actions/runs/10",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(10),
+			updated_at: at(15),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{
+					id: 100,
+					name: "linux-cache",
+					status: "completed",
+					conclusion: "failure",
+					log: `${red("arm-only")}\n${resultLine("failed", "linux", "aarch64")}\n`,
+				},
+				{ id: 101, name: "prove", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		const x64PassRun = scheduled(11, fixedSha, { "linux-cache": null });
+		x64PassRun.jobs[0]!.log = `quest: ran unit\n${resultLine("passed", "linux", "x86_64")}\n`;
+		github.runs = [armFailRun, x64PassRun];
+		github.now = Date.parse(at(16));
+		const armNotSuppressed = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: fixedSha },
+			state,
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(armNotSuppressed).toEqual([
+			expect.stringMatching(/^red file unit [0-9a-f]{40}: arm-only, unit:packages\/core$/),
+		]);
+
+		// Prose-only ambiguous job name "linux-cache" (both linux arches allowed) declines suppression.
+		const proseAmbiguous: Run = {
+			...armFailRun,
+			id: 12,
+			html_url: "https://github.com/upstream/project/actions/runs/12",
+			jobs: [
+				{ id: 120, name: "linux-cache", status: "completed", conclusion: "failure", log: red("ambiguous") },
+				{ id: 121, name: "prove", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		github.runs = [proseAmbiguous, x64PassRun];
+		const proseNotSuppressed = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: fixedSha },
+			tempDir(),
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(proseNotSuppressed).toEqual([
+			expect.stringMatching(/^red file unit [0-9a-f]{40}: ambiguous, unit:packages\/core$/),
+		]);
+
+		// A newer run with a passing ARM64 job AND an unattributed (0-unit timeout) compatible sibling is inconclusive.
+		const unattributedSibling = scheduled(13, fixedSha, { "linux-cache": null, "linux-shard-2": "runner timed out\n" });
+		unattributedSibling.jobs[0]!.log = `quest: ran unit\n${resultLine("passed", "linux", "aarch64")}\n`;
+		github.runs = [armFailRun, unattributedSibling];
+		const siblingInconclusive = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: fixedSha },
+			tempDir(),
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(siblingInconclusive).toEqual([
+			expect.stringMatching(/^red file unit [0-9a-f]{40}: arm-only, unit:packages\/core$/),
+			"red unattributed https://github.com/upstream/project/actions/runs/13: the job linux-shard-2",
+		]);
+
+		// A newer run with a passing ARM64 job AND a failed setup/unknown unit on a compatible sibling is also inconclusive.
+		const setupFailedSibling = scheduled(14, fixedSha, {
+			"linux-cache": null,
+			"linux-shard-2": "quest: cache-install failed\n",
+		});
+		setupFailedSibling.jobs[0]!.log = `quest: ran unit\n${resultLine("passed", "linux", "aarch64")}\n`;
+		github.runs = [armFailRun, setupFailedSibling];
+		const setupInconclusive = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: fixedSha },
+			tempDir(),
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(setupInconclusive).toEqual([
+			expect.stringMatching(/^red file unit [0-9a-f]{40}: arm-only, unit:packages\/core$/),
+			"red unattributed https://github.com/upstream/project/actions/runs/14: cache-install",
+		]);
+
+		// Matching structured ARM64 pass with no unattributed sibling DOES suppress.
+		const armPassRun = scheduled(15, fixedSha, { "linux-cache": null });
+		armPassRun.jobs[0]!.log = `quest: ran unit\n${resultLine("passed", "linux", "aarch64")}\n`;
+		github.runs = [armFailRun, armPassRun];
+		const armSuppressed = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: fixedSha },
+			tempDir(),
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(armSuppressed).toEqual([
+			`red suppressed unit linux/arm64 https://github.com/upstream/project/actions/runs/10: passed at ${fixedSha}`,
+		]);
+
+		// An explicit suite failure AFTER a setup timeout in the newest run prevents falling through to the intervening green run.
+		const brokenAgainSha = repo.pull(3, { "code.txt": "regressed again\n" });
+		land(brokenAgainSha);
+		const timeoutThenFail = scheduled(16, brokenAgainSha, {
+			"linux-shard-1": "runner timed out\n",
+			"linux-cache": `${red("arm-regressed")}\n${resultLine("failed", "linux", "aarch64")}\n`,
+		});
+		const stateOrder = tempDir();
+		writeFileSync(
+			join(stateOrder, "red.json"),
+			JSON.stringify({ handled: { "16:1": at(16) }, filings: [], automations: [] }),
+		);
+		github.runs = [armFailRun, armPassRun, timeoutThenFail];
+		github.now = Date.parse(at(18));
+		const notFallthrough = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: brokenAgainSha },
+			stateOrder,
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(notFallthrough).toEqual([
+			expect.stringMatching(/^red file unit [0-9a-f]{40}: arm-only, unit:packages\/core$/),
+		]);
+
+		// lastGreen resolves structured ARM64 platform in OS-only job names so suspect ranges and auto-reverts still work.
+		const armRangeState = tempDir();
+		const priorGreen = scheduled(15, fixedSha, { "linux-cache": null });
+		priorGreen.jobs[0]!.log = `quest: ran unit\n${resultLine("passed", "linux", "aarch64")}\n`;
+		const nextRed = scheduled(17, brokenAgainSha, {
+			"linux-cache": `${red("arm-regressed")}\n${resultLine("failed", "linux", "aarch64")}\n`,
+		});
+		github.runs = [priorGreen, nextRed];
+		github.now = Date.parse(at(19));
+		const armRangeLines = await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: brokenAgainSha },
+			armRangeState,
+			context,
+			github.now,
+			async () => true,
+		);
+		expect(armRangeLines).toContainEqual(
+			expect.stringMatching(/^red file unit [0-9a-f]{40}: arm-regressed, unit:packages\/core$/),
+		);
+		expect(armRangeLines).toContain("red auto-revert unit 2");
+		const armQuest = git(context.root, "show", `${readRed(armRangeState).filings[0]!.head}:quest/m0/red/unit.md`);
+		expect(armQuest).toContain(`linux/arm64: Verified \`${fixedSha}\` passed and \`${brokenAgainSha}\` failed`);
+	});
+
+	test("coalesces same-run evidence lines across landed and pending updates while preserving coordinator notes, and keeps in-progress runs open when a milestone is added later", async () => {
+		const { repo, state, context, github, land } = setup();
+		const base = repo.main();
+		const run: Run = {
+			id: 10,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: base,
+			html_url: "https://github.com/upstream/project/actions/runs/10",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(10),
+			updated_at: at(11),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: 100, name: "fast", status: "completed", conclusion: "failure", log: red("one") },
+				{ id: 101, name: "slow", status: "in_progress", conclusion: null, log: "" },
+				{ id: 102, name: "third", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		github.runs.push(run);
+		github.now = Date.parse(at(11));
+
+		// Job 1 lands with a coordinator note appended to the run's evidence line.
+		await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: base },
+			state,
+			context,
+			github.now,
+			async () => true,
+		);
+		const firstHead = readRed(state).filings[0]!.head;
+		const landedQuest = git(context.root, "show", `${firstHead}:quest/m0/red/unit.md`).replace(
+			"[fast](https://github.com/upstream/project/actions/runs/10/job/100)",
+			"[fast](https://github.com/upstream/project/actions/runs/10/job/100) (disk full)",
+		);
+		land(repo.pull(2, { "quest/m0/red/unit.md": `${landedQuest}\n` }));
+		// Simulate first filing merged and forgotten.
+		const afterLand = readRed(state);
+		afterLand.filings = [];
+		writeFileSync(join(state, "red.json"), JSON.stringify(afterLand));
+
+		// Job 2 opens a pending update filing, then job 3 updates it before landing.
+		run.updated_at = at(12);
+		run.jobs[1] = { id: 101, name: "slow", status: "completed", conclusion: "failure", log: red("two") };
+		github.now = Date.parse(at(12));
+		await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: repo.main() },
+			state,
+			context,
+			github.now,
+			async () => true,
+		);
+		run.updated_at = at(13);
+		run.jobs[2] = { id: 102, name: "third", status: "completed", conclusion: "failure", log: red("three") };
+		github.now = Date.parse(at(13));
+		await scanRed(
+			new GitHub(deps(github)),
+			"upstream/project",
+			{ ref: "main", sha: repo.main() },
+			state,
+			context,
+			github.now,
+			async () => true,
+		);
+		const finalQuest = git(context.root, "show", `${readRed(state).filings[0]!.head}:quest/m0/red/unit.md`);
+		const parsed = parseRedQuest(finalQuest)!;
+		expect(parsed.seen).toEqual([
+			`- [Nightly run 10 attempt 1](https://github.com/upstream/project/actions/runs/10) at \`${base}\`: [fast](https://github.com/upstream/project/actions/runs/10/job/100) (disk full), [slow](https://github.com/upstream/project/actions/runs/10/job/101), [third](https://github.com/upstream/project/actions/runs/10/job/102)`,
+		]);
+
+		// An in-progress run encountering a base without milestones leaves the attempt open for later jobs once one lands.
+		const noMilestoneState = tempDir();
+		land(
+			repo.pull(3, {
+				"quest/m0/README.md": null,
+				"quest/m0/a.md": null,
+				"quest/m0/launch.md": null,
+				"quest/m0/red/unit.md": null,
+			}),
+		);
+		const noMilestoneBase = repo.main();
+		const run20: Run = {
+			id: 20,
+			name: "Nightly",
+			event: "schedule",
+			head_branch: "main",
+			head_sha: base,
+			html_url: "https://github.com/upstream/project/actions/runs/20",
+			run_attempt: 1,
+			workflow_id: 1,
+			created_at: at(20),
+			updated_at: at(21),
+			status: "in_progress",
+			conclusion: null,
+			jobs: [
+				{ id: 200, name: "fast", status: "completed", conclusion: "failure", log: red("early") },
+				{ id: 201, name: "slow", status: "in_progress", conclusion: null, log: "" },
+			],
+		};
+		github.runs = [run20];
+		github.now = Date.parse(at(21));
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: noMilestoneBase },
+				noMilestoneState,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([
+			"red unfiled https://github.com/upstream/project/actions/runs/20: the base keeps no milestone under quest/",
+		]);
+		expect(readRed(noMilestoneState).handled).toEqual({});
+
+		// Milestone added later; slow job fails and IS filed.
+		land(repo.pull(4, { "quest/m1/README.md": "# M1\n\n## Goal\n\nNext.\n" }));
+		run20.updated_at = at(22);
+		run20.jobs[1] = { id: 201, name: "slow", status: "completed", conclusion: "failure", log: "quest: lint failed" };
+		github.now = Date.parse(at(22));
+		expect(
+			await scanRed(
+				new GitHub(deps(github)),
+				"upstream/project",
+				{ ref: "main", sha: repo.main() },
+				noMilestoneState,
+				context,
+				github.now,
+				async () => true,
+			),
+		).toEqual([expect.stringMatching(/^red file lint [0-9a-f]{40}: lint$/)]);
 	});
 });
 

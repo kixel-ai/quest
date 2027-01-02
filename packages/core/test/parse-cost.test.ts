@@ -1,5 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import * as fc from "fast-check";
+import * as doc from "../src/doc";
 import { markdown, PARSE_BUDGET, parse, parseCost, TooComplex } from "../src/doc";
 import { Refusal } from "../src/errors";
 import { issueReferences } from "../src/issues";
@@ -33,8 +34,38 @@ const pair = (open: string, close: string) => (length: number) => {
 	return `${open.repeat(levels)}a${close.repeat(levels)}`;
 };
 
+/** A marker that leaves the next line exposed, even when it looks like an opening fence. */
+const EXPOSED = {
+	"list fence": "- a\n  ```",
+	"list fence after a blank": "- a\n\n  ~~~",
+	"list fence losing indentation": "- a\n\n  ```\ntext\n  ```\n\n```",
+	"comment inside HTML": "<div>\n<!-- done -->\n```\n\n",
+	"marker in a comment": "<!--\n\n```\n-->",
+	"list with a wide marker": "123. a\n\n     ```",
+	"quote fence": "> ```",
+	"HTML block": "<div>\n```\n\n",
+	"raw HTML across a blank": "<pre>\n\n```\n</pre>",
+	"HTML instruction": "<?a\n\n```\n?>",
+	CDATA: "<![CDATA[\n\n~~~\n]]>",
+	"HTML declaration": "<!DOCTYPE\n\n```\n>",
+	"HTML comment": "<!--\n\n~~~\n-->",
+	"backtick in info": "```log `",
+	"indented code": "    ```",
+	"false closer": "```\n``` x\n```",
+	"nonbreaking space on closer": "~~~\n~~~\u00a0\n~~~",
+	"Unicode line separator in info": "```a\u2028`",
+	"tab before closer": "~~~\n\t~~~\n~~~",
+	"short closer": "````\n```\n````",
+	"wrong closer": "~~~\n```\n~~~",
+	"indented closer": "```\n    ```\n```",
+	"fence after prose": "a\n```\n\n```",
+};
+
 /** Bodies made only of structure, which no real one is. */
 const NESTED: Record<string, (length: number) => string> = {
+	...Object.fromEntries(
+		Object.entries(EXPOSED).map(([name, before]) => [name, (n: number) => `${before}\n${fill("- ", n)}a`]),
+	),
 	"bullets in bullets": (n) => `${fill("- ", n)}a`,
 	"numbers in numbers": (n) => `${fill("1. ", n)}a`,
 	"tabbed bullets": (n) => `${fill("-\t", n)}a`,
@@ -112,6 +143,32 @@ describe("parse cost", () => {
 	/** What reading `text` may take: one pass over it, and its estimate. */
 	const bound = (text: string) => 250 * (text.length + 20) + 16 * parseCost(text);
 
+	test.each([
+		["JSON", "```json", '{"jobs":[[1,2],[3,4],[5,6]],"tags":["build","test"],"status":["ok"],"retry":[]}', 400, "```"],
+		["log", "   ~~~~log", "[2026-12-19] [INFO] [build] [worker-2] [step 1] [OK]", 600, "  ~~~~~\t "],
+	] as const)("reads a fenced %s block as literal text", (_, start, line, count, end) => {
+		const body = `## Validation\n\n${start}\n${`${line}\n`.repeat(count)}${end}\n`;
+		expect(parseCost(body)).toBeLessThan(PARSE_BUDGET / 100);
+		expect(steps(() => markdown(body))).toBeLessThan(bound(body));
+		expect(unreadable(body)).toBeNull();
+	});
+
+	test.each([
+		"<!-- include the log -->\n\n- passed\n\n",
+		"## Validation\n\n<!-- CI output -->\n",
+		"- [x] Tests pass\n<!-- add the log below -->\n\n## Log\n\n",
+		"- a\n  <!-- note -->\n\n",
+		"<details><summary>Log</summary>\n<!-- note -->\n\n",
+		"<!--\ntemplate text\n\n```\n-->\n\n",
+		"- Ran the check:\n\n  ```\n  just gate\n  ```\n\n## Log\n\n",
+		"<div>\n```\n</div>\n\n",
+		"<pre>\n\n~~~\n</pre>\n\n",
+		"```log `\n\n",
+	])("reads a top-level log after %j", (before) => {
+		const body = before + ["```", deep, "```"].join("\n");
+		expect(markdown(body).children.at(-1)?.type).toBe("code");
+	});
+
 	test.each(Object.keys(FLAT))("reads the longest body of %s", (name) => {
 		const form = FLAT[name]!;
 		expect(parseCost(form(LONGEST))).toBeLessThan(PARSE_BUDGET);
@@ -132,6 +189,9 @@ describe("parse cost", () => {
 	test("estimates any mix of markers high enough", () => {
 		const unit = fc.string({
 			unit: fc.constantFrom(
+				...Object.values(EXPOSED).map((prefix) => `\n${prefix}\n`),
+				"\n```\n",
+				"\n~~~\n",
 				"- ",
 				"1. ",
 				">",
@@ -166,7 +226,52 @@ describe("parse cost", () => {
 				const text = parts.map(([part, times]) => part.repeat(times)).join("");
 				expect(steps(() => markdown(text))).toBeLessThan(bound(text));
 			}),
-			{ numRuns: 300 },
+			{ numRuns: 300, seed: 3105 },
+		);
+	});
+
+	test("only discounts markers micromark includes in top-level code", () => {
+		const line = fc.constantFrom(
+			...Object.values(EXPOSED),
+			"<!-- example -->",
+			"",
+			" ",
+			"a",
+			">",
+			"> a",
+			"- a",
+			"1. ",
+			"<div>",
+			"<!--",
+			"-->",
+			"|a|",
+			"|-|",
+			"[a]:",
+			"```",
+			"~~~",
+			"  ```",
+			"   ~~~",
+			"`".repeat(4),
+			"~~~a",
+			"```a",
+			"  ```\t",
+			"\t```",
+			"\uFEFF```",
+		);
+		const probe = "[".repeat(64);
+		fc.assert(
+			fc.property(fc.array(line, { maxLength: 10 }), fc.constantFrom("\n", "\r", "\r\n"), (lines, eol) => {
+				const text = [...lines, probe].join(eol);
+				const cost = parseCost(text);
+				expect(
+					steps(() => {
+						const last = markdown(text).children.at(-1);
+						// Outside a discounted fence these brackets alone cost at least their count squared.
+						if (cost < probe.length ** 2) expect(last?.type === "code" && last.value.endsWith(probe)).toBe(true);
+					}),
+				).toBeLessThan(bound(text));
+			}),
+			{ seed: 3105, numRuns: 1_000 },
 		);
 	});
 
@@ -183,6 +288,17 @@ describe("parse cost", () => {
 
 describe("an unreadable body", () => {
 	const hidden = `## Summary\n\na\n\n${deep}`;
+
+	test("checks an unreadable body once across all its readers", () => {
+		const body = `## Validation\n\n${deep}`;
+		const read = spyOn(doc, "markdown");
+		try {
+			for (const reader of [handedBack, afkUnsure, models, causedBy, listsReview]) reader(body);
+			expect(read).toHaveBeenCalledTimes(1);
+		} finally {
+			read.mockRestore();
+		}
+	});
 
 	test("holds its PR from every reader that could land it", () => {
 		expect(unreadable(hidden)).toContain("simplify it");

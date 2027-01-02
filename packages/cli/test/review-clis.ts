@@ -210,7 +210,9 @@ async function claude(call: Invocation): Promise<void> {
 	if (argv[0] === "auth" && hung) await hangStatus(call, hung);
 	if (argv[0] === "auth") exit(loggedIn ? 0 : 1);
 	if (env.FAKE_HANG_CLAUDE && argv.includes("--session-id") && !argv.includes("--json-schema")) {
-		writeFileSync(env.FAKE_HANG_CLAUDE, "");
+		const fd = openSync(env.FAKE_HANG_CLAUDE, "w");
+		writeSync(fd, "1");
+		closeSync(fd);
 		await call.hang();
 	}
 	const session_id = at("--resume") ?? at("--session-id");
@@ -314,6 +316,7 @@ async function codex(call: Invocation): Promise<void> {
 		if (env.FAKE_SANDBOX === "readable") exit(20);
 		if (env.FAKE_SANDBOX === "runtime") exit(23);
 		if (env.FAKE_SANDBOX === "temporary") exit(24);
+		if (env.FAKE_SANDBOX === "host-tmp") exit(25);
 		if (env.FAKE_SANDBOX === "leaky") exit(12);
 		exit(command?.includes("QUEST_REVIEW_PROBE_SECRET") && /exit (?:\/b )?42/.test(command) ? 42 : 1);
 	}

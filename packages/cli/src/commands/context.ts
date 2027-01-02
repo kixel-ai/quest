@@ -1,6 +1,6 @@
 // `quest context`: the engineering rules, and the topic packs loaded on demand.
 
-import { CONTEXT_PACKS, languageContext, repositoryContext } from "../quest/context";
+import { CONTEXT_PACKS, languageContext, nestedInstructionsContext, repositoryContext } from "../quest/context";
 import { type Cli, DOCS, UsageError } from "./cli";
 
 /** Register `quest context`. */
@@ -12,8 +12,8 @@ export function registerContext(cli: Cli): void {
 		.description(
 			"Print the engineering rules agents follow in every task, or the named topic packs: " +
 				`${CONTEXT_PACKS.map((p) => p.name).join(", ")}. The rules come with the checkout's primary language ` +
-				"packs, and leave out those the calling agent's hooks are confirmed to check. The hooks quest setup " +
-				"installs already add them to each Claude Code and Codex session.\n\n" +
+				"packs, nested AGENTS.md index, and leave out rules the calling agent's hooks are confirmed to check. " +
+				"The hooks quest setup installs already add them to each Claude Code, Codex, and Antigravity session.\n\n" +
 				`${DOCS}/agents.md#configure-your-agent`,
 		)
 		.argument("[name...]", "Topic packs to print, ignoring case")
@@ -38,6 +38,7 @@ export function registerContext(cli: Cli): void {
 					CONTEXT,
 					checked ? "" : CHECKED_CONTEXT,
 					languageContext(root),
+					nestedInstructionsContext(root),
 					repository === "" ? "" : `${repository}\n`,
 				];
 				return out.stdout(parts.filter((part) => part !== "").join("\n"));

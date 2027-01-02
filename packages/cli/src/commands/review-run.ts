@@ -1,8 +1,7 @@
 import type { Size } from "@kixel-ai/quest-core/doc";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
-import { GitHubOutage, repositoryPath } from "@kixel-ai/quest-github/client";
+import { GitHubOutage } from "@kixel-ai/quest-github/client";
 import { readSnapshots } from "@kixel-ai/quest-github/hold";
-import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { pullRequestStatuses } from "@kixel-ai/quest-github/status";
 import { SIZES } from "@kixel-ai/quest-protocol/constants";
 import { s } from "@kixel-ai/quest-protocol/schema";
@@ -26,6 +25,7 @@ import {
 } from "../review/record";
 import { conclusion, disposition, roundLines } from "../review/report";
 import { review } from "../review/review";
+import { stallSince } from "../review/stall-since";
 import { flagged, round, type Started, tally, unneeded } from "../review/types";
 import { cancelled, interrupts, requested } from "../sys/interrupt";
 import { reviewedPull } from "../telemetry/pr-state";
@@ -192,20 +192,7 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 				stallSince: async ({ repository, number }) => {
 					const [owner, repo] = repository.split("/") as [string, string];
 					const pr = { owner, repo, number };
-					const reader = await github.reader(pr);
-					const [comments, reviews] = await Promise.all([writerComments(reader, pr), reviewStatuses(reader, pr)]);
-					const told = comments.at(-1) === undefined ? -Infinity : Date.parse(comments.at(-1)!.at);
-					const lists = await Promise.all(
-						reviews
-							.filter(({ status }) => Date.parse(String(status.createdAt)) > told)
-							.map(({ oid }) => reader.all(`${repositoryPath(pr)}/commits/${oid}/statuses?per_page=100`)),
-					);
-					const statuses = lists
-						.flat()
-						.filter(({ context }) => context === REVIEW_CONTEXT)
-						.map(({ state, created_at }) => ({ state, at: Date.parse(String(created_at)) }));
-					const answeredAt = Math.max(told, ...statuses.filter(({ state }) => state === "success").map(({ at }) => at));
-					return statuses.filter(({ state, at }) => state === "failure" && at > answeredAt).length;
+					return stallSince(await github.reader(pr), pr);
 				},
 				// Check where the review can be recorded before a reviewer spends a round.
 				posting: own

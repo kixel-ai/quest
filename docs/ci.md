@@ -257,9 +257,11 @@ unless that task also depends on a step using the Rust shell. `[repo] shell`
 still selects every Nix task when the flake's inputs change.
 
 Each task runs through [`quest gate`](gate.md) in `quest test`'s process. The run
-asks for room one task at a time, except that a newly ready quick task can
-ask alongside a waiting build to use spare capacity. Its reservation must
-still be light after accounting for declared resources and learned peak memory.
+keeps at most one heavy waiter and one light backfill waiter asking for room at
+once: a newly ready quick task can ask alongside a waiting build to use spare
+capacity, and once no ready quick task precedes it, a heavy build can claim its
+FIFO slot alongside a waiting quick task. A quick task's reservation must still
+be light after accounting for declared resources and learned peak memory.
 Quick tasks go first, in declaration order.
 These are `fast` checks outside Cargo workspaces and JS batches with at most
 16 test files, excluding tasks that use the `mbx` cache. They default to 1 CPU
@@ -269,7 +271,9 @@ to declared `cpus`, then four. A task's time starts at admission.
 At launch, a task that declares `cpus` gets its reserved count in
 `QUEST_WORKERS`, even above the usual 24-worker JS cap. Other tasks start
 with their reservations and share spare CPUs by weight, up to 24 workers
-per JS batch. On Linux, automatic Bun commands use the same 24-worker cap,
+per JS batch (except a backfilled JS or Bun suite passing a heavy waiter whose
+CPUs would fit without backfills, which stays at its reservation so it does not
+oversubscribe a memory-constrained host). On Linux, automatic Bun commands use the same 24-worker cap,
 including non-workspace script tasks. Other platforms keep their available
 CPU count. All automatic counts respect the host budget and the CPUs the
 caller can use. If priority or nested commands overcommit the host, new

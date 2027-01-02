@@ -43,11 +43,19 @@ fakes("Codex is ready only once its sandbox starts a command and denies it a wri
 		expect(probe.env.CODEX_HOME).not.toBe(join(home, ".codex"));
 		if (process.platform === "linux") expect(probe.cwd).not.toStartWith(join(home, "run"));
 	}
+	expect(s.probes()[1]!.argv.at(-1)).toContain("../../temporary/private");
+	if (process.platform !== "win32") {
+		expect(s.probes()[1]!.argv.at(-1)).toContain("ls -A /tmp");
+	}
 	// One start and one compound safety probe, not a second pair of its own.
 	expect(s.probes().map((call) => call.argv.at(-1))).toEqual([
 		"exit 0",
 		expect.stringContaining("QUEST_REVIEW_PROBE_SECRET"),
 	]);
+	if (process.platform !== "win32") {
+		stubEnv("FAKE_SANDBOX", "host-tmp");
+		expect(await codex()).toEqual({ state: "unsupported", error: expect.stringContaining("list /tmp") });
+	}
 	for (const [sandbox, error] of [
 		["broken", "could not start a command (exit 3)"],
 		["open", "let a read-only command write"],

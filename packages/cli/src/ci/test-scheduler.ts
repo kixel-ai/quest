@@ -25,14 +25,28 @@ export interface Scheduler {
 	 * one that can backfill beside it.
 	 */
 	readonly waiting: readonly Batch[];
+	/** Waiting batches that started as light backfill candidates and were demoted to the heavy queue at sizing. */
+	readonly demoted: ReadonlySet<Batch>;
 	readonly admitted: readonly Batch[];
 	readonly stopping: boolean;
 	readonly failFast: boolean;
 }
 
 export function scheduler(failFast: boolean): Scheduler {
-	return { outcomes: new Map(), active: new Set(), ready: [], waiting: [], admitted: [], stopping: false, failFast };
+	return {
+		outcomes: new Map(),
+		active: new Set(),
+		ready: [],
+		waiting: [],
+		demoted: new Set(),
+		admitted: [],
+		stopping: false,
+		failFast,
+	};
 }
+
+/** Whether `batch` is still eligible to occupy the single light backfill waiter slot in `state`. */
+export const canBackfill = (state: Scheduler, batch: Batch): boolean => batch.backfill && !state.demoted.has(batch);
 
 /** A main unit also waits on the entire fast phase. A failed prerequisite skips its dependents
  * immediately, even while another prerequisite drains. */
@@ -67,17 +81,37 @@ export function enqueue(state: Scheduler, batch: Batch): Scheduler {
 
 /**
  * Have one more batch ask for room, or return `state` itself when none may. A second heavy waiter would reserve what the
- * first needs, so only a batch that can backfill asks beside one. The gate may size that batch as heavy once it asks,
- * which clears its `backfill` and lets the next light one ask.
+ * first needs, so at most one heavy waiter and one light backfill waiter ask concurrently. When only a light waiter is
+ * in `waiting` and the head of `ready` is heavy (no ready light checks still precede it), that heavy batch asks
+ * immediately to claim its FIFO ledger slot; ready light checks still go ahead of builds so builds never jump ahead of
+ * fast checks. Heavy waiters stay ahead of any single light waiter in `waiting`.
  */
 export function ask(state: Scheduler): Scheduler {
 	const { ready, waiting } = state;
-	const last = waiting.at(-1);
-	if (last?.backfill) return state;
-	const next = last === undefined ? ready[0] : ready.find((batch) => batch.backfill);
+	const light = waiting.find((batch) => canBackfill(state, batch));
+	const heavy = waiting.some((batch) => !canBackfill(state, batch));
+	let next: Batch | undefined;
+	if (!heavy && !light) next = ready[0];
+	else if (!light) next = ready.find((batch) => canBackfill(state, batch));
+	else if (!heavy && ready[0] !== undefined && !canBackfill(state, ready[0])) next = ready[0];
 	if (next === undefined) return state;
-	return { ...state, waiting: [...waiting, next], ready: ready.filter((each) => each !== next) };
+	const updated =
+		light !== undefined && !canBackfill(state, next)
+			? [...waiting.filter((each) => each !== light), next, light]
+			: [...waiting, next];
+	return { ...state, waiting: updated, ready: ready.filter((each) => each !== next) };
 }
+
+/**
+ * Pure transition moving a waiting light batch into the heavy queue once the gate sizes it above the light limit,
+ * freeing the light backfill slot for the next light batch in `ready`.
+ */
+export function demote(state: Scheduler, batch: Batch): Scheduler {
+	if (!state.waiting.includes(batch) || !canBackfill(state, batch)) return state;
+	const demoted = new Set(state.demoted).add(batch);
+	return { ...state, demoted };
+}
+
 export function admit(state: Scheduler, batch: Batch): Scheduler {
 	if (!state.waiting.includes(batch)) throw new Error("unexpected gate admission");
 	return { ...release(state, batch), admitted: [...state.admitted, batch] };
@@ -85,7 +119,10 @@ export function admit(state: Scheduler, batch: Batch): Scheduler {
 /** A gate may exit before it grants a lease. */
 export function release(state: Scheduler, batch: Batch): Scheduler {
 	const others = (batches: readonly Batch[]) => batches.filter((each) => each !== batch);
-	return { ...state, waiting: others(state.waiting), admitted: others(state.admitted) };
+	const demoted = state.demoted.has(batch)
+		? new Set([...state.demoted].filter((each) => each !== batch))
+		: state.demoted;
+	return { ...state, waiting: others(state.waiting), admitted: others(state.admitted), demoted };
 }
 
 /** On an interrupt even the queued gates receive the signal and return their cancellation status.

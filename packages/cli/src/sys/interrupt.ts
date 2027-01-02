@@ -196,3 +196,21 @@ function relayedByJust(): boolean {
 	const parent = all.find(({ pid }) => pid === process.ppid);
 	return parent?.name === "just" && parent.group === all.find(({ pid }) => pid === process.pid)?.group;
 }
+
+/** How often gate and admit check their caller. */
+export const PARENT_POLL_MS = 250;
+
+/** Whether the caller still runs. POSIX reparents orphans; Windows keeps the dead parent's PID. */
+export function parentRuns(parent: number): boolean {
+	return process.platform === "win32" ? pidRuns(parent) : process.ppid === parent;
+}
+
+/** A permission error still identifies a live process. */
+export function pidRuns(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code !== "ESRCH";
+	}
+}
