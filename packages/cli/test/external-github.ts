@@ -42,11 +42,31 @@ interface Status {
 	createdAt: string;
 }
 
+interface CheckRun {
+	databaseId: number;
+	name: string;
+	status: string;
+	conclusion: string | null;
+	completedAt: string | null;
+	detailsUrl: string | null;
+	suiteId: number;
+	suiteStatus: string;
+	workflowPath: string | null;
+}
+
 export class ExternalGitHub extends FakeGitHub {
 	/** The requests the fake refused since it models no answer, which a test expects none of. */
 	readonly unmodeled: string[] = [];
 	/** Each commit's statuses, newest last. */
 	private readonly statuses = new Map<string, Status[]>();
+	/** Each commit's Actions check runs, newest last. */
+	private readonly checkRuns = new Map<string, CheckRun[]>();
+	/** Optional review decision override per PR number (e.g. `CHANGES_REQUESTED`). */
+	readonly reviewDecisions = new Map<number, string | null>();
+	/** Repository-relative workflow paths marked disabled in GitHub Actions settings. */
+	readonly disabledWorkflows = new Set<string>();
+	/** Simulate an incomplete `/actions/workflows` response (`{"total_count":N,"workflows":[]}`). */
+	incompleteWorkflows = false;
 	private posted = 0;
 
 	constructor(override readonly bare: string) {
@@ -90,6 +110,39 @@ export class ExternalGitHub extends FakeGitHub {
 	/** The `quest review` status on `sha`. */
 	reviewOf(sha: string): Status | undefined {
 		return (this.statuses.get(sha) ?? []).filter(({ context }) => context === REVIEW_CONTEXT).at(-1);
+	}
+
+	/** Post a GitHub Actions CheckRun on `sha`, optionally tied to a workflow file and suite status. */
+	postCheckRun(
+		sha: string,
+		{
+			name,
+			status = "COMPLETED",
+			conclusion = "SUCCESS",
+			suiteId = 1,
+			suiteStatus = status,
+			workflowPath = null,
+		}: {
+			name: string;
+			status?: string;
+			conclusion?: string | null;
+			suiteId?: number;
+			suiteStatus?: string;
+			workflowPath?: string | null;
+		},
+	): void {
+		const run: CheckRun = {
+			databaseId: ++this.posted,
+			name,
+			status,
+			conclusion,
+			completedAt: status === "COMPLETED" ? new Date().toISOString() : null,
+			detailsUrl: `https://github.com/${NAME}/runs/${this.posted}`,
+			suiteId,
+			suiteStatus,
+			workflowPath,
+		};
+		this.checkRuns.set(sha, [...(this.checkRuns.get(sha) ?? []), run]);
 	}
 
 	/** Set a status on `sha`, given as GitHub's REST API takes one. */
@@ -153,9 +206,33 @@ export class ExternalGitHub extends FakeGitHub {
 				mergeable: true,
 			});
 		}
-		// No push since the fake opened, no workflow, and no issue to import.
+		// No push since the fake opened, no workflow run, and no issue to import.
 		if (at(/^(?:activity|issues)$/)) return Response.json([]);
 		if (at(/^actions\/runs$/)) return Response.json({ total_count: 0, workflow_runs: [] });
+		if (at(/^actions\/workflows$/)) {
+			const listed = git(this.bare, "ls-tree", "main", ".github/workflows");
+			const entries =
+				listed === ""
+					? []
+					: git(this.bare, "ls-tree", "main:.github/workflows")
+							.split("\n")
+							.filter(Boolean)
+							.map((line) => line.split("\t")[1]!)
+							.filter((name) => /\.ya?ml$/i.test(name))
+							.map((name, index) => {
+								const path = `.github/workflows/${name}`;
+								return {
+									id: index + 1,
+									name,
+									path,
+									state: this.disabledWorkflows.has(path) ? "disabled_manually" : "active",
+								};
+							});
+			return Response.json({
+				total_count: entries.length,
+				workflows: this.incompleteWorkflows ? [] : entries,
+			});
+		}
 
 		const answer = super.handle(url, init);
 		if (answer.status === 404) throw new Error("no route, or nothing there");
@@ -228,6 +305,23 @@ export class ExternalGitHub extends FakeGitHub {
 			...status,
 			id: `SC_${status.id}`,
 		}));
+		const runs = (this.checkRuns.get(sha) ?? []).map((run) => ({
+			__typename: "CheckRun",
+			databaseId: run.databaseId,
+			name: run.name,
+			status: run.status,
+			conclusion: run.conclusion,
+			completedAt: run.completedAt,
+			detailsUrl: run.detailsUrl,
+			isRequired: false,
+			checkSuite: {
+				databaseId: run.suiteId,
+				status: run.suiteStatus,
+				app: { databaseId: 15368 },
+				workflowRun: run.workflowPath ? { file: { path: run.workflowPath, repositoryName: NAME } } : null,
+			},
+		}));
+		const contexts = [...latest, ...runs];
 		return {
 			__typename: "Commit",
 			oid: sha,
@@ -236,7 +330,8 @@ export class ExternalGitHub extends FakeGitHub {
 				latest.length === 0
 					? null
 					: { context: ({ name }: Node) => latest.find(({ context }) => context === name) ?? null },
-			statusCheckRollup: latest.length === 0 ? null : { __typename: "StatusCheckRollup", contexts: connection(latest) },
+			statusCheckRollup:
+				contexts.length === 0 ? null : { __typename: "StatusCheckRollup", contexts: connection(contexts) },
 		};
 	}
 
@@ -285,7 +380,7 @@ export class ExternalGitHub extends FakeGitHub {
 			headRefOid: head,
 			mergeable: "MERGEABLE",
 			mergeStateStatus: pull.draft ? "DRAFT" : "CLEAN",
-			reviewDecision: null,
+			reviewDecision: this.reviewDecisions.get(number) ?? null,
 			isMergeQueueEnabled: false,
 			isInMergeQueue: false,
 			mergeQueueEntry: null,
@@ -338,7 +433,28 @@ export class ExternalGitHub extends FakeGitHub {
 			},
 			object: ({ expression, oid }: Node) => {
 				if (oid !== undefined) return this.commit(this.sha(String(oid)));
-				const text = this.text(String(expression));
+				const expr = String(expression);
+				const at = expr.indexOf(":");
+				const [revision, path] = [expr.slice(0, at), expr.slice(at + 1)];
+				const listed = git(this.bare, "ls-tree", revision, path);
+				if (listed === "") return null;
+				if (listed.split(" ")[1] === "tree") {
+					const entries = git(this.bare, "ls-tree", `${revision}:${path}`)
+						.split("\n")
+						.filter(Boolean)
+						.map((line) => {
+							const [meta, name] = line.split("\t") as [string, string];
+							const type = meta.split(" ")[1]!;
+							const text = type === "blob" ? this.text(`${revision}:${path}/${name}`) : null;
+							return {
+								name,
+								type,
+								object: text === null ? null : { __typename: "Blob", text, isTruncated: false, isBinary: false },
+							};
+						});
+					return { __typename: "Tree", entries };
+				}
+				const text = this.text(expr);
 				return text === null ? null : { __typename: "Blob", text, isTruncated: false, isBinary: false };
 			},
 		};

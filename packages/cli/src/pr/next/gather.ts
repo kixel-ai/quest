@@ -26,11 +26,13 @@ import type { CheckedWait, WaitingQuest } from "@kixel-ai/quest-core/unblocked";
 import { namedPullRequests, pullsBetween } from "@kixel-ai/quest-github/claims";
 import { GitHubGraphQLError, type GitHubReader, repositoryPath, requirements } from "@kixel-ai/quest-github/client";
 import {
+	disabledWorkflowPaths,
 	fileTexts,
 	type headChanges,
 	headFiles,
 	namedPullFiles,
 	openPullFilesAndPulls,
+	workflowPathsAt,
 } from "@kixel-ai/quest-github/files";
 import { REVIEW_CONTEXT, reviewStatuses, writerComments } from "@kixel-ai/quest-github/review-trust";
 import { landPicked } from "@kixel-ai/quest-github/signals";
@@ -45,6 +47,7 @@ import { landingCheck } from "../landed";
 import { exempt, readLandingFacts } from "../landing-gates";
 import { checkWaits } from "../liveness";
 import { PARKING, parkedLanding, type Routine, routine, supersededDraft } from "../routine";
+import { expectedPrWorkflows } from "./checks";
 import { classify } from "./classify";
 
 /** One open PR as `plan` reads it. */
@@ -68,8 +71,20 @@ export interface PullState {
 	waits: CheckedWait[];
 	/** Whether its base refuses a head with unresolved review threads. */
 	resolvesThreads: boolean;
+	/** Whether its base has a merge queue or `quest land`, which tests the head again before landing. */
+	queued?: boolean;
+	/** Whether its base has a merge queue, `quest land`, required check, or required workflow. */
+	gated?: boolean;
 	/** The workflow files on its base, which say where a required check runs. */
 	workflows: readonly string[];
+	/** Base workflow files with their repository-relative paths, used to match reported Actions workflow runs. */
+	workflowFiles: readonly { path: string; text: string }[];
+	/** Workflow file paths (e.g. `.github/workflows/ci.yml`) that have reported a check run on this PR's head. */
+	reportedWorkflows: readonly string[];
+	/** Workflow file paths present in this PR head's own tree, when read to avoid waiting on newly added base workflows. */
+	headWorkflowPaths?: readonly string[];
+	/** Workflow paths explicitly reported as disabled by GitHub Actions. */
+	disabledWorkflows?: readonly string[];
 	/** Why its base lands nothing without a maintainer's pick, or null when it does. */
 	optOut: string | null;
 	/** What makes its base require Conventional Commits PR titles, or null. */
@@ -212,10 +227,13 @@ export async function gather(
 	// A PR asked for by name shows its status even where the sweep decides its action.
 	const shown = only ? pulls : unsettled;
 	const bases = [...new Set(unsettled.map((sweep) => sweep.base!))];
+	const reportedWorkflows = new Map<number, string[]>();
 	const [statuses, recorded, waiting, needs] = await Promise.all([
 		pullRequestStatuses(
 			shown.map(({ number }) => ({ ...repository, number })),
 			reader.deps,
+			"pr",
+			reportedWorkflows,
 		),
 		pullStates(
 			unsettled.map(({ number }) => ({ repositoryId, number })),
@@ -234,15 +252,21 @@ export async function gather(
 				const needs = await requirements(reader, repository, branch);
 				const parkable = branch === defaultBranch && parkedLanding(needs) !== null;
 				const resolvesThreads = needs.resolvesThreads;
+				const queued = needs.mergeQueue || needs.landApps.length > 0;
+				const gated = queued || needs.checks.length > 0 || needs.workflows.length > 0;
 				const tip = branch === defaultBranch ? base : upstreamTip(root, up.git, branch);
 				const read = commitReader((args) => git(root, args), tip);
 				const optOut = autoMergeOptOut(read);
 				const orchestrator = orchestratorDecisions(read);
+				const workflowFiles = workflowsAt(root, tip);
 				return [
 					branch,
 					{
 						resolvesThreads,
-						workflows: workflowsAt(root, tip),
+						queued,
+						gated,
+						workflows: workflowFiles.map(({ text }) => text),
+						workflowFiles,
 						optOut,
 						guard: reviewGuard(read),
 						titles: conventionalTitles(read),
@@ -347,7 +371,11 @@ export async function gather(
 				...(only && { shown: status.get(sweep.number)! }),
 				waits: handed.get(sweep.url)?.waits ?? [],
 				resolvesThreads: at?.resolvesThreads ?? false,
+				queued: at?.queued ?? false,
+				gated: at?.gated ?? false,
 				workflows: at?.workflows ?? [],
+				workflowFiles: at?.workflowFiles ?? [],
+				reportedWorkflows: reportedWorkflows.get(sweep.number) ?? [],
 				optOut: at?.optOut ?? null,
 				conventionalTitles: at?.titles ?? null,
 				orchestratorDecisions: at?.orchestrator ?? false,
@@ -365,11 +393,33 @@ export async function gather(
 		...options,
 		only,
 	};
+	let disabled: Promise<Set<string>> | undefined;
+	const disabledWorkflows = () => (disabled ??= disabledWorkflowPaths(reader, repository));
 	// Ask the policy first. Tracking changes only the judge questions, never which gate needs a read.
 	await Promise.all(
 		facts.pulls.map(async (state) => {
 			const { sweep, pull, status } = state;
 			if (!status || !facts.push || (only && !only.includes(sweep.number))) return;
+			// On ungated, unqueued PRs with unreported expected workflows, exclude workflows absent from the head tree
+			// (added/renamed on base since the last push) and workflows explicitly disabled in GitHub Actions settings.
+			if (!state.gated && !state.queued && state.workflowFiles.length > 0 && state.routine !== "park") {
+				const reported = new Set(state.reportedWorkflows);
+				const files = state.unswept?.length ? [...sweep.files, ...state.unswept] : sweep.files;
+				const missing = expectedPrWorkflows(state.workflowFiles, {
+					base: sweep.base!,
+					branch: pull.branch,
+					fork: pull.head?.toLowerCase() !== name.toLowerCase(),
+					files: state.unswept === null ? null : files,
+				}).filter((path) => !reported.has(path));
+				if (missing.length > 0) {
+					const [headPaths, disabledPaths] = await Promise.all([
+						workflowPathsAt(reader, repository, status.head),
+						disabledWorkflows(),
+					]);
+					state.headWorkflowPaths = [...headPaths];
+					state.disabledWorkflows = [...disabledPaths];
+				}
+			}
 			const probe = () => classify(state, facts, true);
 			let verdict = probe();
 			const { branch } = pull;
@@ -480,10 +530,10 @@ function questSizeAt(read: ReturnType<typeof commitReader>, prefix: string, path
 	return file?.kind === "file" ? size(parse(path, file.text)) : null;
 }
 
-/** The text of each workflow file at `commit`. */
-function workflowsAt(root: string, commit: string): string[] {
+/** Each workflow file's path and text at `commit`. */
+function workflowsAt(root: string, commit: string): { path: string; text: string }[] {
 	return git(root, ["ls-tree", "--full-tree", "-z", "--name-only", commit, ".github/workflows/"])
 		.split("\0")
 		.filter((path) => /\.ya?ml$/.test(path))
-		.map((path) => git(root, ["show", `${commit}:${path}`]));
+		.map((path) => ({ path, text: git(root, ["show", `${commit}:${path}`]) }));
 }

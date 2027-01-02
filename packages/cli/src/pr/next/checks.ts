@@ -12,31 +12,192 @@ declare const Bun: {
 	Glob: new (pattern: string) => { match(path: string): boolean };
 };
 
+/**
+ * Convert a GitHub Actions filter pattern (`*`, `**`, and literals) to a RegExp, or null for exotic operators
+ * (`?`, `+`, `[...]`, `{...}`, `\`) whose semantics differ across engines and should stay undecidable (`maybe`).
+ */
+function filterRegex(pattern: string): RegExp | null {
+	if (/[?+[\]{}\\]/.test(pattern)) return null;
+	let regex = "^";
+	for (let i = 0; i < pattern.length; ) {
+		if (pattern.startsWith("/**/", i)) {
+			regex += "(?:/|/.*/)";
+			i += 4;
+		} else if (i === 0 && pattern.startsWith("**/")) {
+			regex += "(?:.*/)?";
+			i += 3;
+		} else if (pattern.startsWith("**", i)) {
+			regex += ".*";
+			i += 2;
+		} else if (pattern[i] === "*") {
+			regex += "[^/]*";
+			i += 1;
+		} else {
+			regex += pattern[i]!.replace(/[.$^()|]/g, "\\$&");
+			i += 1;
+		}
+	}
+	return new RegExp(`${regex}$`);
+}
+
+/**
+ * Evaluate an ordered GitHub Actions include/exclude/re-include pattern list against `value`.
+ * Returns `null` when any pattern uses syntax this matcher leaves undecidable.
+ */
+function matchesFilter(value: string, patterns: readonly string[]): boolean | null {
+	let matched = false;
+	for (const pattern of patterns) {
+		const exclude = pattern.startsWith("!");
+		const regex = filterRegex(exclude ? pattern.slice(1) : pattern);
+		if (regex === null) return null;
+		if (regex.test(value)) matched = !exclude;
+	}
+	return matched;
+}
+
+/** Match a branch against an ordered include/exclude list, falling back to `Bun.Glob` when needed. */
+function matchesBranches(branch: string, patterns: readonly string[]): boolean {
+	const exact = matchesFilter(branch, patterns);
+	if (exact !== null) return exact;
+	let included = false;
+	for (const pattern of patterns) {
+		const exclude = pattern.startsWith("!");
+		if (new Bun.Glob(exclude ? pattern.slice(1) : pattern).match(branch)) included = !exclude;
+	}
+	return included;
+}
+
+/** Match PR changed `files` against `paths` or `paths-ignore`, returning `maybe` when undecidable. */
+function matchesPaths(
+	filters: Record<string, unknown>,
+	files: readonly string[] | null | undefined,
+): "always" | "maybe" | "never" {
+	const hasPaths = "paths" in filters && filters.paths !== undefined;
+	const hasIgnore = "paths-ignore" in filters && filters["paths-ignore"] !== undefined;
+	if (!hasPaths && !hasIgnore) return "always";
+	// GitHub rejects workflows specifying both, and without a complete file list we cannot decide.
+	if ((hasPaths && hasIgnore) || files == null) return "maybe";
+	const patterns = [hasPaths ? filters.paths : filters["paths-ignore"]].flat().map(String);
+	if (hasPaths) {
+		for (const file of files) {
+			const hit = matchesFilter(file, patterns);
+			if (hit === null) return "maybe";
+			if (hit) return "always";
+		}
+		return "never";
+	}
+	// `paths-ignore`: runs iff at least one changed file is NOT ignored.
+	for (const file of files) {
+		const ignored = matchesFilter(file, patterns);
+		if (ignored === null) return "maybe";
+		if (!ignored) return "always";
+	}
+	return "never";
+}
+
 /** An event's filters, and the branches it names, if any. */
 function filtered(filter: unknown): { filters: Record<string, unknown>; branches: string[] | undefined } {
 	const filters = object(filter ?? {});
 	return { filters, branches: filters.branches === undefined ? undefined : [filters.branches].flat().map(String) };
 }
 
-/** Whether an event with `filter` runs for `branch`; `maybe` when that turns on the paths changed or on what was done. */
-function triggers(filter: unknown, branch: string): "always" | "maybe" | "never" {
+/** Whether an event with `filter` runs for `branch` (and `files`, when known); `maybe` when undecidable. */
+function triggers(filter: unknown, branch: string, files?: readonly string[] | null): "always" | "maybe" | "never" {
 	const { filters, branches } = filtered(filter);
-	if (branches !== undefined) {
-		// GitHub evaluates include, exclude and re-include patterns in order.
-		let included = false;
-		for (const pattern of branches) {
-			const exclude = pattern.startsWith("!");
-			if (new Bun.Glob(exclude ? pattern.slice(1) : pattern).match(branch)) included = !exclude;
-		}
-		if (!included) return "never";
-	}
+	if (branches !== undefined && !matchesBranches(branch, branches)) return "never";
 	const ignore = filters["branches-ignore"];
-	if (ignore !== undefined && [ignore].flat().some((glob) => new Bun.Glob(String(glob)).match(branch))) return "never";
+	if (ignore !== undefined && matchesBranches(branch, [ignore].flat().map(String))) return "never";
 	// A push limited to tags runs on no branch.
-	if ("tags" in filters && branches === undefined && !("branches-ignore" in filters)) return "never";
-	const types = filters.types === undefined ? undefined : [filters.types].flat();
-	const conditional = ["paths", "paths-ignore"].some((name) => name in filters);
-	return conditional || (types !== undefined && !types.includes("synchronize")) ? "maybe" : "always";
+	if (("tags" in filters || "tags-ignore" in filters) && branches === undefined && !("branches-ignore" in filters))
+		return "never";
+	const types = filters.types === undefined ? undefined : [filters.types].flat().map(String);
+	// Without knowing whether the current head arrived via `opened`, `synchronize`, or `ready_for_review`, only a
+	// `types` filter covering both `opened` and `synchronize` (GitHub's default) is guaranteed to fire on every PR head.
+	if (types !== undefined && (!types.includes("opened") || !types.includes("synchronize"))) return "maybe";
+	return matchesPaths(filters, files);
+}
+
+/** Parse one workflow YAML into its trigger map and jobs, or null when unreadable. */
+function parseWorkflow(
+	text: string,
+): { on: Record<string, unknown>; jobs: [string, Record<string, unknown>][] } | null {
+	try {
+		const parsed = object(Bun.YAML.parse(text));
+		const on =
+			typeof parsed.on === "string"
+				? { [parsed.on]: null }
+				: Array.isArray(parsed.on)
+					? Object.fromEntries(parsed.on.map((event) => [String(event), null]))
+					: object(parsed.on);
+		const jobs = Object.entries(object(parsed.jobs)).map(
+			([id, job]) => [id, object(job)] as [string, Record<string, unknown>],
+		);
+		return { on, jobs };
+	} catch {
+		return null;
+	}
+}
+
+/** Whether a parsed workflow triggers on this PR's events (`pull_request`, `pull_request_target`, or in-base `push`). */
+function pullTrigger(
+	on: Record<string, unknown>,
+	{
+		base,
+		branch,
+		fork = false,
+		files,
+	}: { base: string; branch: string; fork?: boolean; files?: readonly string[] | null },
+): "always" | "maybe" | "never" {
+	const runs = Object.entries(on).map(([event, filter]) =>
+		event === "pull_request" || event === "pull_request_target"
+			? triggers(filter, base, files)
+			: event === "push" && !fork
+				? // GitHub evaluates `push` path filters against only the latest push's commit range, not the whole PR diff,
+					// so path-filtered `push` workflows stay `maybe` (non-blocking) when only the PR diff is known.
+					triggers(filter, branch)
+				: ("never" as const),
+	);
+	return runs.find((each) => each === "always") ?? runs.find((each) => each === "maybe") ?? "never";
+}
+
+/**
+ * The repository-relative paths of base workflows definitely expected to trigger and report checks for this PR's head
+ * and changed files. Undecidable (`maybe`) and skipped (`never`) workflows are omitted so docs-only PRs and no-CI
+ * repositories never wait forever.
+ */
+export function expectedPrWorkflows(
+	workflows: readonly { path: string; text: string }[],
+	pr: { base: string; branch: string; fork?: boolean; files: readonly string[] | null },
+): string[] {
+	const expected: string[] = [];
+	for (const { path, text } of workflows) {
+		const workflow = parseWorkflow(text);
+		if (workflow === null || workflow.jobs.length === 0) continue;
+		if (pullTrigger(workflow.on, pr) === "always") expected.push(path);
+	}
+	return expected;
+}
+
+/**
+ * Expected base PR workflow paths that have not reported on this head yet, excluding workflows absent from the PR
+ * head's own tree (e.g. added or renamed on base after the PR's last push) and workflows explicitly marked disabled
+ * in GitHub Actions.
+ */
+export function unreportedPrWorkflows(
+	workflows: readonly { path: string; text: string }[],
+	pr: { base: string; branch: string; fork?: boolean; files: readonly string[] | null },
+	seen: {
+		reportedPaths?: ReadonlySet<string>;
+		headPaths?: ReadonlySet<string>;
+		disabledPaths?: ReadonlySet<string>;
+	} = {},
+): string[] {
+	return expectedPrWorkflows(workflows, pr).filter(
+		(path) =>
+			!seen.reportedPaths?.has(path) &&
+			(seen.headPaths === undefined || seen.headPaths.has(path)) &&
+			!seen.disabledPaths?.has(path),
+	);
 }
 
 /** Skip one balanced matrix suffix. A reusable workflow's inner job can have its own matrix. */
@@ -64,7 +225,12 @@ function reportsCheck(name: string, called: string, reusable: boolean): boolean 
 export function reporter(
 	check: string,
 	workflows: readonly string[],
-	{ base, branch, fork = false }: { base: string; branch: string; fork?: boolean },
+	{
+		base,
+		branch,
+		fork = false,
+		files,
+	}: { base: string; branch: string; fork?: boolean; files?: readonly string[] | null },
 ): "pull" | "queue" | "unknown" {
 	// A required workflow, named by its repository and path, runs on the PR itself.
 	if (isWorkflowKey(check)) return "pull";
@@ -76,30 +242,14 @@ export function reporter(
 	let queue = false;
 	let unknown = false;
 	for (const text of workflows) {
-		let on: Record<string, unknown>;
-		let jobs: [string, Record<string, unknown>][];
-		try {
-			const parsed = object(Bun.YAML.parse(text));
-			on =
-				typeof parsed.on === "string"
-					? { [parsed.on]: null }
-					: Array.isArray(parsed.on)
-						? Object.fromEntries(parsed.on.map((event) => [String(event), null]))
-						: object(parsed.on);
-			jobs = Object.entries(object(parsed.jobs)).map(([id, job]) => [id, object(job)]);
-		} catch {
+		const workflow = parseWorkflow(text);
+		if (workflow === null) {
 			unknown = true;
 			continue;
 		}
-		// A PR event's branches name its base, and a push's the branch pushed.
-		const runs = Object.entries(on).map(([event, filter]) =>
-			event === "pull_request" || event === "pull_request_target"
-				? triggers(filter, base)
-				: event === "push" && !fork
-					? triggers(filter, branch)
-					: ("never" as const),
-		);
-		const onPull = runs.find((each) => each === "always") ?? runs.find((each) => each === "maybe");
+		const { on, jobs } = workflow;
+		const pull = pullTrigger(on, { base, branch, fork, files });
+		const onPull = pull === "never" ? undefined : pull;
 		// A workflow_call alone says nothing about the caller's triggers.
 		const { branches } = filtered(on.push);
 		const onQueue =

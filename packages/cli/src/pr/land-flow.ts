@@ -14,7 +14,14 @@ import {
 	UNATTESTED,
 } from "@kixel-ai/quest-core/pr-policy";
 import { formatFinding } from "@kixel-ai/quest-core/rules";
-import { commitCheckContexts, currentChecks } from "@kixel-ai/quest-github/checks";
+import {
+	commitCheckContexts,
+	currentChecks,
+	reported,
+	reportedWorkflowPaths,
+	requiredContext,
+	unfinishedWorkflowChecks,
+} from "@kixel-ai/quest-github/checks";
 import {
 	ALLOWS,
 	type GitHubDependencies,
@@ -24,12 +31,14 @@ import {
 	type ObjectValue,
 	object,
 	type RepositoryReader,
+	type Requirements,
 	repositoryPath,
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { headFiles } from "@kixel-ai/quest-github/files";
+import { baseWorkflows, disabledWorkflowPaths, headFiles, workflowPathsAt } from "@kixel-ai/quest-github/files";
 import { type Snapshot, starterHeld } from "@kixel-ai/quest-github/hold";
+import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
 import { contributorClearance, pathProtected, unreviewedProtected } from "@kixel-ai/quest-github/review-trust";
 import { describe, landPicked, landUnreviewed, readSignals } from "@kixel-ai/quest-github/signals";
@@ -38,9 +47,11 @@ import { gitHubWriteToken } from "./github";
 import { closed, holder, Labels, letGo, open, starter } from "./hold-lock";
 import { enqueue } from "./land";
 import type { LandingCheck } from "./landed";
-import { needsFilePick, readGates, readLandingFacts } from "./landing-gates";
+import { baseDecisions, needsFilePick, readGates, readLandingFacts } from "./landing-gates";
+import { expectedPrWorkflows, unreportedPrWorkflows } from "./next/checks";
 import { changedClosures, landingHead, miscaused, titlesOf, untitled } from "./ready";
 import { retire } from "./retire";
+import { PARKING } from "./routine";
 
 /** A bot head is otherwise blocked only because GitHub has not indexed its push activity yet. */
 export class ActivityUnlistedRefusal extends Refusal {}
@@ -171,7 +182,9 @@ async function inspect(labels: Labels, request: LandRequest, deps: GitHubDepende
 			);
 		return fresh;
 	};
-	permit(snapshot, { checks: { failing: await failedChecks(labels.reader, pr, sha), pending: [] } });
+	const needs = await requirements(labels.reader, pr, snapshot.base);
+	const initialChecks = await liveChecks(labels.reader, pr, sha, needs);
+	permit(snapshot, initialChecks);
 	await unsignaled(snapshot);
 	const target = { ...pr, base: snapshot.base, baseSha: snapshot.baseSha };
 	const compared = await headFiles(labels.reader, pr, snapshot.base, sha);
@@ -195,6 +208,56 @@ async function inspect(labels: Labels, request: LandRequest, deps: GitHubDepende
 		// A person may pick what nobody can tell the review of; nothing else may.
 		closed: !auto,
 	});
+	const parks = gates.exempt && PARKING.test(snapshot.branch);
+	const changedPaths =
+		policy?.changed?.paths ??
+		(compared === null
+			? null
+			: compared.flatMap((file) => [
+					string(file.filename),
+					...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
+				]));
+	const unreportedFor = async (fresh: Snapshot, checkState: LiveChecks): Promise<string[]> => {
+		if (!auto || parks || checkState.gated || checkState.queued) return [];
+		if (checkState.checks.failing.length > 0 || checkState.checks.pending.length > 0) return [];
+		const workflows = await baseWorkflows(labels.reader, pr, fresh.base);
+		const filter = {
+			base: fresh.base,
+			branch: fresh.branch,
+			fork: fresh.crossRepository,
+			files: changedPaths,
+		};
+		const missing = expectedPrWorkflows(workflows, filter).filter((path) => !checkState.reportedWorkflows.has(path));
+		if (missing.length === 0) return [];
+		const [headPaths, disabledPaths] = await Promise.all([
+			workflowPathsAt(labels.reader, pr, fresh.head),
+			disabledWorkflowPaths(labels.reader, pr),
+		]);
+		return unreportedPrWorkflows(workflows, filter, {
+			reportedPaths: checkState.reportedWorkflows,
+			headPaths,
+			disabledPaths,
+		});
+	};
+	const recheckChecks = async (fresh: Snapshot) => {
+		const freshNeeds = await requirements(labels.reader, pr, fresh.base);
+		if (!sameProtection(needs, freshNeeds))
+			throw new Refusal(`${snapshot.url} branch protection settings changed on ${fresh.base}; land it again`);
+		const checkState = await liveChecks(labels.reader, pr, sha, freshNeeds);
+		// Re-read base opt-out and workflow expectations against the live base ref, since `baseRefOid` can lag.
+		const updatedOptOut = auto ? (await baseDecisions(labels.reader, pr, fresh.base)).optOut : undefined;
+		const unreportedWorkflows = auto ? await unreportedFor(fresh, checkState) : undefined;
+		permit(fresh, {
+			...checkState,
+			parks,
+			...(updatedOptOut !== undefined && { optOut: updatedOptOut }),
+			...(unreportedWorkflows !== undefined && { unreportedWorkflows }),
+		});
+	};
+	if (auto) {
+		const unreportedWorkflows = await unreportedFor(snapshot, initialChecks);
+		permit(snapshot, { parks, unreportedWorkflows, optOut: gates.optOut });
+	}
 	if (request.allowUnreviewed) {
 		const protectedBy = await pathProtected(labels.reader, target, sha);
 		if (protectedBy !== null)
@@ -245,7 +308,6 @@ async function inspect(labels: Labels, request: LandRequest, deps: GitHubDepende
 		);
 	const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
 	const trunk = string(repository.default_branch);
-	const needs = await requirements(labels.reader, pr, snapshot.base);
 	return {
 		labels,
 		request,
@@ -256,6 +318,7 @@ async function inspect(labels: Labels, request: LandRequest, deps: GitHubDepende
 		trunk,
 		needs,
 		permit,
+		recheckChecks,
 		unsignaled,
 		sameClosingInput,
 		unchanged,
@@ -317,12 +380,25 @@ async function routeFor({ labels, request, deps, snapshot, repository, needs }: 
 
 /** Revalidate the checked inputs around writes, releasing our hold only once every gate allows landing. */
 async function prepare(checked: Checked, route: Route): Promise<Snapshot> {
-	const { labels, request, deps, snapshot, repository, trunk, head, unchanged, unsignaled, holds, recordOverride } =
-		checked;
+	const {
+		labels,
+		request,
+		deps,
+		snapshot,
+		repository,
+		trunk,
+		head,
+		unchanged,
+		recheckChecks,
+		unsignaled,
+		holds,
+		recordOverride,
+	} = checked;
 	const { pr } = labels;
 	const { sha, token } = request;
 	const readyToLand = async () => {
 		const fresh = await unchanged();
+		await recheckChecks(fresh);
 		await unsignaled(fresh);
 		if (route.kind !== "quest" && !fresh.queue && fresh.unapproved && repository.allow_auto_merge !== true)
 			throw new Refusal(
@@ -398,7 +474,8 @@ async function recordPick({ labels, request, needed, gates, policy }: Checked, r
 }
 
 async function submit(checked: Checked, { kind, method }: Route, fresh: Snapshot): Promise<LandingReceipt> {
-	const { labels, request, snapshot, repository, permit, sameClosingInput, cleared, unsignaled } = checked;
+	const { labels, request, snapshot, repository, permit, recheckChecks, sameClosingInput, cleared, unsignaled } =
+		checked;
 	const { pr, github, reader, repositoryReader } = labels;
 	if (kind === "quest")
 		return enqueue(github, snapshot.id, snapshot.head, method, reader, request.auto === false, repositoryReader);
@@ -414,7 +491,10 @@ async function submit(checked: Checked, { kind, method }: Route, fresh: Snapshot
 		if (!cleanAutoMergeRefusal(error instanceof Error ? error.message : null)) throw error;
 		// GitHub may finish computing UNKNOWN while it handles auto-merge. Reread once, without polling.
 		const fresh = await labels.read();
-		if (fresh.state === "OPEN") permit(fresh);
+		if (fresh.state === "OPEN") {
+			permit(fresh);
+			await recheckChecks(fresh);
+		}
 		if (
 			fresh.state !== "OPEN" ||
 			fresh.draft ||
@@ -488,16 +568,68 @@ function signalMethod(
 	return method;
 }
 
-/** The current checks that failed on `sha`, required or not: landing it would spend a queue build on a known failure. */
-async function failedChecks(
+interface LiveChecks {
+	checks: { failing: LandFacts["checks"]["failing"]; pending: LandFacts["checks"]["pending"]; passed: number };
+	reviewOnHead: boolean;
+	queued: boolean;
+	gated: boolean;
+	reportedWorkflows: ReadonlySet<string>;
+}
+
+/** Whether two branch-protection reads still name the same queue, landing-gate apps, checks, workflows, and PR rules. */
+function sameProtection(a: Requirements, b: Requirements): boolean {
+	return (
+		a.mergeQueue === b.mergeQueue &&
+		a.classic === b.classic &&
+		a.resolvesThreads === b.resolvesThreads &&
+		a.requiredApprovals === b.requiredApprovals &&
+		a.allowedMergeMethods.length === b.allowedMergeMethods.length &&
+		a.allowedMergeMethods.every((method, index) => method === b.allowedMergeMethods[index]) &&
+		a.landApps.length === b.landApps.length &&
+		a.landApps.every((app, index) => app === b.landApps[index]) &&
+		a.checks.length === b.checks.length &&
+		a.checks.every((check, index) => check.name === b.checks[index]?.name && check.app === b.checks[index]?.app) &&
+		a.workflows.length === b.workflows.length &&
+		a.workflows.every((workflow, index) => workflow === b.workflows[index])
+	);
+}
+
+/** Live checks on `sha` classified against `needs`: failing, pending (including unfinished suites), and passed count. */
+async function liveChecks(
 	github: GitHubReader,
 	pr: PullRequest,
 	sha: string,
-): Promise<LandFacts["checks"]["failing"]> {
-	return (await currentChecks(github, pr, sha, await commitCheckContexts(github, pr, sha))).checks
-		.map(classifyCheck)
-		.filter(({ outcome }) => outcome === "failing")
-		.map(({ check }) => check);
+	needs: Requirements,
+): Promise<LiveChecks> {
+	const { checks: current, runs } = await currentChecks(github, pr, sha, await commitCheckContexts(github, pr, sha));
+	const failing: LandFacts["checks"]["failing"] = [];
+	const pending: LandFacts["checks"]["pending"] = [];
+	let passed = 0;
+	let reviewOnHead = false;
+	const requiredNeeds = {
+		checks: needs.checks.filter((check) => check.name !== LAND_CHECK),
+		workflows: needs.workflows,
+	};
+	for (const context of current) {
+		const { check, outcome } = classifyCheck(context);
+		check.required = requiredContext(reported(context), requiredNeeds, check.required);
+		if (outcome === "failing") failing.push(check);
+		else if (outcome === "pending") pending.push(check);
+		else {
+			passed++;
+			if (check.name === REVIEW_CONTEXT) reviewOnHead = true;
+		}
+	}
+	pending.push(...unfinishedWorkflowChecks(current, runs, requiredNeeds, pr));
+	const queued = needs.mergeQueue || needs.landApps.length > 0;
+	const gated = queued || needs.checks.length > 0 || needs.workflows.length > 0;
+	return {
+		checks: { failing, pending, passed },
+		reviewOnHead,
+		queued,
+		gated,
+		reportedWorkflows: reportedWorkflowPaths(current, pr),
+	};
 }
 
 /** What `snapshot` alone says of landing its PR, whose active hold is the caller's own when `mine`. */
@@ -510,6 +642,7 @@ const landFacts = (snapshot: Snapshot, mine: boolean) => ({
 	title: snapshot.title,
 	body: snapshot.body,
 	afkUnsure: afkUnsure(snapshot.body),
+	reviewDecision: snapshot.reviewDecision,
 });
 
 /** What to do about `blocker`, the first the policy found on `snapshot` given `facts`, whose hold is the caller's own when `mine`. */
@@ -534,6 +667,22 @@ function refusal(
 			return miscaused(snapshot, detail!);
 		case "conventional_title":
 			return untitled(snapshot, detail!);
+		case "auto_merge_off":
+			return new Refusal(
+				`${url} cannot land automatically because ${detail}; a person picks it with quest pr land --pick`,
+			);
+		case "changes_requested":
+			return new Refusal(
+				`${url} cannot land automatically because a reviewer requested changes; address the review or a person picks it with quest pr land --pick`,
+			);
+		case "checks_pending":
+			return new Refusal(
+				`${head} cannot land automatically because ${detail}; wait for them to finish or a person picks it with quest pr land --pick`,
+			);
+		case "checks_unreported":
+			return new Refusal(
+				`${head} cannot land automatically because ${detail}; wait for checks to report or a person picks it with quest pr land --pick`,
+			);
 		case "awaiting_pick":
 			return new Refusal(
 				`${url} is labeled ${AWAITING_PICK_LABEL} since quest pr ready dropped its ## Waiting section, so a person picks it with quest pr land --pick, or removes the label`,

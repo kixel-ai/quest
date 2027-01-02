@@ -4,6 +4,7 @@
 import type { PullFiles, PullRequest, Repository } from "@kixel-ai/quest-core/forge";
 import { orchestratorDecisions, repoDecisionsUnavailable } from "@kixel-ai/quest-core/manifest-decisions";
 import {
+	autoMergeOptOut,
 	BACK_SYNC,
 	conventionalTitles,
 	manifestIncludes,
@@ -96,10 +97,11 @@ export function needsFilePick(
 export type Exemption = "exempt" | "unlisted" | "not_exempt";
 export type Gates = Required<
 	Pick<LandFacts, "decisions" | "askFirst" | "orchestratorDecisions" | "exempt" | "destructiveMigration">
-> & {
-	/** Activity evidence for a bot exemption, when the head is an in-base bot PR. */
-	exemption: Exemption;
-};
+> &
+	Pick<LandFacts, "optOut"> & {
+		/** Activity evidence for a bot exemption, when the head is an in-base bot PR. */
+		exemption: Exemption;
+	};
 
 /** A head as {@link readGates} judges it. */
 export interface GatedHead {
@@ -148,6 +150,7 @@ export async function baseDecisions(
 	return {
 		root,
 		orchestrator: orchestratorDecisions(readManifest),
+		optOut: autoMergeOptOut(readManifest),
 		readManifest,
 	};
 }
@@ -167,7 +170,7 @@ export async function readGates(
 	pr: PullRequest & { base: string },
 	head: GatedHead,
 ): Promise<Gates> {
-	const { root, orchestrator } = await baseDecisions(github, pr, head.at);
+	const { root, orchestrator, optOut } = await baseDecisions(github, pr, head.at);
 	let destructiveMigration =
 		head.destructiveMigration ?? (head.files === null ? null : destructiveMigrationReason(head.files.map(changedFile)));
 	if (head.destructiveMigration === undefined && head.files === null) {
@@ -175,7 +178,7 @@ export async function readGates(
 		destructiveMigration =
 			paths === null || paths.some((path) => MIGRATION.test(path)) ? destructiveMigrationReason(null) : null;
 	}
-	const none = { decisions: null, askFirst: null, orchestratorDecisions: orchestrator, destructiveMigration };
+	const none = { decisions: null, askFirst: null, orchestratorDecisions: orchestrator, destructiveMigration, optOut };
 	const activity = await exempt(github, pr, head, root, orchestrator);
 	if (activity === "exempt") return { ...none, exempt: true, exemption: activity };
 	try {

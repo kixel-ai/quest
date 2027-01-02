@@ -14,7 +14,7 @@ import {
 import { onMaintainer } from "@kixel-ai/quest-core/waiting";
 import { PARKING, supersededDraft } from "../routine";
 import { type Reason, reason } from "./action";
-import { reporter } from "./checks";
+import { reporter, unreportedPrWorkflows } from "./checks";
 import type { NextFacts, PullState } from "./gather";
 
 /** How long a draft blocked on a person or an outside party stays open before its quest takes it back, by maintainer decision. */
@@ -35,6 +35,15 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 		return { ...wait, reasons: [reason("held", since)] };
 	}
 	if (status.state !== "open") return null;
+	const files = state.unswept?.length ? [...sweep.files, ...state.unswept] : sweep.files;
+	const knownFiles = state.unswept === null ? null : files;
+	const fork = pull.head?.toLowerCase() !== facts.repository.toLowerCase();
+	const prFilter = { base: sweep.base!, branch: pull.branch, fork, files: knownFiles };
+	const unreportedWorkflows = unreportedPrWorkflows(state.workflowFiles, prFilter, {
+		reportedPaths: new Set(state.reportedWorkflows),
+		...(state.headWorkflowPaths !== undefined && { headPaths: new Set(state.headWorkflowPaths) }),
+		...(state.disabledWorkflows !== undefined && { disabledPaths: new Set(state.disabledWorkflows) }),
+	});
 	const verdict = evaluatePr(
 		{
 			...status,
@@ -48,12 +57,12 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			title: pull.title,
 			titlePolicy: titlePolicy(state.conventionalTitles ?? null, {
 				branch: pull.branch,
-				inBase: pull.head?.toLowerCase() === facts.repository.toLowerCase(),
+				inBase: !fork,
 				bot: status.securityPassExempt,
 			}),
 			landPick: state.landPick,
 			exempt: state.exempt,
-			files: state.unswept?.length ? [...sweep.files, ...state.unswept] : sweep.files,
+			files,
 			...(state.unswept === null && { agentRules: "its changed files could not all be listed" }),
 			protectedPath:
 				state.protectedPath ?? (state.unswept === null ? "its changed files could not all be listed" : null),
@@ -68,15 +77,12 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 				...status.checks,
 				expected: status.checks.expected.map((check) => ({
 					...check,
-					runs: check.required
-						? reporter(check.name, state.workflows, {
-								base: sweep.base!,
-								branch: pull.branch,
-								fork: pull.head?.toLowerCase() !== facts.repository.toLowerCase(),
-							})
-						: "unknown",
+					runs: check.required ? reporter(check.name, state.workflows, prFilter) : "unknown",
 				})),
 			},
+			queued: state.queued ?? false,
+			gated: state.gated ?? false,
+			unreportedWorkflows,
 			resolvesThreads: state.resolvesThreads,
 			optOut: state.optOut,
 			orchestratorDecisions: state.orchestratorDecisions ?? false,

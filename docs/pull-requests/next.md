@@ -19,7 +19,7 @@ other quests ahead of every other ask:
 
 | Action | Meaning |
 | --- | --- |
-| `merge_candidate` | The review and pick requirements below are met. No failed or running required check, conflict, signal, open wait, or unsettled `AFK (unsure)` remains. The author can push or is a bot exempt from the security pass. |
+| `merge_candidate` | The review and pick requirements below are met. No failed or running required check, running optional check on an unqueued base, expected unreported PR workflow on an ungated base, conflict, signal, open wait, or unsettled `AFK (unsure)` remains. The author can push or is a bot exempt from the security pass. |
 | `dispatch_iterate` | Work an agent can do: a conflict, failed check, open finding, stale outside wait, a hold whose session is proven ended, a draft with settled `## Waiting`, a title its base [does not take](own.md) (`conventional_title`), or a draft [to park](../pull-requests.md#park-a-blocked-draft) (`stale_blocked_draft`). |
 | `dispatch_review` | The head needs a security pass, a fresh review, or an Ask first attestation (`ask_first`). A counted review after settled `## Waiting` also goes here so `quest pr ready` drops the section (`cleared_wait`). |
 | `decide` | Only when the base's `quest.toml` sets `[repo] decisions = "orchestrator"`: a wait (`Maintainer:` decision, not `(action)` or `(PC)`), flagged `## Review` decision, unsettled `quest-plan/*` or `quest-import/*` choice, online reviewer lock, or `review_stall` that the orchestrator settles via `--role advice` without prompting (still asking before rejecting a plan, dropping a quest/PR, or when unsure of the best long-term direction). |

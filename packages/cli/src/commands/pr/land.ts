@@ -24,7 +24,9 @@ export function registerLand(cli: Cli, pr: Command): void {
 				"Refuses while another session holds the PR, once the head has moved, while a check on it failed, while a " +
 				"finding, maintainer decision, or AFK (unsure) item is unsettled, while a contributor's head lacks a " +
 				"security pass, and when quest check fails on the head. It releases this session's own hold once nothing " +
-				"refuses. Pending checks do not block.\n\n" +
+				"refuses. Required pending checks do not block; without a queue, automatic landing waits for running " +
+				"optional checks and expected PR workflows, and refuses on [repo] auto_merge = false or requested changes " +
+				"(pass --pick for a maintainer's pick).\n\n" +
 				"Without --squash or --rebase it uses the only method the repository allows, else a merge commit; a " +
 				"merge queue applies its own. A quest PR into a branch other than the default first opens the PR " +
 				"that retires the quest there.\n\n" +

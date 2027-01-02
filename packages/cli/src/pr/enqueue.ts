@@ -18,12 +18,19 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { changedFile, headFiles } from "@kixel-ai/quest-github/files";
+import {
+	baseWorkflows,
+	changedFile,
+	disabledWorkflowPaths,
+	headFiles,
+	workflowPathsAt,
+} from "@kixel-ai/quest-github/files";
 import { pullRequestStatus } from "@kixel-ai/quest-github/status";
 import { OWN_MERGE } from "../ci/own-build";
 
 import { type LandRequest, land } from "./land-flow";
 import { baseDecisions, readLandingFacts } from "./landing-gates";
+import { expectedPrWorkflows, unreportedPrWorkflows } from "./next/checks";
 import { readRoutine } from "./routine";
 
 /** Why `quest pr ready` leaves the PR for a pick, or null when it lands it. */
@@ -78,8 +85,9 @@ async function enqueueFacts(
 	const pull = await json(`${repositoryPath(pr)}/pulls/${pr.number}`);
 	const [base, head] = [object(pull.base), object(pull.head)];
 	const [target, branch, sha] = [string(base.ref), string(head.ref), string(head.sha)];
+	const reportedWorkflows = new Map<number, string[]>();
 	const [status, needs, rows] = await Promise.all([
-		pullRequestStatus(pr, reader.deps),
+		pullRequestStatus(pr, reader.deps, { reportedWorkflows }),
 		requirements(reader, pr, target),
 		headFiles(reader, pr, target, sha),
 	]);
@@ -103,6 +111,32 @@ async function enqueueFacts(
 		rows === null
 			? null
 			: await readLandingFacts(reader, pr, { base: target, baseSha: string(base.sha), sha, branch }, { files: rows });
+	const routine = files === null ? null : await readRoutine(reader, pr, pull, files, prefix, orchestrator);
+	const queued = queue || landed;
+	const gated = queued || needs.checks.length > 0 || needs.workflows.length > 0;
+	let unreportedWorkflows: string[] | undefined;
+	if (
+		routine !== "park" &&
+		!gated &&
+		!queued &&
+		status.checks.failing.length === 0 &&
+		status.checks.pending.length === 0 &&
+		status.checks.passed > (status.reviewRecord?.state === "current" ? 1 : 0)
+	) {
+		const workflows = await baseWorkflows(reader, pr, target);
+		const changedPaths =
+			files === null ? null : files.flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous]));
+		const filter = { base: target, branch, fork: !inBase, files: changedPaths };
+		const reportedPaths = new Set(reportedWorkflows.get(pr.number) ?? []);
+		const missing = expectedPrWorkflows(workflows, filter).filter((path) => !reportedPaths.has(path));
+		if (missing.length > 0) {
+			const [headPaths, disabledPaths] = await Promise.all([
+				workflowPathsAt(reader, pr, sha),
+				disabledWorkflowPaths(reader, pr),
+			]);
+			unreportedWorkflows = unreportedPrWorkflows(workflows, filter, { reportedPaths, headPaths, disabledPaths });
+		}
+	}
 	return {
 		...status,
 		title: string(pull.title),
@@ -113,14 +147,15 @@ async function enqueueFacts(
 		optOut: autoMergeOptOut(readManifest),
 		orchestratorDecisions: orchestrator,
 		tracked: quest !== undefined && readManifest(quest) !== null,
-		routine: files === null ? null : await readRoutine(reader, pr, pull, files, prefix, orchestrator),
+		routine,
 		files,
 		protectedPath: policy?.protectedPath,
 		destructiveMigration: policy?.destructiveMigration,
 		repoDecisions: policy?.repoDecisions,
 		resolvesThreads: needs.resolvesThreads,
-		gated: queue || needs.checks.length > 0 || needs.workflows.length > 0,
-		queued: queue || landed,
+		gated,
+		queued,
+		...(unreportedWorkflows !== undefined && { unreportedWorkflows }),
 		ambiguousMethod: !queue && !landed && methods.filter((name) => repository[name] === true).length > 1,
 	};
 }

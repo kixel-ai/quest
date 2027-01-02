@@ -203,8 +203,9 @@ the SHA, when all of these hold. Otherwise it prints `not landed: <why>`, exits
   queue, or turned off its auto-merge, even an agent: who meant to stop it
   cannot be told apart. No check failed. Any may still run when the base has a
   merge queue or `quest land`, and otherwise only those it requires, since
-  landing waits for no other. A base that requires none also needs one reported,
-  except for a `quest-park/*` PR.
+  landing waits for no other. A base that requires none also needs one reported
+  and every PR workflow expected for its files to have reported, except for a
+  `quest-park/*` PR.
 - A `quest review` of this exact head passed (`current` status; `diff-identical` and regenerated heads require `quest pr land`), except for a valid `quest-park/*` PR, which needs no review. When review coverage is required, it must attest that no
   [`Ask first` gate](../review.md) was tripped (under
   `[repo] decisions = "orchestrator"`, `trust_boundary` and `irreversible` gates still block here),
@@ -281,7 +282,12 @@ review status left to a maintainer.
 it creates is the queue signal, so a queued PR shows no hold. It refuses while
 another session holds the PR, and releases this session’s hold after the checks pass. It needs the full 40-character
 head SHA and refuses once the head moves, or while any check on it that
-counts in `quest pr status` failed, required or not, naming each; pending checks do not block.
+counts in `quest pr status` failed, required or not, naming each; required
+pending checks do not block. Without `--pick`, automatic landing also refuses
+when the base sets `[repo] auto_merge = false`, when GitHub reports
+`changes_requested`, when an optional check is still running on a base without a
+queue, or when an ungated base has a PR workflow matching the PR's changed files
+whose checks have not reported yet (unless it is a `quest-park/*` PR).
 Disarm an existing auto-merge request and pick again if its head differs or
 cannot be verified, or if the Quest-managed queue needs a missing head pin.
 It also refuses a head that fails `quest check --no-stubs --base <base> --branch
@@ -295,7 +301,7 @@ cannot modify, since the head's own build could skip the check. A head without
 quests skips it when the base or its merge base has none, and one whose quest
 documents cannot be read is refused. While the base requires an approval the PR lacks, such as an
 online reviewer's that a ruleset requires (GitHub's review decision is
-`review_required` or `changes_requested`), it only arms auto-merge, which waits
+`review_required`, or `changes_requested` with `--pick`), it only arms auto-merge, which waits
 for the approval, and refuses where nothing would wait, since an admin's token
 would merge or enqueue past the requirement.
 It also refuses while a [signal](../merge-queue.md#signals-that-hold-a-head) holds the head,
@@ -338,8 +344,9 @@ On a base with neither the `quest land` check nor a merge queue, it refuses
 while repository auto-merge is disabled. Follow the repository’s own landing
 instructions in CONTRIBUTING.md or AGENTS.md, such as its label queue; never
 retry with `--direct` unless the user asks. `--direct` merges such a head at
-once, pinned to its SHA, without waiting for pending checks, so wait for them
-to pass before landing.
+once, pinned to its SHA, without waiting for pending required checks (automatic
+landing still refuses running optional checks and unreported PR workflows
+without `--pick`), so wait for checks to pass before landing.
 On such a base, it also compares the live base against that head and refuses a
 head that is behind or diverged: merge the base, rerun the repository's checks,
 and land the new head. This is a preflight check; GitHub can still move the base

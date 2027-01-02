@@ -94,14 +94,15 @@ const enqueue = (given: Changes = {}, files = ["src/a.ts"], title = "feat: x") =
 			title,
 			files: files.map((path) => ({ path, previous: null, change: "modified" as const, added: "" })),
 			inBase: true,
-			gated: true,
-			queued: false,
+			gated: given.gated ?? true,
+			queued: given.queued ?? false,
 			ambiguousMethod: false,
 		},
 		"cli_auto_enqueue",
 	);
 const land = (mode: "manual_land" | "auto_land" | "queue_tick", given: Changes = {}) => {
-	const facts = { ...clean, unreviewed: null, uncleared: null, trusted: true, ...given };
+	// `land` reads `reviewOnHead` directly from the head's contexts; in `clean`, `reviewRecord` is `current`.
+	const facts = { ...clean, unreviewed: null, uncleared: null, trusted: true, reviewOnHead: true, ...given };
 	return mode === "queue_tick"
 		? evaluatePr(
 				{
@@ -128,6 +129,43 @@ test("a clean PR passes every mode", () => {
 	expect(enqueue()).toMatchObject({ action: "land", blockers: [] });
 	for (const mode of ["manual_land", "auto_land", "queue_tick"] as const)
 		expect(land(mode)).toEqual({ action: "land", blockers: [], judge: [], idleReason: "actionable" });
+});
+
+test("optional check waits and unreported PR workflows in triage never hide reviews, releases, or human picks", () => {
+	const unreported: Changes = {
+		gated: false,
+		queued: false,
+		unreportedWorkflows: [".github/workflows/ci.yml"],
+		checks: { ...clean.checks, passed: 2 },
+	};
+	const optionalPending: Changes = {
+		queued: false,
+		checks: { ...clean.checks, pending: [check("optional", false)] },
+	};
+	for (const waitState of [unreported, optionalPending]) {
+		expect(triage({ ...waitState, branch: "release-plz/main" })).toMatchObject({
+			action: "ask_human",
+			blockers: [{ code: "release" }],
+		});
+		expect(triage({ ...waitState, reviewRecord: null })).toMatchObject({
+			action: "dispatch_review",
+			blockers: [{ code: "missing_review" }],
+		});
+		expect(triage({ ...waitState, optOut: "auto_merge = false" })).toMatchObject({
+			action: "ask_human",
+			blockers: [{ code: "auto_merge_off" }],
+		});
+		expect(triage(waitState).action).toBe("wait");
+	}
+	// Unrelated passing checks do not clear `unreportedWorkflows`.
+	expect(triage(unreported)).toMatchObject({
+		action: "wait",
+		blockers: [{ code: "checks_unreported", detail: expect.stringContaining(".github/workflows/ci.yml") }],
+	});
+	expect(land("auto_land", unreported)).toMatchObject({
+		action: "refuse",
+		blockers: [{ code: "checks_unreported", detail: expect.stringContaining(".github/workflows/ci.yml") }],
+	});
 });
 
 test.each(["current", "diff-identical"] as const)("a %s local review answers Ask first", (state) => {
@@ -507,8 +545,31 @@ test.each<[string, Changes, string, [string | null, string | null, string | null
 		"changes requested",
 		{ reviewDecision: "changes_requested" },
 		"ask_human changes_requested",
-		// Before the queue takes it, auto-merge waits for the approval.
-		[null, null, "changes_requested", "changes_requested"],
+		// Only a person's explicit --pick arms auto-merge past CHANGES_REQUESTED.
+		[null, "changes_requested", "changes_requested", "changes_requested"],
+	],
+	[
+		"auto_merge = false opt-out",
+		{ optOut: "the base's quest.toml sets [repo] auto_merge = false" },
+		"ask_human auto_merge_off",
+		[null, "auto_merge_off", null, "auto_merge_off"],
+	],
+	[
+		"an optional check running without a queue",
+		{ checks: { ...clean.checks, pending: [check("CI", false)] }, queued: false },
+		"wait checks_pending",
+		[null, "checks_pending", null, "checks_pending"],
+	],
+	[
+		"an unreported PR workflow on an ungated base",
+		{
+			checks: { ...clean.checks, passed: 2 },
+			gated: false,
+			queued: false,
+			unreportedWorkflows: [".github/workflows/ci.yml"],
+		},
+		"wait checks_unreported",
+		[null, "checks_unreported", null, "checks_unreported"],
 	],
 	[
 		"flagged decisions no Review section lists",

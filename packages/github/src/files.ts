@@ -26,6 +26,7 @@ import {
 	array,
 	ChangedWhileReading,
 	type GitHubReader,
+	link,
 	type ObjectValue,
 	object,
 	repositoryPath,
@@ -447,6 +448,104 @@ export async function fileTexts(
 		}
 	}
 	return texts;
+}
+
+const BASE_WORKFLOWS = `query BaseWorkflows($owner: String!, $repo: String!, $expression: String!) {
+	repository(owner: $owner, name: $repo) {
+		object(expression: $expression) {
+			... on Tree {
+				entries {
+					name
+					type
+					object { ... on Blob { text isTruncated } }
+				}
+			}
+		}
+	}
+}`;
+
+const WORKFLOW_PATHS = `query WorkflowPaths($owner: String!, $repo: String!, $expression: String!) {
+	repository(owner: $owner, name: $repo) {
+		object(expression: $expression) {
+			... on Tree {
+				entries { name type }
+			}
+		}
+	}
+}`;
+
+/**
+ * Repository-relative paths of `.yml`/`.yaml` files under `.github/workflows` at `revision`.
+ * Returns an empty set when the directory does not exist.
+ */
+export async function workflowPathsAt(
+	github: GitHubReader,
+	{ owner, repo }: Repository,
+	revision: string,
+): Promise<Set<string>> {
+	const data = await github.graphql(WORKFLOW_PATHS, {
+		owner,
+		repo,
+		expression: `${revision}:.github/workflows`,
+	});
+	const tree = data.repository == null ? null : object(data.repository).object;
+	const paths = new Set<string>();
+	if (tree == null) return paths;
+	for (const entry of array(object(tree).entries ?? [])) {
+		const name = typeof entry.name === "string" ? entry.name : "";
+		if (entry.type === "blob" && /\.ya?ml$/i.test(name)) paths.add(`.github/workflows/${name}`);
+	}
+	return paths;
+}
+
+/**
+ * Repository-relative paths of workflows GitHub Actions explicitly marks as not `active` (e.g. `disabled_manually`,
+ * `disabled_inactivity`). Returns an empty set when the endpoint is unavailable (403/404) or omits workflows so an
+ * incomplete listing never drops expected PR checks.
+ */
+export async function disabledWorkflowPaths(github: GitHubReader, repository: Repository): Promise<Set<string>> {
+	const disabled = new Set<string>();
+	let path: string | undefined = `${repositoryPath(repository)}/actions/workflows?per_page=100`;
+	while (path) {
+		const response = await github.request(path, { allow: [403, 404] });
+		if (response.status === 403 || response.status === 404) return disabled;
+		const body = object(await response.json());
+		for (const row of array(body.workflows ?? [])) {
+			const file = typeof row.path === "string" ? row.path : "";
+			if (file !== "" && typeof row.state === "string" && row.state !== "" && row.state !== "active")
+				disabled.add(file);
+		}
+		path = link(response, "next");
+	}
+	return disabled;
+}
+
+/**
+ * Each `.yml`/`.yaml` workflow file under `.github/workflows` at `revision`, with its repository-relative path and text.
+ * Returns `[]` when the directory does not exist, and skips truncated or non-text blobs.
+ */
+export async function baseWorkflows(
+	github: GitHubReader,
+	{ owner, repo }: Repository,
+	revision: string,
+): Promise<{ path: string; text: string }[]> {
+	const data = await github.graphql(BASE_WORKFLOWS, {
+		owner,
+		repo,
+		expression: `${revision}:.github/workflows`,
+	});
+	const tree = data.repository == null ? null : object(data.repository).object;
+	if (tree == null) return [];
+	const entries = array(object(tree).entries ?? []);
+	const workflows: { path: string; text: string }[] = [];
+	for (const entry of entries) {
+		const name = typeof entry.name === "string" ? entry.name : "";
+		if (entry.type !== "blob" || !/\.ya?ml$/i.test(name)) continue;
+		const blob = entry.object == null ? null : object(entry.object);
+		if (blob === null || typeof blob.text !== "string" || blob.isTruncated === true) continue;
+		workflows.push({ path: `.github/workflows/${name}`, text: blob.text });
+	}
+	return workflows;
 }
 
 /** The PR's repository-decision change against its merge base, failing closed when GitHub cannot provide the manifest. */

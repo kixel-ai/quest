@@ -155,13 +155,29 @@ export interface LandFacts extends IdleFacts {
 	state: Status["state"];
 	/** The head its caller decided on, which must still be its head. */
 	picked: string;
+	/** Why its base lands nothing without a pick, or null when it does. */
+	optOut?: string | null;
 	/** It carries the label that leaves its landing to a person's pick. */
 	awaitingPick?: boolean;
 	body: string;
 	/** The unsettled `AFK (unsure)` items in its body. */
 	afkUnsure?: number;
 	reviewDecision: string | null;
-	checks: Pick<Status["checks"], "failing" | "pending">;
+	checks: Pick<Status["checks"], "failing" | "pending"> & { passed?: number };
+	/** The base has a merge queue or `quest land`, which tests the head again before it lands. */
+	queued?: boolean;
+	/** The base has a required check, required workflow, or merge queue, so landing waits for what still runs. */
+	gated?: boolean;
+	/**
+	 * Expected base PR workflow paths (e.g. `.github/workflows/ci.yml`) that have not reported any check run on this head
+	 * yet. Evaluated in all unpicked landing modes so unrelated passing contexts (e.g. CLA) cannot clear an expected
+	 * workflow.
+	 */
+	unreportedWorkflows?: readonly string[];
+	/** Whether this PR is a `quest-park/*` routine PR, which skips unreported-check waiting. */
+	parks?: boolean;
+	/** Whether the head's own passing `quest review` status is counted in `checks.passed`. */
+	reviewOnHead?: boolean;
 	signals: Status["signals"];
 	/** Why its head needs a review of its own diff before it lands, or null. */
 	unreviewed: string | null;
@@ -228,7 +244,19 @@ export type QueueFacts = Required<
 
 /** Everything any mode decides from. */
 export interface PrFacts
-	extends Omit<LandFacts, "unreviewed" | "uncleared" | "trusted" | "waits" | "exempt" | "title" | "landPick"> {
+	extends Omit<
+		LandFacts,
+		| "unreviewed"
+		| "uncleared"
+		| "trusted"
+		| "waits"
+		| "exempt"
+		| "title"
+		| "landPick"
+		| "optOut"
+		| "parks"
+		| "reviewOnHead"
+	> {
 	draft: boolean;
 	branch: string;
 	author: Status["author"];
@@ -530,11 +558,39 @@ export function idleReason(facts: IdleFacts): IdleReason {
 const sameHead = (head?: string, picked?: string) =>
 	head !== undefined && picked !== undefined && head.toLowerCase() === picked.toLowerCase();
 
+/**
+ * Whether an unpicked landing must hold back because the base requires no check and an expected PR workflow or any
+ * check beyond the head's own review status has not reported yet. Every mode refuses when `unreportedWorkflows` is
+ * non-empty; `strict` (`cli_auto_enqueue` / `quest pr ready`) additionally refuses whenever an ungated base has no
+ * reported check beyond `quest review`, protecting repositories with external CI apps that have no workflow files.
+ */
+function unreportedChecks(
+	facts: Partial<Pick<LandFacts, "checks" | "gated" | "queued" | "unreportedWorkflows" | "parks" | "reviewOnHead">>,
+	strict: boolean,
+): PrBlocker<"checks_unreported"> | null {
+	if (facts.parks === true || facts.gated === true || facts.queued === true) return null;
+	if (facts.checks !== undefined && (failing(facts.checks).length > 0 || facts.checks.pending.length > 0)) return null;
+	if (facts.unreportedWorkflows !== undefined && facts.unreportedWorkflows.length > 0)
+		return blocker(
+			"checks_unreported",
+			`its base has PR workflows whose checks have not reported yet (${facts.unreportedWorkflows.join(", ")}), so landing would not wait for them to start`,
+		);
+	if (!strict) return null;
+	if (facts.checks === undefined || facts.checks.passed === undefined) return null;
+	// Its own review status is a check too, and CI that has not started yet lists none.
+	if (facts.checks.passed > (facts.reviewOnHead ? 1 : 0)) return null;
+	return blocker(
+		"checks_unreported",
+		"its base requires no check and none has reported, so landing would not wait for one still to start",
+	);
+}
+
 /** The gates landing a pick shares, whoever picked it. Each reads only its own facts, and passes one its caller has not read yet. */
 const LAND_GATES = {
 	not_open: ({ state }) => (state !== undefined && state !== "open" ? blocker("not_open", state) : null),
 	head_moved: ({ head, picked }) =>
 		head !== undefined && picked !== undefined && !sameHead(head, picked) ? blocker("head_moved", head) : null,
+	auto_merge_off: ({ optOut = null }) => (optOut === null ? null : blocker("auto_merge_off", optOut)),
 	awaiting_pick: ({ awaitingPick }) => (awaitingPick ? blocker("awaiting_pick", AWAITING_PICK_LABEL) : null),
 	maintainer_wait: ({ body = "" }) =>
 		handedBack(body) ? blocker("maintainer_wait", unreadable(body) ?? "its body still has a ## Waiting section") : null,
@@ -556,6 +612,18 @@ const LAND_GATES = {
 		const failed = checks === undefined ? [] : failing(checks);
 		return failed.length > 0 ? blocker("failed_checks", named(failed)) : null;
 	},
+	// Without a queue, GitHub merges once the required checks pass, whatever optional checks still run.
+	checks_pending: ({ checks, queued = false }) => {
+		if (queued || checks === undefined) return null;
+		const optional = checks.pending.filter(({ required }) => !required);
+		return optional.length > 0
+			? blocker(
+					"checks_pending",
+					`checks its base does not require are still running, and landing would not wait for them: ${named(optional)}`,
+				)
+			: null;
+	},
+	checks_unreported: (facts) => unreportedChecks(facts, false),
 	changes_requested: ({ reviewDecision }) =>
 		reviewDecision === "changes_requested" ? blocker("changes_requested") : null,
 	signal: ({ signals = [] }) =>
@@ -610,6 +678,44 @@ const LIVE_QUEUE_GATES = [
 	"unreviewed",
 	"security_pass",
 ] as const;
+
+const UNPICKED_PRE_REVIEW_GATES = [
+	"auto_merge_off",
+	"awaiting_pick",
+	"maintainer_wait",
+	"held",
+	"caused_by",
+	"conventional_title",
+	"afk_unsure",
+	"failed_checks",
+	"checks_pending",
+	"checks_unreported",
+	"changes_requested",
+	"signal",
+] as const;
+
+/**
+ * Gates shared by every unpicked landing path (`auto_land`, `cli_auto_enqueue`, and `triage`'s `merge_candidate`
+ * readiness). Each mode evaluates this exact table directly and layers only explicit, documented per-mode deltas.
+ */
+export const UNPICKED_SHARED_GATES = [...UNPICKED_PRE_REVIEW_GATES, ...PICK_CLEARS, ...FILE_GATES] as const;
+type SharedUnpickedGate = (typeof UNPICKED_SHARED_GATES)[number];
+
+/** Evaluate every gate in {@link UNPICKED_SHARED_GATES} against `facts`, preserving table order. */
+function evaluateSharedUnpicked(
+	facts: Partial<LandFacts>,
+	options: { strictUnreported?: boolean } = {},
+): Map<SharedUnpickedGate, PrBlocker> {
+	const found = new Map<SharedUnpickedGate, PrBlocker>();
+	for (const gate of UNPICKED_SHARED_GATES) {
+		const hit =
+			gate === "checks_unreported"
+				? unreportedChecks(facts, options.strictUnreported === true)
+				: LAND_GATES[gate](facts);
+		if (hit !== null) found.set(gate, hit);
+	}
+	return found;
+}
 
 type FileFacts = Pick<
 	QueueFacts,
@@ -668,7 +774,15 @@ const PICK_GATES = [
 /** The gates each landing mode applies, in the order its caller reports them. */
 const LAND_ORDER: Record<"manual_land" | "auto_land" | "queue_tick", readonly (keyof typeof LAND_GATES)[]> = {
 	manual_land: PICK_GATES,
-	auto_land: ["not_open", "head_moved", "awaiting_pick", ...PICK_GATES.slice(2), ...PICK_CLEARS, ...FILE_GATES],
+	auto_land: [
+		"not_open",
+		"head_moved",
+		...UNPICKED_PRE_REVIEW_GATES,
+		"unreviewed",
+		"security_pass",
+		...PICK_CLEARS,
+		...FILE_GATES,
+	],
 	// The pick already passed the rest, or the queue's own required checks decide them.
 	queue_tick: [...LIVE_QUEUE_GATES, ...PICK_CLEARS, ...FILE_GATES],
 };
@@ -717,58 +831,71 @@ export function evaluatePr(
 	return { action: blockers.length > 0 ? "refuse" : "land", idleReason: idle, blockers, judge: [] };
 }
 
-/** Why `quest pr ready` leaves a PR for a pick, each detail a clause that says so. It settles nothing by judgment, so each gate fails closed. */
+/** Human-readable clauses for `quest pr ready`'s `not landed:` output on shared gates. */
+const ENQUEUE_DETAIL: Partial<Record<(typeof UNPICKED_SHARED_GATES)[number], (found: PrBlocker) => string>> = {
+	held: () => "a session holds it",
+	failed_checks: ({ detail }) => `checks failed: ${detail}`,
+	afk_unsure: () => "it has unsettled AFK (unsure) decisions",
+	signal: ({ detail }) => `it is held by ${detail}`,
+	changes_requested: () => "a reviewer requested changes",
+	decisions_pending: ({ detail }) => detail ?? "its reviews flagged decisions",
+};
+
+/**
+ * Why `quest pr ready` leaves a PR for a pick, each detail a clause that says so. It evaluates every gate in
+ * {@link UNPICKED_SHARED_GATES} (with stricter unconditional `checks_unreported` on ungated bases so external CI apps
+ * without workflow files are never bypassed) plus its own zero-judgment deltas (`current` review, write access,
+ * tracking, mergeability, unresolved threads, merge method, and queue stops).
+ */
 function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 	const { files, body, routine, reviewRecord: record, landingStopped } = facts;
 	const parks = routine === "park";
-	const failed = failing(facts.checks);
-	// Without a queue, GitHub merges once the required checks pass, whatever else still runs.
-	const optional = facts.queued ? [] : facts.checks.pending.filter(({ required }) => !required);
-	const caused = LAND_GATES.caused_by(facts);
 	const paths = (files ?? []).flatMap(({ path, previous }) => (previous === null ? [path] : [path, previous]));
-	const rules = instructionReason(paths);
-	const drop = files === null ? null : questDropReason(files, facts.branch);
-	const protectedPath = facts.protectedPath ?? protectedPathReason(paths);
-	const destructiveMigration =
-		facts.destructiveMigration ?? (files === null ? null : destructiveMigrationReason(files));
-	const repoDecisions = facts.repoDecisions ?? null;
 	const orchestrator = facts.orchestratorDecisions === true;
+	const currentReview = record?.state === "current";
 	const reviewOrch = orchestratorSettlesReview(orchestrator, record?.askFirst);
 	const flagged = !parks && (facts.decisions !== "clear" || listsReview(body));
-	const unattested = (): PrBlocker | false => {
-		if (record?.state !== "current") return blocker("missing_review", "no passing quest review is on its exact head");
-		if (record.askFirst === null) return blocker("ask_first", UNATTESTED);
-		const tripped = humanGates(record.askFirst, orchestrator);
-		return tripped.length > 0 && askFirst(tripped);
+	const sharedFacts: Partial<LandFacts> = {
+		...facts,
+		parks,
+		reviewOnHead: currentReview,
+		trusted: facts.author?.access === "write",
+		exempt: parks,
+		landPick: false,
+		manualPick: false,
+		orchestratorDecisions: orchestrator,
+		decisions: facts.decisions ?? "pending",
+		askFirst: !parks && currentReview ? record.askFirst : undefined,
+		agentRules: instructionReason(paths),
+		questDrop: files === null ? null : questDropReason(files, facts.branch),
+		protectedPath: facts.protectedPath ?? protectedPathReason(paths),
+		destructiveMigration: facts.destructiveMigration ?? (files === null ? null : destructiveMigrationReason(files)),
+		repoDecisions: facts.repoDecisions ?? null,
+	};
+	const sharedMap = evaluateSharedUnpicked(sharedFacts, { strictUnreported: true });
+	const take = (gate: SharedUnpickedGate): PrBlocker | false => {
+		const found = sharedMap.get(gate);
+		if (found === undefined) return false;
+		sharedMap.delete(gate);
+		const detail = ENQUEUE_DETAIL[gate];
+		return detail === undefined ? found : blocker(found.code, detail(found));
 	};
 	const gates: (PrBlocker | false)[] = [
-		facts.optOut !== null && blocker("auto_merge_off", facts.optOut),
-		LAND_GATES.awaiting_pick(facts) ?? false,
+		take("auto_merge_off"),
+		take("awaiting_pick"),
 		(facts.state !== "open" || facts.draft) &&
 			blocker("not_open", `the PR is ${facts.draft ? "a draft" : facts.state}`),
 		facts.mergeQueue !== null && blocker("queued", "it is already queued"),
 		facts.autoMerge !== null && blocker("armed", "auto-merge is already on"),
-		held(facts) && blocker("held", "a session holds it"),
+		take("held"),
 		facts.author?.access !== "write" && blocker("no_write_access", "its author cannot push to the base repository"),
 		routine === null &&
 			!(facts.tracked && facts.inBase) &&
 			blocker("untracked", "no base quest covers it, and it is no settled add-only plan or parked quest"),
 		facts.mergeable !== "mergeable" && blocker("mergeability_unknown", `its mergeability is ${facts.mergeable}`),
-		failed.length > 0 && blocker("failed_checks", `checks failed: ${named(failed)}`),
-		optional.length > 0 &&
-			blocker(
-				"checks_pending",
-				`checks its base does not require are still running, and landing would not wait for them: ${named(optional)}`,
-			),
-		// Its own review status is a check too, and CI that has not started yet lists none.
-		// A parked quest changes no code, and quest check alone judges it.
-		!parks &&
-			!facts.gated &&
-			facts.checks.passed <= (record === null ? 0 : 1) &&
-			blocker(
-				"checks_unreported",
-				"its base requires no check and none has reported, so landing would not wait for one still to start",
-			),
+		take("failed_checks"),
+		take("checks_pending"),
+		take("checks_unreported"),
 		facts.ambiguousMethod &&
 			blocker("ambiguous_method", "its repository allows several merge methods, so quest pr land must name one"),
 		landingStopped !== null &&
@@ -782,33 +909,37 @@ function enqueueBlockers(facts: EnqueueFacts): PrBlocker[] {
 			!needsFreshReview(facts) &&
 			activeStop(facts) &&
 			blocker("landing_stopped", `landing stopped for ${landingStopped.reason} on this head`),
-		!parks && unattested(),
-		flagged &&
-			!(reviewOrch && settlesReview(body, { orchestrator: true })) &&
-			blocker("decisions_pending", reviewRefused(body) ?? "its reviews flagged decisions"),
+		!parks && !currentReview && blocker("missing_review", "no passing quest review is on its exact head"),
+		take("ask_first"),
+		take("decisions_pending"),
 		facts.locked === true && blocker("review_lock", "an online reviewer's checkpoint locks it"),
-		LAND_GATES.maintainer_wait(facts) ?? false,
+		take("maintainer_wait"),
 		routine === "plan" &&
 			hasUnpickedDecision(body, { orchestrator, reviewOrch: flagged && reviewOrch }) &&
 			blocker(
 				"unsettled_choices",
 				`its ## Decisions records choices the ${orchestrator ? "maintainer or orchestrator" : "maintainer"} did not pick`,
 			),
-		facts.afkUnsure !== 0 && blocker("afk_unsure", "it has unsettled AFK (unsure) decisions"),
-		facts.signals.length > 0 && blocker("signal", `it is held by ${facts.signals.map(({ url }) => url).join(", ")}`),
-		facts.reviewDecision === "changes_requested" && blocker("changes_requested", "a reviewer requested changes"),
+		take("afk_unsure"),
+		take("signal"),
+		take("changes_requested"),
 		facts.resolvesThreads &&
 			facts.threads.length > 0 &&
 			blocker("unresolved_threads", "it has unresolved review threads"),
-		caused ?? false,
-		LAND_GATES.conventional_title(facts) ?? false,
-		!orchestrator && BREAKING.test(facts.title) && blocker("breaking", "its title marks a breaking change"),
+		take("caused_by"),
+		take("conventional_title"),
+		take("breaking"),
 		files === null && blocker("unlisted_files", "it changes more files than GitHub lists"),
-		rules !== null && blocker("agent_rules", rules),
-		drop !== null && blocker("quest_drop", drop),
-		protectedPath !== null && blocker("protected_path", protectedPath),
-		destructiveMigration !== null && blocker("destructive_migration", destructiveMigration),
-		repoDecisions !== null && blocker("repo_decisions", repoDecisions),
+		take("agent_rules"),
+		take("quest_drop"),
+		take("protected_path"),
+		take("destructive_migration"),
+		take("repo_decisions"),
+		// Any newly added gate in UNPICKED_SHARED_GATES automatically blocks here without extra plumbing.
+		...[...sharedMap.entries()].map(([gate, found]) => {
+			const detail = ENQUEUE_DETAIL[gate];
+			return detail === undefined ? found : blocker(found.code, detail(found));
+		}),
 	];
 	return gates.filter((gate) => gate !== false);
 }
@@ -1001,35 +1132,56 @@ function triage(facts: TriageFacts): Triage {
 	// Every item is checked off, but only `quest pr ready` drops the section and leaves the PR for a pick.
 	if (LAND_GATES.maintainer_wait(facts))
 		return review(blocker("cleared_wait", "quest pr ready drops the settled ## Waiting"));
-	// Only a person's pick lands these, and whoever picks still settles every gate a candidate leaves to judge.
-	const awaiting = LAND_GATES.awaiting_pick(facts);
-	const rules = facts.agentRules ?? instructionReason(facts.files);
-	const protectedPath = facts.protectedPath ?? protectedPathReason(facts.files);
-	const questDrop = exempt ? null : (facts.questDrop ?? null);
-	const destructiveMigration = facts.destructiveMigration ?? null;
-	const repoDecisions = facts.repoDecisions ?? null;
-	const breaking = LAND_GATES.breaking(gates);
-	const picks = [
-		...(manual ? [blocker("manual_dequeue", detail)] : []),
-		...(askGate ? [askGate] : []),
-		...(breaking ? [breaking] : []),
-		...(facts.optOut === null ? [] : [blocker("auto_merge_off", facts.optOut)]),
-		...(awaiting === null ? [] : [awaiting]),
-		...(rules === null ? [] : [blocker("agent_rules", rules)]),
-		...(protectedPath === null ? [] : [blocker("protected_path", protectedPath)]),
-		...(questDrop === null ? [] : [blocker("quest_drop", questDrop)]),
-		...(destructiveMigration === null ? [] : [blocker("destructive_migration", destructiveMigration)]),
-		...(repoDecisions === null ? [] : [blocker("repo_decisions", repoDecisions)]),
+	// Evaluate the full shared unpicked-landing table before returning `merge_candidate`, so adding a gate to
+	// UNPICKED_SHARED_GATES automatically blocks here too. Optional/workflow check waits apply only once no review,
+	// release, or human pick blocks the PR, so an unreviewed or release PR is never hidden behind a wait.
+	const sharedMap = evaluateSharedUnpicked({
+		...facts,
+		...gates,
+		gated: facts.gated === true || expected.length > 0 || pending.length > 0,
+		parks: routine === "park",
+		reviewOnHead: record?.state === "current",
+		agentRules: facts.agentRules ?? instructionReason(facts.files),
+		protectedPath: facts.protectedPath ?? protectedPathReason(facts.files),
+		questDrop: facts.questDrop ?? null,
+		destructiveMigration: facts.destructiveMigration ?? null,
+		repoDecisions: facts.repoDecisions ?? null,
+		manualPick: false,
+	});
+	const checkWaits = (["checks_pending", "checks_unreported"] as const).flatMap((gate) => {
+		const hit = sharedMap.get(gate);
+		sharedMap.delete(gate);
+		return hit === undefined ? [] : [hit as PrBlocker<TriageCode>];
+	});
+	const pickOrder: readonly SharedUnpickedGate[] = [
+		"ask_first",
+		"breaking",
+		"auto_merge_off",
+		"awaiting_pick",
+		"agent_rules",
+		"protected_path",
+		"quest_drop",
+		"destructive_migration",
+		"repo_decisions",
 	];
-	return {
-		action: picks.length > 0 ? "ask_human" : "merge_candidate",
-		blockers: picks,
-		judge: [
-			...untracked,
-			...(planning && routine !== "plan" && !orchestrator ? (["plan_choices"] as const) : []),
-			...(expected.some(({ runs }) => runs === "unknown") ? (["queue_only_checks"] as const) : []),
-		],
-	};
+	const picks: PrBlocker<TriageCode>[] = [
+		...(manual ? [blocker("manual_dequeue", detail)] : []),
+		...pickOrder.flatMap((gate) => {
+			const hit = sharedMap.get(gate);
+			sharedMap.delete(gate);
+			return hit === undefined ? [] : [hit as PrBlocker<TriageCode>];
+		}),
+		// Any remaining gate in UNPICKED_SHARED_GATES still prevents `merge_candidate`.
+		...([...sharedMap.values()] as PrBlocker<TriageCode>[]),
+	];
+	const judge: PrJudgeGate[] = [
+		...untracked,
+		...(planning && routine !== "plan" && !orchestrator ? (["plan_choices"] as const) : []),
+		...(expected.some(({ runs }) => runs === "unknown") ? (["queue_only_checks"] as const) : []),
+	];
+	if (picks.length > 0) return { action: "ask_human", blockers: picks, judge };
+	if (checkWaits.length > 0) return { action: "wait", blockers: [checkWaits[0]!] };
+	return { action: "merge_candidate", blockers: [], judge };
 }
 
 /** Whether every one of `waits` names a reference that went stale: a sign to verify it, never proof that it cleared. */

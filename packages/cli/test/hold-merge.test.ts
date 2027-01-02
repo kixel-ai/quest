@@ -25,7 +25,7 @@ describe("merge --land", () => {
 		expect(pull.state).toBe("OPEN");
 	});
 
-	test("refuses a head that failed a check, though not over a pending one or the queue's own", async () => {
+	test("refuses a head that failed a check, though not over a required pending one or the queue's own", async () => {
 		const pull = new FakePull();
 		const run = (name: string, conclusion: string | null) => ({
 			__typename: "CheckRun",
@@ -41,10 +41,148 @@ describe("merge --land", () => {
 			`head ${HEAD} failed a check: Check (https://ci.example/1)`,
 		);
 		expect(pull.writes).toEqual([]);
-		// The own queue's check reports a dropped pick, not the head, so it never blocks a requeue.
+		// Without a queue, an optional pending check refuses automatic landing so it is not merged past.
 		pull.checks = [run("Lint", null), run("quest queue", "FAILURE")];
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain("Lint");
+		expect(pull.writes).toEqual([]);
+		// A required pending check (or a queued base) and the queue's own failure do not block landing.
+		pull.required = ["Lint"];
 		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
 		expect(pull.writes).not.toEqual([]);
+	});
+
+	test("enforces optOut, changes_requested, optional pending checks, and workflow checks_unreported in auto_land (cleared by --pick)", async () => {
+		const optOut = new FakePull();
+		optOut.manifestText = "[repo]\nauto_merge = false\n";
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, optOut.deps()))).toContain(
+			"auto_merge = false",
+		);
+		expect(optOut.writes).toEqual([]);
+		await land(PR, { sha: HEAD, auto: false, method: "merge", check: clean }, optOut.deps());
+		expect(optOut.writes).not.toEqual([]);
+
+		const requested = new FakePull();
+		requested.reviewDecision = "CHANGES_REQUESTED";
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, requested.deps()))).toContain(
+			"requested changes",
+		);
+		expect(requested.writes).toEqual([]);
+		await land(PR, { sha: HEAD, auto: false, method: "merge", check: clean }, requested.deps());
+		expect(requested.writes).not.toEqual([]);
+
+		const workflow = "on:\n  pull_request:\n    paths: ['src/**']\njobs:\n  ci:\n    runs-on: ubuntu-latest\n";
+		const unreported = new FakePull();
+		unreported.workflows = { "ci.yml": workflow };
+		unreported.files = ["src/a.ts"];
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, unreported.deps()))).toContain(
+			".github/workflows/ci.yml",
+		);
+		expect(unreported.writes).toEqual([]);
+		// Docs-only PR skipped by the path filter lands without waiting.
+		unreported.files = ["docs/guide.md"];
+		await land(PR, { sha: HEAD, method: "merge", check: clean }, unreported.deps());
+		expect(unreported.writes).not.toEqual([]);
+
+		// Re-reads live checks and branch protection at apply time, failing closed if a check appears mid-flight.
+		const midFlight = new FakePull();
+		midFlight.mergeState = "CLEAN";
+		const check = async () => {
+			midFlight.checks = [
+				{
+					__typename: "CheckRun",
+					databaseId: 2,
+					name: "Slow CI",
+					status: "IN_PROGRESS",
+					conclusion: null,
+					detailsUrl: "https://ci.example/2",
+					checkSuite: { app: { databaseId: 15368 } },
+				},
+			];
+			return [];
+		};
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check }, midFlight.deps()))).toContain("Slow CI");
+		expect(midFlight.writes).toEqual([]);
+
+		// Re-reads opt-out on the live base ref even when `baseRefOid` lags unchanged.
+		const lateOptOut = new FakePull();
+		lateOptOut.queue = true;
+		const flipOptOut = async () => {
+			lateOptOut.manifestText = "[repo]\nauto_merge = false\n";
+			return [];
+		};
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: flipOptOut }, lateOptOut.deps()))).toContain(
+			"auto_merge = false",
+		);
+		expect(lateOptOut.writes).toEqual([]);
+
+		// Mixed required-job + optional downstream job in an IN_PROGRESS workflow suite must block auto_land (not inherit required).
+		const mixedSuite = new FakePull();
+		mixedSuite.required = ["build"];
+		mixedSuite.mergeState = "CLEAN";
+		mixedSuite.checks = [
+			{
+				__typename: "CheckRun",
+				databaseId: 3,
+				name: "build",
+				status: "COMPLETED",
+				conclusion: "SUCCESS",
+				completedAt: "2026-10-21T11:31:00Z",
+				detailsUrl: "https://ci.example/3",
+				isRequired: true,
+				checkSuite: {
+					databaseId: 30,
+					status: "IN_PROGRESS",
+					app: { databaseId: 15368 },
+					workflowRun: { file: { path: ".github/workflows/ci.yml", repositoryName: "example/project" } },
+				},
+			},
+		];
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, mixedSuite.deps()))).toContain(
+			".github/workflows/ci.yml",
+		);
+		expect(mixedSuite.writes).toEqual([]);
+
+		// A workflow added on base after the PR's last push (absent from head tree) does not stall on checks_unreported.
+		const addedOnBase = new FakePull();
+		addedOnBase.workflows = { "lint.yml": "on: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n" };
+		addedOnBase.headWorkflowNames = [];
+		addedOnBase.comparison = "behind";
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, addedOnBase.deps()))).toContain(
+			"does not contain main",
+		);
+		expect(addedOnBase.writes).toEqual([]);
+
+		// A workflow disabled in GitHub Actions settings does not block landing.
+		const disabled = new FakePull();
+		disabled.workflows = { "slow.yml": "on: pull_request\njobs:\n  slow:\n    runs-on: ubuntu-latest\n" };
+		disabled.disabledWorkflows.add(".github/workflows/slow.yml");
+		await land(PR, { sha: HEAD, method: "merge", check: clean }, disabled.deps());
+		expect(disabled.writes).not.toEqual([]);
+
+		// An incomplete `/actions/workflows` response (`{"total_count":1,"workflows":[]}`) must keep expecting unlisted workflows.
+		const incomplete = new FakePull();
+		incomplete.workflows = { "ci.yml": "on: pull_request\njobs:\n  ci:\n    runs-on: ubuntu-latest\n" };
+		incomplete.incompleteWorkflows = true;
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, incomplete.deps()))).toContain(
+			".github/workflows/ci.yml",
+		);
+		expect(incomplete.writes).toEqual([]);
+
+		// Fails closed if branch protection or pull-request rules change mid-flight.
+		const changedRules = new FakePull();
+		const flipRules = async () => {
+			changedRules.rules = [
+				{
+					type: "pull_request",
+					parameters: { required_review_thread_resolution: true, required_approving_review_count: 1 },
+				},
+			];
+			return [];
+		};
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: flipRules }, changedRules.deps()))).toContain(
+			"branch protection settings changed",
+		);
+		expect(changedRules.writes).toEqual([]);
 	});
 
 	test("refuses a head an unanswered online finding or a newer maintainer decision holds", async () => {
