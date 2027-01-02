@@ -222,7 +222,7 @@ export function reviews(
 			rows.finding_supersessions!.push({
 				...key,
 				reason: o.reason,
-				// Named as a dispute's `roundId` names its round, which v_dispute_rulings follows it by.
+				// Named as a dispute's `roundId` names its round (`harness:session:round`).
 				carried_round: to ? `${to.harness}:${to.session}:${u16(to.round, "a carrier's round")}` : null,
 				carried_finding: to ? u16(to.finding, "a carrier's finding") : null,
 				push_verified: true,
