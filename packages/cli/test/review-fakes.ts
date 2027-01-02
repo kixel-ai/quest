@@ -165,6 +165,8 @@ export interface Call {
 	cwd: string;
 	/** The instructions Claude read from its prompt file, or Codex from its developer instructions. */
 	instructions?: string;
+	/** What Codex read from --output-schema before the turn's files were removed. */
+	schema?: string;
 	/** The files of the directory a Claude Code turn was let read beside the checkout, as they stood. */
 	readable?: Record<string, string> | undefined;
 	/** The checkout's `src/lib.ts` as a Claude Code turn read it, if any. */

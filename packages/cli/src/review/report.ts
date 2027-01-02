@@ -169,6 +169,8 @@ export function roundLines({
 	return [...lines, ...flaggedLines(decisions, askFirst)];
 }
 
+const indented = (text: string) => text.split("\n").map((line) => `  ${line}`);
+
 /** The branch's or range's flagged decisions, each with any seats that flagged it, and the gates it trips. */
 function flaggedLines(decisions: (Decision & { seats?: readonly string[] })[], askFirst?: readonly string[]): string[] {
 	const lines: string[] = [];
@@ -178,7 +180,7 @@ function flaggedLines(decisions: (Decision & { seats?: readonly string[] })[], a
 		lines.push(
 			"",
 			`- ${decision.seats ? `${decision.seats.join(",")} ` : ""}${codeSpan(located(decision))} ${decision.title}`,
-			...decision.body.split("\n").map((l) => `  ${l}`),
+			...indented(decision.body),
 		);
 	if (askFirst !== undefined) lines.push("", `ask-first ${askFirst.join(" ") || "none"}`);
 	return lines;
@@ -205,7 +207,6 @@ export const auditLines = (audit: Audit): string[] => [
 /** One reviewer's round, with the `ran` lines on how it came to be, its findings numbered after the `before` earlier ones. */
 function reviewerLines(round: Reported, ran: string[] = [], before = 0): string[] {
 	const raisedBy = ({ raised }: Finding) => (raised ? ` (raised by ${seatKey(raised)})` : "");
-	const indented = (text: string) => text.split("\n").map((line) => `  ${line}`);
 	const lines = [
 		"",
 		`reviewer ${round.reviewer} ${round.model} ${round.effort}${round.seat ? ` ${round.seat}` : ""}`,
@@ -232,7 +233,7 @@ function reviewerLines(round: Reported, ran: string[] = [], before = 0): string[
 		lines.push(
 			"",
 			`${finding.number}. ${finding.disposition} ${finding.severity} ${located(finding)} ${finding.title}${raisedBy(finding)}`,
-			`  ${finding.reason.replace(/\s+/g, " ").trim()}`,
+			`  ${flat(finding.reason)}`,
 		);
 	}
 	return lines;

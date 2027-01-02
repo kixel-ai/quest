@@ -3,8 +3,6 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ReviewFailure, ReviewLimitError, UnreviewedError } from "./errors";
-import type { ReviewHarness } from "./harness";
-import { REVIEWERS } from "./harnesses";
 import type { Context, Reply, Turn } from "./harnesses/types";
 import { type FullRound, repairPrompt, reportPrompt, reviewPrompt } from "./prompt";
 import { type Cli, reported, turn } from "./runner";
@@ -20,18 +18,15 @@ export type Opening = { full: FullRound } | { later: string };
 
 interface FreshRound {
 	cli: Cli;
-	harness: ReviewHarness;
 	context: Context;
-	/** Where the reviewer reads the head. */
-	cwd: string;
 	opening: Opening;
 	/** The findings the round settles, numbered from 1. */
 	earlier: Finding[];
 	/** Whether the reply reports a contributor PR's security pass. */
-	contributor?: boolean;
+	contributor: boolean;
 	/** Hears each session a turn opened, whether the round finished or not, since each spent tokens. */
-	opened?: (session: string) => void;
-	retryBudget?: RetryBudget;
+	opened: (session: string) => void;
+	retryBudget: RetryBudget;
 }
 
 /** The short waits a run's seats may still spend on retries. */
@@ -53,12 +48,11 @@ export interface Fresh {
  * in the session that read the change.
  */
 export async function freshRound(round: FreshRound): Promise<Fresh> {
-	const { cli, harness, context, cwd, opening, earlier, contributor } = round;
-	const reviewer = REVIEWERS[harness];
+	const { cli, context, opening, earlier, contributor, opened, retryBudget } = round;
+	const { harness, reviewer } = cli;
 	const usage: Usage[] = [];
 	let session: string | undefined;
 	let phase: Usage["turn"] | "repair" = "findings";
-	const retryBudget = round.retryBudget ?? { retries: 0 };
 	const step = async (call: () => Turn, name: Usage["turn"] | "repair") => {
 		phase = name;
 		let done: Reply;
@@ -66,7 +60,7 @@ export async function freshRound(round: FreshRound): Promise<Fresh> {
 			cli.failed = undefined;
 			cli.failedUsage = undefined;
 			try {
-				done = await turn(cli, call(), cwd, context.model, phase);
+				done = await turn(cli, call(), context.root, context.model, phase);
 				break;
 			} catch (error) {
 				// A seat cancelled by a sibling's failure must not mistake that abort, or a limit racing it, for its own.
@@ -84,7 +78,7 @@ export async function freshRound(round: FreshRound): Promise<Fresh> {
 				// `turn` sets these, which the narrowing from clearing them above misses.
 				const spent = cli.failedUsage as Reply["usage"];
 				const failed = cli.failed as string | undefined;
-				if (failed !== undefined && failed !== session) round.opened?.(failed);
+				if (failed !== undefined && failed !== session) opened(failed);
 				else if (reported(spent)) usage.push({ turn: phase === "repair" ? "findings" : phase, ...spent });
 				// Recorded once here, so a cancelled wait never records it again.
 				cli.failed = undefined;
@@ -143,6 +137,6 @@ export async function freshRound(round: FreshRound): Promise<Fresh> {
 		throw error;
 	} finally {
 		// A failed turn may have spent tokens in a different session.
-		for (const id of new Set([session, cli.failed])) if (id !== undefined) round.opened?.(id);
+		for (const id of new Set([session, cli.failed])) if (id !== undefined) opened(id);
 	}
 }

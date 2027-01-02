@@ -304,7 +304,6 @@ export function onGitHub(
 							isFork: data.fork,
 							isPrivate: login === "acme" && writes.privateFork,
 							parent: data.parent ? { ...data.parent, isPrivate: false } : null,
-							viewerPermission: data.permissions ? (data.permissions.push ? "WRITE" : "READ") : null,
 							ref: branch ? tip : null,
 							pullRequest:
 								pull && pr

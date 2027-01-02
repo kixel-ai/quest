@@ -61,7 +61,7 @@ export function sessionFile(common: string, branch: string, own = false) {
 }
 
 /** What {@link ReviewStore.markCommitted} needs of a run whose record went out: the PR that holds it, or null for none. */
-export interface Receipt {
+interface Receipt {
 	result: Pick<ReviewResult, "state" | "rounds">;
 	at: PostedOn | null;
 }

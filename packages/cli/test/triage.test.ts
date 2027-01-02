@@ -97,7 +97,6 @@ test("untrusted triage turns require the native sandbox and refuse commands", ()
 		model: "claude-opus-5-6",
 		effort: "high",
 		schema,
-		schemaFile: join(tempDir(), "schema.json"),
 		env: process.env,
 		trusted: false,
 	};

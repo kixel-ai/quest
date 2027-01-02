@@ -161,14 +161,9 @@ export type Verdict = Pick<
 	decisions: Decision[];
 };
 
-/**
- * The base: `<remote>/<branch>`, by default origin's default branch, which the
- * round fetches, or one whose remote-tracking ref `fetchBase` already made
- * current, which the round reads without the network.
- */
-type BaseOptions = { base?: string; fetched?: false } | { base: string; fetched: true };
-
-export type ReviewOptions = BaseOptions & {
+export interface ReviewOptions {
+	/** The base to fetch, as `<remote>/<branch>`, by default origin's default branch. */
+	base?: string;
 	/** The open PR the command named, independent of the checkout's branch. */
 	selected?: {
 		ref: string;
@@ -210,7 +205,7 @@ export type ReviewOptions = BaseOptions & {
 	accept?: string;
 	/** Who accepted the open findings (`maintainer` by default, or `orchestrator` under `[repo] decisions = "orchestrator"`). */
 	acceptedBy?: "maintainer" | "orchestrator";
-};
+}
 
 export interface ReviewDependencies {
 	env: NodeJS.ProcessEnv;

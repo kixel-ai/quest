@@ -1,7 +1,5 @@
 // `quest review range`: one reviewer's reading of a commit range, which no branch, PR, or record holds.
 
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-core/reviews";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../sys/git";
@@ -42,7 +40,7 @@ export const audit = s.object({
 export type Audit = Infer<typeof audit>;
 
 /** The range an audit reads, and the one reviewer that reads it. */
-export interface AuditOptions {
+interface AuditOptions {
 	root: string;
 	base: string;
 	head: string;
@@ -77,29 +75,24 @@ export async function auditRange(
 	const shared = git(checkout, ["merge-base", base, head], { allowFailure: true });
 	if (shared.status !== 0) throw new ReviewRefusal(`${head} shares no history with ${base}`);
 	const mergeBase = shared.stdout.trim();
-	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	const dir = join(common, "quest", "review");
-	mkdirSync(dir, { recursive: true });
 	try {
 		return await isolatedSnapshot(
 			checkout,
 			head,
 			base,
 			env,
-			async ({ root, parent, scratch: tree }, isolated) => {
-				const { files, rules } = baseRules(root, base, mergeBase, head);
+			async (snapshot, isolated) => {
+				const { files, rules } = baseRules(snapshot.root, base, mergeBase, head);
 				const [done] = await runSeats(
 					{
-						root,
-						parent,
-						scratch: tree,
+						...snapshot,
 						// No branch can take a commit's name, so no PR is ever credited with the session.
 						branch: head,
 						level: DEFAULT_SIZE,
 						alone: true,
 						base: { ref: base, sha: base },
 						sized: { size: DEFAULT_SIZE, from: "default" },
-						change: { base, mergeBase, head, empty: emptyTree(root) },
+						change: { base, mergeBase, head, empty: emptyTree(snapshot.root) },
 						files,
 						rules,
 						given: { instructions: digest(JSON.stringify(files)), rules: digest(DIFF_FLAGS.join(" ")), body: null },
@@ -110,7 +103,6 @@ export async function auditRange(
 						decided: [],
 						quest: null,
 						writers: [],
-						dir,
 						env: isolated,
 						transport,
 						queued: (spent) => queue({ ...spent, branch: head, cwd: checkout }),

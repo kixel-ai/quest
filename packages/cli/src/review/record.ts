@@ -39,7 +39,6 @@ import { version } from "../sys/version";
 import { recorded } from "../telemetry/models-record";
 import { parseBase } from "./base";
 import { ReviewFailure, ReviewInputError, ReviewRefusal } from "./errors";
-import type { HarnessName } from "./harness";
 import { changesRules } from "./instructions";
 import { postedOutcomes } from "./outcomes";
 import type { ReviewStore } from "./state";
@@ -51,15 +50,9 @@ import {
 	type PostedOn,
 	type PullModels,
 	type ReviewResult,
+	samePull,
 	type Unneeded,
 } from "./types";
-
-/** The name an `Implementer:` line gives each harness. */
-export const HARNESSES: Record<HarnessName, string> = {
-	claude: "Claude Code",
-	codex: "Codex",
-	agy: "Antigravity",
-};
 
 /**
  * Whether a run passed its head: no finding open, including a reviewer's the run left out, or the findings were accepted.
@@ -107,13 +100,8 @@ function statusId(value: unknown): number {
 }
 
 /** A single PR to size, review and attest, regardless of how it was selected. */
-type ReviewPull = {
+type ReviewPull = IdentifiedPull & {
 	url: string;
-	/** The base repository as lowercase `owner/repo`, and the PR's number, as Kixel Quest names it. */
-	repository: string;
-	/** The base repository's GitHub ID. */
-	repositoryId: number;
-	number: number;
 	/** The PR's base branch. */
 	base: string;
 	/** A fallback PR on the head fork, a private repository isolated from its public parent, or the usual upstream. */
@@ -141,7 +129,7 @@ type ReviewPull = {
 
 const PREFLIGHT = `query ReviewPreflight($owner: String!, $name: String!, $number: Int!, $pull: Boolean!, $ref: String!, $branch: Boolean!) {
 	repository(owner: $owner, name: $name) {
-		databaseId owner { login } name viewerPermission isPrivate isFork
+		databaseId owner { login } name isPrivate isFork
 		parent { owner { login } name isPrivate }
 		ref(qualifiedName: $ref) @include(if: $branch) { target { oid } }
 		pullRequest(number: $number) @include(if: $pull) {
@@ -341,19 +329,18 @@ async function openPull(
 	baseRef: string,
 	branch: string,
 	deps: ReviewSource,
-): Promise<ReviewPull | { skipped: string; canPush: boolean | null }> {
+): Promise<ReviewPull | { skipped: string }> {
 	if (deps.selected) return deps.selected;
 	const { remote, branch: base } = parseBase(context, baseRef);
 	// Fresh, since push permission decides whether the review is recorded at all.
 	const github = await reviewRemote(context, remote, deps, base);
-	if (github === null) return { skipped: `${remote} is not on GitHub`, canPush: null };
+	if (github === null) return { skipped: `${remote} is not on GitHub` };
 	const head = github.head.repository;
 	const repository = github.up.repository;
 	const name = `${head.owner}/${head.repo}`.toLowerCase();
 	if (github.head.isolated && !same(github.fetched.repository, head))
 		return {
 			skipped: `for a PR into ${name}, pass a base on a remote that fetches from it`,
-			canPush: github.head.push,
 		};
 	const upReader = await deps.reader(repository);
 	const candidates = pullsFrom(await openPullRequests(upReader, repository), branch).filter(
@@ -394,7 +381,6 @@ async function openPull(
 					: held.length === 0
 						? `no open PR from ${branch} into ${base} from ${head.owner} or with a head this checkout holds: ${candidates.map((each) => each.url).join(", ")}`
 						: `several open PRs from ${branch} into ${base} with heads this checkout holds, none from ${head.owner}: ${held.map((each) => each.url).join(", ")}`,
-			canPush: github.up.push,
 		};
 	return reviewPull(context.root, github, pullReader, pull, base, fork);
 }
@@ -490,7 +476,7 @@ export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promi
 	const [owner, repo] = pull.repository.split("/");
 	const repository = { owner, repo };
 	const reader = await deps.reader(repository);
-	return landed(reader, repository, pull.number);
+	return (await landedHeads(reader, repository, await snapshot(reader, repository, pull.number))).length > 0;
 }
 
 /**
@@ -515,10 +501,6 @@ export async function closedPulls(pulls: PostedOn[], deps: ClaimDependencies): P
 		}
 	}
 	return closed;
-}
-
-async function landed(github: GitHubReader, repository: Repository, number: number): Promise<boolean> {
-	return (await landedHeads(github, repository, await snapshot(github, repository, number))).length > 0;
 }
 
 /** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */
@@ -596,7 +578,7 @@ export async function commitReview(
 	context: GitContext,
 	reviewed: ReviewResult,
 	store: Pick<ReviewStore, "markCommitted">,
-	deps: ReviewSource & { env: NodeJS.ProcessEnv; fetch: typeof fetch } & {
+	deps: ReviewSource & {
 		enqueue(upload: ReviewUpload, hold: boolean): Promise<string | null>;
 	},
 ): Promise<Recorded> {
@@ -610,10 +592,7 @@ export async function commitReview(
 	if ("skipped" in pull) return { skipped: pull.skipped };
 	// A PR that replaced the one the run was sized and seated for, as one opened upstream during the round, may need more
 	// review than it got.
-	if (
-		reviewed.pull !== undefined &&
-		(reviewed.pull.repository !== pull.repository || reviewed.pull.number !== pull.number)
-	)
+	if (reviewed.pull !== undefined && !samePull(reviewed.pull, pull))
 		throw new Error(
 			`the round was sized for ${reviewed.pull.repository}#${reviewed.pull.number}, but ${reviewed.branch}'s open PR is now ${pull.url}; review it again`,
 		);
@@ -665,17 +644,10 @@ export async function commitReview(
 	// An acceptance ran no new reviewer rounds, so if GitHub did not attest it, upload nothing.
 	if (!attested && accepted) return result;
 	// Reposting a session and round replaces its stored row. Keep it on the commit the reviewer actually read.
-	const run = {
-		...reviewRun(root, reviewed, {
-			...at,
-			base: pull.base,
-			mergeBase: moved?.mergeBase ?? mergeBase,
-			...(order !== undefined && { order }),
-		}),
-		...(accepted && { acceptedBy: reviewed.acceptedBy ?? "maintainer" }),
-	};
+	const run = reviewRun(root, reviewed, { ...at, base: pull.base, mergeBase: moved?.mergeBase ?? mergeBase, order });
 	const hold = attested && outcome !== "findings open" && decisions;
-	const recorded: Pick<ReviewedRun, "status" | "decisions"> = attested ? { status: verdict.node } : {};
+	const recorded: Pick<ReviewedRun, "status" | "decisions" | "acceptedBy"> = attested ? { status: verdict.node } : {};
+	if (accepted) recorded.acceptedBy = reviewed.acceptedBy ?? "maintainer";
 	if (reviewed.decisions?.length)
 		recorded.decisions = reviewed.decisions.map(({ file, line, title, body, seats }) => ({
 			path: file,
@@ -696,7 +668,6 @@ export async function commitReview(
 						...reviewMetadata(root, reviewed, mergeBase, reviewed.head),
 						base: { ref: pull.base, sha: mergeBase },
 						outcome: accepted ? "findings accepted" : "passed",
-						...(accepted && { acceptedBy: reviewed.acceptedBy ?? "maintainer" }),
 						rulesVersion: version,
 						rounds: [],
 						carried: {

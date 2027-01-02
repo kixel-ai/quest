@@ -257,7 +257,7 @@ fakes("SIGTERM stops the reviewer and removes its private tree before the comman
 	expect(alive(codex)).toBe(false);
 	expect(worktrees(s.repo)).toEqual([]);
 	expect(readdirSync(dirname(dir))).toEqual([]);
-	expect(readdirSync(store(s)).filter((name) => name.includes(".lock"))).toEqual([]);
+	expect(existsSync(store(s))).toBe(false);
 });
 
 fakes("a killed review's tree, refs, and lock are reaped by the next one, and a live one's are not", async () => {
@@ -286,7 +286,7 @@ fakes("a killed review's tree, refs, and lock are reaped by the next one, and a 
 		`refs/quest/base/${process.pid}-1`,
 		`refs/quest/fetch/${process.pid}-1`,
 	]);
-	expect(readdirSync(store(s)).filter((name) => name.includes(".lock"))).toEqual([]);
+	expect(existsSync(store(s))).toBe(false);
 });
 
 fakes("a 403 without a content policy passes its model over, naming the refusal without its credentials", async () => {

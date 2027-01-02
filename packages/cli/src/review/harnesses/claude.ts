@@ -1,7 +1,6 @@
 // Claude Code as a reviewer.
 
-import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { which } from "../../sys/program";
 import { privateDirectory, saveText } from "../../sys/state-io";
 import { claudeSandbox, confinable, nameable, requiredSandbox } from "../claude-sandbox";
@@ -9,7 +8,7 @@ import { ReviewerUnavailableError } from "../errors";
 import { LOGINS } from "../harness";
 import { LIMIT } from "../limit";
 import { printed, type Transport } from "../process";
-import { count, digest, enabled, json, record, set, text } from "../values";
+import { count, enabled, json, record, set, text } from "../values";
 import type { Context, Reply, Reviewer, Turn } from "./types";
 
 /** The cloud providers Claude Code reaches its model through, each with a `CLAUDE_CODE_USE_` switch. */
@@ -239,8 +238,8 @@ export function claudePlace(context: Context): Pick<Turn, "env" | "workspace"> {
 }
 
 export function claudeFlags(context: Context): string[] {
-	const instructions = join(dirname(context.schemaFile), `instructions-${digest(context.instructions)}.txt`);
-	if (!existsSync(instructions)) saveText(instructions, context.instructions);
+	const instructions = join(context.scratch, "instructions.txt");
+	saveText(instructions, context.instructions);
 	const confined = confinable();
 	const trusted = confined && context.trusted === true;
 	return [

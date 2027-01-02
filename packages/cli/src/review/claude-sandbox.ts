@@ -15,11 +15,8 @@ import { ReviewerUnavailableError } from "./errors";
 import { linuxReviewDirectory, type ReviewHarness, reviewDirectoryOverride } from "./harness";
 import { gitSettings, KEPT_ENVIRONMENT } from "./sandbox-env";
 
-/** The variables a reviewer's commands keep; every other is withheld, since any may hold a credential. */
-export { KEPT_ENVIRONMENT } from "./sandbox-env";
-
 /** The variables naming directories or files that hold a login, which may lie outside the home directory. */
-export const LOGIN_PATHS = [
+const LOGIN_PATHS = [
 	"CLAUDE_CONFIG_DIR",
 	"CODEX_HOME",
 	"XDG_CONFIG_HOME",

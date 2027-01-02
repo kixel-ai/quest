@@ -57,7 +57,7 @@ const REPORT_BODY =
 const REPORT = `${CONFIRM} ${REPORT_BODY}`;
 
 /** Escape untrusted text before placing it inside one of the prompt's XML-like tags. */
-export function escapeTag(value: string): string {
+function escapeTag(value: string): string {
 	return value
 		.replaceAll("&", "&amp;")
 		.replaceAll("<", "&lt;")

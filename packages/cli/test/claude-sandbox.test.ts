@@ -125,12 +125,11 @@ function flags(root: string, home: string, extra: { trusted?: boolean; tools?: s
 	const argv = claudeFlags({
 		mergeBase: "",
 		root,
-		scratch: join(home, "scratch"),
+		scratch: tempDir(),
 		instructions: "i",
 		model: "m",
 		effort: "low",
 		schema: {},
-		schemaFile: join(tempDir(), "s.json"),
 		env: { HOME: home },
 		...extra,
 	});
@@ -413,7 +412,7 @@ test("no reviewer runs on a clone inside a directory its rules let it read", () 
 	const clone = join(cargo, "git", "clone");
 	mkdirSync(clone, { recursive: true });
 	const env = { HOME: home, CARGO_HOME: cargo, PATH: process.env.PATH };
-	const unused = { mergeBase: "", instructions: "", model: "", effort: "", schema: {}, schemaFile: "", scratch: "" };
+	const unused = { mergeBase: "", instructions: "", model: "", effort: "", schema: {}, scratch: "" };
 	const context = { ...unused, root, env };
 	for (const run of [
 		(parent: string[]) => claudeSandbox({ root, parent, env, temporary: "/turn", credentials: [], trusted: true }),

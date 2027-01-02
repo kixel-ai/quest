@@ -28,7 +28,7 @@ export const findingRef = (round: Round, finding: number): FindingRef => ({
 });
 
 /** Whether two copies are one finding posted on one PR. */
-export const sameFinding = (a: Copy, b: Copy) =>
+const sameFinding = (a: Copy, b: Copy) =>
 	samePull(a, b) &&
 	a.harness === b.harness &&
 	a.session === b.session &&
@@ -46,9 +46,8 @@ export function mergeOutcomes(pending: FindingOutcome[], newer: FindingOutcome[]
 }
 
 /**
- * The outcomes of the posted copies of the last run's findings, `opens`, that `round` settled: each fixed or refuted
- * one, and apart, each one it carried, which its posted copy holds only until a post stores this round. A repeated
- * round settles nothing new.
+ * The outcomes of the posted copies of `opens` that a fresh round settled. Carried findings stay open until a post
+ * stores this round.
  */
 export function settledOutcomes(
 	opens: Open[],
@@ -56,7 +55,6 @@ export function settledOutcomes(
 ): { settled: FindingOutcome[]; superseded: FindingOutcome[] } {
 	const settled: FindingOutcome[] = [];
 	const superseded: FindingOutcome[] = [];
-	if (round.unchanged) return { settled, superseded };
 	for (const { number, disposition, reason } of round.earlier?.findings ?? []) {
 		const { copy } = opens[number - 1]!;
 		if (copy === null) continue;

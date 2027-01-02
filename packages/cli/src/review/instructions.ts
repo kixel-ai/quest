@@ -20,7 +20,7 @@ export const changesRules = (paths: readonly string[]): boolean =>
 	paths.some((path) => RULES.some((pattern) => matches(pattern, path)));
 
 /** Whether `paths` are all quests or Markdown, none of which steers agents. */
-export const docsOnly = (paths: readonly string[]): boolean =>
+const docsOnly = (paths: readonly string[]): boolean =>
 	paths.length > 0 && paths.every((path) => path.startsWith("quest/") || /\.md$/i.test(path)) && !changesRules(paths);
 
 /** The paths `mergeBase..head` changes: both sides of a rename, and every submodule update, whatever the local config hides. */

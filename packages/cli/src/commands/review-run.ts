@@ -228,7 +228,6 @@ export async function runReview(cli: Cli, options: RunOptions, signal: AbortSign
 						? { skipped: OWN_REVIEW }
 						: await commitReview(context, reviewed, store, {
 								...github,
-								...postingDeps,
 								enqueue: (upload, hold) =>
 									queueReview(upload, hold, {
 										...postingDeps,

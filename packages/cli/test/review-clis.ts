@@ -290,7 +290,10 @@ async function codex(call: Invocation): Promise<void> {
 	const { argv, stdin, env, cwd, exit } = call;
 	const developer = argv.find((arg) => arg.startsWith("developer_instructions="));
 	const instructions = developer && JSON.parse(developer.slice("developer_instructions=".length));
-	log(env, { argv, stdin, env: shown(env), cwd, instructions });
+	const schema = argv.includes("--output-schema")
+		? readFileSync(argv[argv.indexOf("--output-schema") + 1]!, "utf8")
+		: undefined;
+	log(env, { argv, stdin, env: shown(env), cwd, instructions, schema });
 	const effort = argv
 		.find((arg) => arg.startsWith("model_reasoning_effort="))
 		?.split("=")[1]

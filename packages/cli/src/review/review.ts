@@ -14,7 +14,6 @@
 // seat reviews there on its own, and later rounds of an
 // unguarded PR skip it until the change touches a new file.
 
-import { dirname } from "node:path";
 import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import { drawExperiment, EXCLUDED, REVIEW_OPUS_XHIGH } from "@kixel-ai/quest-core/experiments";
 import { orchestratorDecisions } from "@kixel-ai/quest-core/manifest-decisions";
@@ -30,7 +29,7 @@ import { REVIEW } from "../quest/context";
 import { GitError, git } from "../sys/git";
 import { envSessions } from "../sys/session";
 import { canonicalModel, sameModel } from "../telemetry/models-record";
-import { fetchBase, fetchPull, parseBase, sessionBranch, trackedBase } from "./base";
+import { fetchBase, fetchPull, parseBase, sessionBranch } from "./base";
 import { edges } from "./diagnostic";
 import {
 	ModelUnavailableError,
@@ -69,7 +68,7 @@ import {
 } from "./seats";
 import { floorPlanned, postedLevel, reviewSize, type Sized } from "./size";
 import { extend, findingId, recordedAttempts, reviewed, type Streak, stalled, turnOf } from "./stall";
-import { type Checkpoints, continued, holds, landedFor, openStore, type ReviewStore } from "./state";
+import { continued, holds, landedFor, openStore, type ReviewStore } from "./state";
 import {
 	type Change,
 	EXTRA_SEATS,
@@ -88,7 +87,7 @@ import { digest } from "./values";
 import { isolatedSnapshot, partialClone, reapRefs, type Snapshot } from "./worktree";
 
 /** What a run reviews and where its state lives, resolved before its engine starts. */
-export interface ReviewTarget extends Omit<Snapshot, "scratch"> {
+interface ReviewTarget extends Omit<Snapshot, "scratch"> {
 	/** The run's private tree; absent for an acceptance, which runs no reviewer. */
 	scratch?: string;
 	/** The caller's repository, for forge lookups and session records. */
@@ -97,18 +96,8 @@ export interface ReviewTarget extends Omit<Snapshot, "scratch"> {
 	base: { ref: string; sha: string };
 	/** The open PR the run was asked to record on or name, or none. */
 	pull?: IdentifiedPull;
-	/** What the last finished run on the branch or PR left. */
-	saved: ReducedState | undefined;
-	/** Whether `--new` skipped a saved state file this quest cannot read. */
-	unreadable: boolean;
-	/** The prefix of the target's own scratch files, whose directory every review shares. */
-	prefix: string;
+	store: Pick<ReviewStore, "saved" | "unreadable" | "prefix" | "checkpoints">;
 }
-
-/** What the engine reads of the world, none of which it changes. */
-export type EngineDependencies = Omit<ReviewDependencies, "posting" | "identify" | "warn"> & {
-	checkpoints?: Checkpoints;
-};
 
 /** What to do with a finished run while its target is still locked, once its rounds are saved. */
 type Commit<T> = (result: ReviewResult, store: ReviewStore) => T | Promise<T>;
@@ -161,12 +150,7 @@ export async function review(
 		});
 
 	// The reviewer's sandbox has no network, so the base is fetched first, and the size is read from it.
-	// A fetched base's commit is the one the fetch returned; a caller's own fetch left only the tracking ref.
-	const base = selected
-		? await fetchPull(context, selected, signal)
-		: options.fetched
-			? { ref: options.base, sha: trackedBase(context, options.base) }
-			: await fetchBase(context, options.base, signal);
+	const base = selected ? await fetchPull(context, selected, signal) : await fetchBase(context, options.base, signal);
 	const { branch: baseBranch } = parseBase(context, base.ref);
 	const branch = selected?.branch ?? sessionBranch(checkout, options.branch, baseBranch);
 	const pull = (await (deps.posting ?? deps.identify)?.(context, base.ref, branch, base.sha)) ?? undefined;
@@ -198,24 +182,8 @@ export async function review(
 				"the checkout HEAD changed while waiting for its review lock; rerun from the intended branch",
 			);
 		if (accept === undefined) await selected?.verify?.(undefined);
-		const { saved, prefix, checkpoints } = store;
-		const run = (snapshot: Omit<Snapshot, "scratch"> & Partial<Snapshot>, env = deps.env) =>
-			runReviewEngine(
-				{
-					...options,
-					target: {
-						...snapshot,
-						context,
-						branch,
-						base,
-						...(pull && { pull }),
-						saved,
-						unreadable: store.unreadable,
-						prefix,
-					},
-				},
-				{ ...deps, env, checkpoints },
-			);
+		const run = (snapshot: Pick<ReviewTarget, keyof Snapshot>, env = deps.env) =>
+			runReviewEngine(options, { ...deps, env }, { ...snapshot, context, branch, base, pull, store });
 		const result =
 			accept === undefined
 				? await isolatedSnapshot(checkout, selected?.head ?? checkoutHead!, base.sha, deps.env, run, {
@@ -241,21 +209,12 @@ export async function review(
  *
  * The level is the head's size, and never lower than the branch's earlier runs reviewed at.
  */
-export async function runReviewEngine(
-	options: ReviewOptions & { target: ReviewTarget },
-	deps: EngineDependencies,
+async function runReviewEngine(
+	options: ReviewOptions,
+	deps: Omit<ReviewDependencies, "posting" | "identify" | "warn">,
+	{ root, parent, scratch, context, branch, base, pull: checked, store }: ReviewTarget,
 ): Promise<ReviewResult> {
-	const {
-		root,
-		parent,
-		context,
-		branch,
-		base,
-		pull: checked,
-		saved,
-		unreadable: savedUnreadable,
-		prefix,
-	} = options.target;
+	const { saved, unreadable: savedUnreadable, prefix, checkpoints } = store;
 	const checkout = context.root;
 	const { ref: baseRef, sha: baseSha } = base;
 	const pull: PostedOn | undefined =
@@ -313,13 +272,6 @@ export async function runReviewEngine(
 	const { opens } = elsewhere;
 	if (opens.length > 0 && (elsewhere.settled.length > 0 || elsewhere.added.length > 0))
 		requireAnswers(opens, options.responses, `${prefix}.shown`);
-	// A login or a missing CLI rules out its harness's every model; a usage limit only the model that hit it.
-	const down = new Map<ReviewHarness, ReviewerUnavailableError>();
-	// Models passed over this run, which no later seat falls to.
-	// Keyed by canonical ID, so a saved session's other spelling of a model is the same model.
-	const passedOver = new Map<string, ReviewerUnavailableError>();
-	const plan = (seated: ReviewModel[]) =>
-		seatsFor({ seated, auto, contributor: contributor !== null, sessions, opens, responses: options.responses });
 	// A PR's level never lowers, whatever a later head's size.
 	const levelAt = (size: Size) => higher(size, floor);
 
@@ -394,14 +346,6 @@ export async function runReviewEngine(
 			);
 	}
 
-	// The reviewers holding a contributor's security findings, which no other settles.
-	const owed = new Set(contributor === null ? [] : opens.flatMap((open) => soleSettler(open) ?? []));
-
-	// Accepting runs no reviewer, so it picks none. Otherwise the flags and missing `--responses` are
-	// checked before any reviewer starts.
-	if (options.accept === undefined)
-		plan(fill(seating(reviews, level, options, both, docsOnly, owed, opusXhigh).ladder, () => true));
-
 	// Digests of content only, so a base that moved without changing them restates nothing.
 	const given = {
 		instructions: digest(JSON.stringify(files)),
@@ -418,41 +362,12 @@ export async function runReviewEngine(
 			]),
 		),
 	};
-	const queued = (session: Spent) => deps.queue({ ...session, branch, cwd: checkout });
 
 	// Every decision the branch flagged, which `--new` keeps too, since only the maintainer's pick settles one.
 	const decided = prior?.decisions ?? [];
 	/** The gates the head trips, when each of `rounds` judged them. */
 	const attestedGates = (rounds: readonly Round[], state: ReducedState) =>
 		rounds.length > 0 && rounds.every((round) => round.askFirst !== undefined) ? { askFirst: state.askFirst } : {};
-	const shared = {
-		root,
-		parent,
-		branch,
-		alone: !auto,
-		base,
-		sized,
-		change,
-		files,
-		rules,
-		given,
-		past: prior?.history ?? [],
-		decided,
-		quest: questOf(root, baseSha, branch),
-		// Read once, outside every reviewer's sandbox.
-		writers: author?.comments ?? [],
-		contributor,
-		// An author nobody could look up, as with no PR, is not taken for one who can push.
-		trusted: author?.writer === true,
-		requireAttestation: options.ifNeeded === true && writerPR,
-		dir: dirname(prefix),
-		env: deps.env,
-		transport: deps.transport,
-		queued,
-		fresh: options.fresh === true,
-		...(deps.checkpoints && { checkpoints: deps.checkpoints }),
-	};
-	let replay: ReviewResult["moved"];
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
 	if (options.accept !== undefined) {
 		const acceptedBy = options.acceptedBy ?? "maintainer";
@@ -576,8 +491,13 @@ export async function runReviewEngine(
 		};
 	}
 
+	// The reviewers holding a contributor's security findings, which no other settles.
+	const owed = new Set(contributor === null ? [] : opens.flatMap((open) => soleSettler(open) ?? []));
 	const lineup = seating(reviews, level, options, both, docsOnly, owed, opusXhigh);
 	const required = reviewLadder(reviews, level, both, docsOnly, opusXhigh).seats;
+	// A login or a missing CLI rules out its harness's every model; a usage limit only the model that hit it.
+	const down = new Map<ReviewHarness, ReviewerUnavailableError>();
+	const passedOver = new Map<string, ReviewerUnavailableError>();
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: ReviewModel) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
@@ -611,7 +531,39 @@ export async function runReviewEngine(
 			return reason === null ? [] : [{ harness: each.harness, model: each.model, effort: each.effort, reason }];
 		}),
 	});
-	const seats = plan(seat());
+	const seats = seatsFor({
+		seated: seat(),
+		auto,
+		contributor: contributor !== null,
+		sessions,
+		opens,
+		responses: options.responses,
+	});
+	const shared = {
+		root,
+		parent,
+		branch,
+		alone: !auto,
+		base,
+		sized,
+		change,
+		files,
+		rules,
+		given,
+		past: prior?.history ?? [],
+		decided,
+		quest: questOf(root, baseSha, branch),
+		writers: author?.comments ?? [],
+		contributor,
+		// An author nobody could look up, as with no PR, is not taken for one who can push.
+		trusted: author?.writer === true,
+		requireAttestation: options.ifNeeded === true && writerPR,
+		env: deps.env,
+		transport: deps.transport,
+		queued: (session: Spent) => deps.queue({ ...session, branch, cwd: checkout }),
+		fresh: options.fresh === true,
+		checkpoints,
+	};
 	const [pick, second] = seats as [Seat, Seat?];
 	// The second seat this run can do without, held by whoever last filled it, a backup included.
 	const spare =
@@ -645,6 +597,7 @@ export async function runReviewEngine(
 	// A round of this very change repeats for free, so it counts as run.
 	const running = spare && !repeats(shared, spare) ? [pick] : seats;
 	let done: Seated[];
+	let replay: ReviewResult["moved"];
 	// A replay has one source diff, which every seat read but one spared.
 	const source = pick.session;
 	const replayable = (each: Seat) => {
@@ -678,7 +631,7 @@ export async function runReviewEngine(
 	} else {
 		try {
 			done = await runSeats(
-				{ ...shared, scratch: options.target.scratch!, level, routing },
+				{ ...shared, scratch: scratch!, level, routing },
 				running,
 				options.responses,
 				options.signal,
@@ -791,7 +744,7 @@ async function stallOf(
 		writers: readonly WriterComment[];
 		pull: IdentifiedPull | undefined;
 	},
-	deps: EngineDependencies,
+	deps: Pick<ReviewDependencies, "stallSince">,
 ): Promise<string | null> {
 	const told = Math.max(...run.writers.map(({ at }) => Date.parse(at)), -Infinity);
 	const local = (since: number) => state.streak.filter(({ at }) => at! > since).length;

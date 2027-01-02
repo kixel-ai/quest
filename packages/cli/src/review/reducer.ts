@@ -124,7 +124,7 @@ export function localOpens(sessions: readonly Session[]): Open[] {
 	const opens: Open[] = [];
 	for (const session of sessions) {
 		if (session.relieved) continue;
-		const { reviewer, seat, at, last } = session;
+		const { reviewer, seat, last } = session;
 		const holder = { reviewer, ...(seat && { seat }) };
 		for (const [index, finding] of last.findings.entries())
 			opens.push({
@@ -134,7 +134,6 @@ export function localOpens(sessions: readonly Session[]): Open[] {
 				holder,
 				copy: copyOf(session, index),
 				head: last.head,
-				at,
 			});
 	}
 	return opens;

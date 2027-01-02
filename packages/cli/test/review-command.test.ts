@@ -234,7 +234,7 @@ fakes("an audit reads a range in a private checkout and leaves no session, ref, 
 	expect(existsSync(call!.cwd)).toBe(false);
 	expect(git(repo, "worktree", "list").split("\n")).toHaveLength(1);
 	expect(git(repo, "for-each-ref")).toBe(refs);
-	expect(readdirSync(join(repo, ".git", "quest", "review")).filter((name) => !name.startsWith("schema-"))).toEqual([]);
+	expect(existsSync(join(repo, ".git", "quest", "review"))).toBe(false);
 	expect(writes.statuses).toEqual([]);
 	expect(writes.posts).toEqual([]);
 

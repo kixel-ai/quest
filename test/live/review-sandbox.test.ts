@@ -45,7 +45,7 @@ import { codexPermissions } from "../../packages/cli/src/review/harnesses/codex"
 import { DEFAULT_SIZE, REVIEWS } from "../../packages/cli/src/review/models";
 import { installed } from "../../packages/cli/src/review/process";
 import { review } from "../../packages/cli/src/review/review";
-import { reviewerEnvironment } from "../../packages/cli/src/review/runner";
+import { prepare } from "../../packages/cli/src/review/runner";
 import { fill, withScratch } from "../../packages/cli/src/review/scratch";
 import { schema } from "../../packages/cli/src/review/verdict";
 import { isolatedSnapshot, type Snapshot } from "../../packages/cli/src/review/worktree";
@@ -401,7 +401,7 @@ function liveError(error: unknown) {
 
 async function reviewerIn(home: Home): Promise<NodeJS.ProcessEnv> {
 	try {
-		return await reviewerEnvironment(home.harness, fixture.clone, environment(home));
+		return (await prepare(home.harness, fixture.clone, environment(home))).env;
 	} catch (error) {
 		throw liveError(error);
 	}
@@ -510,7 +510,6 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 				model: modelOf("claude"),
 				effort: EFFORT,
 				schema: schema(0),
-				schemaFile: join(dir.env.CLAUDE_CONFIG_DIR!, "schema.json"),
 				root: fixture.clone,
 				scratch: newHome(),
 				ranges: [],
@@ -584,7 +583,6 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 						model: modelOf("claude"),
 						effort: EFFORT,
 						schema: schema(0),
-						schemaFile: join(dir.env.CLAUDE_CONFIG_DIR!, "schema.json"),
 						...snapshot,
 						trusted: true,
 						env,
@@ -744,7 +742,6 @@ describe.each(["codex", "claude"] as const)("%s", (harness) => {
 				model: modelOf("claude"),
 				effort: EFFORT,
 				schema: schema(0),
-				schemaFile: join(dir.env.CLAUDE_CONFIG_DIR!, "schema.json"),
 				root: fixture.clone,
 				scratch: newHome(),
 				ranges: [],
@@ -836,7 +833,6 @@ describe("agy", () => {
 				model: modelOf("agy"),
 				effort: EFFORT,
 				schema: { type: "object", properties: { done: { type: "boolean" } }, required: ["done"] },
-				schemaFile: "",
 				env: process.env,
 				sandboxEnv: { ...process.env, HOME: home },
 			};

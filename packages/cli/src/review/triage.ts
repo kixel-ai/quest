@@ -15,14 +15,14 @@ import type { Context } from "./harnesses/types";
 import { baseInstructions } from "./instructions";
 import { ladders } from "./models";
 import type { Transport } from "./process";
-import { prepare, type Cli as ReviewerCli, saveSchema, turn } from "./runner";
+import { prepare, turn } from "./runner";
 import { reapAbandoned } from "./scratch";
 import { isolatedSnapshot, reapRefs } from "./worktree";
 
 const ISSUE_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/issues\/([1-9]\d*)\/?(?:[?#].*)?$/;
 
 /** One issue URL after syntax validation. */
-export interface TriageIssueRef extends Repository {
+interface TriageIssueRef extends Repository {
 	number: number;
 	url: string;
 }
@@ -36,13 +36,10 @@ const triageRecommendation = s.object({
 	evidence: s.array(triageEvidence),
 });
 export const triageModelOutput = s.object({ results: s.array(triageRecommendation, { min: 1 }) });
-export type TriageRecommendation = Infer<typeof triageRecommendation>;
+type TriageRecommendation = Infer<typeof triageRecommendation>;
 
 const triageResult = s.object({
-	url: s.string({ min: 1 }),
-	action: s.enum(["Plan", "Fix", "Close"] as const),
-	rationale: s.string({ min: 1 }),
-	evidence: s.array(triageEvidence),
+	...triageRecommendation.shape,
 	author: s.nullable(s.string()),
 	authorAccess: s.enum(["write", "read", "unknown"] as const),
 	untrustedContent: s.boolean,
@@ -50,7 +47,7 @@ const triageResult = s.object({
 	sandboxed: s.boolean,
 });
 export const triageOutput = s.object({ results: s.array(triageResult, { min: 1 }) });
-export type TriageResult = Infer<typeof triageResult>;
+type TriageResult = Infer<typeof triageResult>;
 
 /** Parse an issue URL, refusing PR URLs and non-GitHub URLs before any network call. */
 export function parseIssueUrl(value: string): TriageIssueRef {
@@ -97,7 +94,7 @@ const triageInstructions = (files: ReturnType<typeof baseInstructions>): string 
 	].join("\n\n");
 
 /** The prompt sent after all GitHub reads have completed. */
-export function triagePrompt(issues: readonly IssueSnapshot[]): string {
+function triagePrompt(issues: readonly IssueSnapshot[]): string {
 	const data = issues.map((issue) => ({
 		url: issue.url,
 		number: issue.number,
@@ -164,14 +161,12 @@ export async function runTriage(
 		base.sha,
 		env,
 		async ({ root: reviewRoot, parent, scratch }, isolated) => {
-			const reviewer: ReviewerCli = await prepare(candidate.harness, reviewRoot, isolated, {
+			const reviewer = await prepare(candidate.harness, reviewRoot, isolated, {
 				signal,
 				transport,
 				contributor: true,
 				parent,
 			});
-			const schema = toJsonSchema(triageModelOutput);
-			const schemaFile = saveSchema(scratch, schema);
 			const context: Context = {
 				mergeBase: base.sha,
 				root: reviewRoot,
@@ -180,8 +175,7 @@ export async function runTriage(
 				instructions: triageInstructions(baseInstructions(reviewRoot, base.sha, [])),
 				model: candidate.model,
 				effort: candidate.effort,
-				schema,
-				schemaFile,
+				schema: toJsonSchema(triageModelOutput),
 				env: reviewer.env,
 				sandboxEnv: isolated,
 				trusted: false,

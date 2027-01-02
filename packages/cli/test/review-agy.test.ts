@@ -36,7 +36,6 @@ function context(): Context & { home: string; readable: string } {
 		model: "gemini-4-neon",
 		effort: "medium",
 		schema: { type: "object" },
-		schemaFile: "/unused",
 		env: process.env,
 	};
 }

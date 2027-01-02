@@ -191,13 +191,6 @@ export function worktreeEnvironment(env: NodeJS.ProcessEnv) {
 	return clean;
 }
 
-/** The commit of `base`'s remote-tracking ref in `root`. */
-export function trackedBase(context: GitContext, base: string): string {
-	const { root } = context;
-	const { remote, branch } = parseBase(context, base);
-	return git(root, ["rev-parse", "--verify", `refs/remotes/${remote}/${branch}^{commit}`]);
-}
-
 /**
  * The branch whose session a round continues: `name`, checked as a branch
  * name, or else the checked-out branch's upstream branch, without its remote,

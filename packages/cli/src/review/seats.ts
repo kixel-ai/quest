@@ -26,7 +26,7 @@ import type { Transport } from "./process";
 import { laterPrompt, systemPrompt } from "./prompt";
 import type { Session } from "./reducer";
 import { type Fresh, freshRound, type Opening, type RetryBudget } from "./round";
-import { prepare, saveSchema } from "./runner";
+import { prepare } from "./runner";
 import { discard } from "./scratch";
 import type { Checkpoints } from "./state";
 import {
@@ -60,9 +60,8 @@ export interface Open {
 	holder: SeatId;
 	/** Its posted copy, which its outcome settles, or null when none is stored. */
 	copy: Copy | null;
-	/** That round's head, and when it finished in epoch ms; absent when another host ran it. */
+	/** That round's head, absent when another host ran it. */
 	head?: string;
-	at?: number;
 }
 
 /** The one reviewer that settles `open` on a contributor's PR: whichever raised a `Security pass:` finding. */
@@ -296,8 +295,6 @@ interface Shared extends Snapshot {
 	quest: { path: string; text: string } | null;
 	/** The PR's comments by accounts with write access, so reviewers can tell what a writer settled. */
 	writers: WriterComment[];
-	/** The directory holding the branch's sessions and the reply schemas. */
-	dir: string;
 	env: NodeJS.ProcessEnv;
 	/** Runs the reviewers' CLIs, as child processes by default. */
 	transport?: Transport;
@@ -393,7 +390,7 @@ async function reviewWith(
 	seat: Seat,
 	responses: string | undefined,
 	own: Finding[],
-	retryBudget?: RetryBudget,
+	retryBudget: RetryBudget,
 ): Promise<Seated> {
 	const { root, change, given, files } = shared;
 	const { reviewer: picked, session: stored, settles, seat: role } = seat;
@@ -445,8 +442,6 @@ async function reviewWith(
 	const cli = await prepare(harness, root, shared.env, shared);
 	await shared.ready();
 
-	const replySchema = schema(earlier.length, shared.contributor !== null);
-	const schemaFile = saveSchema(shared.dir, replySchema);
 	// The attempt's own, so seats running at once share nothing and another attempt starts clean.
 	const scratch = mkdtempSync(join(shared.scratch, `${role ?? "pick"}-`));
 	// Claude Code names it only after the prompt, so it costs the cached system prompt nothing.
@@ -459,8 +454,7 @@ async function reviewWith(
 		instructions: systemPrompt(files, shared.rules),
 		model: picked.model,
 		effort: picked.effort,
-		schema: replySchema,
-		schemaFile,
+		schema: schema(earlier.length, shared.contributor !== null),
 		env: cli.env,
 		sandboxEnv: shared.env,
 		...(cli.codexRoute && { codexRoute: cli.codexRoute }),
@@ -515,9 +509,7 @@ async function reviewWith(
 		const routing = shared.routing?.(picked);
 		ran = await freshRound({
 			cli,
-			harness,
 			context,
-			cwd: root,
 			opening,
 			earlier,
 			contributor: shared.contributor !== null,

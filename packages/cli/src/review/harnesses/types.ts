@@ -22,9 +22,8 @@ export interface Context {
 	instructions: string;
 	model: string;
 	effort: string;
-	/** The reply's schema, and where `--output-schema` reads it from. */
+	/** The reply's schema. */
 	schema: object;
-	schemaFile: string;
 	/** The environment the reviewer's CLI runs in. */
 	env: NodeJS.ProcessEnv;
 	sandboxEnv?: NodeJS.ProcessEnv;
@@ -82,8 +81,8 @@ export interface Reader {
 	reply(code: number, stderr: string): Reply;
 }
 
-/** A CLI that answers one-turn questions. */
-export interface Asker {
+/** A reviewer's CLI. */
+export interface Reviewer {
 	/** Exits non-zero when the CLI is logged out. */
 	status: string[];
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the directory its status check runs in. */
@@ -132,10 +131,6 @@ export interface Asker {
 	ask(context: Context, session: string, prompt: string): Turn;
 	/** A reader for one turn on `route`, the gateway or provider a Codex turn carries. */
 	reader(route?: CodexRoute): Reader;
-}
-
-/** A reviewer can resume a session to report findings or repair their format. */
-export interface Reviewer extends Asker {
 	/** A native review that needs a separate reporting turn in the same session. */
 	review?(context: Context, session: string, prompt: string): Turn;
 	resume(context: Context, session: string, prompt: string): Turn;

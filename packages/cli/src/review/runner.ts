@@ -1,7 +1,5 @@
 // Preparing a reviewer's CLI, with its login, route, and environment, and running one turn of it.
 
-import { join } from "node:path";
-import { save } from "../sys/state-io";
 import { withoutHooks } from "./base";
 import type { CodexRoute } from "./codex-route";
 import { brief, edges, redacted } from "./diagnostic";
@@ -18,11 +16,11 @@ import {
 import { codexEnvironment, type ReviewHarness, strippedEnvironment } from "./harness";
 import { REVIEWERS } from "./harnesses";
 import { codexSandbox } from "./harnesses/codex";
-import type { Asker, Reply, Turn } from "./harnesses/types";
+import type { Reply, Reviewer, Turn } from "./harnesses/types";
 import { ended, installed, run, type Transport } from "./process";
 import { discard } from "./scratch";
 import type { Usage } from "./types";
-import { digest, names, set } from "./values";
+import { names, set } from "./values";
 
 /** All-zero usage carries no measurement. */
 export const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<Usage, "turn"> =>
@@ -31,7 +29,7 @@ export const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<
 /** The reviewer CLI with the environment it runs in and the error for a login the API rejects. */
 export interface Cli {
 	harness: ReviewHarness;
-	reviewer: Asker;
+	reviewer: Reviewer;
 	env: NodeJS.ProcessEnv;
 	/** Thrown when a turn fails on authentication, as a logged-out status check fails. */
 	unauthorized: string;
@@ -48,7 +46,7 @@ export interface Cli {
 }
 
 /** The stored login the status check read, so a session running with another profile can tell. */
-function profile(reviewer: Asker, env: NodeJS.ProcessEnv): string {
+function profile(reviewer: Reviewer, env: NodeJS.ProcessEnv): string {
 	if (reviewer.profile === undefined) return "";
 	const dir = env[reviewer.profile];
 	return dir ? ` to the profile ${reviewer.profile}=${dir}` : ` to its default profile (${reviewer.profile} is unset)`;
@@ -163,18 +161,6 @@ export async function prepare(
 	}
 	if (credentials.length === 0) throw new ReviewerUnavailableError(harness, "logged out", loggedOut);
 	return { ...shared, env: withCredentials, unauthorized: rejected };
-}
-
-/**
- * The environment `quest review` runs `harness`'s CLI in. A caller launching Codex must also pass the flags for
- * any resolved gateway or custom provider, since its credentials are scoped to that route.
- */
-export async function reviewerEnvironment(
-	harness: ReviewHarness,
-	cwd: string,
-	env: NodeJS.ProcessEnv,
-): Promise<NodeJS.ProcessEnv> {
-	return (await prepare(harness, cwd, env)).env;
 }
 
 /** How long a turn may print no event. */
@@ -318,15 +304,4 @@ function failure(
 	return reply.error === undefined && (stderr.trim() === "" || PROCESS_CRASH.test(stderr))
 		? new TransientReviewFailure(`${cli.harness} failed (${ended(exit)})`, message)
 		: new ReviewFailure(`${cli.harness} failed (${ended(exit)})`, message);
-}
-
-/**
- * Write `schema` in `dir` for a CLI's `--output-schema` to read, and return its path. The clone's worktrees share
- * `dir`, and another `quest` release may be reviewing there at once with a schema of its own, so the file is named
- * by its content: no run rewrites the file another reads.
- */
-export function saveSchema(dir: string, schema: object): string {
-	const path = join(dir, `schema-${digest(JSON.stringify(schema))}.json`);
-	save(path, schema);
-	return path;
 }

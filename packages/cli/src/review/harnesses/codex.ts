@@ -13,6 +13,7 @@ import {
 import { dirname, join, relative, resolve } from "node:path";
 import { nativeRealpath } from "../../sys/path";
 import { system32 } from "../../sys/program";
+import { save } from "../../sys/state-io";
 import {
 	assertConfinable,
 	type ConfinementPaths,
@@ -60,22 +61,12 @@ export const codex: Reviewer = {
 	// `exec review` runs in a child but reports the parent thread ID, so resuming it loses the reads.
 	// Use `ask` for the whole review, with the schema in the very turn that reads the diff.
 	resume: (context, session, prompt) => ({
-		argv: [
-			"codex",
-			"exec",
-			"resume",
-			"--json",
-			...codexFlags(context),
-			"--output-schema",
-			context.schemaFile,
-			session,
-			"-",
-		],
+		argv: ["codex", "exec", "resume", "--json", ...codexFlags(context), session, "-"],
 		stdin: prompt,
 		env: {},
 	}),
 	ask: (context, _session, prompt) => ({
-		argv: ["codex", "exec", "--json", ...codexFlags(context), "--output-schema", context.schemaFile, "-"],
+		argv: ["codex", "exec", "--json", ...codexFlags(context), "-"],
 		stdin: prompt,
 		env: {},
 	}),
@@ -411,7 +402,9 @@ export function codexPermissions(root: string, env: NodeJS.ProcessEnv, readable?
 	return profile(paths, env);
 }
 
-export function codexFlags(context: Context): string[] {
+function codexFlags(context: Context): string[] {
+	const schema = join(context.scratch, "schema.json");
+	save(schema, context.schema);
 	return [
 		...codexPermissions(context.root, context.sandboxEnv ?? context.env, context.readable, context.parent),
 		"-c",
@@ -445,5 +438,7 @@ export function codexFlags(context: Context): string[] {
 		// Codex ignores the user's config here and no longer reads OPENAI_BASE_URL itself.
 		...(context.codexRoute?.gateway ? ["-c", `openai_base_url=${JSON.stringify(context.codexRoute.gateway.url)}`] : []),
 		...(context.codexRoute?.provider?.flags ?? []),
+		"--output-schema",
+		schema,
 	];
 }
