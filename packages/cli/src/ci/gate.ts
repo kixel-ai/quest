@@ -24,6 +24,7 @@ import { gateContext, gateSource, isoTime, logHostRun } from "../telemetry/host-
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
 import { repeated, worktree } from "./failures";
 import {
+	type Command,
 	commands,
 	type Decide,
 	type Lease,
@@ -376,14 +377,41 @@ type Verdict = ReturnType<Decide<Wait>>;
 
 const STARTS: Verdict = { backfilled: false, inheritsParent: false };
 
-const sum = (leases: Lease[], of: (lease: Lease) => number) => leases.reduce((total, lease) => total + of(lease), 0);
+const sum = <T extends Lease>(leases: T[], of: (lease: T) => number) =>
+	leases.reduce((total, lease) => total + of(lease), 0);
 
 /** The memory a running command may yet take beyond what the host's available memory already shows. */
 const residual = ({ predictedBytes, currentRssBytes }: Lease) => Math.max(0, predictedBytes - currentRssBytes);
 
+/**
+ * How long a command keeps everything it may yet take: the slowest build of the out-of-memory incident in
+ * docs/spikes/gate-lease-and-memory-profiler.md climbed to its peak over 10 minutes. Builds started together climb
+ * together, so a host must have room for every one of them at once.
+ */
+export const RAMP_MS = 10 * 60_000;
+/** How many commands past that, the ones that may yet take the most, still keep all of it. */
+const LATE_PEAKS = 4;
+/** What the rest past it keep of theirs. */
+const LATE_SHARE = 1 / 4;
+
+/**
+ * The memory `running` may yet take beyond what the host's available memory already shows. Past RAMP_MS, commands peak
+ * at different times, so only LATE_PEAKS of them keep room for a whole peak. Over an hour on a 128-CPU host, large ones
+ * held more than half of what they reserved 3% of the time, and keeping it all left 265 of 353 GiB reserved but unused.
+ */
+export function growth(running: Command[], now: number): number {
+	const climbs = ({ growsFrom }: Command) => growsFrom === null || now - growsFrom < RAMP_MS;
+	const late = running
+		.filter((command) => !climbs(command))
+		.map(residual)
+		.sort((a, b) => b - a);
+	const kept = late.reduce((total, bytes, i) => total + (i < LATE_PEAKS ? bytes : bytes * LATE_SHARE), 0);
+	return sum(running.filter(climbs), residual) + Math.ceil(kept);
+}
+
 /** Memory already promised beyond what the host's available reading reflects. */
-export function committedMemory(total: number, running: Lease[], waiting: Lease[]): number {
-	return sum(running, residual) + sum(waiting, ({ predictedBytes }) => Math.min(predictedBytes, total));
+export function committedMemory(total: number, running: Command[], waiting: Lease[], now: number): number {
+	return growth(running, now) + sum(waiting, ({ predictedBytes }) => Math.min(predictedBytes, total));
 }
 
 /**
@@ -431,7 +459,7 @@ export function schedule(host: Host, leases: Lease[], own: Lease, now: number): 
 	const memoryOf = ({ predictedBytes }: Lease) => Math.min(predictedBytes, total);
 	const needed = alone
 		? Math.min(memoryOf(own), commandMemory(total))
-		: memoryOf(own) + committedMemory(total, running, ahead);
+		: memoryOf(own) + committedMemory(total, running, ahead, now);
 	if (available < needed) return orBackfill("memory");
 	if (priority || alone) return STARTS;
 	const pressure = host.pressure();
@@ -459,9 +487,10 @@ function held(pressure: Pressure, budget: number, running: Lease[], now: number,
 export function headFitsWithoutBackfills(
 	{ cpuBudget, idleFloor }: Pick<Host, "cpuBudget" | "idleFloor">,
 	head: Lease,
-	running: Lease[],
+	running: Command[],
 	total: number,
 	available: number,
+	now: number,
 ): boolean {
 	const passed = running.filter(({ backfilled }) => backfilled);
 	const steady = running.filter(({ backfilled }) => !backfilled);
@@ -475,7 +504,7 @@ export function headFitsWithoutBackfills(
 	// What it holds may be unmeasured. Counting all it reserved can only stop the light ones early.
 	const frees = ({ predictedBytes, currentRssBytes }: Lease) => Math.max(predictedBytes, currentRssBytes);
 	return (
-		available + sum(passed, frees) - sum(steady, residual) >= headMemory &&
+		available + sum(passed, frees) - growth(steady, now) >= headMemory &&
 		cpuBudget - sum(steady, cpusOf) >= cpusOf(head)
 	);
 }
@@ -491,7 +520,7 @@ function backfills(
 	own: Lease,
 	head: Lease,
 	ahead: Lease[],
-	running: Lease[],
+	running: Command[],
 	now: number,
 ): boolean {
 	if (!own.light || head.priority) return false;
@@ -500,12 +529,12 @@ function backfills(
 	if (passed.length + lights.length >= backfillLimit(host.cpuBudget)) return false;
 
 	const { total, available } = readMemory();
-	if (headFitsWithoutBackfills(host, head, running, total, available)) return false;
+	if (headFitsWithoutBackfills(host, head, running, total, available, now)) return false;
 
 	const { cpuBudget } = host;
 	const cpusOf = ({ cpus }: Lease) => Math.min(cpus, cpuBudget);
 	const starting = [own, ...lights];
-	if (available - sum(running, residual) < sum(starting, ({ predictedBytes }) => predictedBytes)) return false;
+	if (available - growth(running, now) < sum(starting, ({ predictedBytes }) => predictedBytes)) return false;
 	if (cpuBudget - sum(running, cpusOf) < sum(starting, cpusOf)) return false;
 	const pressure = host.pressure();
 	return pressure === null || !held(pressure, cpuBudget, running, now, ahead.length > 0);

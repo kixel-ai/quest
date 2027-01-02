@@ -28,6 +28,7 @@ import {
 	linuxPressure,
 	measuredPressure,
 	type Pressure,
+	RAMP_MS,
 	SETTLE_MS,
 	saturated,
 	schedule,
@@ -78,11 +79,11 @@ const starts = (host: Host, leases: Lease[], now = 0) =>
 		.map(({ seq }) => seq);
 
 /** The least available memory that starts command `seq`, which a byte less leaves waiting for memory. */
-function needs(host: ReturnType<typeof testHost>, leases: Lease[], seq: number, bytes: number) {
+function needs(host: ReturnType<typeof testHost>, leases: Lease[], seq: number, bytes: number, now = 0) {
 	host.available = bytes;
-	expect(waits(host, leases, seq)).toBeUndefined();
+	expect(waits(host, leases, seq, now)).toBeUndefined();
 	host.available = bytes - 1;
-	expect(waits(host, leases, seq)?.reason).toBe("memory");
+	expect(waits(host, leases, seq, now)?.reason).toBe("memory");
 }
 
 const running = (fields: Partial<Lease> = {}) => ({ admittedAt: 0, ...fields });
@@ -122,6 +123,38 @@ test("a command reserves its memory for its whole life, less what it already hol
 	// A small host asks for a quarter of its memory.
 	const small: Host = { ...host, memory: () => ({ total: 2 * GiB, available: GiB / 2 }) };
 	expect(waits(small, [lease(1)], 1)).toBeUndefined();
+});
+
+test("past their ramp, only the commands that may yet take the most keep room for a whole peak", () => {
+	const host = testHost({ commands: 32 });
+	// Four may yet take 16 GiB, and four 8 GiB.
+	const builds = Array.from({ length: 8 }, (_, i) =>
+		lease(i + 1, running({ predictedBytes: 20 * GiB, currentRssBytes: (i % 2 ? 12 : 4) * GiB })),
+	);
+	const line = [...builds, lease(9), lease(10)];
+	const whole = 4 * 16 * GiB + 4 * 8 * GiB;
+	const late = 4 * 16 * GiB + 4 * 2 * GiB;
+	needs(host, line, 9, whole + COMMAND_MEMORY, RAMP_MS - 1);
+	needs(host, line, 9, late + COMMAND_MEMORY, RAMP_MS);
+	// Those waiting ahead keep all of theirs, as they have yet to climb.
+	needs(host, line, 10, late + 2 * COMMAND_MEMORY, RAMP_MS);
+	// So does one that started since, beside the largest four of the rest, and any while the clock reads before it did.
+	const fresh = lease(8, running({ admittedAt: RAMP_MS, predictedBytes: 20 * GiB, currentRssBytes: 12 * GiB }));
+	needs(host, [...builds.slice(0, 7), fresh, lease(9)], 9, late + 6 * GiB + COMMAND_MEMORY, RAMP_MS);
+	needs(host, line, 9, whole + COMMAND_MEMORY, -2 * RAMP_MS);
+	// Four or fewer keep what they would anyway.
+	needs(host, [...builds.slice(0, 4), lease(9)], 9, 48 * GiB + COMMAND_MEMORY, RAMP_MS);
+});
+
+test("a command that starts on an old reservation climbs from then", () => {
+	const host = testHost({ commands: 32 });
+	const now = 2 * RAMP_MS;
+	const outer = Array.from({ length: 5 }, (_, i) => lease(i + 1, running({ predictedBytes: 20 * GiB })));
+	const nested = (admittedAt: number) =>
+		lease(6, { admittedAt, parentId: outer[0]!.id, inheritsParent: true, predictedBytes: 30 * GiB });
+	needs(host, [...outer, lease(7)], 7, 85 * GiB + COMMAND_MEMORY, now);
+	needs(host, [...outer, nested(now), lease(7)], 7, 110 * GiB + COMMAND_MEMORY, now);
+	needs(host, [...outer, nested(now - RAMP_MS), lease(7)], 7, 95 * GiB + COMMAND_MEMORY, now);
 });
 
 test("a nested command with a reservation of its own leaves the enclosing one's in place", () => {
