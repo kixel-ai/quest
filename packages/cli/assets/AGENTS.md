@@ -54,7 +54,7 @@ When a decision or blocker stops you with unfinished or unpushed work, run `ques
 
 - Read `CONTRIBUTING.md` before a PR.
 - Merge the base only on conflict or when landing refuses the head.
-- Before marking ready, test the real surface, run `/quest-review` and record checks in `## Validation`. For nontrivial or contract changes, name the safety assumption and how far you proved it. State public API and wire impact. Mark breaking titles `!`. Keep `Size:` in `## Models` and omit `Implementer:`.
+- Before marking ready, test the real surface, run `/quest-review` and record checks with `quest pr edit <pr> --section Validation -b "<full section>"` (replaces `## Validation`, so retain prior evidence). For nontrivial or contract changes, name the safety assumption and how far you proved it. State public API and wire impact. Mark breaking titles `!`.
 - Fix a review finding when someone will hit it or it improves the direction; decline the rest in one line each. Findings that keep coming argue for another approach. Online AI reviews are suggestions: fix real ones, reply and resolve, never wait for them.
 - Fixes and redos name the culprit PR with `quest pr caused-by`, verified by blame (`--replaces` only when redoing a closed fix; same-PR findings are no culprits), or say in one line why none caused it. Severity is who it reached: `high` users, production, releases, data, or every agent session; `medium` other developers; `low` later work in its own repository.
 
@@ -64,10 +64,10 @@ Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any)
 
 ## Coordination
 
-- Delegates get separate worktrees, never shared (including Codex `spawn_agent`), with explicit `target.providerInstanceId`, `target.model`, and `target.options`; omit `runtimeMode` to inherit access. `agy` uses `antigravity` with `thought_level`.
-- Before each dispatch, run `quest admit --try` on its target host; if busy, start at most one background `quest admit` per host and continue.
-- Start each brief with its `routeCommand` (or `quest models <size> --route`, `--pr <pr>` for iterates, `--role reviewing` for reviews); the child runs it first, never you. Say it cannot prompt and the brief plus loaded rules are the whole bar. Hand over via `quest pr handoff <pr>`; recipient runs `quest pr hold <pr> --token <id>`.
-- Size iterates by work left via `quest models <size> --pr <pr>` (keeping any running arm). After 2 consecutive capacity, 429, or disconnect failures, use the next entry with its `routeCommand` and `--passed <entry>=limited`, keeping arm and cohort.
+- Give remote delegates and native subagents (including Codex `spawn_agent`) separate worktrees. Set `target.providerInstanceId`, `target.model` and `target.options`. Omit `runtimeMode` to inherit access. `agy` uses `antigravity` with `thought_level`.
+- Outside `quest next --apply` dispatches, run `quest admit --try` on the target host. If busy, keep one background `quest admit` there and continue.
+- Open briefs with `routeCommand` for the child alone to run first. Say it cannot prompt and the brief plus loaded rules are the whole bar. Transfer via `quest pr handoff <pr>` then the recipient's `quest pr hold <pr> --token <id>`.
+- For ad hoc work use `quest models <size> --route` (`--pr <pr>` for iterates sized by work left). For reviews append `--role reviewing` to the printed command. After 2 consecutive capacity, 429, or disconnect failures, take the next entry with `--passed <entry>=limited`, keeping arm and cohort.
 - Run advice and `advice`-role quests via `quest models <size> --role advice` (never Codex/Astra); use a read-only pass for trade-offs, not escalation.
 - Relay final results only; resume agents stopped on interim updates or transient errors. Stop only your own workers.
 - Post user answers via `QUEST_USER_ASKED=1 quest pr comment <pr> -b 'Maintainer decision: ...'` before dispatch. Brief `quest pr hold --takeover=ended` for `abandoned` PRs.
@@ -76,7 +76,8 @@ Abandon a quest with `quest rm` in a deletion-only PR (reuse its open PR if any)
 ## Merge picks
 
 - **Auto-merge** via `/quest-merge` for `merge_candidate` after judge questions settle without Ask first, unless `[repo] auto_merge = false`. Only a user's pick warrants `--pick`.
-- **Ask first** only for `ask_human` (agent rules/skills/context, workflows/actions/CODEOWNERS, [repo] decisions/review, quest drops, etc., except minor `decisions_pending` with `asks none` and internal `review_stall`) or `judge`: releases, destructive prod data/schema, trust boundaries (weaker gates), and pivots (plan override, API/wire/arch pivot, untracked feature, unpicked quest). On orchestrator bases, humans still pick those irreversible ops, `trust_boundary`, `agent_rules`, `protected_path`, `repo_decisions`, `quest_drop`, `ask_human`, external contributors, rejected plans/drops, and unsure direction; the orchestrator settles the rest via `--role advice`.
+- **Ask first** only for `ask_human` (except minor `decisions_pending` with `asks none` and internal `review_stall`) or `judge` on irreversible ops, trust boundaries (weaker gates) or pivots (plan override, API/wire/arch pivot, untracked feature, unpicked quest). On orchestrator bases settle via `--role advice` except for human-only decisions, `ask_human`, `trust_boundary`, `agent_rules` (including context), `protected_path` (workflows/actions/CODEOWNERS), `repo_decisions` ([repo] decisions/review) and `quest_drop`.
+- **Human-only decisions** include irreversible ops (releases, destructive prod data/schema), trust boundaries, agent rules/skills, external contributors, rejected plans or quest/PR drops, and uncertainty on the best long-term direction.
 - **`decisions pending`**: each `## Review` item needs a `Maintainer:` (or `Orchestrator:` under `asks none` or orchestrator mode) entry in `## Decisions` citing `path:line`; settle minor items as `Orchestrator:`, ask consequential ones. Merge picks answer none; review comments never approve.
 - **Landing stops**: repair and requeue conflicts and distinct failures without a round cap (`caused_by`: edit body, push nothing). Ask after two repeats of the same failure without new understanding, or an Ask first/review lock. A manual dequeue ends the pick.
 

@@ -1,6 +1,6 @@
 ---
 name: quest-plan
-description: Use when the user asks to plan a quest or scope unsettled work into quests. Not for implementing an existing quest.
+description: Plan a chosen idea into quests. Use start to implement one.
 ---
 
 Run `quest skill plan` and follow its output.

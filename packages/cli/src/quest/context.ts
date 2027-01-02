@@ -94,6 +94,12 @@ export function languageContext(root: string): string {
 	return found.length === 0 ? "" : contextPacks(found.map((pack) => pack.name));
 }
 
+// The same exceptions must reach standalone skills that don't load Merge picks.
+const humanOnly = guideSections(["Merge picks"])
+	.split("\n- ")
+	.find((item) => item.startsWith("**Human-only decisions** "));
+if (!humanOnly) throw new Error("Merge picks must list human-only decisions");
+
 /** The one repository-specific note needed when the base delegates decisions to the orchestrator. */
 export function repositoryContext(root: string): string {
 	try {
@@ -106,7 +112,9 @@ export function repositoryContext(root: string): string {
 		const next = /^\s*\[[^\]]+\]\s*$/m.exec(rest)?.index ?? rest.length;
 		const repo = rest.slice(0, next);
 		return /^\s*decisions\s*=\s*["']orchestrator["']\s*(?:#.*)?$/m.test(repo)
-			? "This repository uses orchestrator decisions: settle consequential choices via `quest models <size> --role advice` and record them as `Orchestrator:` instead of prompting the user, except for irreversible ops (releases, destructive prod data/schema), trust boundaries, agent rules/skills, external contributors, rejected plans or quest/PR drops, and uncertainty on the best long-term direction. Prefer clean refactors over permanent compatibility shims. Follow any deployed expand-contract or live-fleet rollout rules in AGENTS.md."
+			? "This repository uses orchestrator decisions. Except for human-only decisions, settle consequential choices via `quest models <size> --role advice` and record them as `Orchestrator:` instead of prompting the user. " +
+					"Prefer clean refactors over permanent compatibility shims. Follow any deployed expand-contract or live-fleet rollout rules in AGENTS.md. " +
+					humanOnly
 			: "";
 	} catch {
 		return "";

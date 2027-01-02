@@ -49,6 +49,7 @@ test("the CLI gate keys its external inputs and leaves docs, quests and the inst
 		"scripts/test.ts",
 		".agents/skills/quest-start/SKILL.md",
 		".claude/skills/quest-start/SKILL.md",
+		"VISION.md",
 	]) {
 		expect(selected(path).has(task.name), path).toBe(true);
 		expect(keyed(path, "100644"), path).toBe(true);

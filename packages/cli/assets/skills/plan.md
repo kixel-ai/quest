@@ -1,5 +1,5 @@
 ---
-description: Use when the user asks to plan a quest or scope unsettled work into quests. Not for implementing an existing quest.
+description: Plan a chosen idea into quests. Use start to implement one.
 guide: Model, Format, Creation, PR hygiene, Summaries
 skills: grill
 vision: true

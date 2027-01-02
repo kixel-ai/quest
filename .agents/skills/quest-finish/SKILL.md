@@ -1,6 +1,6 @@
 ---
 name: quest-finish
-description: Use when the user asks to finish up or wind down a /quest-run without starting new quests. Not for starting or continuing quest work.
+description: Finish up or wind down a quest loop without starting new quests.
 ---
 
 Run `quest skill finish` and follow its output.

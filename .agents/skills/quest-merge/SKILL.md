@@ -1,6 +1,6 @@
 ---
 name: quest-merge
-description: Use when a reviewed PR is picked to land, to check readiness and queue it. Not for fixing PRs or waiting on checks.
+description: Check and queue a reviewed PR to land.
 ---
 
 Run `quest skill merge` and follow its output.

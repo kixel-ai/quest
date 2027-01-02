@@ -10,7 +10,7 @@ Ask first whether the PR moves the codebase in the best long-term direction and 
 
 ## What holds a head (high or medium)
 
-Raise high or medium only when fixing it or abandoning the PR clearly beats shipping as-is. **High** is a bug users will hit, a security, data, or merge-safety failure, or a missed Goal or Plan; **medium** is a rarer bug, a wrong direction, or bloat:
+High and medium findings hold the head until fixed or refuted. Raise them only when fixing the issue or abandoning the PR clearly beats shipping as-is. **High** is a bug users will hit, a security, data, or merge-safety failure, or a missed Goal or Plan. **Medium** is a rarer bug, a wrong direction, or bloat.
 
 - **Real bug**: name who hits it, the realistic input or sequence, and the wrong result at this repository's actual hosts and scale (network and PR-author input are always reachable). Contrived compound failures and unsupported setups are at most low notes.
 - **Irreversible loss**: data, money, secrets, a security boundary, or a bad merge, even if unlikely.
@@ -24,6 +24,7 @@ Everything else (hardening, naming, wording, missing noncritical tests, settled-
 
 ## Evidence and later rounds
 
-- Read changed files in full and trace callers and dependents, including wire, FFI, async, and feature-flag contracts. Cite `path:line` at the reviewed head, and end each finding with the smallest concrete fix, preferring deletion. A score below 7 means a real bug or a wrong approach.
+- Read changed files in full and trace callers and dependents, including wire, FFI, async, and feature-flag contracts. Cite `path:line` at the reviewed head. Give the concrete scenario, input or state and wrong result, then the smallest concrete fix, preferring deletion. A score below 7 means a real bug or a wrong approach.
+- Never report a low note again in a later round.
 - Later rounds check only the fixes and the regressions they cause; never re-audit untouched code or mine it for new edge cases. Accept refutations and pushback on medium findings, an abandon finding included, when backed by verifiable evidence; never waive a high, irreversible-loss, or `Security pass:` finding or a verified regression on pushback alone.
 - Past early rounds, raise a new finding only for a verified regression from a fix or merge resolution, irreversible loss, or one blocking rework-or-abandon finding when fixes keep spawning issues or show the PR is not worth landing.

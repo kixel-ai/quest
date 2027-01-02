@@ -1,5 +1,5 @@
 ---
-description: Use to update an open PR, settling decisions, fixing checks or conflicts, or addressing review findings. Not for new quests or landing a ready PR.
+description: Update an open PR for feedback, conflicts, checks or review.
 guide: Format, Creation, Execution, Workspace checkpoint, PR hygiene, Contributors, Summaries
 skills: grill
 ---

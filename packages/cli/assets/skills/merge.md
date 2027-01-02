@@ -1,5 +1,5 @@
 ---
-description: Use when a reviewed PR is picked to land, to check readiness and queue it. Not for fixing PRs or waiting on checks.
+description: Check and queue a reviewed PR to land.
 guide: PR hygiene, Deletion, Contributors, Questions, Summaries
 ---
 

@@ -1,9 +1,13 @@
 ---
-description: Use when the user asks to finish up or wind down a /quest-run without starting new quests. Not for starting or continuing quest work.
-skills: run
+description: Finish up or wind down a quest loop without starting new quests.
+guide: Merge picks, Summaries
+skills: merge
 ---
 
-Wind down `/quest-run` without asking: start no new quests, take over no stale claims, and stop no running agents.
+Wind down `/quest-run` without asking. Start no quests and take over no stale claims. Keep workers alive across hosts and resume transient failures. Reread `quest loop` after compaction.
 
-- Keep running agents alive (resume transient failures); dispatch `/quest-iterate`/`/quest-review` only for active PRs or active merge picks.
-- Evaluate ready PRs per `/quest-run` (or `/quest-afk`), wait on queued picks with `quest wait land <pr...>` (handling `landing-stopped` per Merge picks), sweep created worktrees/branches, and summarize landed/remaining PRs.
+- Fast-forward a clean default branch. Run `quest next --json` without `--apply`, retaining `--hosts` and `--afk`. Act only on this loop's active PRs and standing picks.
+- Dispatch `/quest-iterate` or `/quest-review`. On `wait` with `hold.starterHold` from your own finished delegate, brief `/quest-iterate` with `--takeover=starter` via `quest models <size> --pr <pr> --route` (`--role advice` for advice).
+- Run `quest admit --try` on the target host. If busy, keep one background `quest admit` there and continue. Give each worker its own worktree, `target.providerInstanceId`, `target.model` and `target.options`. Open briefs with `routeCommand` for the worker to run first. Say it cannot prompt and the brief plus loaded rules are the whole bar. Transfer via `quest pr handoff <pr>` then `quest pr hold <pr> --token <id>`.
+- Apply Merge picks inline per `/quest-run` or `/quest-afk`, including `landing-stopped`. Auto-merge `quest-plan/*` or `quest-import/*` only if this loop opened it. Run `quest loop --save` each round and stop if refused. When idle use `quest wait pr <pr>` for checks and `quest wait land <pr...>` for queued and armed picks.
+- Once nothing is actionable or landing, sweep branches and worktrees you created. Remove worktrees only when clean, pushed, and free of nested `.git` checkouts. Cancel any recurring timer or cron you set, run `quest loop --clear`, and list landed and remaining PRs and any worktrees left.

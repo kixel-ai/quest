@@ -1,5 +1,5 @@
 ---
-description: Use when returning from /quest-afk to review and relitigate uncertain AFK decisions, held PRs, and queued blockers, then resume normal interactive mode. Not for starting unattended work.
+description: End afk and revisit held decisions and PRs.
 guide: Coordination, Merge picks, Contributors, Questions, Summaries
 skills: grill, merge
 ---

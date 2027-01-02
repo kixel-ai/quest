@@ -1,6 +1,6 @@
 ---
 name: quest-brainstorm
-description: Use when the user asks to brainstorm improvements, architecture, deletions, or spikes. Not for scoping a chosen idea (/quest-plan) or implementing a quest (/quest-start).
+description: Use to brainstorm ideas and spikes before choosing what to plan.
 allowed-tools: Bash(quest skill brainstorm) PowerShell(quest skill brainstorm)
 ---
 

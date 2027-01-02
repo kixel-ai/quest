@@ -264,7 +264,7 @@ run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
 [tests.test-packages.unit_inputs]
 "@kixel-ai/quest-cli" = [
-	"scripts/test.ts", "packages/server/test/", ".claude/skills/", ".agents/skills/",
+	"scripts/test.ts", "packages/server/test/", ".claude/skills/", ".agents/skills/", "VISION.md",
 	"justfile", "quest.toml", "mise.toml", "mise.lock", "nix/mk-flake.nix", "nix/mbx-shell-hook.sh",
 ]
 

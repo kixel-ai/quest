@@ -1,6 +1,6 @@
 ---
 name: quest-iterate
-description: Use to update an open PR, settling decisions, fixing checks or conflicts, or addressing review findings. Not for new quests or landing a ready PR.
+description: Update an open PR for feedback, conflicts, checks or review.
 allowed-tools: Bash(quest skill iterate) PowerShell(quest skill iterate)
 ---
 

@@ -1,6 +1,6 @@
 ---
 name: quest-review
-description: Use to adversarially review a PR's committed branch locally and mark it ready. Not for queueing merges or settling open decisions.
+description: Review a PR locally and mark it ready.
 allowed-tools: Bash(quest skill review) PowerShell(quest skill review)
 ---
 

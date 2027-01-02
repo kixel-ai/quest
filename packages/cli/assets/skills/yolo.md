@@ -1,5 +1,5 @@
 ---
-description: Use to run /quest-run across this machine and linked remote environments, packing ready quests and PR work onto hosts in placement order (add afk for unattended decisions). Not for a single quest, PR, or local-only run.
+description: Run the quest loop across local and linked hosts.
 skills: run
 ---
 

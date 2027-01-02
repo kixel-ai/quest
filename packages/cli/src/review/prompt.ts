@@ -21,20 +21,14 @@ const SCALE =
 	"Score from 0 to 10 how ready the head is to land, with a one-sentence rationale: 10 lands as is, 9 leaves only low mechanical nits, 7 to 8 lands " +
 	"after the findings are fixed, 4 to 6 needs rework, and 0 to 3 is the wrong approach. Notes never lower the score.";
 
-/** What each severity does to the head; the shared rules, which every turn also carries, say what earns each. */
-const SEVERITY =
-	"Rate findings `high`, `medium`, or `low` as the shared review rules define them. High and medium hold the head until " +
-	"fixed or refuted. A low one is a note the author may leave unanswered, so never report one again in a later round.";
+/** The shared review rules decide which findings and choices go in these fields. */
+const FIELDS =
+	"Rate findings `high`, `medium`, or `low`. In `decisions`, give each choice's file and line, " +
+	"a title naming the choice and a body naming the alternatives. Use an empty list when there are none.";
 
 const CONFIRM =
 	"Set `reviewed` to true only if you actually read and reviewed the requested change at this head. " +
 	"If you could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`.";
-
-/** The choices a round lists apart from its findings. */
-const DECISIONS =
-	"List in `decisions`, never as findings, only genuinely consequential unasked choices the shared review rules call " +
-	"decisions, each with its file and line, a title naming the choice, and a body naming the alternatives; report an " +
-	"empty list for internal implementation details, tuning, private helpers, or reversible choices under a settled Plan.";
 
 /** The gates a passing status attests, so a landing nobody picks never bypasses one. */
 const GATES =
@@ -49,10 +43,9 @@ const CONFIRM_PRIOR =
 	"If that prior turn could not complete the review, including after an error or refusal, set `reviewed` to false and explain why in `rationale`.";
 
 const REPORT_BODY =
-	"Name each finding's file by its repository-relative path and its line at the head, or null " +
-	"when no single line fits. Its body gives the concrete scenario, the input or state and the wrong result, then " +
-	"the fix you recommend. Report an empty list when you have neither a finding nor a note. Set `recommendation` to null unless you would " +
-	"build the change another way: then give that approach and why, never the findings' fixes again.";
+	"In `findings` use repository-relative file paths and head line numbers (null when no single line fits). " +
+	"Use an empty list when there are no findings or notes. Leave `recommendation` null unless you would build " +
+	"the change another way. Then give that approach and why, without repeating the findings' fixes.";
 
 const REPORT = `${CONFIRM} ${REPORT_BODY}`;
 
@@ -295,8 +288,7 @@ export function systemPrompt(files: Instructions[], rules: string | null): strin
 		"The shared review rules follow. They take precedence over the review's defaults: drop the findings they exclude, " +
 			"and check anything they ask for.",
 		`<shared-review-rules>\n${REVIEW.trim()}\n</shared-review-rules>`,
-		SEVERITY,
-		DECISIONS,
+		FIELDS,
 		GATES,
 		SCALE,
 		DEPENDENTS,

@@ -9,11 +9,19 @@ import { CONTEXT_PACKS, contextPack, contextPacks } from "../src/quest/context";
 import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
 import { CONTEXT, GUIDE_SECTIONS, guideSections, INLINE_LIMIT, SKILLS, skill, VISION } from "../src/quest/skills";
 
+const ROOT = join(import.meta.dirname, "../../..");
+
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s frontmatter is complete", (_, skill) => {
 	expect(skill.description).not.toBe("");
 	// The stub copies the description as a plain YAML scalar, where ": " is invalid.
 	expect(skill.description).not.toContain(": ");
 	expect(skill.body.trim()).not.toBe("");
+});
+
+// #3032 budgets roughly half the original 2.2 KB for the catalog shared by both harnesses.
+test("installed skill names and descriptions fit the catalog budget", () => {
+	const catalog = SKILLS.map((s) => /^name: .+\ndescription: .+\n/m.exec(s.stubs[".agents/skills"])![0]).join("");
+	expect(Buffer.byteLength(catalog)).toBeLessThanOrEqual(1_150);
 });
 
 test("skills are sorted and unique", () => {
@@ -36,7 +44,7 @@ test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s loads nothing
  * renamed here without its stub fails rather than going unused.
  */
 test.each(SKILL_DIRS)("the repository's %s stubs are current", (path) => {
-	const dir = join(import.meta.dirname, "../../..", path);
+	const dir = join(ROOT, path);
 	expect(readdirSync(dir).sort()).toEqual(SKILLS.map((skill) => skill.installed));
 	for (const skill of SKILLS) {
 		expect(
@@ -55,15 +63,17 @@ test("Claude Code's stub inlines the skill and pre-approves only its own call, i
 });
 
 test("a skill prints its own instructions first, then what it builds on, each once", () => {
-	const plan = skill("plan")!;
-	const text = skill("import")!.instructions;
-	expect(text.startsWith(skill("import")!.body.trim())).toBe(true);
-	const planAt = text.indexOf(`# /quest-plan\n\n${plan.body.trim()}`);
+	const yolo = skill("yolo")!;
+	const run = skill("run")!;
+	const text = yolo.instructions;
+	expect(text.startsWith(yolo.body.trim())).toBe(true);
+	const runAt = text.indexOf(`# /quest-run\n\n${run.body.trim()}`);
 	const grillAt = text.indexOf("# The grill skill\n\n");
-	expect(planAt).toBeGreaterThan(0);
-	expect(grillAt).toBeGreaterThan(planAt);
+	expect(runAt).toBeGreaterThan(0);
+	expect(grillAt).toBeGreaterThan(runAt);
+	expect(text.indexOf("# /quest-merge\n\n")).toBeGreaterThan(grillAt);
 	expect(text.split("# The grill skill").length).toBe(2);
-	const sections = [...new Set([...skill("import")!.guide, ...plan.guide, ...skill("merge")!.guide, "Questions"])];
+	const sections = [...new Set([...yolo.guide, ...run.guide, ...skill("merge")!.guide, "Questions"])];
 	expect(text.endsWith(`# Quest guide\n\n${guideSections(sections)}\n`)).toBe(true);
 	expect(text.split("\n## Questions\n").length).toBe(2);
 });
@@ -74,10 +84,20 @@ test("coordinators cover every quest next action", () => {
 	for (const action of ACTIONS) expect(run, `run.md says nothing of ${action}`).toContain(`\`${action}\``);
 });
 
+test("wind-down can continue a finished worker's starter hold even though a held wait has no route", () => {
+	const finish = skill("finish")!.instructions;
+	expect(finish).toContain("hold.starterHold");
+	expect(finish).toContain("your own finished delegate");
+	expect(finish).toContain("--takeover=starter");
+	expect(finish).toContain("quest models <size> --pr <pr> --route");
+});
+
 /** Claude Code inlines the stub's whole output up to INLINE_LIMIT; half of it leaves a composed skill room to stay short. */
 test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s fits tightly inline in Claude Code", (_, skill) => {
 	const echoed = /; echo "([^"]*)"`/.exec(skill.stubs[".claude/skills"])![1]!;
-	const total = skill.instructions.length + echoed.length + 1;
+	const rendered = skill.render(ROOT);
+	if (skill.loadsVision) expect(rendered).toContain("# Repository vision (VISION.md)");
+	const total = rendered.length + echoed.length + 1;
 	expect(total).toBeLessThanOrEqual(INLINE_LIMIT / 2);
 });
 
@@ -135,7 +155,8 @@ test("an internal skill composes into others but is neither installed nor listed
 		"start",
 		"yolo",
 	]);
-	for (const name of ["plan", "iterate", "run"]) expect(skill(name)!.instructions).toContain("# The grill skill\n\n");
+	for (const name of ["import", "plan", "iterate", "run"])
+		expect(skill(name)!.instructions).toContain("# The grill skill\n\n");
 });
 
 test("the guide splits at its own headings, not the format example's", () => {

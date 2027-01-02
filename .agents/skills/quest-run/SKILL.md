@@ -1,6 +1,6 @@
 ---
 name: quest-run
-description: Use to orchestrate a repository's quest work in a loop, starting ready quests, advancing open PRs, and settling waits. Not for a single quest or PR.
+description: Run a local loop over ready quests, open PRs and waits.
 ---
 
 Run `quest skill run` and follow its output.
