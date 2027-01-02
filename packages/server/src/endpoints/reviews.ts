@@ -40,13 +40,6 @@ export function reviews(
 		// Last, so a retried post never gates on facts whose text is missing.
 		verified_review_runs: [],
 	};
-	// A moved acceptance puts the status on the carry. Only pair it with the unique reviewed
-	// run in that two-run upload. A sibling reviewed run never lends its status.
-	const carry =
-		upload.runs.length === 2
-			? upload.runs.find((r) => "carried" in r && r.outcome === "findings accepted" && r.status)
-			: undefined;
-	const accepted = new Map<string, { findings: number; by: "maintainer" | "advisor" | "orchestrator" }>();
 	const roundKey = ({
 		repository,
 		number,
@@ -145,16 +138,6 @@ export function reviews(
 				round: u16(round.round, "a round's number"),
 			};
 			const notes = round.notes ?? [];
-			if (
-				r.outcome === "findings accepted" &&
-				(r.status ||
-					(carry &&
-						"carried" in carry &&
-						carry.repository === r.repository &&
-						carry.number === number &&
-						carry.carried.from === r.head))
-			)
-				accepted.set(roundKey(key), { findings: round.findings.length, by: runAcceptedBy });
 			rows.review_rounds!.push({
 				...key,
 				...named,
@@ -206,16 +189,6 @@ export function reviews(
 			round: u16(o.round, "an outcome's round"),
 			finding: u16(o.finding, "an outcome's finding"),
 		};
-		const acceptance = accepted.get(roundKey(key));
-		if (o.outcome === "deferred" && acceptance !== undefined && o.finding <= acceptance.findings) {
-			rows.finding_acceptances ??= [];
-			rows.finding_acceptances.push({
-				...key,
-				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),
-				accepted_by: acceptance.by,
-				named_at: namedAt,
-			});
-		}
 		// A supersession keys apart, so it never replaces a verdict however the rows merge.
 		if (o.outcome === "superseded") {
 			const to = o.carriedTo;
