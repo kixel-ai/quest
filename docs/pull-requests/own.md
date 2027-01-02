@@ -251,8 +251,8 @@ for whoever the user asks to release a stale hold.
 GitHub records no event for adding a label already on the PR, so two sessions
 adding it at once see the same token. Each therefore also posts a comment
 opening with `<!-- quest:hold <nonce> -->`, whose nonce names that token. The
-earliest one from an account with a role in the repository wins; the other
-session deletes its own and is refused. Releasing or landing deletes the winner's, and `quest wait`
+earliest claim from an account with write access wins. The other session
+deletes its own claim and stops. Releasing or landing deletes the winner's, and `quest wait`
 ignores them. A take that failed midway is finished by running `quest pr hold`
 again in the same session.
 
@@ -265,10 +265,12 @@ that is not yours both on GitHub and by its ingest token, and any end it cannot
 prove: a shared Codex app server, Antigravity, Windows, a sandbox, a server
 without the data, or a host without an ingest token.
 
-On GitHub, an author who cannot label their own fork PR can run `quest pr hold`
-without a token. It still checks whether the PR is open and unheld, then
+On GitHub, an author without upstream write access can run `quest pr hold`
+on their own fork PR without a token. It still checks whether the PR is open and unheld, then
 reports the skip on stderr and prints no token. The author can edit the body
-once decisions are settled and run `quest pr ready` without a token. There is
+once decisions are settled and run `quest pr ready` without a token. An author
+with triage access can still set `quest:awaiting-pick` when clearing a settled
+`## Waiting` section that needs a maintainer’s pick. There is
 no hold to release, so fork sessions must coordinate before editing a shared
 PR. A contributor's review can still be recorded, with the upstream
 review status left to a maintainer.

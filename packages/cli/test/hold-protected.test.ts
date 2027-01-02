@@ -9,7 +9,7 @@ import { attestation, bodyDigest, reviewTarget } from "@kixel-ai/quest-github/re
 import { ASK_FIRST_GATES } from "@kixel-ai/quest-protocol/constants";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { baseMergeReaches } from "../src/pr/base-merge";
-import { land } from "../src/pr/hold";
+import { land } from "../src/pr/land-flow";
 import * as routines from "../src/pr/routine";
 import { takeover } from "../src/pr/takeover";
 import { branchCheckout } from "../src/pr/worktree-root";

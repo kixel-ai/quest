@@ -23,7 +23,7 @@ import {
 	string,
 } from "./client";
 import { lacksApproval } from "./merge";
-import { canLabel } from "./permission";
+import { type ViewerAccess, viewerAccess } from "./permission";
 import { readBack } from "./timeline";
 
 /** What {@link heldPull} reads of a `PullRequest`; a query may select the same fields again. */
@@ -114,17 +114,20 @@ interface SingleSnapshot extends Snapshot {
 	repositoryId: number;
 	repositoryNode: string;
 	labelIds: LabelIds;
-	/** The person reading authored this fork PR and cannot edit its labels. */
-	forkAuthorWithoutLabels: boolean;
+	/** The fork author's upstream access when they are the viewer and it is known. */
+	forkAuthorAccess: ViewerAccess | null;
 }
 
-/** Whether the person reading as `github` opened `pr`, as `author` did, and is known to lack label access there. */
-async function authorWithoutLabels(github: GitHubReader, pr: PullRequest, author: string | null): Promise<boolean> {
-	if (author === null || author.toLowerCase() !== (await github.viewer()).toLowerCase()) return false;
-	const { viewer, viewerCanLabel } = github.deps;
-	if (viewerCanLabel) return (await viewerCanLabel(pr)) === false;
-	// A token that reads for someone else, as `viewer` says it does, knows only its own access.
-	return viewer === undefined && (await canLabel(github, pr)) === false;
+/** Ask for the viewer's own access only on their fork PR. */
+async function forkAuthorAccess(
+	github: GitHubReader,
+	pr: PullRequest,
+	author: string | null,
+): Promise<ViewerAccess | null> {
+	if (author === null || author.toLowerCase() !== (await github.viewer()).toLowerCase()) return null;
+	if (github.deps.viewerAccess) return github.deps.viewerAccess(pr);
+	// A token that reads for someone else knows only its own access.
+	return github.deps.viewer === undefined ? viewerAccess(github, pr) : null;
 }
 
 /** Read `pr` and its hold labels. */
@@ -150,7 +153,7 @@ export async function readSnapshot(github: GitHubReader, pr: PullRequest): Promi
 		repositoryId: Number(databaseId),
 		repositoryNode: string(id),
 		labelIds: { [ACTIVE_LABEL]: labelId(active), [AWAITING_PICK_LABEL]: labelId(awaitingPick) },
-		forkAuthorWithoutLabels: snapshot.crossRepository && (await authorWithoutLabels(github, pr, login(row.author))),
+		forkAuthorAccess: snapshot.crossRepository ? await forkAuthorAccess(github, pr, login(row.author)) : null,
 	};
 }
 

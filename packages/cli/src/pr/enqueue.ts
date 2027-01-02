@@ -12,6 +12,7 @@ import {
 	GitHubReader,
 	type ObjectValue,
 	object,
+	type RepositoryReader,
 	reading,
 	repositoryPath,
 	requirements,
@@ -20,8 +21,8 @@ import {
 import { changedFile, headFiles } from "@kixel-ai/quest-github/files";
 import { pullRequestStatus } from "@kixel-ai/quest-github/status";
 import { OWN_MERGE } from "../ci/own-build";
-import type { RepositoryReader } from "./hold";
-import { type LandRequest, land } from "./hold";
+
+import { type LandRequest, land } from "./land-flow";
 import { baseDecisions, readLandingFacts } from "./landing-gates";
 import { readRoutine } from "./routine";
 
@@ -55,7 +56,10 @@ export async function enqueue(
 	const refusal = enqueueRefusal(facts);
 	if (refusal !== null) return { skipped: refusal };
 	try {
-		return await land(pr, { sha: head, auto: true, prefix, check, picked }, deps, async () => read, reader);
+		return await land(pr, { sha: head, auto: true, prefix, check, picked }, deps, {
+			reader: read,
+			repositoryReader: reader,
+		});
 	} catch (error) {
 		if (error instanceof Refusal) return { skipped: error.message };
 		throw error;

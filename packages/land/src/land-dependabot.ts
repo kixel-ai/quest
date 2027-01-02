@@ -3,7 +3,7 @@
 // GitHub's merge queue it requests nothing, and only ends what a push left stale.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ActivityUnlistedRefusal, land } from "@kixel-ai/quest-cli/pr/hold";
+import { ActivityUnlistedRefusal, land } from "@kixel-ai/quest-cli/pr/land-flow";
 import type { LandingCheck } from "@kixel-ai/quest-cli/pr/landed";
 import { Refusal, type Repository } from "@kixel-ai/quest-core/forge";
 import { autoMergeOptOut, manifestIncludes } from "@kixel-ai/quest-core/manifest-parse";

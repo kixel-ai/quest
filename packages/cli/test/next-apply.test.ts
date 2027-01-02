@@ -9,7 +9,7 @@ import * as fc from "fast-check";
 import { admission } from "../src/ci/admission";
 import * as claims from "../src/pr/claims";
 import * as fleet from "../src/pr/fleet";
-import { NotOpen } from "../src/pr/hold";
+import { NotOpen } from "../src/pr/hold-lock";
 import { type LoopState, saveLoop, takeLoop } from "../src/pr/loop";
 import { JUDGE, type JudgeGate, type NextAction, reason } from "../src/pr/next/action";
 import { applyActions, applyOutput } from "../src/pr/next/apply";

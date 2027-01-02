@@ -7,7 +7,8 @@ import { GitHub, type ObjectValue } from "@kixel-ai/quest-github/client";
 import { parseMerges } from "@kixel-ai/quest-protocol/ingest/merges";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { main } from "../src/main";
-import { land, release, take } from "../src/pr/hold";
+import { release, take } from "../src/pr/hold-lock";
+import { land } from "../src/pr/land-flow";
 import { flushReviews } from "../src/review/queue";
 import { tempDir } from "./fixture";
 import { BASE, clean, FakePull, FORK, HEAD, PR, refused, URL_ } from "./hold-fixture";
@@ -807,9 +808,11 @@ describe("merge --land", () => {
 		};
 		pull.headRepository = "writer/fork";
 		const read: string[] = [];
-		await land(PR, { sha: HEAD, auto: false, check: clean }, pull.deps(), undefined, async ({ owner, repo }) => {
-			read.push(`${owner}/${repo}`);
-			return new GitHub(pull.deps());
+		await land(PR, { sha: HEAD, auto: false, check: clean }, pull.deps(), {
+			repositoryReader: async ({ owner, repo }) => {
+				read.push(`${owner}/${repo}`);
+				return new GitHub(pull.deps());
+			},
 		});
 		expect(read).toContain("writer/fork");
 		expect(pull.writes).toEqual([

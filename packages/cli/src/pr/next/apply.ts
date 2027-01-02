@@ -6,7 +6,7 @@ import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { git } from "../../sys/git";
 import type { Target } from "../claims";
 import { type Pools, type ProbedHost, placements } from "../fleet";
-import { NotOpen } from "../hold";
+import { NotOpen } from "../hold-lock";
 import { loopGuard } from "../loop";
 import { dispatchAction, type NextAction, nextAction, reason } from "./action";
 import { type Exclude, InvalidExclude } from "./exclude";

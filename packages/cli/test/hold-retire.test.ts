@@ -3,7 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { retirementBody } from "@kixel-ai/quest-core/pr-body";
 import { type ObjectValue, object } from "@kixel-ai/quest-github/client";
-import { land } from "../src/pr/hold";
+import { land } from "../src/pr/land-flow";
 import { clean, FakePull, HEAD, PR, refused, URL_ } from "./hold-fixture";
 
 /** The quest a `--base` claim's PR from `quest/m0/example` retires on `main`, and what GitHub holds around it. */

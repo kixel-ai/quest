@@ -11,7 +11,7 @@ import {
 	reading,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { canLabel } from "@kixel-ai/quest-github/permission";
+import { viewerAccess } from "@kixel-ai/quest-github/permission";
 import { baseMergeReaches, tokenFetch } from "../pr/base-merge";
 import { type ClaimDependencies, resolvePulls } from "../pr/claims";
 import { gitHubDependencies, gitHubReadDependencies } from "../pr/github";
@@ -66,7 +66,8 @@ export function createForge({ postingDeps, root, warn }: Host) {
 		baseMergeReaches: mergesRead(github().token),
 		holdEnds: ends,
 		viewer: () => personalViewer(quota, signal),
-		viewerCanLabel: (repository) => canLabel(new GitHubReader(reading(cancellable(github(quota), signal))), repository),
+		viewerAccess: (repository) =>
+			viewerAccess(new GitHubReader(reading(cancellable(github(quota), signal))), repository),
 	});
 	const scoped = (
 		repository: Repository,
@@ -144,8 +145,8 @@ export function createForge({ postingDeps, root, warn }: Host) {
 				baseMergeReaches: mergesRead(readToken),
 				holdEnds: ends,
 				viewer: async () => current?.viewer ?? personalViewer(quota, signal),
-				viewerCanLabel: (repository) =>
-					canLabel(new GitHubReader(reading(cancellable(github(quota), signal))), repository),
+				viewerAccess: (repository) =>
+					viewerAccess(new GitHubReader(reading(cancellable(github(quota), signal))), repository),
 			},
 			signal,
 		);

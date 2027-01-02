@@ -9,7 +9,9 @@ import { GitHubReader, type ObjectValue } from "@kixel-ai/quest-github/client";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
-import { finish, land, release, take } from "../src/pr/hold";
+import { release, take } from "../src/pr/hold-lock";
+import { land } from "../src/pr/land-flow";
+import { finish } from "../src/pr/ready";
 import { type SessionHold, type SessionRecord, sessionRecord } from "../src/pr/session-holds";
 import { readStarted, saveStarted } from "../src/review/routing";
 import { tempDir } from "./fixture";
@@ -139,6 +141,38 @@ describe("taking a PR", () => {
 		}
 	});
 
+	test("a triage-only fork author continues without a hold even though they can label", async () => {
+		const pull = Object.assign(new FakePull(), { fork: true, viewerDidAuthor: true });
+		const base = pull.deps();
+		const deps = { ...base, viewer: undefined, viewerAccess: undefined };
+		deps.fetch = async (input, init) => {
+			if (new URL(String(input)).pathname === "/repos/example/project")
+				return Response.json({ permissions: { triage: true, push: false } });
+			return base.fetch(input, init);
+		};
+		const taken: string[] = [];
+		expect(await take(PR, null, deps, { taken: ({ url }) => taken.push(url) })).toBeNull();
+		expect(taken).toEqual([URL_]);
+		expect(pull.writes).toEqual([]);
+		pull.label("quest:active");
+		expect(await refused(take(PR, null, deps))).toContain("held by quest:active");
+	});
+
+	test("a triage-only fork author must still leave the pick label before clearing Waiting", async () => {
+		const pull = Object.assign(new FakePull(), {
+			fork: true,
+			viewerDidAuthor: true,
+			draft: true,
+			body: "## Waiting\n\n- [x] Maintainer: approved?",
+		});
+		pull.permissions.set(pull.author.login, "triage");
+		expect(await take(PR, null, pull.deps())).toBeNull();
+		expect(await finish(PR, null, pull.deps(), clean)).toEqual({ hold: null, cleared: true });
+		expect(pull.writes).toEqual(["markPullRequestReadyForReview", "add quest:awaiting-pick", "edit body"]);
+		expect(pull.labels).toEqual(["quest:awaiting-pick"]);
+		expect(pull.body).not.toContain("## Waiting");
+	});
+
 	test("a fork author's no-label path still checks the PR state, starter, and supplied token", async () => {
 		const pull = new FakePull();
 		pull.fork = true;
@@ -166,7 +200,7 @@ describe("taking a PR", () => {
 			...base,
 			fetch,
 			viewer: undefined,
-			viewerCanLabel: undefined,
+			viewerAccess: undefined,
 			warn: (text: string) => warnings.push(text),
 		};
 		expect(await take(PR, null, deps)).toBeNull();
@@ -231,7 +265,7 @@ describe("taking a PR", () => {
 			quota: "wait",
 			warn: () => undefined,
 			viewer: async () => "maintainer",
-			viewerCanLabel: async () => true,
+			viewerAccess: async () => "write",
 		});
 		const reader = async () => app;
 		const hold = await take(PR, null, deps, {}, reader);
@@ -278,7 +312,7 @@ describe("taking a PR", () => {
 			quota: "wait",
 			warn: () => undefined,
 			viewer: async () => "maintainer",
-			viewerCanLabel: async () => true,
+			viewerAccess: async () => "write",
 		});
 		const released = release(PR, token, deps, async () => app);
 		if (replaced) {
@@ -654,6 +688,83 @@ describe("sharing one account", () => {
 		expect(hold!.token).toBe("LabeledEvent_2");
 		await release(PR, hold!.token, pull.deps());
 		expect(nonces(pull)).toEqual(["LabeledEvent_1.stale", "LabeledEvent_2.forged"]);
+	});
+
+	test("read and triage collaborators cannot win or have their comments deleted, even as members", async () => {
+		const pull = new FakePull();
+		pull.permissions.set("reader", "read");
+		pull.permissions.set("triager", "triage");
+		pull.comment(holdClaim("LabeledEvent_1.one"), "reader", "MEMBER");
+		pull.comment(holdClaim("LabeledEvent_1.two"), "triager", "COLLABORATOR");
+		const hold = await take(PR, null, pull.deps());
+		await release(PR, hold!.token, pull.deps());
+		expect(nonces(pull)).toEqual(["LabeledEvent_1.one", "LabeledEvent_1.two"]);
+	});
+
+	test("a writer with no visible association wins, and an unreadable permission cannot concede the hold", async () => {
+		const pull = new FakePull();
+		pull.permissions.set("peer", "maintain");
+		pull.comment(holdClaim("LabeledEvent_1.first"), "peer", "NONE");
+		pull.forbidden.add("peer");
+		const record = memory();
+		await expect(take(PR, null, pull.deps(), { record })).rejects.toThrow("cannot read the permission of peer");
+		expect(record.hold?.nonce).toBeTruthy();
+		pull.forbidden.clear();
+		expect(await refused(take(PR, null, pull.deps(), { record }))).toContain("held by quest:active");
+		expect(nonces(pull)).toEqual(["LabeledEvent_1.first"]);
+		expect(record.hold).toBeNull();
+	});
+
+	test("a triage token cannot leave an active label it cannot claim", async () => {
+		const pull = new FakePull();
+		pull.permissions.set("writer", "triage");
+		expect(await refused(take(PR, null, pull.deps()))).toContain("needs write permission");
+		expect(pull.writes).toEqual([]);
+		expect(pull.comments).toEqual([]);
+	});
+
+	test("refusing a pending ordinary take never scans for a takeover of the previous token", async () => {
+		const pull = new FakePull();
+		const record = memory();
+		record.save({ token: null, nonce: "pending", after: pull.label("quest:active")!, handedOff: false });
+		const deps = pull.deps();
+		const { fetch } = deps;
+		const scans: string[] = [];
+		deps.fetch = async (input, init) => {
+			if (new URL(String(input)).pathname.endsWith("/comments")) scans.push(String(input));
+			return fetch(input, init);
+		};
+		expect(await refused(take(PR, null, deps, { record }))).toContain("held by quest:active");
+		expect(record.hold).toBeNull();
+		expect(scans).toEqual([]);
+	});
+
+	test("a secondary read-only account never decides which claim authors can write", async () => {
+		const pull = new FakePull();
+		const base = pull.deps();
+		const checked: string[] = [];
+		const fetch: typeof globalThis.fetch = async (input, init) => {
+			const path = new URL(String(input)).pathname;
+			if (path.endsWith("/permission")) {
+				const token = new Headers(init?.headers).get("authorization");
+				if (token !== "Bearer token") return Response.json({ message: "Must have push access" }, { status: 403 });
+				checked.push(path);
+			}
+			return base.fetch(input, init);
+		};
+		const reader = new GitHubReader({ ...base, fetch, readToken: "secondary" });
+		const deps = { ...base, fetch };
+		const hold = await take(PR, null, deps, {}, async () => reader);
+		await release(PR, hold!.token, deps, async () => reader);
+		expect(pull.comments).toEqual([]);
+		expect(checked).toContain("/repos/example/project/collaborators/maintainer/permission");
+	});
+
+	test("an unreadable caller permission refuses before any hold write", async () => {
+		const pull = new FakePull();
+		pull.forbidden.add("writer");
+		expect(await refused(take(PR, null, pull.deps()))).toContain("cannot read the permission of writer");
+		expect(pull.writes).toEqual([]);
 	});
 
 	test("lists competing claims with personal REST when an App masks organization membership", async () => {

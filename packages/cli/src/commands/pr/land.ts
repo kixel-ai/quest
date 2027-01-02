@@ -1,5 +1,5 @@
 import { type Command, Option } from "commander";
-import type { LandRequest } from "../../pr/hold";
+import type { LandRequest } from "../../pr/land-flow";
 import { requireUserAsked } from "../arguments";
 import { type Cli, OWNERSHIP, PR_ARGUMENT, TOKEN, UsageError } from "../cli";
 

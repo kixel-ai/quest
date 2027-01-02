@@ -1,7 +1,8 @@
 // What `quest ready` and `quest merge --land` require of a PR's body.
 
 import { describe, expect, test } from "bun:test";
-import { finish, land } from "../src/pr/hold";
+import { land } from "../src/pr/land-flow";
+import { finish } from "../src/pr/ready";
 import { clean, FakePull, HEAD, PR, refused, URL_ } from "./hold-fixture";
 
 describe("Caused by finder validation in ready and merge --land", () => {

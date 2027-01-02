@@ -8,7 +8,7 @@ Non-goals: weakening the external `/quest-run` compatibility floor (`init`, `set
 
 ## Plan
 
-Decided 2027-01-01 (maintainer, `/quest-plan` backlog audit): ✅ add a dedicated CLI and server surface-pruning quest in `m1/slim-quest/` after `slim-host-metrics-and-sender.md` and `#3000` settle, fulfilling [m1/cli-redesign/README.md](/quest/m1/cli-redesign/README.md)'s promise to collapse overlapping commands and [VISION.md](/VISION.md)'s mandate to continuously shrink CLI and server footprint.
+Decided 2027-01-01 (maintainer, `/quest-plan` backlog audit): ✅ add a dedicated CLI and server surface-pruning quest in `m1/slim-quest/` after `slim-host-metrics-and-sender.md` and `#3000` settle, fulfilling the CLI redesign's promise to collapse overlapping commands and [VISION.md](/VISION.md)'s mandate to continuously shrink CLI and server footprint.
 
 - **Evidence-first usage inventory:**
   - Inventory every top-level command in `packages/cli/src/main.ts`, every `quest pr *` and `quest records *` subcommand, and deprecated flags (such as `--settle-afk` once `back.md` rolls over) against `packages/cli/assets/skills/`, `.github/workflows/`, `scripts/release/lifecycle-check.ts`, `docs/`, and downstream repositories (`docs/ecosystem.md` / `AGENTS.md`). Inspect low-usage or overlapping commands (`quest waiting`, overlapping `quest pr` view/status/body subcommands, legacy flags) while respecting verified callers (e.g. `quest unblocked` in `scripts/release/lifecycle-check.ts:123-126` and `docs/getting-started.md:96`, `quest changed` in `docs/ci.md:512`).

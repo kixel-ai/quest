@@ -9,8 +9,10 @@ import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/
 import type { Output } from "../src/commands/cli";
 import { main } from "../src/main";
 import { checkpoint } from "../src/pr/checkpoint";
-import { finish, land, release, take } from "../src/pr/hold";
+import { release, take } from "../src/pr/hold-lock";
+import { land } from "../src/pr/land-flow";
 import type * as landedModule from "../src/pr/landed";
+import { finish } from "../src/pr/ready";
 import { sessionRecord } from "../src/pr/session-holds";
 import { GitHubWrites } from "../src/pr/writes";
 import { clone, tip, UPSTREAM, upstream } from "./claim-fakes";

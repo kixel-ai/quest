@@ -14,7 +14,7 @@ export function registerHold(cli: Cli, pr: Command): void {
 				"--takeover=ended prints the previous session and host, or refuses with why " +
 				"it cannot prove that session ended. Refuses a PR its merge queue is testing, unless a check on its head " +
 				"failed or --interrupt-queue is given, and turns auto-merge off on any other. The author of a fork PR who " +
-				"cannot set labels proceeds without a token, as a notice on stderr says.\n\n" +
+				"lacks upstream write access proceeds without a token, as a notice on stderr says.\n\n" +
 				"--checkpoint instead stops work on the PR this checkout is on: it commits tracked and staged " +
 				"changes, refusing untracked files outside .tmp/ until you add, move, or ignore them, makes " +
 				"the PR a draft, pushes, adds the item to ## Waiting, and releases the token. A question's choices go below " +

@@ -8,7 +8,7 @@ import { readSnapshot } from "@kixel-ai/quest-github/hold";
 import { git } from "../sys/git";
 import { patchBody } from "./body";
 import { remoteRepository, requireRemote } from "./github";
-import { disarm, keep, release, unheld, untested } from "./hold";
+import { disarm, keep, release, unheld, untested } from "./hold-lock";
 
 /**
  * Push refusals that never retry with `QUEST_DRAFT_CHECKPOINT=1`: a secret, a credential, or a policy. A word for a

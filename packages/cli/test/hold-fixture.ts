@@ -140,6 +140,10 @@ export class FakePull {
 	unrenderable = new Set<string>();
 	/** The accounts whose repository permission GitHub refuses to show. */
 	forbidden = new Set<string>();
+	permissions = new Map([
+		["maintainer", "write"],
+		["writer", "write"],
+	]);
 	/**
 	 * The `quest review` status on each commit, as GraphQL's `StatusContext` gives it. Unless it is `unreviewed`, a PR
 	 * without any has a passing one on its head, which trips no `Ask first` gate.
@@ -209,8 +213,9 @@ export class FakePull {
 			quota: "wait",
 			warn: (message) => warnings.push(message),
 			baseMergeReaches: (merges) => this.baseMergeReaches(merges),
-			viewer: async () => this.bot ?? (this.viewerDidAuthor ? this.author.login : "other"),
-			viewerCanLabel: async () => this.viewerCanLabel,
+			viewer: async () => this.bot ?? (this.viewerDidAuthor ? this.author.login : "writer"),
+			viewerAccess: async () =>
+				!this.viewerCanLabel ? "read" : this.permissions.get(this.author.login) === "write" ? "write" : "triage",
 		};
 	}
 
@@ -362,7 +367,7 @@ export class FakePull {
 		const collaboratorMatch = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
 		if (collaboratorMatch) {
 			const login = decodeURIComponent(collaboratorMatch[1]!);
-			return collaboratorPermission(this.forbidden.has(login) ? 403 : login === "maintainer" ? "write" : 404);
+			return collaboratorPermission(this.forbidden.has(login) ? 403 : this.permissions.get(login));
 		}
 		if (url.pathname === "/user" && method === "GET") return json(200, { login: "maintainer" });
 		if (/^\/repos\/example\/project\/branches\/[\w-]+$/.test(url.pathname)) return json(200, { protection: {} });

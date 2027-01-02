@@ -22,16 +22,17 @@ export async function permission(github: GitHubReader, repository: Repository, l
 	return access(response.status === 404 ? "no" : object(await response.json()).permission);
 }
 
-/**
- * Whether the account whose token `github` reads with may label `repository`, or null when GitHub does not say. Read
- * from REST metadata, keeping viewer-dependent checks off GraphQL.
- */
-export async function canLabel(github: GitHubReader, repository: Repository): Promise<boolean | null> {
+/** Triage may label a PR, but only writers can claim a hold. */
+export type ViewerAccess = "read" | "triage" | "write";
+
+/** The token owner's access from REST metadata, or null when GitHub does not say. */
+export async function viewerAccess(github: GitHubReader, repository: Repository): Promise<ViewerAccess | null> {
 	try {
 		const { permissions } = object(await (await github.request(repositoryPath(repository))).json());
 		if (permissions == null || typeof permissions !== "object") return null;
 		const values = object(permissions);
-		return ["push", "triage", "maintain", "admin"].some((name) => values[name] === true);
+		if (["push", "maintain", "admin"].some((name) => values[name] === true)) return "write";
+		return values.triage === true ? "triage" : "read";
 	} catch (error) {
 		if (error instanceof GitHubRateLimitError) return null;
 		throw error;

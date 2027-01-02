@@ -20,7 +20,7 @@ import { tookOver } from "@kixel-ai/quest-github/signals";
 import { git } from "../sys/git";
 import { pushDraft } from "./checkpoint";
 import { parsePull, remoteRepository, requireRemote } from "./github";
-import { disarm, keep, release, unheld, untested } from "./hold";
+import { disarm, keep, release, unheld, untested } from "./hold-lock";
 import { exclude, mainCheckout } from "./start";
 import { worktreeLocation } from "./worktree-root";
 import type { GitHubWrites } from "./writes";

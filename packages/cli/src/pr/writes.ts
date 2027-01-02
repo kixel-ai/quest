@@ -33,9 +33,11 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { checkBodyWrite, type PatchMeta, patchBody } from "./body";
 import { type EnqueueOptions, enqueue } from "./enqueue";
-import { finish, type LandRequest, land, release, type TakeOptions, take } from "./hold";
+import { release, type TakeOptions, take } from "./hold-lock";
+import { type LandRequest, land } from "./land-flow";
 import type { ClosingCheck, LandingCheck } from "./landed";
 import { baseDecisions } from "./landing-gates";
+import { finish } from "./ready";
 
 /** The review thread a node ID names, with the PR it belongs to. */
 const THREAD = `query($id: ID!) {
@@ -255,7 +257,7 @@ export class GitHubWrites {
 	/**
 	 * Take a PR for this session, or with `token` keep the hold it names. Refuses while the PR is merged or closed,
 	 * another session holds it, or (without `takeover`) it is a draft its starter still holds. Null for a fork author
-	 * who cannot label their PR and did not supply a token.
+	 * without write access upstream and did not supply a token.
 	 */
 	async hold(pull: PullRequest, token: string | null, options?: TakeOptions): Promise<Hold | null> {
 		const reader = await this.#readerFor(pull);
@@ -294,13 +296,10 @@ export class GitHubWrites {
 		options: Partial<Omit<LandRequest, "sha" | "method" | "direct" | "check">>,
 	): Promise<LandingReceipt> {
 		const reader = await this.#readerFor(pull);
-		return land(
-			pull,
-			{ sha: head, method: method ?? undefined, direct, check: this.check, ...options },
-			this.deps,
-			async () => reader,
-			this.#reader,
-		);
+		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check, ...options }, this.deps, {
+			reader,
+			repositoryReader: this.#reader,
+		});
 	}
 
 	/** Land the PR `ready` left unheld with nobody picking it, or say why it needs a pick. */
