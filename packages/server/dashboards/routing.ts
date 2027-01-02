@@ -1,5 +1,6 @@
-import { ENDED_EXPERIMENTS, EXCLUDED, EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core/experiments";
+import { EXCLUDED, EXPERIMENTS, type Experiment } from "@kixel-ai/quest-core/experiments";
 import { spendScale } from "../src/shared/spend";
+import { ENDED_EXPERIMENTS } from "./experiments";
 // The routing view's reads over migration 0046's per-PR views: writer cells, reviewer seat cells, the A/B
 // arms, merged PR coverage by host, and the PRs behind a cell. Reports filter them by `where`; the Models tab reads
 // them across every repository.

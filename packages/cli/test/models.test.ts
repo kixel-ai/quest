@@ -1,11 +1,13 @@
 // `quest models`: the ranked lists and the routing commands it prints.
 
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import * as experiments from "@kixel-ai/quest-core/experiments";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import * as claims from "../src/pr/claims";
 import * as models from "../src/review/models";
-import { ADVICE, REVIEWS, WRITERS } from "../src/review/models";
+import { ADVICE, type Model, REVIEWS, WRITER_MODELS, WRITERS } from "../src/review/models";
 import * as prState from "../src/telemetry/pr-state";
+import { routeCommand, routeOptions } from "../src/telemetry/route-command";
 import { cli as run2 } from "./claim-fakes";
 import { enableExperiments, run, Tree } from "./fixture";
 
@@ -68,12 +70,132 @@ test("models --route prints each entry's routing command, dropping and naming th
 		{ ...REVIEWS.M.models[0], routeCommand: r0 },
 		{ ...REVIEWS.M.models[2], routeCommand: [r2, ...rPassed(1, "limited")].join(" ") },
 	]);
-	for (const args of [
-		passed(0, "limited"),
-		["--route", ...passed(0, "tired")],
-		["--route", "--passed", "codex/gpt-6.3-astra/low=limited"],
-	])
-		expect((await tree.run("models", "M", ...args)).code).toBe(2);
+	for (const [args, message] of [
+		[passed(0, "limited"), "--passed needs --route"],
+		[["--route", ...passed(0, "tired")], "give harness/model/effort=reason"],
+		[["--route", "--passed", "codex/gpt-6.3-astra/low=limited"], "is not on the code list at M"],
+		[["--lead", `${WRITERS.M[0]!.harness}/${WRITERS.M[0]!.model}/${WRITERS.M[0]!.effort}`], "--lead needs --route"],
+		[
+			[
+				"--route",
+				"--role",
+				"review",
+				"--lead",
+				`${REVIEWS.M.models[0]!.harness}/${REVIEWS.M.models[0]!.model}/${REVIEWS.M.models[0]!.effort}`,
+			],
+			"--lead applies only to --role code",
+		],
+		[
+			["--route", "--role", "advice", "--lead", `${ADVICE.M[0]!.harness}/${ADVICE.M[0]!.model}/${ADVICE.M[0]!.effort}`],
+			"--lead applies only to --role code",
+		],
+		[
+			[
+				"--route",
+				"--arm",
+				"A",
+				"--cohort",
+				"m-try",
+				"--lead",
+				`${WRITERS.M[0]!.harness}/${WRITERS.M[0]!.model}/${WRITERS.M[0]!.effort}`,
+			],
+			"--lead does not apply to --arm",
+		],
+		[
+			["--route", "--lead", `${WRITERS.M[1]!.harness}/${WRITERS.M[1]!.model}/${WRITERS.M[1]!.effort}`],
+			"cannot lead a code start at M",
+		],
+	] as const)
+		expect(await tree.run("models", "M", ...args)).toMatchObject({ code: 2, stderr: expect.stringContaining(message) });
+});
+
+test("models --route --lead orders a skipped Arm B writer falling back to Arm A and leaves routeCommand unchanged", async () => {
+	enableExperiments();
+	const cohort: experiments.Experiment<"A" | "B"> = {
+		id: "m-arm-test",
+		question: "arm-test",
+		surface: "writer",
+		sizes: ["M"],
+		control: "A",
+		hashPrefix: "m-arm-test",
+		start: "2027-01-01",
+		arms: [
+			{ arm: "B", share: 64, label: "Astra" },
+			{ arm: "A", share: 192, label: "Opus" },
+		],
+	};
+	spyOn(experiments, "writerCohort").mockImplementation((size) => (size === "M" ? cohort : undefined));
+	const registered = WRITER_MODELS as Record<string, Record<"A" | "B", Model>>;
+	const [opus, astra] = WRITERS.M;
+	const opusEntry = `${opus!.harness}/${opus!.model}/${opus!.effort}`;
+	const astraEntry = `${astra!.harness}/${astra!.model}/${astra!.effort}`;
+	registered[cohort.id] = { A: opus!, B: astra! };
+	try {
+		// Omitting --lead when skipping an active writer A/B entry is refused.
+		expect(await run("models", "M", "--route", "--passed", `${astraEntry}=limited`)).toMatchObject({
+			code: 2,
+			stderr: expect.stringContaining("--lead"),
+		});
+		expect(await run("models", "M", "--route", "--passed", `${opusEntry}=limited`)).toMatchObject({
+			code: 2,
+			stderr: expect.stringContaining("--lead"),
+		});
+		// Skipped Arm B writer falling back to Arm A records Arm B as passed without changing routeCommand format.
+		const fallback = await run("models", "M", "--route", "--lead", astraEntry, "--passed", `${astraEntry}=limited`);
+		expect(fallback.code, fallback.stderr).toBe(0);
+		const expectedLine = `quest records route --size M --harness ${opus!.harness} --model ${opus!.model} --effort ${opus!.effort} --passed ${astraEntry}=limited`;
+		expect(fallback.stdout).toBe(`${expectedLine}\n`);
+		expect(fallback.stdout).not.toContain("--lead");
+		// Emitted routeCommand parses through unchanged `quest records route`, which rejects `--lead`.
+		const parsed = routeCommand().action(() => {});
+		parsed.parse(expectedLine.split(" ").slice(3), { from: "user" });
+		expect(routeOptions(parsed.opts(), opus!.harness).routing).toEqual({
+			size: "M",
+			picked: opus!,
+			arm: null,
+			cohort: null,
+			passed: [{ ...astra!, reason: "limited" }],
+		});
+		expect(
+			await run(
+				"records",
+				"route",
+				"--size",
+				"M",
+				"--entry",
+				opusEntry,
+				"--lead",
+				astraEntry,
+				"--passed",
+				`${astraEntry}=limited`,
+			),
+		).toMatchObject({ code: 2, stderr: expect.stringContaining("unknown option '--lead'") });
+		// Arm B not on `writers.M`: skipping Arm B then Arm A orders both before Astra.
+		const customB: Model = { harness: "codex", model: "openai/gpt-6.2-sol", effort: "low" };
+		const customEntry = `${customB.harness}/${customB.model}/${customB.effort}`;
+		registered[cohort.id] = { A: opus!, B: customB };
+		expect(await run("models", "M", "--route", "--passed", `${customEntry}=limited`)).toMatchObject({
+			code: 2,
+			stderr: expect.stringContaining("--lead"),
+		});
+		const bothSkipped = await run(
+			"models",
+			"M",
+			"--route",
+			"--lead",
+			customEntry,
+			"--passed",
+			`${opusEntry}=missing`,
+			"--passed",
+			`${customEntry}=limited`,
+		);
+		expect(bothSkipped.code, bothSkipped.stderr).toBe(0);
+		expect(bothSkipped.stdout).toBe(
+			`quest records route --size M --harness ${astra!.harness} --model ${astra!.model} --effort ${astra!.effort} --passed ${customEntry}=limited --passed ${opusEntry}=missing\n`,
+		);
+	} finally {
+		delete registered[cohort.id];
+	}
 });
 
 test("models --pr ranks the size's writers for an iterate, keeping a running cohort's arm for attribution", async () => {

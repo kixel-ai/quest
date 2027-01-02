@@ -159,26 +159,120 @@ test("quest next splits ready and cleared starts alike, and models --route passe
 	for (const { models } of found)
 		expect(models.map(({ routeCommand, ...entry }) => entry)).toEqual([sol, ...WRITERS.M]);
 	const passed = `${sol.harness}/${sol.model}/${sol.effort}=limited`;
-	const { code, stdout, stderr } = await run("models", "M", "--route", "--passed", passed);
+	const solLead = `${sol.harness}/${sol.model}/${sol.effort}`;
+	// Skipping a writerStarts entry without --lead is refused so callers cannot silently misorder skips.
+	const missingLead = await run("models", "M", "--route", "--passed", passed);
+	expect(missingLead).toMatchObject({ code: 2, stderr: expect.stringContaining("--lead") });
+	const { code, stdout, stderr } = await run("models", "M", "--route", "--lead", solLead, "--passed", passed);
 	expect(code, stderr).toBe(0);
 	expect(stdout.split("\n")[0]).toEndWith(`--model ${WRITERS.M[0]!.model} --effort high --passed ${passed}`);
+	expect(stdout).not.toContain("--lead");
 	// Only its own size takes it, and only for a start: no iterate could have run it.
 	expect((await run("models", "S", "--route", "--passed", passed)).code).toBe(2);
+	expect((await run("models", "S", "--route", "--lead", solLead, "--passed", passed)).code).toBe(2);
 	const pr = ["--pr", "https://github.com/o/r/pull/7"];
 	stubEnv("GH_TOKEN", "token");
 	spyOn(claims, "currentRepository").mockImplementation(async (_client, repository) => ({ repository, id: 9 }));
 	spyOn(prState, "pullStates").mockResolvedValue([null]);
 	expect((await cli("models", "M", "--route", ...pr)).code).toBe(0);
+	expect((await cli("models", "M", "--route", "--lead", solLead, ...pr)).code).toBe(2);
 	const refused = await cli("models", "M", "--route", "--passed", passed, ...pr);
 	expect(refused).toMatchObject({ code: 2, stderr: expect.stringContaining("is not on the code list at M") });
-	// A skipped lead that `writers` ranks lower is still recorded as coming before the entry that runs.
-	configure({ writerStarts: { M: split } });
+
+	// Two split entries both in `writers` order by `--lead` regardless of `--passed` flag order, and refuse missing `--lead`.
 	const [opus, astra] = WRITERS.M;
-	const skipped = `${astra!.harness}/${astra!.model}/${astra!.effort}=limited`;
-	expect((await run("models", "M", "--route", "--passed", skipped)).stdout).toBe(
-		`quest records route --size M --harness ${opus!.harness} --model ${opus!.model} --effort ${opus!.effort} --passed ${skipped}\n`,
+	const opusEntry = `${opus!.harness}/${opus!.model}/${opus!.effort}`;
+	const astraEntry = `${astra!.harness}/${astra!.model}/${astra!.effort}`;
+	const skippedAstra = `${astraEntry}=limited`;
+	const skippedOpus = `${opusEntry}=logged-out`;
+	configure({ writers: { M: [opus!, astra!, fable] }, writerStarts: { M: split } });
+	expect(await run("models", "M", "--route", "--passed", skippedAstra)).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("--lead"),
+	});
+	expect(await run("models", "M", "--route", "--passed", skippedOpus)).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("--lead"),
+	});
+	// Drawn lead = Astra: `[astra, opus, fable]`. Skipping both split entries in either flag order puts Astra first.
+	const astraLedBoth = await run(
+		"models",
+		"M",
+		"--route",
+		"--lead",
+		astraEntry,
+		"--passed",
+		skippedOpus,
+		"--passed",
+		skippedAstra,
 	);
-	expect((await cli("models", "M", "--route", "--passed", skipped, ...pr)).stdout).not.toContain("--passed");
+	expect(astraLedBoth.code, astraLedBoth.stderr).toBe(0);
+	expect(astraLedBoth.stdout).toBe(
+		`quest records route --size M --harness ${fable.harness} --model ${fable.model} --effort ${fable.effort} --passed ${skippedAstra} --passed ${skippedOpus}\n`,
+	);
+	// Drawn lead = Opus: `[opus, astra, fable]`. Skipping both split entries puts Opus first; skipping only Astra leaves Opus without `--passed`.
+	const opusLedBoth = await run(
+		"models",
+		"M",
+		"--route",
+		"--lead",
+		opusEntry,
+		"--passed",
+		skippedAstra,
+		"--passed",
+		skippedOpus,
+	);
+	expect(opusLedBoth.code, opusLedBoth.stderr).toBe(0);
+	expect(opusLedBoth.stdout).toBe(
+		`quest records route --size M --harness ${fable.harness} --model ${fable.model} --effort ${fable.effort} --passed ${skippedOpus} --passed ${skippedAstra}\n`,
+	);
+	const opusLedAstraSkipped = await run("models", "M", "--route", "--lead", opusEntry, "--passed", skippedAstra);
+	expect(opusLedAstraSkipped.code, opusLedAstraSkipped.stderr).toBe(0);
+	expect(opusLedAstraSkipped.stdout).toBe(
+		`quest records route --size M --harness ${opus!.harness} --model ${opus!.model} --effort ${opus!.effort}\n` +
+			`quest records route --size M --harness ${fable.harness} --model ${fable.model} --effort ${fable.effort} --passed ${skippedAstra}\n`,
+	);
+	// Two split entries outside `writers`: skipping the unused split entry is refused.
+	configure({
+		writerStarts: {
+			M: [
+				{ ...sol, percent: 60 },
+				{ ...fable, percent: 40 },
+			],
+		},
+	});
+	const skippedFable = `${fable.harness}/${fable.model}/${fable.effort}=missing`;
+	expect(
+		await run("models", "M", "--route", "--lead", solLead, "--passed", passed, "--passed", skippedFable),
+	).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("is not on the code list at M"),
+	});
+	// Even skipping a non-split writer (`opus`) is ambiguous without `--lead` when `writerStarts` can reorder `astra` ahead of it.
+	configure({
+		writerStarts: {
+			M: [
+				{ ...astra!, percent: 50 },
+				{ ...sol, percent: 50 },
+			],
+		},
+	});
+	expect(await run("models", "M", "--route", "--passed", skippedOpus)).toMatchObject({
+		code: 2,
+		stderr: expect.stringContaining("--lead"),
+	});
+	const astraLedOpusSkipped = await run("models", "M", "--route", "--lead", astraEntry, "--passed", skippedOpus);
+	expect(astraLedOpusSkipped.stdout).toBe(
+		`quest records route --size M --harness ${astra!.harness} --model ${astra!.model} --effort ${astra!.effort}\n`,
+	);
+	const solLedOpusSkipped = await run("models", "M", "--route", "--lead", solLead, "--passed", skippedOpus);
+	expect(solLedOpusSkipped.stdout).toBe(
+		`quest records route --size M --harness ${sol.harness} --model ${sol.model} --effort ${sol.effort}\n` +
+			`quest records route --size M --harness ${astra!.harness} --model ${astra!.model} --effort ${astra!.effort} --passed ${skippedOpus}\n`,
+	);
+	// Iterates never use `writerStarts`, so skipping Astra on `--pr` needs no `--lead` and keeps Opus without `--passed`.
+	configure({ writerStarts: { M: split } });
+	expect((await cli("models", "M", "--route", "--passed", skippedAstra, ...pr)).stdout).not.toContain("--passed");
 });
 
 test("an explicit config may run any writer on advice, which stops no A/B", () => {
@@ -289,14 +383,23 @@ test("a config quest cannot read or accept fails, naming the file and field", as
 });
 
 test("each environment resolves its own ladders and draws, whatever this process's own read first", () => {
-	configure({ reviews: { S: { seats: 1, models: [fable] } } });
+	configure({ reviews: { S: { seats: 1, models: [fable] } }, writers: { S: [fable] } });
 	expect(ladders().reviews.S.models).toEqual([fable]);
 	const [plain, other] = [tempDir(), tempDir()];
 	const env = (home: string, more: NodeJS.ProcessEnv = {}) => ({ HOME: home, XDG_CONFIG_HOME: home, ...more });
 	mkdirSync(join(other, "quest"), { recursive: true });
-	writeFileSync(join(other, "quest", "models.json"), JSON.stringify({ reviews: { S: { seats: 1, models: [sol] } } }));
+	writeFileSync(
+		join(other, "quest", "models.json"),
+		JSON.stringify({ reviews: { S: { seats: 1, models: [sol] } }, writers: { S: [sol] } }),
+	);
 	expect(ladders(env(other)).reviews.S.models).toEqual([sol]);
 	expect(ladders(env(plain)).reviews.S).toEqual(REVIEWS.S);
+	// Writer helpers thread `env` explicitly instead of falling back to `process.env`.
+	const small = parse("quest/m1/small.md", "# [S] Test\n");
+	expect(questWriters(small, true, env(other)).models).toEqual([sol]);
+	expect(questWriters(small, true, env(plain)).models).toEqual(WRITERS.S);
+	expect(iterateWriters("S", null, "code", env(other)).models).toEqual([sol]);
+	expect(iterateWriters("S", null, "code", env(plain)).models).toEqual(WRITERS.S);
 	// One models.json, or none, draws by where its environment reports.
 	const reporting = { QUEST_INGEST_URL: "https://kixel.example", QUEST_INGEST_TOKEN: "secret" };
 	expect(ladders(env(plain)).draws).toEqual({ writer: false, reviewer: false });

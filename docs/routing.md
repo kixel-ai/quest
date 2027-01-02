@@ -115,7 +115,8 @@ Three quarters of `M` code quests then start on Codex, and the rest on Claude. A
 entry, so a quest draws the same one each time. The size's `writers` follow it as fallbacks, and still lead every
 iterate. Sizes you leave out, and `advice` quests, do not split. Each `percent` is a whole number from 1 to 100, and a
 size's must total 100. `quest unblocked --json` and `quest next --json` show the entry each quest drew; `quest models`
-prints the size's `writers`, and with `--route` records a skipped split entry you name with `--passed`.
+prints the size's `writers`, and with `--route --lead <harness/model/effort>` orders a start's skipped
+split entry named with `--passed`.
 
 ### Size an iterate
 
@@ -185,7 +186,10 @@ entry its `routeCommand` with its `--role`, and, for writers, the PR's `--arm` a
 of. When falling past an entry, add its `--passed` to the next one's command. `quest models <size> --route` prints the same without a
 role, so append `--role reviewing` for a review; add `--pr <pr>` for an iterate `quest next` did not list, which prints `--role iterating` itself. When entries are skipped, name
 each with `--passed`, which drops it and carries the flag, in rank order, to
-every entry below:
+every entry below. On a start whose size configures `writerStarts` or runs a
+writer A/B, also give `--lead <harness/model/effort>` with the entry the start
+drew; omitting `--lead` refuses `--passed` so skips cannot be recorded out of
+order, while emitted `routeCommand` lines stay unchanged:
 
 ```console
 $ quest models M --route --passed claude/claude-opus-5-6/high=limited

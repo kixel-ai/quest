@@ -14,8 +14,9 @@ export function iterateWriters(
 	size: Size,
 	writer: Pick<PullWriterState, "arm" | "cohort"> | null,
 	role: QuestRole = "code",
+	env: NodeJS.ProcessEnv = process.env,
 ): { arm: Arm | null; cohort: string | null; models: readonly Model[] } {
-	const { advice, draws, writers } = ladders();
+	const { advice, draws, writers } = ladders(env);
 	if (role === "advice") return { arm: null, cohort: null, models: advice[size] };
 	const { arm = null, cohort = null } = writer ?? {};
 	const entry = !draws.writer || arm === null || cohort === null ? null : armEntry(arm, cohort);
