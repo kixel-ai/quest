@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { scratchDir } from "../../packages/test-support/src/state";
 import { mock } from "../shell";
 import { script, served } from "./fixture";
 import { type Api, git } from "./github";
-import { changes, prepare, publish, pushPromotion, reconcile, snapshot } from "./promote";
+import { prepare, publish, reconcile, snapshot } from "./promote";
+
+import { changes, promotion, pushSync } from "./sync";
 
 const cwd = process.cwd();
 let root: string, main: string, stable: string;
@@ -252,12 +254,12 @@ test("stock pushes reject a stale lease even for a fast-forward, and can replace
 	const origin = scratchDir("promotion-origin-");
 	git("init", "--bare", "-q", origin);
 	git("remote", "add", "origin", origin);
-	pushPromotion(root, null);
-	expect(() => pushPromotion(main, null)).toThrow();
-	expect(() => pushPromotion(main, stable)).toThrow();
+	pushSync(promotion, root, null);
+	expect(() => pushSync(promotion, main, null)).toThrow();
+	expect(() => pushSync(promotion, main, stable)).toThrow();
 	expect(git("-C", origin, "rev-parse", bot)).toBe(root);
-	pushPromotion(stable, root);
-	pushPromotion(main, stable);
+	pushSync(promotion, stable, root);
+	pushSync(promotion, main, stable);
 	expect(git("-C", origin, "rev-parse", bot)).toBe(main);
 });
 
@@ -279,8 +281,8 @@ test("prepare and refresh hand a large stock plan across jobs by file and rechec
 	const origin = scratchDir("promotion-origin-");
 	git("init", "--bare", "-q", origin);
 	git("remote", "add", "origin", origin);
-	pushPromotion(root, null);
-	const promotion = join(cwd, "scripts/nightly/promote.ts");
+	pushSync(promotion, root, null);
+	const file = join(cwd, "scripts/nightly/promote.ts");
 	const body = "📝".repeat(40_000);
 	let updated = false;
 	await served(
@@ -313,17 +315,48 @@ test("prepare and refresh hand a large stock plan across jobs by file and rechec
 				PROMOTION_TOKEN: "test",
 				PLAN: "invalid",
 			};
-			expect(await script(promotion, env, ["prepare"])).toEqual({ status: 0, stderr: "" });
+			expect(await script(file, env, ["prepare"])).toEqual({ status: 0, stderr: "" });
 			expect(readFileSync(env.GITHUB_OUTPUT, "utf8")).toBe("action=publish\nartifact=promotion-1\n");
 			expect(JSON.parse(readFileSync(join(temp, "promotion/plan.json"), "utf8")).s.pull.body).toBe(body);
 			point("stable", root);
-			expect((await script(promotion, env, ["refresh"])).stderr).toContain("inputs moved");
+			expect((await script(file, env, ["refresh"])).stderr).toContain("inputs moved");
 			expect(updated).toBeFalse();
 			point("stable", stable);
-			const refresh = await script(promotion, env, ["refresh"]);
+			const refresh = await script(file, env, ["refresh"]);
 			if (refresh.status) throw new Error(refresh.stderr);
 			expect(updated).toBeTrue();
 			expect(git("-C", origin, "rev-parse", bot)).toBe(main);
 		},
 	);
+});
+
+test("a committed preview input makes the preview mandatory without release-plz", async () => {
+	mkdirSync(".github/workflows", { recursive: true });
+	main = commit(
+		".github/workflows/nightly.yaml",
+		"jobs:\n  publish:\n    uses: kixel-ai/quest/.github/workflows/promote.yml@v1\n    with: {preview: ./preview}\n",
+	);
+	await expect(exercise()).rejects.toThrow("requires a version preview");
+});
+
+test("versioned repositories cannot publish a stock promotion with an absent or broken preview", async () => {
+	main = commit(".release-plz.toml", "[workspace]");
+	await expect(exercise()).rejects.toThrow("requires a version preview");
+	await expect(exercise({ cut: "./cut" })).rejects.toThrow("Cuts cannot supply a preview");
+	mock(".", "preview", "#!/bin/sh\nexit 1");
+	await expect(exercise({ preview: "./preview" })).rejects.toThrow();
+	mock(
+		".",
+		"preview",
+		`#!/bin/sh
+echo '[{"name":"lib","version":"1.0.0","breaking":false}]'`,
+	);
+	const first = await exercise({ preview: "./preview" });
+	if (first.action.kind !== "publish") throw new Error("expected stock promotion");
+	const pull = pr(main, false, first.action.body);
+	main = commit("later", "later");
+	expect((await exercise({ pull, preview: "./preview" })).writes).toEqual([
+		["push", main, pull.head.sha],
+		["PATCH", "pulls/7", { body: expect.stringContaining(main) }],
+	]);
 });

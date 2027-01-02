@@ -47,6 +47,7 @@ import {
 	VARIABLE,
 } from "./manifest-validate";
 import { matches, patternError } from "./paths";
+import { RELEASE_PLZ_FILES } from "./promotion";
 import { parseToml, TomlError } from "./toml";
 
 const validPlatform = (value: string): value is Platform => TASK_PLATFORMS.includes(value as Platform);
@@ -483,8 +484,6 @@ export function autoMergeOptOut(readFile: ReadFile): string | null {
 	return parsed.manifest.repo.autoMerge ? null : `the base's ${MANIFEST_FILE} sets [repo] auto_merge = false`;
 }
 
-/** The configs release-plz reads at a repository's root, whose changelogs and bumps come from conventional titles. */
-const RELEASE_PLZ_FILES = ["release-plz.toml", ".release-plz.toml"];
 /** The root files {@link conventionalTitles} reads, for a caller that fetches them first. */
 export const TITLE_POLICY_FILES: readonly string[] = [MANIFEST_FILE, ...RELEASE_PLZ_FILES];
 

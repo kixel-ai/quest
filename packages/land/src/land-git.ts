@@ -124,10 +124,13 @@ export async function authenticatedPush(
 	token: PushToken,
 	workflows: boolean,
 	signal?: AbortSignal,
+	beforePush?: () => Promise<void>,
 ): Promise<GitResult> {
 	for (let attempt = 0; ; attempt++) {
 		signal?.throwIfAborted();
 		const credential = await token(workflows);
+		// Minting and a refused credential can both outlast the inputs of a prepared push.
+		if (beforePush) await beforePush();
 		const result = await gitAsync(root, ["push", "--quiet", ...args], {
 			env: gitAuthentication(credential),
 			signal,

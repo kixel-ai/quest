@@ -40,6 +40,7 @@ test("ships what a release builds, checks, or publishes", () => {
 		".github/workflows/platform.yml",
 		".github/workflows/batch.yml",
 		".github/workflows/promote.yml",
+		".github/workflows/back-sync.yml",
 		".github/workflows/npm-publish.yml",
 		".github/workflows/ci-alert.yml",
 		".github/workflows/nix-cache-publish.yml",

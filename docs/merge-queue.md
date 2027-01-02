@@ -458,6 +458,12 @@ the repository or the base's rules refuse merge commits, or that `quest.toml`
 is malformed, the watcher ejects the sync PR (`merge_refused`) and goes on
 landing the others.
 
+The watcher checks the [version preview](github-actions.md#nightly-batches)
+when it admits a promotion and again just before each push to stable. A stale
+preview or a parse error while reading a workflow that calls `promote.yml`
+blocks only that promotion. The watcher reports the reason on the PR and
+keeps processing backports.
+
 The base keeps requiring the `quest land` context nobody reports, with the App
 as the ruleset's bypass actor, so GitHub never merges a pick itself and the
 watcher is the base's only writer outside an admin's emergency bypass.

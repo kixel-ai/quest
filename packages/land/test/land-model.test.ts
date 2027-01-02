@@ -7,6 +7,7 @@ import {
 	emptiedSplits,
 	nextPicks,
 	noteFault,
+	promotionDecision,
 	type QueueMachineHead,
 	RUNNER_PAUSE,
 	type RunnerFault,
@@ -737,4 +738,23 @@ test("a fault on another runner is not suppressed by an existing pause", () => {
 		12 * 60_000,
 	);
 	expect(other.called?.runner).toBe("ci-2");
+});
+
+test("a promotion may land only while every preview input still matches", () => {
+	const heading = "Verified main `A` against stable `S` with latest release `none`";
+	const block = `<!-- quest-preview -->\n${heading}\n\n- lib → 1.0.0\n<!-- /quest-preview -->`;
+	for (const versioned of [true, false]) {
+		for (const main of ["A", "B"])
+			for (const stable of ["S", "T"])
+				for (const release of ["none", "v1 (#1)"]) {
+					expect(promotionDecision(versioned, block, main, stable)).toBe("read-release");
+					expect(promotionDecision(versioned, block, main, stable, release) === "allow").toBe(
+						main === "A" && stable === "S" && release === "none",
+					);
+					for (const body of [block + block, block.replace("- lib → 1.0.0", ""), heading, ""]) {
+						expect(promotionDecision(true, body, main, stable, release)).not.toBe("allow");
+					}
+				}
+	}
+	expect(promotionDecision(false, "cut", "A", "S")).toBe("allow");
 });

@@ -2,6 +2,17 @@
  * The queue's pure scheduling and recovery decisions. The queue, its recovery, and the model check in
  * `test/land-model.test.ts` call these same functions, so the model cannot drift from what production decides.
  */
+import { currentPreview, label } from "@kixel-ai/quest-core/promotion";
+
+/** A configured library cannot evade the gate by deleting its preview. Also check explicit previews elsewhere. */
+export function promotionDecision(versioned: boolean, body: string, main: string, stable: string, release?: string) {
+	if (!versioned && !body.includes(" with latest release `")) return "allow";
+	if (release === undefined) return "read-release";
+	const inputs = { main, stable, release };
+	return currentPreview(body, inputs)
+		? "allow"
+		: `missing or stale version preview. Refresh the promotion on main. Expected ${label(inputs)}`;
+}
 
 /** One pick of a PR: arming it again is another pick. */
 export interface PickKey {

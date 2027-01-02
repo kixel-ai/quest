@@ -6,11 +6,13 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { contains } from "@kixel-ai/quest-cli/pr/land";
+import type { GitResult } from "@kixel-ai/quest-cli/sys/git";
 import { holds, isQuest, permanent } from "@kixel-ai/quest-core/doc";
 import { emptiedEpics, type Source } from "@kixel-ai/quest-core/edit";
 import type { Repository } from "@kixel-ai/quest-core/forge";
 import { BACK_SYNC, PROMOTION } from "@kixel-ai/quest-core/manifest-parse";
 import { fileBlockers } from "@kixel-ai/quest-core/pr-policy";
+import { requiresPreview, WorkflowParseError } from "@kixel-ai/quest-core/promotion";
 import { ACTIONS_APP, appOf, formatCheckSpec } from "@kixel-ai/quest-github/checks";
 import { landedComment } from "@kixel-ai/quest-github/claims";
 import {
@@ -26,6 +28,7 @@ import {
 	string,
 } from "@kixel-ai/quest-github/client";
 import { LAND_CHECK, QUEUE_CHECK, type Reason } from "@kixel-ai/quest-github/land";
+import { latestRelease } from "@kixel-ai/quest-github/releases";
 import { readSignals } from "@kixel-ai/quest-github/signals";
 import type { QueueEvent, QueueFailure } from "@kixel-ai/quest-protocol/queue";
 import {
@@ -34,6 +37,7 @@ import {
 	baseRemote,
 	carriedFrom,
 	causedByRefusal,
+	described,
 	type Ejection,
 	type Entry,
 	ejection,
@@ -64,6 +68,7 @@ import {
 	lostPushDecision,
 	nextPicks,
 	type PickKey,
+	promotionDecision,
 	type QueueMachineEvent,
 	type QueueMachineHead,
 	type QueueMachineState,
@@ -463,6 +468,13 @@ const GUARDED_RULES = new Set([
 	"merge_queue",
 ]);
 
+/** A pick stopped qualifying while the base push was waiting for a credential or another attempt. */
+class ChangedPick extends Error {
+	constructor(readonly entry: Entry) {
+		super(`PR ${entry.number} no longer stands`);
+	}
+}
+
 /** The pass's GitHub, its repository's name, the App's login, and the queue's own settings. */
 class Queue {
 	readonly github: GitHub;
@@ -473,7 +485,7 @@ class Queue {
 	readonly ended = new Set<number>();
 	/** Only quarantined members survive a restart, keyed by the pick that was quarantined. */
 	private persistedEnded: PickKey[] = [];
-	/** The sync PRs this pass found in a squash queue, which land as merge commits. */
+	/** The sync PRs this pass found, which land as merge commits. */
 	readonly syncs = new Set<number>();
 	/**
 	 * Whether this pass landed a candidate, which moves the base the next one needs, or gave one up at its landing, so
@@ -555,23 +567,45 @@ class Queue {
 	}
 
 	/**
-	 * Whether `entry` is a sync PR a squash queue lands as a merge commit, which a squash would sever from its branch's
+	 * Whether `entry` is a sync PR the queue lands as a merge commit, which a squash would sever from its branch's
 	 * history: from this repository's own sync branch, as the live `pull` shows it, into the branch the base's own
 	 * `quest.toml` names. A string says why the base cannot take that merge commit.
 	 */
 	async sync(plan: Plan, entry: Entry, pull: ObjectValue): Promise<boolean | string> {
-		if (this.queue.method === "merge" || entry.repository === null || isFork(pull, this.name)) return false;
+		if (entry.repository === null || isFork(pull, this.name)) return false;
 		const branch = string(pull.headRefName);
-		if (branch !== PROMOTION && branch !== BACK_SYNC) return false;
-		const { root, read } = this.queue;
+		if (branch !== PROMOTION && (this.queue.method === "merge" || branch !== BACK_SYNC)) return false;
+		const { root } = this.queue;
 		const { sha } = plan.base;
-		if (tryGit(root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
-			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, sha]);
+		await this.fetchHead(sha);
 		pinBase(root, plan.base.ref, sha);
 		const branches = branchesAt(root, sha);
 		if (branches === null) return `${this.base}'s quest.toml at ${sha} does not name its merge and stable branches`;
 		if (this.base !== (branch === PROMOTION ? branches.stable : branches.merge)) return false;
-		return plan.mergeRefusal ?? true;
+		if (plan.mergeRefusal) return plan.mergeRefusal;
+		if (branch === PROMOTION) {
+			const verdict = await this.preview(entry.approved, sha, described(pull).body);
+			if (verdict !== "allow") return verdict;
+		}
+		return true;
+	}
+
+	/** A release or body edit can invalidate a green candidate without moving either branch. */
+	async preview(main: string, stable: string, body: string) {
+		await this.fetchHead(main);
+		let versioned: boolean;
+		try {
+			versioned = requiresPreview((...args) => git(this.queue.root, args), main, stable);
+		} catch (error) {
+			if (error instanceof WorkflowParseError) return `cannot check the promotion preview in ${quoted(error.message)}`;
+			throw error;
+		}
+		const verdict = promotionDecision(versioned, body, main, stable);
+		if (verdict !== "read-release") return verdict;
+		const latest = await latestRelease(async (path) =>
+			(await this.github.request(`/repos/${this.name}/${path}`)).json(),
+		);
+		return promotionDecision(versioned, body, main, stable, latest);
 	}
 
 	save(): void {
@@ -1230,23 +1264,30 @@ class Queue {
 		const shows = await settled(landing.map(({ entry, commit }) => this.shows(entry, commit)));
 		const lagging = landing.find((_, index) => !shows[index]);
 		if (lagging) return this.giveUp(lagging.entry);
-		// Then revalidate them all again just before it, as one may have been closed or pushed to while the heads moved.
-		for (const member of active.members) {
-			this.queue.stop?.throwIfAborted();
-			const moved = landingState.heads.find((head) => head.number === member.entry.number);
-			if (!(await this.standsAt(member, moved?.to ?? member.entry.approved, resolvesThreads)))
-				return this.giveUp(member.entry);
-		}
 		const { root, read, token } = this.queue;
-		const touches = touchesWorkflows(root, active.base, active.tip);
-		const pushed = await push(this.github, root, {
-			remote: this.remote,
-			from: active.base,
-			to: active.tip,
-			ref: `refs/heads/${this.base}`,
-			workflows: touches,
-			token,
-		});
+		let pushed: GitResult;
+		try {
+			pushed = await push(this.github, root, {
+				remote: this.remote,
+				from: active.base,
+				to: active.tip,
+				ref: `refs/heads/${this.base}`,
+				workflows: touchesWorkflows(root, active.base, active.tip),
+				token,
+				// A release, body edit or withdrawal can invalidate a pick without breaking the base lease.
+				beforePush: async () => {
+					for (const member of active.members) {
+						this.queue.stop?.throwIfAborted();
+						const moved = heads.find((head) => head.number === member.entry.number);
+						if (!(await this.standsAt(member, moved?.to ?? member.entry.approved, resolvesThreads)))
+							throw new ChangedPick(member.entry);
+					}
+				},
+			});
+		} catch (error) {
+			if (error instanceof ChangedPick) return this.giveUp(error.entry);
+			throw error;
+		}
 		if (pushed.status !== 0 && !(await this.reached())) {
 			this.transition({ type: "base_push", reached: false });
 			this.save();
@@ -1332,7 +1373,11 @@ class Queue {
 			unpicked === null &&
 			pickBlockers(pull, { signals: read.signals, uncleared }).length === 0 &&
 			// The issues it closes are in its commit, so a change since gives the candidate up for one that names them.
-			closing.join("\n") === closes.join("\n")
+			closing.join("\n") === closes.join("\n") &&
+			(fresh !== undefined ||
+				entry.branch !== PROMOTION ||
+				!this.syncs.has(entry.number) ||
+				(await this.preview(head, this.data.active!.base, described(pull).body)) === "allow")
 		);
 	}
 

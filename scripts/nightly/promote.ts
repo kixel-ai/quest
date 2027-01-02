@@ -1,18 +1,13 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { currentPreview, label, previewBlock, requiresPreview } from "../../packages/core/src/promotion";
+import { latestRelease } from "../../packages/github/src/releases";
 import { ancestry, select, source } from "./batch";
-import { type Api, api, git, output, pages, sha, summary } from "./github";
+import { type Api, api, git, output, sha, summary } from "./github";
+import { botBranch, promotion as branch, changes, type Pull, pushSync, remote } from "./sync";
 
-const branch = "quest-sync/main-to-stable";
-type Pull = {
-	number: number;
-	draft: boolean;
-	body: string | null;
-	head: { sha: string; repo: { full_name: string } };
-	auto_merge: unknown;
-};
 type Pins = Record<string, string>;
 type Snapshot = { main: string; stable: string; tip: string | null; pull: Pull | null; release: string | null };
 type Cut = { kind: "cut"; pins: Pins; candidate: string | null; text: string };
@@ -22,61 +17,16 @@ type Prepared = Stock | Cut | Skip;
 type Action = Skip | { kind: "publish"; candidate: string; body: string; draft: boolean };
 type Options = { cut: string; preview: string; green: boolean };
 
-function remote(name: string) {
-	return (
-		git("for-each-ref", "--format=%(refname) %(objectname)", `refs/remotes/origin/${name}`)
-			.split("\n")
-			.find((line) => line.startsWith(`refs/remotes/origin/${name} `))
-			?.split(" ")[1] ?? null
-	);
-}
-
-async function latest(request: Api) {
-	const releases = pages<{ draft: boolean; prerelease: boolean }>(request, "releases");
-	for await (const item of releases)
-		if (!item.draft && !item.prerelease) {
-			const release = (await request("releases/latest")) as { tag_name: string; id: number };
-			if (!release.tag_name || !Number.isSafeInteger(release.id)) throw new Error("Invalid latest release");
-			return `${release.tag_name} (#${release.id})`;
-		}
-	return "none";
-}
-
 /** Read the precise branch, open PR and release a later write will depend on. */
 export async function snapshot(request: Api, repo: string, main: string, versions: boolean): Promise<Snapshot | null> {
 	const stable = remote("stable");
 	if (!stable) return null;
-	const tip = remote(branch);
-	const head = encodeURIComponent(`${repo.split("/")[0]}:${branch}`);
-	const pulls: Pull[] = [];
-	for await (const pr of pages<Pull>(request, `pulls?state=open&base=stable&head=${head}`))
-		if (pr.head.repo.full_name === repo) pulls.push(pr);
-	const item = pulls[0];
-	const pull = item
-		? {
-				number: item.number,
-				draft: item.draft,
-				body: item.body,
-				head: { sha: item.head.sha, repo: { full_name: repo } },
-				auto_merge: !!item.auto_merge,
-			}
-		: null;
-	if (
-		pulls.length > 1 ||
-		(pull && (pull.head.sha !== tip || !Number.isSafeInteger(pull.number) || typeof pull.draft !== "boolean"))
-	)
-		throw new Error("Promotion PR and branch disagree");
-	return { main, stable, tip, pull, release: versions ? await latest(request) : null };
-}
-
-/** Compare tree ids directly: even a gitlink hidden by the caller's diff settings counts. */
-export function changes(stable: string, main: string) {
-	const tree = git("rev-parse", `${stable}^{tree}`);
-	if (tree === git("rev-parse", `${main}^{tree}`)) return false;
-	const merge = spawnSync("git", ["merge-tree", "--write-tree", stable, main], { encoding: "utf8" });
-	if (merge.status === 1) return true;
-	if (merge.status !== 0) throw merge.error ?? new Error(merge.stderr);
-	return sha(merge.stdout.trim()) !== tree;
+	return {
+		main,
+		stable,
+		...(await botBranch(request, repo, branch)),
+		release: versions ? await latestRelease(request) : null,
+	};
 }
 
 function pins(value: unknown): Pins {
@@ -128,12 +78,7 @@ function preview(path: string, s: Snapshot) {
 		.join("\n");
 }
 
-function label(s: Snapshot) {
-	return `Verified main \`${s.main}\` against stable \`${s.stable}\`${s.release === null ? "" : ` with latest release \`${s.release}\``}`;
-}
-
 // Keep migration notes outside the generated block across backports and releases.
-const previewBlock = /<!-- quest-preview -->\r?\n([\s\S]*?)\r?\n<!-- \/quest-preview -->/;
 function stockBody(s: Snapshot, text: string) {
 	const generated = `<!-- quest-preview -->\n${label(s)}${text ? `\n\n${text}` : ""}\n<!-- /quest-preview -->`;
 	const body = s.pull?.body ?? "";
@@ -148,22 +93,16 @@ function obsolete(s: Snapshot): Skip {
 /** Run repository code only on the read-only builder. The writer rechecks Git objects independently. */
 export function prepare(s: Snapshot, o: Options): Prepared {
 	const { main, stable, pull, tip } = s;
+	if (!o.cut && !changes(stable, main)) return obsolete(s);
+	if (!o.green) return { kind: "nothing" };
+	if (!o.preview && requiresPreview(git, main, stable))
+		throw new Error(
+			"A versioned repository requires a version preview executable with stock promotion. Cuts cannot supply a preview.",
+		);
 	if (!o.cut) {
-		if (!changes(stable, main)) return obsolete(s);
-		if (!o.green) return { kind: "nothing" };
-		if (
-			pull &&
-			tip === main &&
-			(!o.preview ||
-				previewBlock
-					.exec(pull.body ?? "")?.[1]
-					.replaceAll("\r\n", "\n")
-					.startsWith(`${label(s)}\n\n- `))
-		)
-			return { kind: "nothing" };
+		if (pull && tip === main && (!o.preview || currentPreview(pull.body ?? "", s))) return { kind: "nothing" };
 		return { kind: "stock", text: o.preview ? preview(o.preview, s) : "" };
 	}
-	if (!o.green) return { kind: "nothing" };
 	const resolved = pins(command(o.cut, ["lookup", main, stable]));
 	if (pull && tip) {
 		const [base, verified] = git("show", "-s", "--format=%P", tip).split(" ");
@@ -204,11 +143,13 @@ export function reconcile(s: Snapshot, green: boolean, result: Prepared): Action
 	if (result.kind === "close") return result;
 	if (!green) throw new Error("Missing green evidence");
 	if (result.kind === "stock") {
+		const body = stockBody(s, result.text);
+		if (s.release !== null && !currentPreview(body, s)) throw new Error("Invalid version preview");
 		return {
 			kind: "publish",
 			candidate: s.main,
 			draft: false,
-			body: stockBody(s, result.text),
+			body,
 		};
 	}
 	if (result.candidate === null) return obsolete(s);
@@ -249,20 +190,6 @@ export async function publish(
 			body: action.body,
 		});
 	else if (pull.body !== action.body) await request(`pulls/${pull.number}`, { body: action.body }, "PATCH");
-}
-
-export function pushPromotion(id: string, previous: string | null) {
-	const ref = `refs/heads/${branch}`;
-	git(
-		"-c",
-		"credential.helper=",
-		"-c",
-		"credential.helper=!gh auth git-credential",
-		"push",
-		`--force-with-lease=${ref}:${previous ?? ""}`,
-		"origin",
-		`${id}:${ref}`,
-	);
 }
 
 if (import.meta.main) {
@@ -308,6 +235,6 @@ if (import.meta.main) {
 		const action = reconcile(s, green, plan.result);
 		if (!process.env.PROMOTION_TOKEN) throw new Error("Missing promotion environment token");
 		process.env.GH_TOKEN = process.env.PROMOTION_TOKEN;
-		await publish(api, s, action, pushPromotion);
+		await publish(api, s, action, (id, previous) => pushSync(branch, id, previous));
 	} else throw new Error("Unknown promotion stage");
 }

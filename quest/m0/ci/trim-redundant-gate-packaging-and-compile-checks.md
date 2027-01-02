@@ -24,7 +24,3 @@ A task has one `paths` list for every tier, and it drives both selection and the
 ## Required
 
 - [Cut kixel-ai/quest releases over to main -> stable promotion](/quest/m0/ci/quest-stable-release-cutover.md) - `stable`'s Linux `release-gate` queue must be live before full-source Nix and binary checks leave `main`'s `gate`
-
-## Related
-
-- [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - establishes `main` as the fast dev gate and `stable` as the full `release-gate`

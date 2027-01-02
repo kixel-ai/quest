@@ -25,5 +25,4 @@ Once `quest-stable-release-cutover.md` lands, first confirm that every `stable` 
 
 ## Related
 
-- [Uniform main/stable promotion, release-gate queue, and back-sync contract](/quest/m0/ci/release-check-target.md) - puts full cross-platform verification on `stable`'s `release-gate` while keeping `main` fast
 - [Adopt mise-backed Windows tasks and remote cache after rollout](/quest/m1/mise-windows-toolchain-cache.md) - accelerates remaining nightly/release Windows runs once rolled out

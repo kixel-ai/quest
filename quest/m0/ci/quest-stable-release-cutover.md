@@ -8,7 +8,7 @@ Non-goals: rolling out `stable` to downstream repositories, or shipping the reus
 
 ## Plan
 
-Decided 2027-01-01 (maintainer, `/quest-plan` backlog audit): ✅ split `kixel-ai/quest`'s own `main -> stable` release cutover out of [Uniform main/stable back-sync workflow, opt-out, and preview gate](/quest/m0/ci/release-check-target.md) so this repository stops blocking on the `kixel-ai/rind` Rust `release-plz` spike (`#2198`) and isolates its own release blast radius immediately once the shared back-sync workflow and preview gate land.
+Decided 2027-01-01 (maintainer, `/quest-plan` backlog audit): ✅ split `kixel-ai/quest`'s own `main -> stable` release cutover from the [shared back-sync workflow and preview gate](https://github.com/kixel-ai/quest/pull/3138) so this repository can cut over independently of the `kixel-ai/rind` Rust `release-plz` spike (`#2198`).
 
 - **Wire `stable` branch and queue/promotion workflows in `kixel-ai/quest`:**
   - Create `stable` from the latest released commit and configure `stable`'s `release-gate` queue via `quest-land`, adding `quest-queue/stable/candidate` to `.github/workflows/queue.yml:39` (dispatching `queue-build.yml` with the `release-gate` tier for `stable` candidates), and wiring daily `quest-sync/main-to-stable -> stable` promotion refreshes (`batch.yml` + `promote.yml`) and `quest-sync/stable-to-main -> main` back-syncs.
@@ -24,10 +24,7 @@ Decided 2027-01-01 (maintainer, `/quest-plan` backlog audit): ✅ split `kixel-a
   - Exercise a real `quest-sync/main-to-stable -> stable` promotion and `quest-sync/stable-to-main -> main` back-sync through `quest-land` on `kixel-ai/quest` (verifying `queue.yml` triggers `quest-queue/stable/candidate`, candidate construction, pick discovery, landed parents, and `release.yml` on `stable`).
   - Run `just gate`.
 
-## Required
-
-- [Uniform main/stable back-sync workflow, opt-out, and preview gate](/quest/m0/ci/release-check-target.md) - shared back-sync workflow and preview freshness check must land first
-
 ## Related
 
+- [Repair deterministic back-sync conflicts](/quest/m0/ci/release-check-target.md) - conflicts go to `/quest-iterate` until this ships, so cutover can proceed independently
 - [Reusable release-plz scheduled publish workflow on stable](/quest/m0/ci/shared-release-plz-publish.md) - sibling Rust library publish workflow gated on the `rind` spike

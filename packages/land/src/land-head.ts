@@ -17,6 +17,7 @@ interface Push {
 	/** Whether the push needs `workflows: write` whatever `from` and `lease` say. */
 	workflows?: boolean;
 	token: PushToken;
+	beforePush?: () => Promise<void>;
 }
 
 /**
@@ -29,7 +30,7 @@ interface Push {
 export async function push(
 	github: GitHub,
 	root: string,
-	{ remote, from, to, ref, lease = from, workflows = false, token }: Push,
+	{ remote, from, to, ref, lease = from, workflows = false, token, beforePush }: Push,
 ): Promise<GitResult> {
 	// A push that replaces another head than the one it builds on can change workflows relative to either.
 	const grant =
@@ -45,6 +46,7 @@ export async function push(
 				token,
 				grant,
 				github.deps.signal,
+				beforePush,
 			),
 		(result) =>
 			result.status !== 0 && /^remote: Repository not found\.\s*$/m.test(result.stderr)

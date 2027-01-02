@@ -24,8 +24,8 @@ Amended 2027-01-01 (maintainer, `/quest-plan` backlog audit): ✅ split this reu
 ## Required
 
 - [Spike main/stable promotion on rind](/quest/m0/ci/spike-stable-release-plz.md) - proves stock `release-plz` direct publish, bump-race recovery, semver backports, and back-sync end-to-end on `kixel-ai/rind`
-- [Uniform main/stable back-sync workflow, opt-out, and preview gate](/quest/m0/ci/release-check-target.md) - shared `stable` back-sync workflow and preview freshness check
 
 ## Related
 
+- [Repair deterministic back-sync conflicts](/quest/m0/ci/release-check-target.md) - carries published versions and changelog sections back to main when they conflict
 - [Cut kixel-ai/quest releases over to main -> stable promotion](/quest/m0/ci/quest-stable-release-cutover.md) - sibling non-`release-plz` cutover for `kixel-ai/quest`

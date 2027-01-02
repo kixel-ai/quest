@@ -461,7 +461,15 @@ manually. A failed refresh retries on the next schedule.
   version packages must pass `preview: ./path`. The executable receives
   main SHA, stable SHA and latest published release label (or `none`).
   Print a nonempty JSON array of `{name, version, breaking}` from the
-  release tool's dry run. Each breaking flag is a boolean.
+  release tool's dry run. Each breaking flag is a boolean. A root
+  `release-plz.toml` or `.release-plz.toml`, or a workflow calling
+  `promote.yml` with `preview`, on either tip makes the preview mandatory.
+  Use stock promotion in those repositories. The queue checks the generated
+  block against the approved main commit, stable tip and current latest
+  release, including its ID, on admission and again before landing. Refresh
+  stale previews through the nightly and review the new version list before
+  picking again. To retire version previews, backport the configuration
+  removal directly to stable before removing it from main.
 - For a cut, pass `cut: ./path`. The executable's `lookup MAIN STABLE`
   prints a JSON object mapping gitlink paths to full resolved SHAs.
   Its `build MAIN STABLE INPUTS_JSON` prints `{inputs, candidate, body?}`
@@ -470,3 +478,51 @@ manually. A failed refresh retries on the next schedule.
   exit nonzero on error and never push. Cuts start as drafts. Mark the PR
   ready after review to retain that tip on main or pin drift. A stable-only
   backport requires a fresh draft.
+
+## Back-sync stable to main
+
+Call [back-sync.yml](../.github/workflows/back-sync.yml) on every push to
+protected `stable`, including a release App's version bump. Restrict the
+`back-sync` environment to that branch. Give the bot contents and pull request
+write access, including permission to carry workflow changes when necessary.
+Only the pinned Quest checkout supplies code to the writer.
+
+```yaml
+on:
+  push:
+    branches: [stable]
+permissions:
+  contents: read
+jobs:
+  sync:
+    uses: kixel-ai/quest/.github/workflows/back-sync.yml@<sha>
+    secrets:
+      BACK_SYNC_TOKEN: ${{ secrets.BACK_SYNC_TOKEN }}
+```
+
+The workflow compares the tip trees, then trial-merges stable into main
+when they differ. A conflict or a changed tree opens or refreshes one
+`quest-sync/stable-to-main` PR pinned to stable. An empty merge closes the
+PR, even if main has moved ahead. If main moves during setup, the same run
+fetches the new tip and repeats the trial merge. A newer stable push
+supersedes the run.
+
+Resolve conflicts with `/quest-iterate` on the bot branch. Merge main into
+that branch so the pinned stable commit stays in its history. A rerun for
+the same stable tip preserves that resolution even if the workflow has to
+open a new PR from the surviving branch. When stable
+advances, the workflow tests the new tip against main. If a sync is still
+needed and the bot branch lacks the new tip, a leased push replaces the old
+resolution with the new stable commit. Resolve any remaining conflict again
+on that pin. If the merge would leave main unchanged, the PR closes.
+
+For a cut with release-only pins, keep the call and set `with: {enabled: false}`.
+The next stable push closes any existing bot PR and later pushes leave it
+closed. The [queue](merge-queue.md#the-watchers-own-queue) keeps both parents
+when a back-sync lands.
+
+Run the full `release-gate` on stable queue candidates, including direct
+cherry-pick backports. Check backports for breaking changes with
+`cargo-semver-checks` or the repository's API diff. Publish from stable daily
+or by manual dispatch. Keep signal-only weekly suites out of repositories
+that still require the legacy `kixel.quest release` check.

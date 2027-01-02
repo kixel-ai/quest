@@ -1,0 +1,45 @@
+name: Reconcile stable back-sync
+
+on:
+  workflow_call:
+    inputs:
+      enabled:
+        description: Disable to close the bot PR and keep release-only changes on stable.
+        type: boolean
+        default: true
+    secrets:
+      BACK_SYNC_TOKEN:
+        description: Contents and pull request write token from the back-sync environment.
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  reconcile:
+    if: github.event_name == 'push' && !github.event.deleted && github.ref == 'refs/heads/stable' && github.ref_protected
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: back-sync
+    concurrency: quest-stable-back-sync
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: repo
+          ref: refs/heads/stable
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: quest
+          persist-credentials: false
+      - uses: $/.github/actions/setup-bun
+        with:
+          package-json: quest/package.json
+      - working-directory: quest
+        env:
+          GH_TOKEN: ${{ secrets.BACK_SYNC_TOKEN }}
+          ENABLED: ${{ inputs.enabled }}
+        run: bun --no-env-file scripts/nightly/back-sync.ts

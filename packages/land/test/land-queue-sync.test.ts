@@ -355,3 +355,164 @@ test("reads a commit's merge and stable branches, or null when its quest.toml na
 	expect(at('[repo]\nmerge = "dev"\n')).toEqual({ merge: "dev", stable: "stable" });
 	for (const bad of ["[repo\n", "[repo]\nstable = 1\n", '[repo]\nmerge = " "\n']) expect(at(bad)).toBeNull();
 });
+
+test.each([BACK_SYNC, "ordinary"])("never lands a pull request closed between push attempts (%s)", async (branch) => {
+	const { forge, pass, hooks } = queueSetup();
+	const pull = forge.pull("Change", { "change.txt": "1\n" }, { branch });
+	const main = forge.main();
+	expect(await pass()).toEqual(["building 1"]);
+	report(forge, "SUCCESS");
+	writeFileSync(
+		join(forge.origin, "hooks/update"),
+		`#!/bin/sh
+[ "$1" = refs/heads/main ] || exit 0
+rm "$0"
+echo 'Repository not found.' >&2
+exit 1
+`,
+		{ mode: 0o755 },
+	);
+	let retried = false;
+	hooks.pause = () => {
+		retried = true;
+		pull.closed = true;
+	};
+	expect(await pass()).toEqual(["refused 1"]);
+	expect(retried).toBe(true);
+	expect(forge.main()).toBe(main);
+});
+
+describe("versioned promotion", () => {
+	function library(method: "squash" | "merge" = "squash", previewOnly = false) {
+		const context = queueSetup({ method });
+		const { forge, intercept } = context;
+		forge.advance(previewOnly ? STABLE : { ...STABLE, "release-plz.toml": "[workspace]\n" });
+		const pull = forge.pull(
+			"Promote main to stable",
+			{
+				"new": "shipping\n",
+				...(previewOnly && {
+					".github/workflows/nightly.yml":
+						"jobs:\n  promote:\n    uses: kixel-ai/quest/.github/workflows/promote.yml@v1\n    with:\n      preview: ./preview\n",
+				}),
+			},
+			{ branch: PROMOTION },
+		);
+		if (previewOnly) pickFiles(pull);
+		const release = { id: 42, tag_name: "v1.0.0" };
+		pull.body = [
+			"<!-- quest-preview -->",
+			`Verified main \`${pull.head}\` against stable \`${forge.main()}\` with latest release \`v1.0.0 (#42)\``,
+			"",
+			"- crate → 2.0.0 **breaking**",
+			"<!-- /quest-preview -->",
+			"Migration notes",
+		].join("\r\n");
+		intercept.push((url) => {
+			if (url.includes("/releases?")) return Promise.resolve(Response.json([{ draft: false, prerelease: false }]));
+			if (url.endsWith("/releases/latest")) return Promise.resolve(Response.json(release));
+		});
+		return { ...context, pull, release };
+	}
+
+	test("a clean promotion with a current preview keeps both parents", async () => {
+		const { forge, pass, pull } = library();
+		const stable = forge.main();
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 1"]);
+		expect(git(forge.origin, "show", "-s", "--format=%P", forge.main())).toBe(`${stable} ${pull.head}`);
+	});
+
+	test("malformed promotion YAML ejects only the promotion and lets a backport land", async () => {
+		const { forge, pass } = queueSetup();
+		forge.advance({ ...STABLE, ".github/workflows/nightly.yml": "jobs: [ # promote.yml\n" });
+		forge.pull("Promote", { change: "release" }, { branch: PROMOTION });
+		const backport = forge.pull("Backport", { fix: "backport" });
+		expect(await pass()).toEqual(["ejected 1", "building 2"]);
+		expect(forge.comment(1)).toContain("nightly.yml");
+		expect(forge.comment(1)).toContain("YAML Parse error");
+		report(forge, "SUCCESS");
+		expect(await pass()).toEqual(["landed 2"]);
+		expect(backport.merged).toBeTrue();
+	});
+
+	test.each(["stable", "release", "deleted preview", "wrong main"])(
+		"a green build does not survive %s drift",
+		async (change) => {
+			const context = library(change === "release" ? "merge" : "squash");
+			const { forge, pass, pull, release } = context;
+			expect(await pass()).toEqual(["building 1"]);
+			report(forge, "SUCCESS");
+			if (change === "stable") forge.advance({ backport: "yes" });
+			if (change === "release") release.id++;
+			if (change === "deleted preview") pull.body = "";
+			if (change === "wrong main") pull.body = pull.body!.replace(pull.head!, forge.main());
+			const stable = forge.main();
+			expect(await pass()).toContain("ejected 1");
+			expect(shown(forge)[1]).toBe("failure Removed from the queue");
+			expect(forge.comment(1)).toContain("missing or stale version preview");
+			expect(forge.main()).toBe(stable);
+		},
+	);
+
+	test("a release published after admission stops the final push", async () => {
+		const { forge, pass, intercept, release } = library();
+		const stable = forge.main();
+		await pass();
+		report(forge, "SUCCESS");
+		let checked = false;
+		intercept.unshift((url) => {
+			if (!url.endsWith("/releases/latest")) return;
+			if (checked) release.id++;
+			checked = true;
+		});
+		expect(await pass()).toEqual(["refused 1"]);
+		expect(forge.main()).toBe(stable);
+		expect(await pass()).toEqual(["ejected 1"]);
+	});
+
+	test.each(["release", "body", "retry"])("rechecks the preview at the actual push (%s)", async (change) => {
+		const { forge, pass, hooks, release, pull } = library();
+		const stable = forge.main();
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, "SUCCESS");
+		if (change === "retry") {
+			writeFileSync(
+				join(forge.origin, "hooks/pre-receive"),
+				`#!/bin/sh
+rm "$0"
+echo 'Repository not found.' >&2
+exit 1
+`,
+				{ mode: 0o755 },
+			);
+			hooks.pause = () => {
+				release.id++;
+			};
+		} else {
+			hooks.token = () => {
+				if (change === "body") pull.body = "";
+				else release.id++;
+			};
+		}
+		expect(await pass()).toEqual(["refused 1"]);
+		expect(forge.main()).toBe(stable);
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(forge.comment(1)).toContain("missing or stale version preview");
+	});
+
+	test("a caller's preview input survives deletion of the PR body, even just before landing", async () => {
+		const { forge, pass, intercept, pull } = library("squash", true);
+		const stable = forge.main();
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, "SUCCESS");
+		intercept.unshift((url) => {
+			if (url.endsWith("/releases/latest")) pull.body = "";
+		});
+		expect(await pass()).toEqual(["refused 1"]);
+		expect(await pass()).toEqual(["ejected 1"]);
+		expect(forge.comment(1)).toContain("missing or stale version preview");
+		expect(forge.main()).toBe(stable);
+	});
+});
