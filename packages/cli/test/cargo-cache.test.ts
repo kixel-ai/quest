@@ -35,7 +35,7 @@ test("known non-path compiler flags in Cargo config remain cacheable", () => {
 		'[build]\nrustflags = ["-D", "warnings"]\n',
 		'[build]\nrustflags = "-W clippy::all --cfg feature_flag"\n',
 		'[build]\nrustflags = ["--cap-lints=warn", "-A", "dead_code", "-F", "unsafe_code"]\n',
-		'[build]\nrustflags = ["-C", "link-arg=-lm", "-C", "link-arg=-Wl,--as-needed", "-C", "opt-level=2", "-C", "debuginfo=2"]\n',
+		'[build]\nrustflags = ["-C", "link-arg=-lm", "-C", "link-arg=-fuse-ld=mold", "-C", "link-arg=-Wl,--as-needed", "-C", "opt-level=2", "-C", "debuginfo=2", "-C", "split-debuginfo=unpacked", "-C", "relocation-model=pic", "-C", "symbol-mangling-version=v0", "-C", "target-cpu=x86-64-v3"]\n',
 		'[build]\nrustdocflags = ["-D", "warnings"]\n',
 		'[target.x86_64-unknown-linux-gnu.foo]\nrustc-flags = ""\n',
 		"[target.x86_64-unknown-linux-gnu.foo]\nrustc-cdylib-link-arg = []\n",
@@ -48,29 +48,32 @@ test.if(posix)("bare relative Cargo flag and path environment variables fail clo
 		"flake.nix": "{}",
 		"Cargo.toml": "[workspace]\nmembers = []\n",
 		"quest.toml": [
-			'[tests.cargo]\ntier = "pr"\nrun = "echo cargo"\ninputs = ["Cargo.toml"]\n',
+			'[tests.cargo]\ntier = "pr"\nrun = \'echo "cargo flags=$RUSTFLAGS"\'\ninputs = ["Cargo.toml"]\n',
 			'[tests.envflag]\ntier = "pr"\nrun = "echo envflag"\ninputs = ["Cargo.toml"]\nenvironment = { RUSTFLAGS = "-L libs" }\n',
 			'[tests.plain]\ntier = "pr"\nrun = "echo plain"\npaths = ["flake.nix"]\n',
 		].join("\n"),
 	});
 	const cache = { XDG_CACHE_HOME: tempDir() };
 
-	// Caller environment: unsafe bare relative flags and local path/linker overrides fail closed.
+	// Caller environment: unsafe bare relative flags and local path/linker overrides fail closed,
+	// while still passing caller flags through over the dev shell's RUSTFLAGS.
 	for (const extra of [
-		{ RUSTFLAGS: "-L libs" },
+		{ RUSTFLAGS: "-D warnings -L libs" },
 		{ RUSTFLAGS: "--sysroot sysroot" },
 		{ RUSTDOCFLAGS: "--html-in-header header" },
 		{ CARGO_ENCODED_RUSTFLAGS: "-L\x1flibs" },
 		{ CARGO_BUILD_RUSTFLAGS: "-L libs" },
 		{ CARGO_BUILD_RUSTDOCFLAGS: "--html-in-header header" },
 		{ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-L libs" },
+		{ CARGO_PROFILE_DEV_RUSTFLAGS: "-L libs" },
 		{ CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: "./tools/ld" },
 		{ CARGO_BUILD_TARGET: "custom.json" },
 	]) {
 		const out = await runIn(dir, { only: ["cargo"], all: true, cache: true }, { ...cache, ...extra });
 		expect(out.code, out.stderr).toBe(0);
 		expect(out.stderr, JSON.stringify(extra)).toContain("quest: cargo is not cached, since");
-		expect(ran(out), JSON.stringify(extra)).toEqual(["cargo | cargo"]);
+		const expectedFlags = "RUSTFLAGS" in extra ? extra.RUSTFLAGS : "--cfg=shell";
+		expect(ran(out), JSON.stringify(extra)).toEqual([`cargo | cargo flags=${expectedFlags}`]);
 	}
 
 	// Task environment: RUSTFLAGS = "-L libs" fails closed.

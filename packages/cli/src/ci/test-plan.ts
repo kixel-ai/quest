@@ -14,8 +14,6 @@ import { MANIFEST_FILE, type ManifestTask, type Platform, possibleAfter } from "
 import { producersOf, unitSelected, type WorkspaceMember } from "./task-cache";
 import type { CachePolicy, TestOptions, Unit, Workspaces } from "./test-types";
 
-export type { CachePolicy, Unit };
-
 const inFull = (name: string) =>
 	new InputError(`cannot select units of ${name}: another requested task needs it in full`);
 const refuseUnits = (name: string, why: string) => new InputError(`cannot select units of ${name}: ${why}`);
@@ -202,6 +200,7 @@ export function schedulePlan(
 	options: Pick<TestOptions, "phases" | "tier" | "only">,
 	plan: UnitPlan,
 	hits: ReadonlyMap<Unit, unknown>,
+	keyedBypass: ReadonlySet<Unit> = new Set(),
 ) {
 	const { tasks, units, unitProducers, taskProducers } = plan;
 	// Walk back from misses and explicit setup requests. A miss may read what an indirect prerequisite
@@ -234,7 +233,7 @@ export function schedulePlan(
 	const keyed = new Set<Unit>();
 	for (const unit of [...units].reverse())
 		if (
-			unit.digest !== null &&
+			(unit.digest !== null || keyedBypass.has(unit)) &&
 			(unit.task.cache || [...keyed].some((each) => unitProducers.get(each)!.has(unit.task.name)))
 		)
 			keyed.add(unit);

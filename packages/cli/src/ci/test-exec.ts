@@ -51,10 +51,8 @@ import {
 	scheduler,
 } from "./test-scheduler";
 import { batchReports, summarize } from "./test-summary";
-import type { RootFile, TestIO, TestOptions, Unit } from "./test-types";
+import type { TestIO, TestOptions, Unit } from "./test-types";
 import { explicitWorkers } from "./workers";
-
-export type { RootFile, TestIO, TestOptions };
 
 /** Whether anything under `top` matches `output`, a path pattern. */
 const present = (top: string, output: string) =>
@@ -290,7 +288,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (explained !== undefined) return 0;
 	const { hits, remoteCache } = await lookupPasses(top, manifest, policy, cache, keys?.cached ?? [], io);
 
-	const graph = schedulePlan(options, plan, hits);
+	const graph = schedulePlan(options, plan, hits, keys?.keyedBypass);
 	const { keyed, omitSetup, scheduled } = graph;
 	// Each unit's environment: the caller's, or for a keyed unit only the variables its digest names or that carry
 	// no result, so a flag such as RUSTFLAGS never reaches a task whose pass is replayed without it.

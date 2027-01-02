@@ -5,7 +5,7 @@ import { parseQuestManifest } from "@kixel-ai/quest-core/manifest-parse";
 import * as fc from "fast-check";
 import { gate } from "../src/ci/gate";
 import { planBatch } from "../src/ci/test-batch";
-import { schedulePlan, type Unit } from "../src/ci/test-plan";
+import { schedulePlan } from "../src/ci/test-plan";
 import {
 	abort,
 	admit,
@@ -17,6 +17,7 @@ import {
 	release,
 	scheduler,
 } from "../src/ci/test-scheduler";
+import type { Unit } from "../src/ci/test-types";
 import * as signals from "../src/sys/interrupt";
 import { admittedEnv } from "./gate-shared";
 import { posix, repository, runIn, task } from "./test-shared";

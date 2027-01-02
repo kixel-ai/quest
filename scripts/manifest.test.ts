@@ -180,6 +180,114 @@ test("test-server-packages skips quest and docs edits while selecting every file
 	expect(e2e.picked("packages/cli/test/cli.test.ts")).toBe(false);
 });
 
+/**
+ * Dynamic repo-root and escaping-template readers explicitly audited in `unit_scope = "package"` tests, with the
+ * concrete repository paths each dynamic expression reads (every one verified to be keyed below). Adding a new
+ * dynamic root read or escaping template anywhere else fails closed.
+ */
+const AUDITED_DYNAMIC_ROOT_READERS: Record<string, readonly string[]> = {
+	"packages/cli/test/skills.test.ts": [
+		".claude/skills/quest-start/SKILL.md",
+		".agents/skills/quest-start/SKILL.md",
+		"VISION.md",
+	],
+	"packages/cli/test/test-mise.test.ts": ["mise.toml", "mise.lock"],
+	"packages/cli/test/task-cache.test.ts": ["nix/mk-flake.nix", "nix/mbx-shell-hook.sh"],
+	"packages/cli/test/review-record.test.ts": ["packages/cli/assets/CONTEXT.md"],
+	"packages/server/scripts/check-skew.ts": ["packages/server/src/wire.ts", "packages/server/test/wire/shared.ts"],
+	"packages/server/test/prices.test.ts": ["justfile"],
+	"packages/server/test/skew.test.ts": ["packages/server/src/wire.ts", "packages/server/test/wire/shared.ts"],
+	"packages/server/test/http-skew.test.ts": ["packages/server/src/wire.ts", "packages/server/test/wire/shared.ts"],
+	"tests/e2e/schema.test.ts": ["bunfig.toml"],
+};
+
+function auditExternalReads(
+	label: string,
+	file: string,
+	text: string,
+	memberDir: string,
+	memberDirs: readonly string[],
+	keyed: (path: string, mode: string) => boolean,
+): string[] {
+	const missing: string[] = [];
+	const fileDir = dirname(join(root, file));
+	const audited = AUDITED_DYNAMIC_ROOT_READERS[file];
+	let sawDynamicRoot = false;
+	const checkTarget = (raw: string, baseDir = fileDir) => {
+		const full = resolve(baseDir, raw);
+		const rel = relative(root, full).split(sep).join("/");
+		if (rel.startsWith("../") || rel === ".." || rel === ".tmp" || rel.startsWith(".tmp/")) return;
+		if (rel === "") {
+			sawDynamicRoot = true;
+			if (audited === undefined) missing.push(`${label} (${file}) resolves the repo root without an audited entry`);
+			return;
+		}
+		if (rel === memberDir || rel.startsWith(`${memberDir}/`)) return;
+		if (!existsSync(full)) return;
+		if (statSync(full).isDirectory()) {
+			if (memberDirs.some((dir) => dir === rel || dir.startsWith(`${rel}/`))) return;
+			const probe = listed.find((each) => each.startsWith(`${rel}/`));
+			if (probe && !keyed(probe, "100644")) missing.push(`${label} (${file}) references ${rel}/, which is not keyed`);
+			return;
+		}
+		if (!keyed(rel, "100644")) missing.push(`${label} (${file}) references ${rel}, which is not keyed`);
+	};
+
+	// Track variables initialized to the repository root so `join(ROOT, "foo")` is checked even in audited files.
+	const rootVars = new Set<string>();
+	for (const match of text.matchAll(
+		/\b(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:fileURLToPath\(\s*new URL\(\s*["'`]([^"'`${}]+)["'`]\s*,\s*import\.meta\.url\s*\)\s*\)|(?:join|resolve)\(\s*import\.meta\.(?:dir|dirname)\s*,\s*["'`]([^"'`${}]+)["'`]\s*\))/g,
+	)) {
+		const raw = match[2] ?? match[3]!;
+		const rel = relative(root, resolve(fileDir, raw)).split(sep).join("/");
+		if (rel === "") rootVars.add(match[1]!);
+	}
+	for (const varName of rootVars) {
+		const call = new RegExp(`\\b(?:join|resolve)\\(\\s*${varName}\\s*,\\s*([^\\n)]+)\\)`, "g");
+		for (const match of text.matchAll(call)) {
+			const rest = match[1]!.trim();
+			const literal = /^["'`]([^"'`${}]+)["'`]$/.exec(rest);
+			if (literal !== null) checkTarget(literal[1]!, root);
+			else {
+				sawDynamicRoot = true;
+				if (audited === undefined)
+					missing.push(`${label} (${file}) joins dynamic path onto ${varName} without an audited entry`);
+			}
+		}
+	}
+
+	// Literal `new URL("...", import.meta.url)` and `join/resolve(import.meta.dir[name], "...")`.
+	for (const match of text.matchAll(/new URL\(\s*["'`]([^"'`${}]+)["'`]\s*,\s*import\.meta\.url\s*\)/g))
+		checkTarget(match[1]!);
+	for (const match of text.matchAll(
+		/(?:join|resolve)\(\s*import\.meta\.(?:dir|dirname)\s*,\s*["'`]([^"'`${}]+)["'`](?:\s*,\s*["'`]([^"'`${}]+)["'`])?\s*\)/g,
+	))
+		checkTarget(match[2] ? posix.join(match[1]!, match[2]!) : match[1]!);
+
+	// Interpolated template literals escaping the package directory fail closed unless explicitly audited.
+	for (const match of text.matchAll(
+		/(?:new URL\(\s*`([^`]*\$\{[^`]*?)`\s*,\s*import\.meta\.url\s*\)|(?:join|resolve)\(\s*import\.meta\.(?:dir|dirname)\s*,\s*`([^`]*\$\{[^`]*?)`)/g,
+	)) {
+		const template = match[1] ?? match[2]!;
+		const prefix = template.slice(0, template.indexOf("${"));
+		const resolvedPrefix = relative(root, resolve(fileDir, prefix || "."))
+			.split(sep)
+			.join("/");
+		if (resolvedPrefix === memberDir || resolvedPrefix.startsWith(`${memberDir}/`)) continue;
+		sawDynamicRoot = true;
+		if (audited === undefined)
+			missing.push(`${label} (${file}) uses escaping template \`${template}\` without an audited entry`);
+	}
+
+	if (sawDynamicRoot && audited !== undefined) {
+		for (const path of audited)
+			if (!keyed(path, "100644")) missing.push(`${label} (${file}) audited root read ${path} is not keyed`);
+	}
+	if (/\b(?:spawn|spawnSync|execFile|execFileSync)\(\s*["']just["']/.test(text) && !keyed("justfile", "100644"))
+		missing.push(`${label} (${file}) runs just, but justfile is not keyed`);
+	return missing;
+}
+
 test("every repo file referenced outside its package by a unit_scope = package test is keyed", () => {
 	const missing: string[] = [];
 	for (const task of manifest.tasks) {
@@ -194,38 +302,64 @@ test("every repo file referenced outside its package by a unit_scope = package t
 			const runner = /\bbun\s+([^\s]+\.ts)\b/.exec(pkgJson.scripts?.test ?? "")?.[1];
 			if (runner && !runner.startsWith(`${member.dir}/`) && !keyed(runner, "100644"))
 				missing.push(`${task.name}:${member.name} test script runs ${runner}, which is not keyed`);
-			const files = listed.filter((path) => path.startsWith(`${member.dir}/`) && /\.(?:ts|js|mjs)$/.test(path));
+			const files = listed.filter(
+				(path) => path.startsWith(`${member.dir}/`) && /\.(?:ts|js|mjs)$/.test(path) && existsSync(join(root, path)),
+			);
 			for (const file of files) {
 				const text = readFileSync(join(root, file), "utf8");
-				const fileDir = dirname(join(root, file));
-				const checkTarget = (raw: string) => {
-					const full = resolve(fileDir, raw);
-					const rel = relative(root, full).split(sep).join("/");
-					if (rel === "" || rel.startsWith("../") || rel === ".." || rel === ".tmp" || rel.startsWith(".tmp/")) return;
-					if (rel === member.dir || rel.startsWith(`${member.dir}/`)) return;
-					if (!existsSync(full)) return;
-					if (statSync(full).isDirectory()) {
-						if (member.dirs.some((dir) => dir === rel || dir.startsWith(`${rel}/`))) return;
-						const probe = listed.find((each) => each.startsWith(`${rel}/`));
-						if (probe && !keyed(probe, "100644"))
-							missing.push(`${task.name}:${member.name} (${file}) references ${rel}/, which is not keyed`);
-						return;
-					}
-					if (!keyed(rel, "100644"))
-						missing.push(`${task.name}:${member.name} (${file}) references ${rel}, which is not keyed`);
-				};
-				for (const match of text.matchAll(/new URL\(\s*["'`]([^"'`${}]+)["'`]\s*,\s*import\.meta\.url\s*\)/g))
-					checkTarget(match[1]!);
-				for (const match of text.matchAll(
-					/(?:join|resolve)\(\s*import\.meta\.(?:dir|dirname)\s*,\s*["'`]([^"'`${}]+)["'`](?:\s*,\s*["'`]([^"'`${}]+)["'`])?\s*\)/g,
-				))
-					checkTarget(match[2] ? posix.join(match[1]!, match[2]!) : match[1]!);
-				if (/\b(?:spawn|spawnSync|execFile|execFileSync)\(\s*["']just["']/.test(text) && !keyed("justfile", "100644"))
-					missing.push(`${task.name}:${member.name} (${file}) runs just, but justfile is not keyed`);
+				missing.push(...auditExternalReads(`${task.name}:${member.name}`, file, text, member.dir, member.dirs, keyed));
 			}
 		}
 	}
 	expect(missing).toEqual([]);
+});
+
+test("the repo-root read guard catches undeclared ROOT joins, new root variables, and escaping templates", () => {
+	const cli = unitOf("test-packages", "@kixel-ai/quest-cli");
+	const skills = readFileSync(join(root, "packages/cli/test/skills.test.ts"), "utf8");
+	// Adding an undeclared literal root read inside an audited file fails immediately.
+	expect(
+		auditExternalReads(
+			"cli",
+			"packages/cli/test/skills.test.ts",
+			`${skills}\nreadFileSync(join(ROOT, "SETUP.md"), "utf8");\n`,
+			cli.member.dir,
+			cli.member.dirs,
+			cli.keyed,
+		),
+	).toContain("cli (packages/cli/test/skills.test.ts) references SETUP.md, which is not keyed");
+	expect(
+		auditExternalReads(
+			"cli",
+			"packages/cli/test/skills.test.ts",
+			`${skills}\nreadFileSync(join(ROOT, "README.md"), "utf8");\n`,
+			cli.member.dir,
+			cli.member.dirs,
+			cli.keyed,
+		),
+	).toContain("cli (packages/cli/test/skills.test.ts) references README.md, which is not keyed");
+	// A new unreviewed repo-root variable or escaping template fails closed.
+	expect(
+		auditExternalReads(
+			"cli",
+			"packages/cli/test/new.test.ts",
+			'const ROOT = join(import.meta.dirname, "../../..");\nreadFileSync(join(ROOT, x));\n',
+			cli.member.dir,
+			cli.member.dirs,
+			cli.keyed,
+		).length,
+	).toBeGreaterThan(0);
+	expect(
+		auditExternalReads(
+			"cli",
+			"packages/cli/test/new.test.ts",
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: synthetic source code passed to the static guard
+			"readFileSync(new URL(`../../../docs/${name}`, import.meta.url));\n",
+			cli.member.dir,
+			cli.member.dirs,
+			cli.keyed,
+		).length,
+	).toBeGreaterThan(0);
 });
 
 test("packages/cli/src/ci/test-*.ts forms an acyclic import graph (including type-only imports)", () => {

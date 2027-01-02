@@ -165,12 +165,13 @@ function targetHasLocalPath(top: string, value: string): boolean {
 function portableCodegenOption(option: string): boolean {
 	const linkArg = /^link-arg=(.*)$/.exec(option)?.[1];
 	if (linkArg !== undefined) {
-		// `-l:name` names a file, so only a bare library name passes.
+		// `-l:name` names a file and `-fuse-ld=/path` names a path, so only bare names pass.
 		if (/^-l[\w+.-]+$/.test(linkArg)) return true;
+		if (/^-fuse-ld=(?:bfd|gold|lld|mold)$/.test(linkArg)) return true;
 		const linker = /^-Wl,--([\w-]+)$/.exec(linkArg)?.[1];
 		return linker !== undefined && OPERAND_FREE_LINKER_SWITCHES.has(linker);
 	}
-	return /^(?:opt-level=(?:0|1|2|3|s|z)|debuginfo=(?:0|1|2|none|limited|full|line-directives-only|line-tables-only)|(?:debug-assertions|overflow-checks|force-frame-pointers)(?:=(?:y|n|yes|no|on|off|true|false))?|panic=(?:unwind|abort)|lto(?:=(?:y|n|yes|no|on|off|true|false|thin|fat))?|codegen-units=[1-9]\d*|strip=(?:none|debuginfo|symbols)|instrument-coverage(?:=(?:y|n|yes|no|on|off|true|false|all|except-unused-generics|except-unused-functions))?|target-feature=[+-][\w-]+(?:,[+-][\w-]+)*)$/.test(
+	return /^(?:opt-level=(?:0|1|2|3|s|z)|debuginfo=(?:0|1|2|none|limited|full|line-directives-only|line-tables-only)|split-debuginfo=(?:off|packed|unpacked)|relocation-model=(?:static|pic|pie|dynamic-no-pic|ropi|rwpi|ropi-rwpi|default)|symbol-mangling-version=(?:legacy|v0)|(?:debug-assertions|overflow-checks|force-frame-pointers)(?:=(?:y|n|yes|no|on|off|true|false))?|panic=(?:unwind|abort)|lto(?:=(?:y|n|yes|no|on|off|true|false|thin|fat))?|codegen-units=[1-9]\d*|strip=(?:none|debuginfo|symbols)|instrument-coverage(?:=(?:y|n|yes|no|on|off|true|false|all|except-unused-generics|except-unused-functions))?|target-cpu=(?!native$)[\w-]+|target-feature=[+-][\w-]+(?:,[+-][\w-]+)*)$/.test(
 		option,
 	);
 }
@@ -274,7 +275,7 @@ export function cargoEnvInputs(top: string, env: NodeJS.ProcessEnv): { uncached:
 			name === "RUSTDOCFLAGS" ||
 			name === "CARGO_BUILD_RUSTFLAGS" ||
 			name === "CARGO_BUILD_RUSTDOCFLAGS" ||
-			/^CARGO_TARGET_.+_RUST(?:DOC)?FLAGS$/.test(name)
+			/^CARGO_(?:TARGET|PROFILE)_.+_RUST(?:DOC)?FLAGS$/.test(name)
 		) {
 			if (!portableCompilerFlags(value)) return NON_PORTABLE_ENV;
 			continue;

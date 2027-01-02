@@ -16,7 +16,8 @@ import {
 } from "@kixel-ai/quest-protocol/task-cache";
 import { unitNameSegment } from "@kixel-ai/quest-protocol/unit-name";
 import type { gate } from "../src/ci/gate";
-import { test as questTest, type TestOptions } from "../src/ci/test-exec";
+import { test as questTest } from "../src/ci/test-exec";
+import type { TestOptions } from "../src/ci/test-types";
 import { follow, requested, signalGroup } from "../src/sys/interrupt";
 import { pathExecutable } from "../src/sys/program";
 import { initRepository, tempDir } from "./fixture";

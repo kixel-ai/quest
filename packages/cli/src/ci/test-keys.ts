@@ -262,6 +262,7 @@ export function testKeys(
 	};
 	const digests = new Map<Unit, string | null>();
 	const cached: Unit[][] = [];
+	const keyedBypass = new Set<Unit>();
 	for (const group of cacheGroups) {
 		const key = digestOf(group, tree.files, digests);
 		for (const unit of group) {
@@ -284,7 +285,12 @@ export function testKeys(
 		}
 		if (!task.cache) continue;
 		if ("uncached" in key) {
-			for (const unit of group) io.stderr(`quest: ${unit.name} is not cached, since ${key.uncached}\n`);
+			for (const unit of group) {
+				io.stderr(`quest: ${unit.name} is not cached, since ${key.uncached}\n`);
+				// Preserve the captured shell + caller overrides when caching is bypassed (e.g. non-portable RUSTFLAGS),
+				// so the unkeyed shell delta does not clobber caller flags while pass lookup and upload stay disabled.
+				if (shells.has(shellOf(task)!)) keyedBypass.add(unit);
+			}
 			continue;
 		}
 		cached.push(group);
@@ -305,7 +311,7 @@ export function testKeys(
 		return null;
 	};
 
-	return { cached, current: () => current(top, tree), changedSince };
+	return { cached, keyedBypass, current: () => current(top, tree), changedSince };
 }
 /**
  * The working tree as it stands, for checking a batch's passes against the digests the run's start read: each
