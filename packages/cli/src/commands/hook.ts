@@ -9,8 +9,9 @@ export function registerHook(cli: Cli): void {
 		.command("hook")
 		.summary("Handle a Claude Code, Codex, or Antigravity hook event `quest setup` installed, read on stdin")
 		.description(
-			"Handle a hook event quest setup installed, whose JSON arrives on stdin, in a repository whose root " +
-				"AGENTS.md or CLAUDE.md has a line starting with `Quests: ` or naming `quest context`. Agents run it; you do not need to.\n\n" +
+			"Handle a hook event quest setup installed, whose JSON arrives on stdin. Claude Code and Codex handle " +
+				"quest records route in any directory. Context and session records require a root AGENTS.md or CLAUDE.md " +
+				"with a line starting with `Quests: ` or naming `quest context`. Agents run this command automatically.\n\n" +
 				"SessionStart and SubagentStart add quest context. PreToolUse denies calls that break a checked " +
 				"rule, naming it. For actions such as external GitHub writes, prefix the command with QUEST_USER_ASKED=1 only when the user asked. " +
 				"Stop and SubagentStop hold a Claude Code turn while its gated commands, quest test, or quest wait run in the " +

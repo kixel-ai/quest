@@ -8,7 +8,7 @@ import { emptiedEpics, move, remove } from "@kixel-ai/quest-core/edit";
 import { openPullRequests } from "@kixel-ai/quest-github/claims";
 import { GitHub, type GitHubDependencies } from "@kixel-ai/quest-github/client";
 import { main } from "../src/main";
-import { EPIC_README, initRepository, M0_README, ROOT_README, Tree, TWO, tempDir } from "./fixture";
+import { EPIC_README, initRepository, M0_README, REFERENCE_WARNING, ROOT_README, Tree, TWO, tempDir } from "./fixture";
 
 function git(dir: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -721,7 +721,11 @@ describe("quest check --fix", () => {
 			expect((await quest(tree, "check")).code).toBe(1);
 
 			const out = await quest(tree, "check", "--fix");
-			expect(out).toEqual({ code: 0, stdout: "M quest/m0/epic/three.md\nquest: 5 documents ok\n", stderr: "" });
+			expect(out).toEqual({
+				code: 0,
+				stdout: "M quest/m0/epic/three.md\nquest: 5 documents ok\n",
+				stderr: REFERENCE_WARNING,
+			});
 			expect(tree.read("quest/m0/epic/three.md").replaceAll("\r\n", "\n")).toBe(
 				"# [S] Three\n\n## Goal\n\nMore.\n\n## Related\n\n- [Two](/quest/m0/epic/two.md) - similar\n",
 			);
@@ -730,7 +734,7 @@ describe("quest check --fix", () => {
 			expect(await quest(tree, "check", "--fix")).toEqual({
 				code: 0,
 				stdout: "quest: 5 documents ok\n",
-				stderr: "",
+				stderr: REFERENCE_WARNING,
 			});
 		});
 	}
@@ -742,7 +746,7 @@ describe("quest check --fix", () => {
 		expect(await quest(tree, "check", "--fix")).toEqual({
 			code: 0,
 			stdout: "M quest/m0/epic/two.md\nquest: 5 documents ok\n",
-			stderr: "",
+			stderr: REFERENCE_WARNING,
 		});
 		expect(tree.read("quest/m0/epic/two.md")).toBe(`${TWO}\n## Waiting\n\n- Maintainer: pick the name\n`);
 	});
@@ -818,7 +822,7 @@ describe("quest check --fix", () => {
 		expect(await quest(tree, "check", "--fix")).toEqual({
 			code: 0,
 			stdout: "M quest/m0/epic/three.md\nquest: 6 documents ok\n",
-			stderr: "",
+			stderr: REFERENCE_WARNING,
 		});
 		expect(tree.read("quest/m0/epic/three.md").replaceAll("\r\n", "\n")).toBe(THREE);
 	});
@@ -840,7 +844,7 @@ describe("quest check --fix", () => {
 		expect(await quest(tree, "check", "--fix")).toEqual({
 			code: 0,
 			stdout: "M quest/m0/epic/two.md\nquest: 6 documents ok\n",
-			stderr: "",
+			stderr: REFERENCE_WARNING,
 		});
 		expect(tree.read("quest/m0/epic/two.md").replaceAll("\r\n", "\n")).toBe(TWO);
 	});
@@ -909,7 +913,7 @@ describe("quest check --fix", () => {
 		expect(await quest(tree, "check", "--fix")).toEqual({
 			code: 0,
 			stdout: "M quest/README.md\nM quest/m0/README.md\nM quest/m0/epic/README.md\nquest: 5 documents ok\n",
-			stderr: "",
+			stderr: REFERENCE_WARNING,
 		});
 		expect(tree.read("quest/README.md")).toBe(ROOT_README);
 		expect(tree.read("quest/m0/README.md")).toBe(M0_README);

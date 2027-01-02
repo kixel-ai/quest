@@ -22,15 +22,19 @@ import { WaitTimeout } from "../src/pr/wait";
 import { ReviewOutageError } from "../src/review/errors";
 import { GitError } from "../src/sys/git";
 import { cli as run2 } from "./claim-fakes";
-import { described, ONE, run, Tree, tempDir } from "./fixture";
+import { described, ONE, REFERENCE_WARNING, run, Tree, tempDir } from "./fixture";
 
 afterEach(() => {
 	mock.restore();
 	unstubAllEnvs();
 });
 
-test("check reports the document count", async () => {
-	expect(await Tree.baseline().run("check")).toEqual({ code: 0, stdout: "quest: 5 documents ok\n", stderr: "" });
+test("check reports the document count and warns on a bare quest tree", async () => {
+	expect(await Tree.baseline().run("check")).toEqual({
+		code: 0,
+		stdout: "quest: 5 documents ok\n",
+		stderr: REFERENCE_WARNING,
+	});
 });
 
 test("check prints findings on stderr and fails", async () => {
@@ -88,7 +92,7 @@ test("a document that is not UTF-8 is an error", async () => {
 	writeFileSync(join(tree.path, "quest/m0/epic/one.md"), Buffer.from([0x23, 0x20, 0xff, 0x0a]));
 	const out = await tree.run("check");
 	expect(out.code).toBe(1);
-	expect(out.stderr).toMatch(/^quest: reading quest\/m0\/epic\/one\.md: /);
+	expect(out.stderr).toStartWith(`${REFERENCE_WARNING}quest: reading quest/m0/epic/one.md: `);
 });
 
 test("schema lists the commands that print JSON, and describes what one prints", async () => {

@@ -1,10 +1,8 @@
 // Claude Code's hooks and settings.
 
 import { join } from "node:path";
-import { type ScriptSyntax, simpleCommands } from "@kixel-ai/quest-core/command";
-import { programName, questCommand, shellScript, shellScriptSyntax, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { callSyntax } from "../rules";
-import { home, SESSION } from "./shared";
+import { home, routeCalls, SESSION } from "./shared";
 import type { HookEntry, HookInput } from "./types";
 
 // Claude Code caps SessionEnd at 60 seconds, and defaults each hook to 1.5 seconds.
@@ -71,7 +69,11 @@ export function claudeRoute(value: Partial<HookInput>) {
 	if (value.tool_name !== "Bash" && value.tool_name !== "PowerShell") return undefined;
 	if (!session || typeof command !== "string") return undefined;
 	const syntax = callSyntax(value.tool_name);
-	const ends = routeCalls(command, syntax);
+	const ends = routeCalls(command, syntax).flatMap(({ argv, end }) => {
+		const stop = argv.indexOf("--");
+		const options = stop === -1 ? argv : argv.slice(0, stop);
+		return options.some((arg) => arg === "--help" || arg === "-h") ? [] : [end];
+	});
 	if (!ends.length) return undefined;
 	if (ends.includes(null))
 		return {
@@ -84,21 +86,4 @@ export function claudeRoute(value: Partial<HookInput>) {
 		.sort((a, b) => b - a)
 		.reduce((line, end) => line.slice(0, end) + argument + line.slice(end), command);
 	return { updatedInput: { ...input, command: rewritten } };
-}
-
-/** Where the arguments of each `quest records route` that `line` runs end, null for one in an `sh -c` script. */
-export function routeCalls(line: string, syntax: ScriptSyntax): (number | null)[] {
-	const found: (number | null)[] = [];
-	for (const simple of simpleCommands(line, syntax)) {
-		const { argv } = unwrap(simple.argv);
-		const script = shellScript(argv);
-		if (script !== undefined) found.push(...routeCalls(script, shellScriptSyntax(argv)).map(() => null));
-		if (programName(argv[0] ?? "") !== "quest") continue;
-		const end = argv.indexOf("--");
-		const options = end === -1 ? argv : argv.slice(0, end);
-		if (options.some((arg) => arg === "--help" || arg === "-h")) continue;
-		const [group, action] = questCommand(argv.slice(1));
-		if (group === "records" && action === "route") found.push(simple.end);
-	}
-	return found;
 }

@@ -101,8 +101,10 @@ for every detected agent:
   branch tracking and session records (no added rules).
 
 Offer `quest setup`, explaining that it applies across all repositories the user
-opens (hooks act only in repositories with the `Quests: ` line or one naming
-`` `quest context` ``), and run it with consent. It keeps other settings, warns
+opens, and run it with consent. Context injection and session records require
+the `Quests: ` line or one naming `` `quest context` ``. Claude Code and Codex
+handle `quest records route` in any directory, and Codex's trusted hook saves
+the routing locally before the shell runs. Setup keeps other settings, warns
 if `quest` is not on the agent's `PATH`, and prints what it changed. See
 [Configure your agent](docs/agents.md#configure-your-agent) for the full hook
 reference.

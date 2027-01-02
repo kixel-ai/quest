@@ -207,11 +207,20 @@ Where the environment names sessions of several harnesses, as when one started
 the other, a call outside Claude Code's hook must name its harness, a role recorded
 alone included (`--role coordinating --harness agy`).
 
-Keep the literal `quest records route` prefix in Codex briefs. Codex must trust
-the Quest hooks and support rewriting Bash input with `PreToolUse`. Its hook saves the routing outside the shell sandbox.
-A Codex call the hook did not rewrite fails. `quest setup status` names why:
-Quest's hooks missing or drifted from `hooks.json`, untrusted or modified since
-trusted (re-trust them with `/hooks`), or trust Codex could not report.
+In Codex briefs, give the routing command its own shell call with literal
+arguments. Use single quotes for JSON or paths with spaces. You can use an
+explicit path to Quest, `quest.exe`, or `bun run --silent quest`, and put
+`--root <dir>` or `--root=<dir>` before `records route`. Pipelines, redirects,
+shell scripts, substitutions and double quotes are denied.
+
+Codex must trust the Quest hooks and support rewriting Bash input with
+`PreToolUse`. The hook saves routing outside the shell sandbox, even outside
+a Quest checkout, and replaces the command with a confirmation. If the calling
+checkout has a Quest tree or manifest but lacks the reference in its root
+instructions, the confirmation also explains why session records skip it.
+A Codex call the hook did not rewrite fails. Use `quest setup status` to check
+installation and trust, and `/hooks` in Codex to review modified or untrusted hooks.
+
 In Claude Code, Quest's hook supplies the child ID to the command. Brief a
 routing-capable invocation such as `bun run --silent quest` in the trusted
 Quest checkout or the path to a current installed Quest. In Antigravity,

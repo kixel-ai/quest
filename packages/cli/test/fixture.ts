@@ -71,6 +71,10 @@ export const CACHED_FLAKE = `{\n  nixConfig = {\n    extra-substituters = [ "${N
 
 export { onTestEnd, TODAY, tempDir, template };
 
+/** A bare quest tree has no reference or installed stubs. */
+export const REFERENCE_WARNING =
+	"quest: warning: AGENTS.md and CLAUDE.md: no line starts with `Quests: ` or names `quest context`, so most Quest hooks and session records skip this repository. Run `quest init` to add the reference.\n";
+
 /**
  * Settings for every fixture repository: an identity, no signing, and no
  * automatic maintenance, which would spawn another git after each commit, fetch, or merge.

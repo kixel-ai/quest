@@ -40,7 +40,3 @@ What made #3044 stall is that the hook answers before the line runs, while the o
   - **Compare on real lines.** The old guard was measured over the 1,661 distinct commands on one host's Claude Code transcripts (`~/.claude/projects/**/*.jsonl`) that run `git branch -d`, `git worktree remove`, or a deleting `git push`. Run each through the rules before and after the change, in a temporary repository holding every `quest/*` branch the lines name, with `cd` and `git -C` paths pointed at it, both before and after every check is approved. List what is newly refused and newly allowed, and read the real lines among them. Add random lines for the forms agents rarely write.
   - Cover the six cases, the overrides in POSIX shells and PowerShell, and all three harnesses in `packages/cli/test/rules.test.ts` and `packages/cli/test/hooks-rules.test.ts`.
   - Run `just gate` on Linux, macOS, and Windows. The rules are `agent_rules` paths, so the PR needs a maintainer's pick. Keep the code that approves a deletion under `packages/cli/src/quest/hooks/`, or add its module to `INSTRUCTIONS` in `packages/core/src/paths.ts`, so a later PR cannot loosen it without one.
-
-## Related
-
-- [Intercept Codex routing calls outside referenced checkouts and warn on missing Quests lines](/quest/m0/codex-route-hook-and-reference-check.md) - also edits `packages/cli/src/quest/hooks/dispatch.ts`

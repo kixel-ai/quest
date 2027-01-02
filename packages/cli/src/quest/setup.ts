@@ -225,15 +225,23 @@ export function referenced(repo: Checkout): boolean {
 	);
 }
 
-/**
- * A repository that installs Quest's skills but whose root instructions lost its reference line, without which every
- * hook does nothing and no session there is recorded, neither saying so. An uninstalled one keeps only its quest tree.
- */
+/** A tree or manifest can remain after uninstall. Neither opts the repository into hooks. */
+export function hasQuestFiles(repo: Checkout): boolean {
+	return repo.lstat("quest/README.md") === "file" || repo.lstat("quest.toml") === "file";
+}
+
+const MISSING_REFERENCE =
+	"AGENTS.md and CLAUDE.md: no line starts with `Quests: ` or names `quest context`, so most Quest hooks and session records skip this repository. Run `quest init` to add the reference.";
+
+const hasStubs = (repo: Checkout) => SKILL_DIRS.some((dir) => installedStubs(repo, dir).length > 0);
+
+/** Installed skills require a reference. Without stubs, only warn so an uninstall stays valid. */
 export function referenceFindings(repo: Checkout): string[] {
-	if (referenced(repo) || !SKILL_DIRS.some((dir) => installedStubs(repo, dir).length > 0)) return [];
-	return [
-		"AGENTS.md: no line starts with `Quests: ` or names `quest context`, so Quest's hooks and session records skip this repository; run `quest init`",
-	];
+	return !referenced(repo) && hasStubs(repo) ? [MISSING_REFERENCE] : [];
+}
+
+export function referenceWarning(repo: Checkout): string | null {
+	return hasQuestFiles(repo) && !referenced(repo) && !hasStubs(repo) ? `warning: ${MISSING_REFERENCE}` : null;
 }
 
 /** Missing or invalid skill stubs. Only an explicit init refreshes valid stubs. */

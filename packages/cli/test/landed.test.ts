@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { closingCheck, landed, landingCheck, treeCheck } from "../src/pr/landed";
 import { checkout, REFERENCE_LINE, stubFindings } from "../src/quest/setup";
 import { committedCheckout } from "../src/quest/tree";
-import { initRepository, Tree, TWO, tempDir } from "./fixture";
+import { initRepository, REFERENCE_WARNING, Tree, TWO, tempDir } from "./fixture";
 
 const FINDING = "neither deletes nor edits its quest since main";
 
@@ -33,7 +33,11 @@ test("a quest branch that deletes its quest passes", async () => {
 	// Finishing a quest edits only what it blocked, never its epic's README.
 	tree.remove("quest/m0/epic/one.md").write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nAnother quest.\n");
 	commit(tree, "finish one");
-	expect(await tree.run("check", "--base", "main")).toEqual({ code: 0, stdout: "quest: 4 documents ok\n", stderr: "" });
+	expect(await tree.run("check", "--base", "main")).toEqual({
+		code: 0,
+		stdout: "quest: 4 documents ok\n",
+		stderr: REFERENCE_WARNING,
+	});
 });
 
 test("a quest branch that leaves its quest untouched is a finding", async () => {
@@ -43,7 +47,8 @@ test("a quest branch that leaves its quest untouched is a finding", async () => 
 	const out = await tree.run("check", "--base", "main");
 	expect(out.code).toBe(1);
 	expect(out.stderr).toBe(
-		`quest: quest/m0/epic/one.md: branch quest/m0/epic/one ${FINDING}; a PR that finishes a quest deletes it and ` +
+		REFERENCE_WARNING +
+			`quest: quest/m0/epic/one.md: branch quest/m0/epic/one ${FINDING}; a PR that finishes a quest deletes it and ` +
 			"every link to it, and one that leaves work rewrites it to what remains (`quest guide`, Execution)\n",
 	);
 	// A plain check is unchanged.
@@ -261,7 +266,7 @@ describe("Maintainer waits on quest-import branches", () => {
 		git(tree, "switch", "--quiet", "-c", "quest-import/fold");
 		tree.append("quest/m0/epic/one.md", "\n## Related\n\n- [Two](/quest/m0/epic/two.md) - context\n");
 		const unchanged = await tree.run("check", "--base", "main");
-		expect(unchanged).toEqual({ code: 0, stdout: "quest: 5 documents ok\n", stderr: "" });
+		expect(unchanged).toEqual({ code: 0, stdout: "quest: 5 documents ok\n", stderr: REFERENCE_WARNING });
 		tree.append("quest/m0/epic/two.md", PROSE);
 		const added = await tree.run("check", "--base", "main");
 		expect(added.code).toBe(1);
@@ -310,7 +315,10 @@ describe("findings the merge base already had", () => {
 		tree.write("src.ts", "work\n");
 		commit(tree, "unrelated");
 		const out = await check(tree);
-		expect(out.stderr.split("\n").filter(Boolean)).toEqual([expect.stringContaining(WARNING)]);
+		expect(out.stderr.split("\n").filter(Boolean)).toEqual([
+			REFERENCE_WARNING.trimEnd(),
+			expect.stringContaining(WARNING),
+		]);
 		expect(out).toMatchObject({ code: 0, stdout: "quest: 5 documents add no findings since release\n" });
 		expect((await tree.run("check")).code).toBe(1);
 	});

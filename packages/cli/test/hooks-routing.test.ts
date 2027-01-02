@@ -288,3 +288,131 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 		expect(JSON.parse(run(`quest records route ${invalid}`)).hookSpecificOutput.permissionDecision).toBe("deny");
 	expect(readRole(env, "codex", "child")).toBe("iterating");
 });
+
+test("Codex routes for the caller regardless of checkout, but only warns about skipped Quest repositories", () => {
+	const cwd = checkout(null);
+	const root = join(cwd, "../..");
+	const referenced = checkout(REFERENCE_LINE);
+	const deps = { ...sampled(), codex: true };
+	const plain = "echo 'Quest recorded session routing.'";
+	const skipped =
+		"echo 'Quest recorded session routing. Most hooks and session records skip this checkout until quest init adds the Quests: reference line.'";
+	let session = 0;
+	const check = (
+		cwd: string,
+		executable: string,
+		expected: string,
+		platform: NodeJS.Platform = "linux",
+		tool_name = "Bash",
+	) => {
+		const agent_id = `child-${session++}`;
+		const call = {
+			hook_event_name: "PreToolUse",
+			cwd,
+			session_id: "parent",
+			agent_id,
+			tool_name,
+			tool_input: {
+				command: `  ${executable} records route --size S --entry codex/gpt-6.3-astra/medium  `,
+				description: "Route",
+			},
+		};
+		expect(JSON.parse(hook(call, { ...deps, platform })).hookSpecificOutput).toEqual({
+			hookEventName: "PreToolUse",
+			permissionDecision: "allow",
+			updatedInput: { command: expected, description: "Route" },
+		});
+		expect(readRouting(deps.env, "codex", agent_id)?.picked.model).toBe("gpt-6.3-astra");
+	};
+	check(tempDir(), "quest", plain);
+	const source = tempDir();
+	writeFileSync(join(source, "quest.toml"), "");
+	writeFileSync(join(source, "CLAUDE.md"), REFERENCE_LINE);
+	check(source, "quest", plain);
+	check(tempDir(), `quest --root '${referenced}'`, plain);
+	check(cwd, "quest.exe --root=.", plain);
+	for (const executable of [
+		"/home/user/.nix-profile/bin/quest",
+		"~/.nix-profile/bin/quest",
+		"bun run --silent quest --root 'path with ; # inside'",
+	])
+		check(referenced, executable, plain);
+	mkdirSync(join(root, "quest"));
+	writeFileSync(join(root, "quest/README.md"), "# Quests");
+	check(cwd, "quest", skipped);
+	check(cwd, `quest --root '${referenced}'`, skipped);
+	rmSync(join(root, "quest/README.md"));
+	writeFileSync(join(root, "quest.toml"), "");
+	check(cwd, "C:\\tools\\QUEST.EXE --root C:\\src", skipped, "win32");
+	check(cwd, "quest.exe --root=C:\\src", skipped, "linux", "PowerShell");
+	expect(readRouting(deps.env, "codex", "parent")).toBeNull();
+	expect(hook({ hook_event_name: "SessionStart", cwd }, deps)).toBe("");
+});
+
+test.each(["linux", "win32"] as const)("Codex denies every compound route without saving on %s", (platform) => {
+	const cwd = checkout(null);
+	const deps = { ...sampled(), codex: true, platform };
+	const run = (command: string) =>
+		hook(
+			{
+				hook_event_name: "PreToolUse",
+				cwd,
+				session_id: "child",
+				tool_name: "Bash",
+				tool_input: { command },
+			},
+			deps,
+		);
+	for (const executable of ["quest", "bun run --silent quest --root .", "bin/quest.exe --root=repo"]) {
+		const route = `${executable} records route --role implementing`;
+		for (const command of [
+			`echo before && ${route}`,
+			`${route}; echo after`,
+			`${route}\n${route}`,
+			`${route} || echo failed`,
+			`echo before | ${route}`,
+			`${route} | cat`,
+			`${route} 2>&1`,
+			`>out ${route}`,
+			`${route} # ignored`,
+			`(${route})`,
+			`sh -c '${route}'`,
+			`bash -lc '${route}'`,
+			`pwsh -Command '${route}'`,
+			`echo "$(${route})"`,
+			`env TEST=value ${route}`,
+			`${route} --help`,
+			`${route} --role $(echo planning)`,
+			`${route} --role $role`,
+			`${route} --role "$role"`,
+			`${route} --role "planning"`,
+			`${route} --role 'plan'ning`,
+			`${route} --role plan* `,
+			`${route} --role 'planning`,
+		]) {
+			expect(JSON.parse(run(command)).hookSpecificOutput, command).toMatchObject({ permissionDecision: "deny" });
+		}
+		expect(run(`echo ${route}`)).toBe("");
+		expect(run(`echo '${route}'`)).toBe("");
+	}
+	for (const prefix of [
+		"quest --root=",
+		"quest --root ''",
+		"quest --root ~/repo",
+		"quest --root $path",
+		"quest --root $(pwd)",
+		'"bin/quest"',
+		'quest --root "repo"',
+		"quest --root a'b'",
+	]) {
+		const command = `${prefix} records route --role implementing`;
+		expect(JSON.parse(run(command)).hookSpecificOutput.permissionDecision, command).toBe("deny");
+	}
+	if (platform === "win32") {
+		for (const prefix of ["& 'C:\\Program Files\\Quest\\quest.exe'", "quest --root @paths", "$out = quest"])
+			expect(JSON.parse(run(`${prefix} records route --role planning`)).hookSpecificOutput.permissionDecision).toBe(
+				"deny",
+			);
+	}
+	expect(readRole(deps.env, "codex", "child")).toBeNull();
+});

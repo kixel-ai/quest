@@ -17,7 +17,7 @@ import { hook, LOADED_NOTE } from "../src/quest/hooks/dispatch";
 import { CONTEXT_LIMIT } from "../src/quest/hooks/shared";
 import { checkout, init, REFERENCE_LINE, stubFindings, uninstall } from "../src/quest/setup";
 import { CONTEXT, SKILLS } from "../src/quest/skills";
-import { run, tempDir } from "./fixture";
+import { REFERENCE_WARNING, run, tempDir } from "./fixture";
 
 const read = (dir: string, path: string) => readFileSync(join(dir, path), "utf8");
 const isFile = (dir: string, path: string) => existsSync(join(dir, path)) && lstatSync(join(dir, path)).isFile();
@@ -522,12 +522,28 @@ test("quest check reports stubs from a relative root", async () => {
 	init(dir);
 	expect((await checked()).code).toBe(0);
 
-	// Losing the reference silences every hook and session record, so the check says so, unless a line still names it. An uninstalled repository, with no stubs, passes.
+	// With installed stubs the missing reference is an error, without them it is only a warning.
 	write(dir, "AGENTS.md", "Load `quest context` first.\n");
-	expect((await checked()).code).toBe(0);
+	expect(await checked()).toMatchObject({ code: 0, stderr: "" });
 	write(dir, "AGENTS.md", "Follow the rules in quest/README.md.\n");
 	const lost = await checked();
 	expect(lost.code).toBe(1);
-	expect(lost.stderr).toContain("so Quest's hooks and session records skip this repository");
-	expect((await checked("--no-stubs")).code).toBe(0);
+	expect(lost.stderr).toContain("so most Quest hooks and session records skip this repository");
+	expect(lost.stderr).not.toContain("warning:");
+	expect(await checked("--no-stubs")).toMatchObject({ code: 0, stderr: "" });
+	uninstall(dir);
+	expect(await checked()).toMatchObject({ code: 0, stderr: REFERENCE_WARNING });
+	expect(await checked("--no-stubs")).toMatchObject({ code: 0, stderr: "" });
+});
+
+test("a manifest without a tree still warns about a missing reference before the scan error", async () => {
+	const dir = tempDir();
+	mkdirSync(join(dir, ".git"));
+	write(dir, "quest.toml", "");
+	const checked = () => run("--root", dir, "check");
+	const out = await checked();
+	expect(out.code).toBe(1);
+	expect(out.stderr).toStartWith(`${REFERENCE_WARNING}quest: scanning `);
+	write(dir, "CLAUDE.md", "Load `quest context` first.\n");
+	expect((await checked()).stderr).toStartWith("quest: scanning ");
 });

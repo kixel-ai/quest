@@ -2,7 +2,9 @@
 
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { type ScriptSyntax, simpleCommands } from "@kixel-ai/quest-core/command";
 import type { Repository } from "@kixel-ai/quest-core/forge";
+import { programName, questCommand, shellScript, shellScriptSyntax, unwrap } from "@kixel-ai/quest-core/wrappers";
 import { readRemote, remoteRepository } from "../../pr/github";
 import { readStarted, saveStarted } from "../../review/routing";
 import { git } from "../../sys/git";
@@ -22,6 +24,28 @@ export const CONTEXT_LIMIT = 10_000;
 
 /** When a session starts, resumes, or clears, and after compaction, which summarizes earlier output away; a fork already holds the rules. */
 export const SESSION = "startup|resume|clear|compact";
+
+/** A routing invocation after wrappers, its route options, and where Claude can append a session ID.
+ * A script passed to another shell has no insertion point in the original command. */
+interface RouteCall {
+	argv: string[];
+	args: string[];
+	end: number | null;
+}
+
+export function routeCalls(line: string, syntax: ScriptSyntax): RouteCall[] {
+	const found: RouteCall[] = [];
+	for (const simple of simpleCommands(line, syntax)) {
+		const { argv } = unwrap(simple.argv);
+		const script = shellScript(argv);
+		if (script !== undefined)
+			for (const call of routeCalls(script, shellScriptSyntax(argv))) found.push({ ...call, end: null });
+		if (programName(argv[0] ?? "") !== "quest") continue;
+		const [group, action, ...args] = questCommand(argv.slice(1));
+		if (group === "records" && action === "route") found.push({ argv, args, end: simple.end });
+	}
+	return found;
+}
 
 /**
  * The home directory as `env` names it, where Go programs such as agy look: `USERPROFILE` on Windows, even where Git

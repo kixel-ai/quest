@@ -10,16 +10,8 @@ import { languageContext, repositoryContext } from "../context";
 import { attended, broken, callSyntax, pinPush, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";
 import { CONTEXT } from "../skills";
-import { CLAUDE_DELEGATE, CLAUDE_TOOL_CALL, claudeRoute, routeCalls } from "./claude";
-import {
-	CODEX_DELEGATE,
-	CODEX_POLL_RULE,
-	CODEX_TOOL_CALL,
-	codexCaller,
-	codexRoute,
-	questionDenied,
-	reachHead,
-} from "./codex";
+import { CLAUDE_DELEGATE, CLAUDE_TOOL_CALL, claudeRoute } from "./claude";
+import { CODEX_DELEGATE, CODEX_POLL_RULE, CODEX_TOOL_CALL, codexRoute, questionDenied, reachHead } from "./codex";
 import { delegationDenied, keepStart } from "./shared";
 import type { HookDependencies, HookInput } from "./types";
 
@@ -37,8 +29,9 @@ const BLOCK_ON_TASKS =
 
 /**
  * What `quest hook` prints for the Claude Code or Codex hook event in `input`,
- * or "" when it adds nothing, in a repository whose root instructions carry
- * Quest's reference line. SessionStart and SubagentStart add `quest context`
+ * or "" when it adds nothing. Both harnesses handle `quest records route` at
+ * PreToolUse in any directory. In a repository whose root instructions carry
+ * Quest's reference line, SessionStart and SubagentStart add `quest context`
  * to the session's context, so its agents never run the command themselves,
  * and the primary language packs for the manifests at the checkout's root.
  * PreToolUse denies a tool call that breaks a rule `broken` checks, giving the
@@ -153,27 +146,22 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 					return deny(`Cannot check this command: ${error instanceof Error ? error.message : String(error)}`);
 				}
 			}
-			if (inside || reached !== null) {
-				// Both harnesses send the directory the call runs in as `cwd`, a Codex call's own `workdir` included.
-				const { command } = value.tool_input;
-				const shell = value.tool_name === "Bash" || value.tool_name === "PowerShell";
-				if (shell && typeof command === "string") {
-					const pinned = pinPush(command, value.cwd, syntax);
-					const input = pinned ? { ...value.tool_input, command: pinned.command } : value.tool_input;
-					if (deps.codex) {
-						if (pinned && routeCalls(pinned.command, syntax).length)
-							return deny("Give the briefed routing command as one Bash call with literal arguments.");
-						// Codex takes a rewrite only beside an allow, which skips none of its own approvals.
-						return respond(
-							pinned
-								? { permissionDecision: "allow", updatedInput: input }
-								: codexRoute(input, command, codexCaller(value), deps.env, deps.entry),
-						);
-					}
-					if (pinned) return respond(claudeRoute({ ...value, tool_input: input }) ?? { updatedInput: input });
+			// Routing names the caller even outside a Quest checkout. Check the original command before
+			// allowing a pinned push, so a routing call combined with a push is always denied.
+			const { command } = value.tool_input;
+			if ((value.tool_name === "Bash" || value.tool_name === "PowerShell") && typeof command === "string") {
+				if (deps.codex) {
+					const route = codexRoute(value, command, syntax, inside ? null : value.cwd, deps);
+					if (route) return respond(route);
+				}
+				const pinned = inside || reached !== null ? pinPush(command, value.cwd, syntax) : null;
+				if (pinned) {
+					const input = { ...value.tool_input, command: pinned.command };
+					// Codex takes a rewrite only beside an allow, which skips none of its own approvals.
+					if (deps.codex) return respond({ permissionDecision: "allow", updatedInput: input });
+					return respond(claudeRoute({ ...value, tool_input: input }) ?? { updatedInput: input });
 				}
 			}
-			// A call such as `quest --root <checkout> records route` from outside any checkout still names its session.
 			return deps.codex ? respond(undefined) : respond(claudeRoute(value));
 		}
 		// Settings a `quest setup` older than this one wrote still send these, which Quest no longer reads.

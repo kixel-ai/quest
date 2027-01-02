@@ -50,9 +50,10 @@ the standalone installer or a verified Windows ZIP. The agent then runs
 `.agents/skills/` without requiring symbolic links, and one line
 starting with `Quests: ` in your root instructions; reword the rest of that
 line freely. Quest recognizes it by the prefix or by `` `quest context` ``.
-Without either, its hooks and session records skip the repository, which
-`quest check` reports. In Claude
-Code, `quest setup` then loads the rules that line points at into every
+Without either, Quest skips context injection and session records for the
+repository, which `quest check` reports. Claude Code and Codex still handle
+[`quest records route`](routing.md) in any directory.
+In Claude Code, `quest setup` loads the rules that line points at into every
 session from your own settings, so agents never spend a turn on them.
 
 For native Windows installation and removal, see [the Windows guide](windows.md).

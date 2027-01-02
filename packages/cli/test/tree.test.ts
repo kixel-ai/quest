@@ -10,7 +10,7 @@ import { symlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 
 import { collect } from "../src/quest/tree";
-import { ONE, Tree, TWO } from "./fixture";
+import { ONE, REFERENCE_WARNING, Tree, TWO } from "./fixture";
 
 const tree = Tree.baseline;
 
@@ -209,7 +209,7 @@ describe("epics", () => {
 		const t = tree().write("quest/m0/epic.md", ONE);
 		const finding = "quest/m0/epic.md: quest path collides with quest/m0/epic/README.md; rename one of these documents";
 		expect(t.findings()).toEqual([finding]);
-		expect(await t.run("check")).toEqual({ code: 1, stdout: "", stderr: `quest: ${finding}\n` });
+		expect(await t.run("check")).toEqual({ code: 1, stdout: "", stderr: `${REFERENCE_WARNING}quest: ${finding}\n` });
 	});
 
 	// Git cannot hold the epic's `quest/m0/epic/README` branch beside a nested

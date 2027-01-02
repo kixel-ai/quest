@@ -60,6 +60,8 @@ test("PreToolUse gives a leading push its refspec in Claude Code and Codex, and 
 		`${pushed} && quest records route --claude-session 's1'`,
 	);
 	expect(run("git push && quest records route", true).permissionDecision).toBe("deny");
+	expect(run("git push && quest --root . records route --help", true).permissionDecision).toBe("deny");
+	expect(run("quest.exe records route --role implementing && git push", true).permissionDecision).toBe("deny");
 	expect(agyHook(agyInput(root, "run_command", { CommandLine: "git push" }))).toBe("");
 	// On the default branch, every harness denies it until the user asks.
 	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/main"]);

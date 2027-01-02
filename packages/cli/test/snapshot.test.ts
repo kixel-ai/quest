@@ -5,7 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { check, formatFinding } from "@kixel-ai/quest-core/rules";
 import { stubEnv, unstubAllEnvs } from "@kixel-ai/quest-test-support/stubs";
 import { blobCache, checkout, committedSources, parseCommitted, snapshot, TREE_CACHE_LIMIT } from "../src/quest/tree";
-import { configure, GIT_SETTINGS, initRepository, run, Tree, tempDir, template } from "./fixture";
+import { configure, GIT_SETTINGS, initRepository, REFERENCE_WARNING, run, Tree, tempDir, template } from "./fixture";
 
 function git(root: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: "pipe" }).trim();
@@ -263,7 +263,7 @@ describe("checkout submodule links", () => {
 		stubEnv("GIT_INDEX_FILE", join(store, "index"));
 		const result = await run("--root", tree.path, "check");
 		expect(result.stderr).toBe(
-			"quest: quest/m0/epic/one.md:11: link does not resolve: ../../../dependency/nested/missing.md\n",
+			`${REFERENCE_WARNING}quest: quest/m0/epic/one.md:11: link does not resolve: ../../../dependency/nested/missing.md\n`,
 		);
 	});
 

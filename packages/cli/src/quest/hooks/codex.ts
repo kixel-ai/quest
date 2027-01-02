@@ -1,11 +1,14 @@
 // Codex's hooks.
 
+import type { ShellSyntax } from "@kixel-ai/quest-core/command";
 import { reachBranch, readRouting, saveRoute } from "../../review/routing";
 import { git } from "../../sys/git";
+import { checkoutRoot } from "../../sys/path";
 import { type RouteOptions, routeCommand, routeOptions } from "../../telemetry/route-command";
-import { questRoot } from "../rules";
-import { CONTEXT_LIMIT, SESSION } from "./shared";
-import type { HookEntry, HookInput } from "./types";
+import { questRoot, referencesQuest } from "../rules";
+import { checkout, hasQuestFiles } from "../setup";
+import { CONTEXT_LIMIT, routeCalls, SESSION } from "./shared";
+import type { HookDependencies, HookEntry, HookInput } from "./types";
 
 /** The command Codex's rule hooks run, since its SessionStart input does not name the harness. */
 export const CODEX_HOOK_COMMAND = "quest hook --harness codex";
@@ -40,9 +43,6 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 export const CODEX_POLL_RULE =
 	"Codex shell waits: for long-running commands (`quest gate`, builds, tests, `quest review`, `quest wait`), pass a long `yield_time_ms` (`60000`–`300000`) to `write_stdin` inside an `exec` script whose outer yield is at least as long (and loop `write_stdin` inside one `exec` script until the command outputs or exits); never burn separate model turns polling with `yield_time_ms: 1000`.";
 
-/** The session making a tool call. Codex sends a native child's calls with its parent's `session_id` and its own `agent_id`. */
-export const codexCaller = (value: Partial<HookInput>): string | undefined => value.agent_id || value.session_id;
-
 const DELEGATE_QUESTION =
 	'This is a delegated session, whose questions nobody is waiting to answer: a pending one keeps its thread from ever settling. Hand the question back to your caller in your final reply, with a recommendation. If it blocks a PR you hold, run `quest pr hold <pr> --checkpoint "<what blocks it>"` first. If a person has taken over this thread, list numbered choices in your reply and end your turn.';
 
@@ -56,36 +56,61 @@ export function questionDenied(value: Partial<HookInput>, env: NodeJS.ProcessEnv
 	return value.session_id && readRouting(env, "codex", value.session_id) !== null ? DELEGATE_QUESTION : null;
 }
 
+/** The shell reader drops redirections and quote syntax. Require the entire source to spell just the
+ * unwrapped argv, optionally prefixed by the checkout's Bun invocation. Never execute that source. */
+function literalRoute(line: string, argv: string[], syntax: ShellSyntax): boolean {
+	const word = /[ \t]*(?:'([^'\r\n]*)'|((?:~\/)?[\w./:=@+\\-]+))(?=[ \t]|$)/y;
+	const words: string[] = [];
+	let at = 0;
+	for (let match = word.exec(line); match; match = word.exec(line)) {
+		const [, quoted, bare] = match;
+		if (syntax === "posix" ? bare?.includes("\\") : bare?.startsWith("@")) return false;
+		// Only the executable can use the conventional ~/.nix-profile path.
+		if (bare?.startsWith("~/") && words.length !== 0) return false;
+		words.push(quoted ?? bare!);
+		at = word.lastIndex;
+	}
+	if (!/^[ \t]*$/.test(line.slice(at))) return false;
+	if (words[0] === "bun" && words[1] === "run" && words[2] === "--silent") words.splice(0, 3);
+	return words.length === argv.length && words.every((word, i) => word === argv[i]);
+}
+
 /** Handle only the literal routing command. Shell syntax and checkout code stay in the sandbox. */
 export function codexRoute(
-	input: Record<string, unknown>,
+	value: Partial<HookInput>,
 	command: string,
-	session: string | undefined,
-	env: NodeJS.ProcessEnv,
-	entry?: string[],
+	syntax: ShellSyntax,
+	outside: string | null,
+	{ env, entry }: HookDependencies,
 ) {
-	const prefix = /^[ \t]*(?:bun[ \t]+run[ \t]+--silent[ \t]+)?quest[ \t]+records[ \t]+route\b/.exec(command);
-	if (!prefix) return undefined;
 	try {
-		const args = command.slice(prefix[0].length);
-		// Single quotes, as around --json's entry, is literal in the shells Codex runs.
-		const literal = /[ \t]+(?:'([^'\r\n]*)'|([a-zA-Z0-9._/:=@+-]+))(?=[ \t]|$)/g;
-		if (!/^[ \t]*$/.test(args.replace(literal, "")))
-			throw new Error("give the briefed routing command as one Bash call with literal arguments");
+		const [route, more] = routeCalls(command, syntax);
+		if (!route) return undefined;
+		if (more || route.end === null || !literalRoute(command, route.argv, syntax))
+			throw new Error(
+				"Run the routing command alone with literal arguments. Start with quest, its executable path or bun run --silent quest, without other wrappers or assignments.",
+			);
+		const globals = route.argv.slice(1, -route.args.length - 2);
+		if (globals.includes("--root=") || globals.includes("")) throw new Error("--root requires a directory");
+		// A native child shares the parent's session_id and has its own agent_id.
+		const session = value.agent_id || value.session_id;
 		if (typeof session !== "string" || session === "") throw new Error("the Codex hook has no session_id");
 		const parser = routeCommand()
 			.helpOption(false)
 			.exitOverride()
 			.configureOutput({ writeOut: () => {}, writeErr: () => {} })
 			.action(() => {});
-		parser.parse(
-			[...args.matchAll(literal)].map(([, quoted, bare]) => quoted ?? bare!),
-			{ from: "user" },
-		);
+		parser.parse(route.args, { from: "user" });
 		saveRoute(env, "codex", session, routeOptions(parser.opts<RouteOptions>(), "codex"), entry);
+		// Outside Git, checkoutRoot returns cwd even when its instructions already carry the reference.
+		const root = outside === null ? null : checkoutRoot(outside);
+		const skipped = root !== null && hasQuestFiles(checkout(root)) && !referencesQuest(root);
+		const confirmation = skipped
+			? "echo 'Quest recorded session routing. Most hooks and session records skip this checkout until quest init adds the Quests: reference line.'"
+			: "echo 'Quest recorded session routing.'";
 		return {
 			permissionDecision: "allow",
-			updatedInput: { ...input, command: "echo 'Quest recorded session routing.'" },
+			updatedInput: { ...value.tool_input, command: confirmation },
 		};
 	} catch (error) {
 		return {

@@ -39,7 +39,7 @@ import {
 	upstream,
 	worktreeOf,
 } from "./claim-fakes";
-import { configure, EPIC_README, initRepository, Tree, TWO, tempDir } from "./fixture";
+import { configure, EPIC_README, initRepository, REFERENCE_WARNING, Tree, TWO, tempDir } from "./fixture";
 import { KIXEL } from "./kixel-fakes";
 
 describe("start on GitHub", () => {
@@ -1240,7 +1240,11 @@ test("check --issues lists the labeled issues no quest mentions, and fails only 
 		"https://github.com/example/project/issues/5\tpr-merged https://github.com/example/project/pull/9, reopened 2026-12-01T00:00:00Z\tTab here\n";
 	try {
 		const sound = await cli("--root", work, "check", "--issues");
-		expect(sound).toEqual({ code: 0, stdout: expect.stringMatching(/^quest: \d+ documents ok\n/), stderr: "" });
+		expect(sound).toEqual({
+			code: 0,
+			stdout: expect.stringMatching(/^quest: \d+ documents ok\n/),
+			stderr: REFERENCE_WARNING,
+		});
 		expect(sound.stdout).toEndWith(` ok\n${listed}`);
 		appendFileSync(join(work, ONE), "- [gone](/quest/gone.md)\n");
 		expect(await cli("--root", work, "check", "--issues")).toEqual({
@@ -1258,7 +1262,10 @@ test("check --issues lists the labeled issues no quest mentions, and fails only 
 test("check --issues fails off GitHub", async () => {
 	const work = clone(upstream());
 	const { code, stderr } = await cli("--root", work, "check", "--issues");
-	expect([code, stderr]).toEqual([1, "quest: --issues reads GitHub, and origin is not on GitHub\n"]);
+	expect([code, stderr]).toEqual([
+		1,
+		`${REFERENCE_WARNING}quest: --issues reads GitHub, and origin is not on GitHub\n`,
+	]);
 });
 
 test("waiting --check fails rather than skipping drafts off GitHub", async () => {

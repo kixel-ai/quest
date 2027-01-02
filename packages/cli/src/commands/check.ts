@@ -29,7 +29,8 @@ export function registerCheck(cli: Cli): void {
 				"--issues also reads GitHub for open issues labeled quest that no quest here mentions, and prints each one's " +
 				"URL, the PRs it links with their state, and title, tab-separated. It changes nothing, and what it lists fails " +
 				"no check. Fast-forward the checkout first.\n\n" +
-				"A task in quest.toml that asks for the cache but can never use it is a warning, which fails nothing.\n\n" +
+				"Warnings do not fail the check. They flag tasks that request caching but cannot use it, and a " +
+				"missing Quest reference in root instructions when a tree or manifest remains without skill stubs.\n\n" +
 				"Prints the document count when nothing fails, and each finding on stderr. Exits 0 when the tree is " +
 				"sound or --base finds only older mistakes, 1 on any other finding or failure, and 2 for invalid " +
 				"arguments.\n\n" +
@@ -40,7 +41,7 @@ export function registerCheck(cli: Cli): void {
 			"Check new findings since this ref, quest additions on implementation branches, and edits to claimed quests",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
-		.option("--no-stubs", "Skip skill stub validation, and skip the quest.toml check")
+		.option("--no-stubs", "Skip checks of skill stubs, the root Quest reference and quest.toml")
 		.option(
 			"--fix",
 			"First drop links to finished quests and repair misleveled section headings, leaving the edits unstaged",
@@ -55,7 +56,9 @@ export function registerCheck(cli: Cli): void {
 			const { manifestProblems, manifestWarnings, workingTree } = await import("../ci/manifest");
 			const { checkTree, PREEXISTING } = await import("../pr/landed");
 			const { checkoutRoot } = await import("../sys/path");
-			const { referenced, referenceFindings, stubFindings } = await import("../quest/setup");
+			const { checkout, referenced, referenceFindings, referenceWarning, stubFindings } = await import(
+				"../quest/setup"
+			);
 			const { collect, under } = await import("../quest/tree");
 			if (options.fix) {
 				const { fixQuests } = await import("../quest/move");
@@ -66,6 +69,11 @@ export function registerCheck(cli: Cli): void {
 			// flake's source in the Nix store.
 			const own = existsSync(join(resolve(root()), ".git"));
 			const manifest = checkoutRoot(resolve(root())) === resolve(root());
+			// A manifest alone warrants the warning even when scanning the quest tree will fail.
+			if (options.stubs && manifest) {
+				const warning = referenceWarning(checkout(root()));
+				if (warning) warn(warning);
+			}
 			const { introduced, existing } = checkTree(
 				root(),
 				warn,

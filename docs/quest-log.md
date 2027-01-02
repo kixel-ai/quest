@@ -424,10 +424,15 @@ or `pr-open` with the PR, `reopened` with when, `transferred` with where from,
 or `unverified` when it links no PR or GitHub does not show the link. A merged PR
 may only mention the issue, so read it before closing anything.
 
-`quest check` reports missing or invalid skill stubs, and root instructions
-that lost Quest's reference line while its stubs remain, since hooks and
-session records skip such a repository silently. Valid stubs
-from other versions pass. Run `quest init` to refresh their descriptions.
+`quest check` reports missing or invalid skill stubs. Valid stubs from other
+versions pass. With stubs installed, the check fails if neither root
+`AGENTS.md` nor `CLAUDE.md` has a line starting with `Quests: ` or naming
+`` `quest context` ``. Without stubs, a repository with `quest/README.md` or
+`quest.toml` gets a warning for the same omission, so a tree preserved by
+`quest uninstall` can still pass. Until `quest init` restores the reference,
+Quest skips context injection and session records. [Routing](routing.md)
+still works.
+
 A job that checks a PR with a binary
 built from the base passes `--no-stubs`, since that binary's skills would
 reject a PR that removes a skill, and its manifest parser a `quest.toml` in a
