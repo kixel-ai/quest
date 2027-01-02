@@ -51,7 +51,7 @@ test("PreToolUse denies bare pushes across Claude Code, Codex, and Antigravity w
 		const call = { hook_event_name: "PreToolUse", cwd: root, session_id: "s1", tool_name: "Bash", tool_input };
 		return JSON.parse(hook(call, { ...deps, codex, platform: "linux" })).hookSpecificOutput;
 	};
-	const expected = `${RULES.refspec} Run \`git push origin refs/heads/a:refs/heads/a\`.`;
+	const expected = `${RULES.refspec} Use explicit refspec \`refs/heads/a:refs/heads/a\` (keeping your remote and options).`;
 	expect(run("git push")).toEqual({
 		hookEventName: "PreToolUse",
 		permissionDecision: "deny",
@@ -94,7 +94,7 @@ test("PreToolUse denies bare pushes across Claude Code, Codex, and Antigravity w
 	expect(run(`${USER_ASKED} git push`)).toEqual({
 		hookEventName: "PreToolUse",
 		permissionDecision: "deny",
-		permissionDecisionReason: `${RULES.refspec} Run \`git push origin refs/heads/main:refs/heads/main\`.`,
+		permissionDecisionReason: `${RULES.refspec} Use explicit refspec \`refs/heads/main:refs/heads/main\` (keeping your remote and options).`,
 	});
 });
 
@@ -190,7 +190,7 @@ test.each([
 			const output = hook(call, deps);
 			return output === "" ? null : JSON.parse(output).hookSpecificOutput;
 		};
-		const expected = `${RULES.refspec} Run \`git push origin refs/heads/a:refs/heads/a\`.`;
+		const expected = `${RULES.refspec} Use explicit refspec \`refs/heads/a:refs/heads/a\` (keeping your remote and options).`;
 		for (const command of [
 			"git push\r\ngh pr view\r\n",
 			"GIT.EXE push -u origin HEAD; ls",
@@ -541,6 +541,7 @@ test("PreToolUse checks a command that reaches into a Quest repository from outs
 		`env -C ${quest} git rebase main`,
 		`sudo -D ${quest} git rebase main`,
 		`bun -C ${quest} run quest pr land 1 ${"a1".repeat(20)} --pick`,
+		`bun --cwd ${quest} quest pr land 1 ${"a1".repeat(20)} --pick`,
 		`pwsh -c 'Set-Location ${quest}; git rebase main'`,
 		`cmd /c git -C${quest} rebase main`,
 		`git -C ${dirname(quest)} -C deep rebase main`,

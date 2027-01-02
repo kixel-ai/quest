@@ -9,8 +9,10 @@ export const STDIN_FILES = new Set(["-", "/dev/stdin", "/dev/fd/0"]);
 
 /** What a command reads besides its arguments. */
 export interface CommandInput {
-	/** The directory it runs in. */
+	/** The directory it runs in (after any wrapper chdir such as `env -C`). */
 	dir: Directory;
+	/** The shell's directory where redirections such as `< file` open; defaults to `dir`. */
+	stdinDir?: Directory;
 	stdin?: SimpleCommand["stdin"];
 	/** The command line holding it, whose here-documents and pipes can supply its stdin. */
 	line: string;

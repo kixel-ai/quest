@@ -5,6 +5,7 @@ import { version } from "../../sys/version";
 import { isCachedRunawaySession } from "../../telemetry/health";
 import { queue, TranscriptNotFoundError } from "../../telemetry/queue";
 import { cachedStale } from "../../telemetry/release";
+import { ingestTarget } from "../../telemetry/tokens";
 import { languageContext, repositoryContext } from "../context";
 import { attended, broken, callSyntax, questRoot, reachedRoot, runningTasks, type StopInput } from "../rules";
 import { checkout, stubFindings } from "../setup";
@@ -53,7 +54,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			let lifecycleNotice: string | undefined;
 			if (!deps.codex && event === "SessionStart" && typeof value.session_id === "string")
 				try {
-					saveSessionStart(deps.env, harness, value.session_id, deps.entry);
+					if (ingestTarget(deps.env) !== null) saveSessionStart(deps.env, harness, value.session_id, deps.entry);
 				} catch (error) {
 					lifecycleNotice = `quest: cannot keep that Claude session's start marker: ${error instanceof Error ? error.message : String(error)}`;
 				}

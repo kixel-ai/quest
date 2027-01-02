@@ -86,6 +86,13 @@ export function enter(from: Directory, path: string, syntax: ScriptSyntax, progr
 	}
 }
 
+/** Apply wrapper chdir options (`env -C`, `sudo -D`, `bun -C`) to `from` without moving the shell. */
+export function enterDirs(from: Directory, dirs: readonly string[], syntax: ScriptSyntax): Directory {
+	let at = from;
+	for (const dir of dirs) at = enter(at, dir, syntax, true);
+	return at;
+}
+
 /** The programs that change directory in each shell, and their options that leave the one operand's meaning alone. */
 const CHANGES: Record<ScriptSyntax, { programs: readonly string[]; plain: RegExp }> = {
 	posix: { programs: ["cd"], plain: /^-[-LP]$/ },
@@ -150,8 +157,7 @@ const IN_PLACE = /^(?:[!{}]|if|then|elif|else|while|until|do|time|command|builti
  */
 export function follow(commands: readonly SimpleCommand[], syntax: ScriptSyntax, from: Directory): Directory[] {
 	const places = commands.map(() => UNKNOWN);
-	const unwrapped = commands.map(({ argv }) => unwrap(argv));
-	const argvs = unwrapped.map(({ argv }) => argv);
+	const argvs = commands.map(({ argv }) => unwrap(argv).argv);
 	const moving = argvs.map((argv) =>
 		syntax === "cmd" ? argv.some((_, i) => moves(argv.slice(i), syntax)) : moves(argv, syntax),
 	);
@@ -165,9 +171,7 @@ export function follow(commands: readonly SimpleCommand[], syntax: ScriptSyntax,
 			.some(({ blocks }, i) => moving[lo + i] && !blocks.slice(depth).some(({ kind }) => kind === "subshell"));
 
 	const simple = (at: number, start: Directory): Outcome => {
-		let atDir = moved ? UNKNOWN : start;
-		for (const dir of unwrapped[at]!.dirs) atDir = enter(atDir, dir, syntax, true);
-		places[at] = atDir;
+		places[at] = moved ? UNKNOWN : start;
 		const words = commands[at]!.argv;
 		const argv = argvs[at]!;
 		if (argv[0] === "exit") return { ok: null, fail: null };

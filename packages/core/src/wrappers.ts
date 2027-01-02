@@ -22,13 +22,10 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const KEYWORDS = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do", "coproc"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 const POWERSHELL_SHELLS = new Set(["pwsh", "powershell"]);
-const PREFIXES = new Set(["command", "exec", "nohup", "setsid", "time", "builtin", "env", "nice", "sudo"]);
+const PREFIXES = new Set(["command", "exec", "nohup", "setsid", "time", "builtin", "nice"]);
 const OPTION_VALUES: Record<string, string[]> = {
-	bun: ["-C", "--cwd"],
-	env: ["-u", "-C", "--unset", "--chdir"],
 	exec: ["-a"],
 	nice: ["-n", "--adjustment"],
-	sudo: ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-R", "-D", "--user", "--group", "--chdir", "--chroot"],
 	time: ["-f", "-o", "--format", "--output"],
 	timeout: ["-s", "-k", "--signal", "--kill-after"],
 };
@@ -180,13 +177,18 @@ export function unwrap(
 		else if (name === "direnv" && args[0] === "exec" && args.length >= 3) rest = args.slice(2);
 		else if (name === "bun") {
 			const beforeRun = parseBunOptions(args);
-			if (beforeRun.rest[0] !== "run") break;
-			const afterRun = parseBunOptions(beforeRun.rest.slice(1));
-			if (programName(afterRun.rest[0] ?? "") !== "quest") break;
-			const dir = afterRun.dir ?? beforeRun.dir;
-			if (dir !== undefined) dirs.push(dir);
-			rest = afterRun.rest;
-			options.bun?.(args.slice(0, args.length - rest.length));
+			if (beforeRun.rest[0] === "run") {
+				const afterRun = parseBunOptions(beforeRun.rest.slice(1));
+				if (programName(afterRun.rest[0] ?? "") !== "quest") break;
+				const dir = afterRun.dir ?? beforeRun.dir;
+				if (dir !== undefined) dirs.push(dir);
+				rest = afterRun.rest;
+				options.bun?.(args.slice(0, args.length - rest.length));
+			} else if (programName(beforeRun.rest[0] ?? "") === "quest") {
+				if (beforeRun.dir !== undefined) dirs.push(beforeRun.dir);
+				rest = beforeRun.rest;
+				options.bun?.(args.slice(0, args.length - rest.length));
+			} else break;
 		} else if (name === "nix" && (args[0] === "develop" || args[0] === "shell")) {
 			const at = nixCommand(args, false);
 			if (at < 0 || args[at + 1] === undefined) break;

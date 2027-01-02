@@ -45,22 +45,25 @@ beforeEach(() => {
 const broken = (call: ToolCall) => brokenIn(call, outside, null, local);
 const bash = (command: string) => broken({ tool: "Bash", input: { command } });
 
+const refspecHint = (spec: string) =>
+	`${RULES.refspec} Use explicit refspec \`${spec}\` (keeping your remote and options).`;
+
 test.each<[string, string | null]>([
 	["git push", null],
 	["git push origin", null],
-	["git push origin feature", "git push origin refs/heads/feature:refs/heads/feature"],
-	["git push -u origin feature", "git push origin refs/heads/feature:refs/heads/feature"],
-	["direnv exec . git push origin feature", "git push origin refs/heads/feature:refs/heads/feature"],
-	["bash -c 'git push origin feature'", "git push origin refs/heads/feature:refs/heads/feature"],
-	["git push --tags origin feature", "git push origin refs/heads/feature:refs/heads/feature"],
+	["git push origin feature", "refs/heads/feature:refs/heads/feature"],
+	["git push -u origin feature", "refs/heads/feature:refs/heads/feature"],
+	["direnv exec . git push origin feature", "refs/heads/feature:refs/heads/feature"],
+	["bash -c 'git push origin feature'", "refs/heads/feature:refs/heads/feature"],
+	["git push --tags origin feature", "refs/heads/feature:refs/heads/feature"],
 	[
 		"git push --repo origin feature refs/heads/a:refs/heads/a",
-		"git push origin refs/heads/feature:refs/heads/feature refs/heads/a:refs/heads/a",
+		"refs/heads/feature:refs/heads/feature refs/heads/a:refs/heads/a",
 	],
 	["git push 2>&1 | tail -5", null],
 	["git push 2>push.log origin HEAD", null],
 ])("a push without an explicit refspec is blocked: %s", (command, hint) => {
-	expect(bash(command)).toEqual([hint === null ? RULES.refspec : `${RULES.refspec} Run \`${hint}\`.`]);
+	expect(bash(command)).toEqual([hint === null ? RULES.refspec : refspecHint(hint)]);
 });
 
 test.each([
@@ -200,9 +203,7 @@ test.each(["git push", "git push -u origin HEAD", "git push origin trunk"])(
 			RULES.refspec,
 			agyDenial(RULES.base),
 		]);
-		expect(check(`${USER_ASKED} ${command}`)).toEqual([
-			`${RULES.refspec} Run \`git push origin refs/heads/trunk:refs/heads/trunk\`.`,
-		]);
+		expect(check(`${USER_ASKED} ${command}`)).toEqual([refspecHint("refs/heads/trunk:refs/heads/trunk")]);
 	},
 );
 
@@ -237,25 +238,25 @@ test("a push to a branch that is not the default passes, judged by the repositor
 });
 
 test.each<[string, string | null]>([
-	["git push", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["git push origin", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["git push -u origin HEAD", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["git push origin HEAD -u", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["git push origin quest/a", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["git push fork HEAD", "git push fork refs/heads/quest/a:refs/heads/quest/a"],
-	["git push && gh pr view", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["  QUEST_DRAFT_CHECKPOINT=1 git push\n", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["git push && git switch b", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["(cd / && git status); git push", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
+	["git push", "refs/heads/quest/a:refs/heads/quest/a"],
+	["git push origin", "refs/heads/quest/a:refs/heads/quest/a"],
+	["git push -u origin HEAD", "refs/heads/quest/a:refs/heads/quest/a"],
+	["git push origin HEAD -u", "refs/heads/quest/a:refs/heads/quest/a"],
+	["git push origin quest/a", "refs/heads/quest/a:refs/heads/quest/a"],
+	["git push fork HEAD", "refs/heads/quest/a:refs/heads/quest/a"],
+	["git push && gh pr view", "refs/heads/quest/a:refs/heads/quest/a"],
+	["  QUEST_DRAFT_CHECKPOINT=1 git push\n", "refs/heads/quest/a:refs/heads/quest/a"],
+	["git push && git switch b", "refs/heads/quest/a:refs/heads/quest/a"],
+	["(cd / && git status); git push", "refs/heads/quest/a:refs/heads/quest/a"],
 	["cd / | cat; git push", null],
 	["cd / & git push", null],
 	["false || cd /; git push", null],
 	["pushd . && git push", null],
 	["cd missing; git push", null],
-	["git push 2>push.log origin HEAD", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
+	["git push 2>push.log origin HEAD", "refs/heads/quest/a:refs/heads/quest/a"],
 ])("every bare push is denied with an explicit refspec hint when the branch is known: %s", (command, hint) => {
 	const { dir } = repository("quest/a");
-	const expected = hint === null ? RULES.refspec : `${RULES.refspec} Run \`${hint}\`.`;
+	const expected = hint === null ? RULES.refspec : refspecHint(hint);
 	expect(brokenIn({ tool: "Bash", input: { command } }, dir)).toEqual([expected]);
 	expect(brokenIn({ tool: "run_command", input: { CommandLine: command } }, dir)).toEqual([expected]);
 });
@@ -709,9 +710,7 @@ test("a command substitution's commands are checked, and quoted text runs nothin
 	expect(bash("x=`pkill vite`")).toEqual([RULES.pkill]);
 	expect(bash("echo 'git rebase origin/main' # git rebase")).toEqual([]);
 	expect(bash("cat <<'EOF'\ngit rebase origin/main\nEOF")).toEqual([]);
-	expect(bash("git commit -m 'pkill'; git push origin a")).toEqual([
-		`${RULES.refspec} Run \`git push origin refs/heads/a:refs/heads/a\`.`,
-	]);
+	expect(bash("git commit -m 'pkill'; git push origin a")).toEqual([refspecHint("refs/heads/a:refs/heads/a")]);
 	// ANSI-C quoting escapes its quote, so a later command is still read as one.
 	expect(bash("git commit -m $'don\\'t' && git push --force origin a:a")).toEqual([DENIED_REWRITE]);
 	// Double quotes keep a backslash before a single quote, which the inner script then escapes.
@@ -719,7 +718,7 @@ test("a command substitution's commands are checked, and quoted text runs nothin
 	// A here-string's escaped quote ends no word early.
 	expect(bash("git commit -F - <<< $'don\\'t' && git push --force origin a:a")).toEqual([DENIED_REWRITE]);
 	expect(bash('git commit -F - <<< "say \\"hi\\"" && git push origin a')).toEqual([
-		`${RULES.refspec} Run \`git push origin refs/heads/a:refs/heads/a\`.`,
+		refspecHint("refs/heads/a:refs/heads/a"),
 	]);
 	// A continuation inside a quoted script joins its line.
 	expect(bash('bash -c "git push origin \\\nrefs/heads/a:refs/heads/a"')).toEqual([]);
@@ -742,7 +741,7 @@ test("a substitution beside a command leaves its directory alone and still check
 	const check = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir);
 	expect(check('git push origin refs/heads/a:refs/heads/a 2> "$(git status)"')).toEqual([]);
 	expect(check('git push origin refs/heads/a:refs/heads/a 2> "$(git push)"')).toEqual([
-		`${RULES.refspec} Run \`git push origin refs/heads/a:refs/heads/a\`.`,
+		refspecHint("refs/heads/a:refs/heads/a"),
 	]);
 	expect(check('git push origin "$(date)"')).toEqual([RULES.refspec]);
 });
@@ -776,7 +775,7 @@ test("PowerShell is Claude Code's tool of that name and Codex's shell on native 
 });
 
 test.each<[string, string]>([
-	["git push origin feature", `${RULES.refspec} Run \`git push origin refs/heads/feature:refs/heads/feature\`.`],
+	["git push origin feature", refspecHint("refs/heads/feature:refs/heads/feature")],
 	["git push --no-verify origin a:a\r\nls\r\n", askable(RULES.noVerify)],
 	["GIT.EXE rebase main", DENIED_REWRITE],
 	["Git rebase main", DENIED_REWRITE],
@@ -850,25 +849,23 @@ test("an assignment between a cd and its push keeps the directory the push runs 
 });
 
 test.each<[command: string, hint: string | null]>([
-	["git push", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["Git.exe push -u origin HEAD\r\nls", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["$env:QUEST_USER_ASKED='1'; git push; ls", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	[`\${env:QUEST_USER_ASKED} = '1'; git push`, "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["$env:GIT_DIR='C:\\b'; git push", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
+	["git push", "refs/heads/quest/a:refs/heads/quest/a"],
+	["Git.exe push -u origin HEAD\r\nls", "refs/heads/quest/a:refs/heads/quest/a"],
+	["$env:QUEST_USER_ASKED='1'; git push; ls", "refs/heads/quest/a:refs/heads/quest/a"],
+	[`\${env:QUEST_USER_ASKED} = '1'; git push`, "refs/heads/quest/a:refs/heads/quest/a"],
+	["$env:GIT_DIR='C:\\b'; git push", null],
 	["cd C:\\b; git push", null],
-	["$out = git push", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
-	["git push `\r\n origin", "git push origin refs/heads/quest/a:refs/heads/quest/a"],
+	["$out = git push", "refs/heads/quest/a:refs/heads/quest/a"],
+	["git push `\r\n origin", "refs/heads/quest/a:refs/heads/quest/a"],
 ])("PowerShell denies every bare push with an explicit refspec hint when known: %j", (command, hint) => {
 	const { dir } = repository("quest/a");
-	expect(powershell(command, dir)).toEqual([hint === null ? RULES.refspec : `${RULES.refspec} Run \`${hint}\`.`]);
+	expect(powershell(command, dir)).toEqual([hint === null ? RULES.refspec : refspecHint(hint)]);
 });
 
 test("Bash reads a CRLF script's rules and follows quoted Windows paths", () => {
 	const { dir } = repository("a", "trunk");
 	const command = "git push -u origin HEAD\r\ngh pr view\r\n";
-	expect(brokenIn({ tool: "Bash", input: { command } }, dir)).toEqual([
-		`${RULES.refspec} Run \`git push origin refs/heads/a:refs/heads/a\`.`,
-	]);
+	expect(brokenIn({ tool: "Bash", input: { command } }, dir)).toEqual([refspecHint("refs/heads/a:refs/heads/a")]);
 	expect(bash("git rebase\r\n")).toEqual([DENIED_REWRITE]);
 	expect(bash("git push origin a:a --no-verify\r\nls")).toEqual([askable(RULES.noVerify)]);
 	expect(bash("cat <<'EOF'\r\ngit rebase main\r\nEOF\r\ngit status\r\n")).toEqual([]);
@@ -1446,6 +1443,8 @@ test("wrapper chdir options preserve target directories for tempClone, base, and
 		`bun -C '${q}' run quest pr land 1 ${SHA} --pick`,
 		`bun --cwd '${q}' run --silent quest pr land 1 ${SHA} --pick`,
 		`bun run --cwd='${q}' quest pr land 1 ${SHA} --pick`,
+		`bun --cwd '${q}' quest pr land 1 ${SHA} --pick`,
+		`bun -C '${q}' quest pr land 1 ${SHA} --pick`,
 	]) {
 		expect(reachedRoot({ tool: "Bash", input: { command } }, outside), command).toBe(quest);
 		expect(brokenIn({ tool: "Bash", input: { command } }, outside, quest).length, command).toBeGreaterThan(0);
@@ -1465,6 +1464,8 @@ test("wrapper chdir options preserve target directories for tempClone, base, and
 		`sudo -C 3 git push origin refs/heads/a:refs/heads/a`,
 		`env -C '${q}' git status`,
 		`bun -C '${q}' run quest check`,
+		`bun --cwd '${q}' quest check`,
+		`bun --cwd '${q}' test`,
 	])
 		expect(brokenIn({ tool: "Bash", input: { command } }, quest), command).toEqual([]);
 	expect(
@@ -1473,6 +1474,62 @@ test("wrapper chdir options preserve target directories for tempClone, base, and
 			outside,
 		),
 	).toBeNull();
+});
+
+test("refspec hints never rewrite commands, omit stale/ambiguous hints, and handle tags and upstreams", () => {
+	const { dir, git } = repository("a", "main");
+	git("commit", "--allow-empty", "-qm", "init");
+	git("branch", "both");
+	git("tag", "both");
+	git("tag", "v1.2.3");
+	const check = (command: string, at = dir) => brokenIn({ tool: "Bash", input: { command } }, at);
+	// Dry-run and options are preserved because the hint names only the refspec, never a full `git push origin ...`.
+	const dryRun = check("git push --dry-run origin feature");
+	expect(dryRun).toEqual([refspecHint("refs/heads/feature:refs/heads/feature")]);
+	expect(dryRun[0]).not.toContain("Run `git push");
+	// Tag-only name suggests refs/tags; ambiguous branch+tag omits concrete hint.
+	expect(check("git push origin v1.2.3")).toEqual([refspecHint("refs/tags/v1.2.3:refs/tags/v1.2.3")]);
+	expect(check("git push origin both")).toEqual([RULES.refspec]);
+	// Chained branch switch suppresses stale HEAD hints and avoids false `base` hits.
+	expect(check("git switch -c b && git commit -m x && git push -u origin HEAD")).toEqual([RULES.refspec]);
+	expect(check("git tag v2 && git push origin v2")).toEqual([RULES.refspec]);
+	expect(check("git status && git commit -am x && git push")).toEqual([refspecHint("refs/heads/a:refs/heads/a")]);
+	// GIT_DIR / --git-dir suppress stale cwd HEAD hints.
+	expect(check("GIT_DIR=/other/.git git push")).toEqual([RULES.refspec]);
+	expect(check("git --git-dir=/other/.git push")).toEqual([RULES.refspec]);
+	// Different tracked upstream omits the concrete hint.
+	configure(dir, { "branch.a.remote": "fork", "branch.a.merge": "refs/heads/contributor-head" });
+	expect(check("git push")).toEqual([RULES.refspec]);
+	// On default branch, `git switch -c feat && git push -u origin HEAD` is not falsely flagged as `base`.
+	const onMain = repository("main", "main").dir;
+	expect(check("git switch -c feat && git push -u origin HEAD", onMain)).toEqual([RULES.refspec]);
+});
+
+test("redirected stdin resolves in the shell directory while command file arguments use wrapper chdir", () => {
+	const dir = tempDir();
+	mkdirSync(join(dir, "sub"));
+	writeFileSync(join(dir, "note.md"), "Done.\n");
+	writeFileSync(join(dir, "sub", "note.md"), `${PICK}\n`);
+	writeFileSync(join(dir, "pick.md"), `${PICK}\n`);
+	writeFileSync(join(dir, "sub", "pick.md"), "Done.\n");
+	writeFileSync(join(dir, "query.graphql"), "query { viewer { login } }\n");
+	writeFileSync(join(dir, "sub", "query.graphql"), "mutation { mergePullRequest(input: {}) { clientMutationId } }\n");
+	writeFileSync(join(dir, "merge.graphql"), "mutation { mergePullRequest(input: {}) { clientMutationId } }\n");
+	writeFileSync(join(dir, "sub", "merge.graphql"), "query { viewer { login } }\n");
+	const run = (command: string) => brokenIn({ tool: "Bash", input: { command } }, dir, null, local);
+	// `< note.md` opens in `dir` (harmless), even though `sub/note.md` holds a pick.
+	expect(run("env -C sub gh pr comment 5 --body-file - < note.md")).toEqual([]);
+	// `< pick.md` opens in `dir` (pick), even though `sub/pick.md` is harmless.
+	expect(run("env -C sub gh pr comment 5 --body-file - < pick.md")).toEqual([askable(RULES.landPick)]);
+	// `--body-file note.md` opens in `sub` (pick).
+	expect(run("env -C sub gh pr comment 5 --body-file note.md")).toEqual([askable(RULES.landPick)]);
+	// `--body-file pick.md` opens in `sub` (harmless).
+	expect(run("env -C sub gh pr comment 5 --body-file pick.md")).toEqual([]);
+	// Same split for `gh api /graphql` stdin redirection vs `-F query=@file`.
+	expect(run("env -C sub gh api /graphql -F query=@- < query.graphql")).toEqual([]);
+	expect(run("env -C sub gh api /graphql -F query=@- < merge.graphql")).toEqual([askable(RULES.landPick)]);
+	expect(run("env -C sub gh api /graphql -F query=@query.graphql")).toEqual([askable(RULES.landPick)]);
+	expect(run("env -C sub gh api /graphql -F query=@merge.graphql")).toEqual([]);
 });
 
 test("sleepPoll catches GNU sleep option/number bypasses and PowerShell Start-Sleep flag bypasses", () => {

@@ -366,7 +366,7 @@ export function apiInput(file: string, input: CommandInput): string | null {
 	const { stdin, line } = input;
 	if (!STDIN_FILES.has(file)) return namedText(file, input, null);
 	if (stdin === undefined || stdin === "text" || stdin.file === file) return line;
-	return namedText(stdin.file, input, null);
+	return namedText(stdin.file, { ...input, dir: input.stdinDir ?? input.dir }, null);
 }
 
 /** Whether the shell expands a here-string or here-document in `line`, whose text is then not what the command reads. */

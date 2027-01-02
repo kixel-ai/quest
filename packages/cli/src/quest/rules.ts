@@ -20,7 +20,7 @@ import {
 import { GitError, git as runGit } from "../sys/git";
 import { checkoutRoot } from "../sys/path";
 import { type CommandInput, namedText, STDIN_FILES } from "./command-input";
-import { type Directory, enter, follow, isRelative, known, moves, readings } from "./directory";
+import { type Directory, enter, enterDirs, follow, isRelative, known, moves, readings } from "./directory";
 import {
 	apiGraphqlText,
 	apiInput,
@@ -341,7 +341,8 @@ function collectTargets(
 				}
 			},
 		});
-		const cwd = places[index]!;
+		const shellCwd = places[index]!;
+		const cwd = enterDirs(shellCwd, dirs, syntax);
 		if (cwd.known) targets.dirs.add(cwd.path);
 		for (const dir of dirs) if (!isRelative(dir)) named.push(dir);
 		const script = shellScript(argv);
@@ -407,7 +408,7 @@ export function broken(
 				key === "globalInstall"
 					? globalInstall(globalInstallDirs)
 					: key === "refspec" && checks.refspecHints.length > 0
-						? `${RULES.refspec} Run ${checks.refspecHints.map((hint) => `\`${hint}\``).join(", ")}.`
+						? `${RULES.refspec} Use explicit refspec ${checks.refspecHints.map((hint) => `\`${hint}\``).join(", ")} (keeping your remote and options).`
 						: RULES[key] + (checks.lost && BY_DIRECTORY.has(key) ? UNKNOWN_DIRECTORY : "");
 			return ASKABLE.has(key) ? rule + asked(syntax) : rule;
 		});
@@ -472,10 +473,15 @@ function shell(
 	checks: Checks,
 	ghRepo: string | undefined,
 	inherited?: boolean,
+	initialHeadKnown = true,
 ) {
 	const { start, external, globalInstallDirs } = checks;
 	// PowerShell's statement attesting that the user asked for the command right after it.
 	let attested: SimpleCommand | null = null;
+	// Whether earlier commands on the line left HEAD, the repository git targets, and tags unchanged.
+	let headKnown = initialHeadKnown;
+	let repoKnown = initialHeadKnown;
+	let tagsKnown = initialHeadKnown;
 	const commands = simpleCommands(line, syntax);
 	const places = follow(commands, syntax, from);
 	const written = new Set<string>(checks.written);
@@ -489,23 +495,38 @@ function shell(
 		if (syntax === "powershell" && runsNothing(simple.argv)) {
 			if (!substituted && attests(simple.argv)) attested = simple;
 			if (/^\$\{?env:GH_REPO\}?$/i.test(simple.argv[0]!)) ghRepo = simple.argv[2];
+			if (/^\$\{?env:(?:GIT_DIR|GIT_WORK_TREE)\}?$/i.test(simple.argv[0]!)) {
+				repoKnown = false;
+				headKnown = false;
+			}
 			// An assignment moves no later command.
 			continue;
 		}
 		const wrappers = new Set<string>();
 		const quests: string[][] = [];
-		const { argv } = unwrap(simple.argv, {
+		const { argv, dirs } = unwrap(simple.argv, {
 			wrappers,
 			quest: (args) => quests.push(args),
 			// PowerShell runs `NAME=value` as a program, so it attests nothing there.
 			...(syntax === "posix" && { env }),
 		});
-		const cwd = places[index]!;
-		const input: CommandInput = { dir: cwd, stdin: simple.stdin, line, written };
+		const shellCwd = places[index]!;
+		const cwd = enterDirs(shellCwd, dirs, syntax);
+		const input: CommandInput = { dir: cwd, stdinDir: shellCwd, stdin: simple.stdin, line, written };
 		let target = ghRepo;
-		for (const word of env) if (word.startsWith("GH_REPO=")) target = word.slice("GH_REPO=".length);
+		let ownRepoOverride = false;
+		for (const word of env) {
+			if (word.startsWith("GH_REPO=")) target = word.slice("GH_REPO=".length);
+			if (word.startsWith("GIT_DIR=") || word.startsWith("GIT_WORK_TREE=")) ownRepoOverride = true;
+		}
 		if (argv[0] === "export") {
-			for (const word of argv.slice(1)) if (word.startsWith("GH_REPO=")) ghRepo = word.slice("GH_REPO=".length);
+			for (const word of argv.slice(1)) {
+				if (word.startsWith("GH_REPO=")) ghRepo = word.slice("GH_REPO=".length);
+				if (word.startsWith("GIT_DIR=") || word.startsWith("GIT_WORK_TREE=")) {
+					repoKnown = false;
+					headKnown = false;
+				}
+			}
 		}
 		// A command's own assignment, whatever its value, replaces what it inherits.
 		const own = [...env].filter((word) => word.startsWith("QUEST_USER_ASKED=")).at(-1);
@@ -519,11 +540,17 @@ function shell(
 				(simple.blocks.some(({ kind }) => kind === "loop") && sleepInvocation(argv, syntax)))
 		)
 			found.add("sleepPoll");
+		const inLoopOrFunc = simple.blocks.some(({ kind }) => kind === "loop" || kind === "later");
+		const cmdRepoKnown = repoKnown && !ownRepoOverride;
+		const cmdHeadKnown = headKnown && cmdRepoKnown && !inLoopOrFunc;
+		const cmdTagsKnown = tagsKnown && cmdRepoKnown && !inLoopOrFunc;
 		const script = shellScript(argv);
 		if (script !== undefined) {
 			const nested = { ...checks, written };
-			shell(script, shellScriptSyntax(argv), found, cwd, nested, target, asked);
+			shell(script, shellScriptSyntax(argv), found, cwd, nested, target, asked, cmdHeadKnown);
 			if (nested.lost) checks.lost = true;
+			headKnown = false;
+			tagsKnown = false;
 			continue;
 		}
 		const [name, ...args] = argv;
@@ -548,12 +575,26 @@ function shell(
 			if (!asked && args[0] === "repo" && args[1] === "clone" && clonesToTemp(args.slice(2), cwd, start))
 				found.add("tempClone");
 		} else if (program === "git") {
-			git(args, asked, found, cwd, syntax, checks);
+			git(args, asked, found, cwd, syntax, checks, cmdHeadKnown, cmdRepoKnown, cmdTagsKnown);
 		} else if (!asked && !help() && installsGlobally(program, args)) {
 			found.add("globalInstall");
 			globalInstallDirs.push(cwd);
 		}
+		if (!keepsHead(argv, syntax)) headKnown = false;
+		if (program === "git" && gitDirectory(args, cwd, syntax).rest[0] === "tag") tagsKnown = false;
 	}
+}
+
+/** Whether running `argv` leaves the checked-out branch unchanged for later commands on the same line. */
+function keepsHead(argv: string[], syntax: ScriptSyntax): boolean {
+	if (argv.length === 0 || moves(argv, syntax)) return true;
+	const [name = "", ...args] = argv;
+	const program = programName(name);
+	if (program === "echo" || program === "true" || program === "export") return true;
+	if (program === "quest") return args[0] === "check";
+	if (program !== "git") return false;
+	const [sub = ""] = gitDirectory(args, { known: false }, syntax).rest;
+	return ["add", "rm", "commit", "status", "diff", "fetch", "log", "show", "push"].includes(sub);
 }
 
 /**
@@ -888,19 +929,20 @@ function postsDecision(args: string[], bodyFiles: string[], input: CommandInput,
 	const readsStdin = files.some((file) => STDIN_FILES.has(file));
 	if ((stdin === "text" || readsStdin) && writtenDecision(line)) return true;
 	const redirected = typeof stdin === "object" && !STDIN_FILES.has(stdin.file) ? stdin.file : undefined;
-	return [...files.filter((file) => !STDIN_FILES.has(file)), ...(redirected === undefined ? [] : [redirected])].some(
-		(file) => {
-			// GitHub takes no comment that is empty or over the limit.
-			const text = namedText(file, input, "");
-			// A file the hook cannot read could hold a decision, but not when `gh` ignores the stdin it comes from, which
-			// has a rule of its own.
-			if (text === null) return !(gh && ghIgnoresStdin(gh, stdin));
-			const query =
-				queryFiles.has(file) || (file === redirected && [...queryFiles].some((name) => STDIN_FILES.has(name)));
-			// `gh api --input` reads JSON.
-			return query ? writtenDecision(text) : commentDecision(text);
-		},
-	);
+	const sources = [
+		...files.filter((file) => !STDIN_FILES.has(file)).map((file) => ({ file, fromStdin: false })),
+		...(redirected === undefined ? [] : [{ file: redirected, fromStdin: true }]),
+	];
+	return sources.some(({ file, fromStdin }) => {
+		// GitHub takes no comment that is empty or over the limit.
+		const text = namedText(file, fromStdin ? { ...input, dir: input.stdinDir ?? input.dir } : input, "");
+		// A file the hook cannot read could hold a decision, but not when `gh` ignores the stdin it comes from, which
+		// has a rule of its own.
+		if (text === null) return !(gh && ghIgnoresStdin(gh, stdin));
+		const query = queryFiles.has(file) || (fromStdin && [...queryFiles].some((name) => STDIN_FILES.has(name)));
+		// `gh api --input` reads JSON.
+		return query ? writtenDecision(text) : commentDecision(text);
+	});
 }
 
 /** The values of the option `flag` matches alone, or `joined` captures with its value attached, in `args`. */
@@ -957,14 +999,30 @@ function gitDirectory(argv: string[], cwd: Directory, syntax: ScriptSyntax): { c
 }
 
 /** Check `git argv`, run in `from`. */
-function git(argv: string[], asked: boolean, found: Set<Rule>, from: Directory, syntax: ScriptSyntax, checks: Checks) {
+function git(
+	argv: string[],
+	asked: boolean,
+	found: Set<Rule>,
+	from: Directory,
+	syntax: ScriptSyntax,
+	checks: Checks,
+	headKnown: boolean,
+	repoKnown: boolean,
+	tagsKnown: boolean,
+) {
 	const { cwd, rest } = gitDirectory(argv, from, syntax);
 	if (!cwd.known) checks.lost = true;
 	const [sub, ...args] = rest;
 	// Help is an option, never a value passed to `--push-option` or another value-taking flag.
 	if (hasOptionValueAwareHelp(argv, ["--help", "-h"], PUSH_VALUE_OPTIONS)) return;
 	if (sub === "push") {
-		push(args, asked, found, cwd, checks);
+		const globals = argv.slice(0, argv.length - rest.length);
+		const overridesRepo = globals.some(
+			(arg) =>
+				arg === "--git-dir" || arg.startsWith("--git-dir=") || arg === "--work-tree" || arg.startsWith("--work-tree="),
+		);
+		const pushRepoKnown = repoKnown && !overridesRepo;
+		push(args, asked, found, cwd, checks, headKnown && pushRepoKnown, pushRepoKnown, tagsKnown && pushRepoKnown);
 	} else if (sub === "clone") {
 		if (!asked && clonesToTemp(args, cwd, checks.start)) found.add("tempClone");
 	} else if (sub === "rebase") {
@@ -979,36 +1037,53 @@ function git(argv: string[], asked: boolean, found: Set<Rule>, from: Directory, 
 /** `git push` options that take the next word. */
 const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
 
-/** A remote or refspec name safe to echo verbatim in a refusal hint. */
-const PLAIN_REMOTE = /^[A-Za-z0-9._/:@+][A-Za-z0-9._/:@+-]*$/;
+/** A refspec or branch name safe to echo verbatim in a refusal hint. */
+const PLAIN_SPECS = /^[A-Za-z0-9._/:@+][A-Za-z0-9._/:@+-]*$/;
 const PLAIN_BRANCH = /^[A-Za-z0-9._/@+][A-Za-z0-9._/@+-]*$/;
 
+/** Whether `branch` tracks a remote branch of a different name, so `<branch>:<branch>` could surprise the caller. */
+function upstreamDiffers(dir: Directory, branch: string): boolean {
+	if (!dir.known) return false;
+	const merge = gitOutput(dir.path, ["config", "--get", `branch.${branch}.merge`]);
+	return merge !== "" && merge !== `refs/heads/${branch}`;
+}
+
 function explicitRefspecHint(
-	remoteArg: string | undefined,
 	refspecs: readonly string[],
+	dir: Directory,
+	headKnown: boolean,
+	repoKnown: boolean,
+	tagsKnown: boolean,
 	currentHead: () => string,
 ): string | null {
-	const remote =
-		remoteArg !== undefined && PLAIN_REMOTE.test(remoteArg)
-			? remoteArg
-			: remoteArg === undefined
-				? "origin"
-				: "<remote>";
 	const toExplicit = (spec: string): string | null => {
-		if (spec.includes(":")) return PLAIN_REMOTE.test(spec) ? spec : null;
+		if (spec.includes(":")) return PLAIN_SPECS.test(spec) ? spec : null;
 		const plus = spec.startsWith("+") ? "+" : "";
 		const raw = plus ? spec.slice(1) : spec;
 		if (raw === "HEAD" || raw === "@") {
+			if (!headKnown) return null;
 			const branch = currentHead();
-			return branch && PLAIN_BRANCH.test(branch) ? `${plus}refs/heads/${branch}:refs/heads/${branch}` : null;
+			if (!branch || !PLAIN_BRANCH.test(branch) || upstreamDiffers(dir, branch)) return null;
+			return `${plus}refs/heads/${branch}:refs/heads/${branch}`;
 		}
 		if (raw.startsWith("refs/")) return PLAIN_BRANCH.test(raw) ? `${plus}${raw}:${raw}` : null;
-		return PLAIN_BRANCH.test(raw) ? `${plus}refs/heads/${raw}:refs/heads/${raw}` : null;
+		if (!PLAIN_BRANCH.test(raw)) return null;
+		if (!tagsKnown) return null;
+		if (dir.known && repoKnown) {
+			const isTag = gitOutput(dir.path, ["show-ref", "--verify", `refs/tags/${raw}`]) !== "";
+			if (isTag) {
+				const isBranch = gitOutput(dir.path, ["show-ref", "--verify", `refs/heads/${raw}`]) !== "";
+				return isBranch ? null : `${plus}refs/tags/${raw}:refs/tags/${raw}`;
+			}
+			if (upstreamDiffers(dir, raw)) return null;
+		}
+		return `${plus}refs/heads/${raw}:refs/heads/${raw}`;
 	};
 	const explicit: string[] = [];
 	if (refspecs.length === 0) {
+		if (!headKnown) return null;
 		const branch = currentHead();
-		if (!branch || !PLAIN_BRANCH.test(branch)) return null;
+		if (!branch || !PLAIN_BRANCH.test(branch) || upstreamDiffers(dir, branch)) return null;
 		explicit.push(`refs/heads/${branch}:refs/heads/${branch}`);
 	} else {
 		for (const spec of refspecs) {
@@ -1017,28 +1092,35 @@ function explicitRefspecHint(
 			explicit.push(resolved);
 		}
 	}
-	return `git push ${remote} ${explicit.join(" ")}`;
+	return explicit.join(" ");
 }
 
-function push(args: string[], asked: boolean, found: Set<Rule>, dir: Directory, checks: Checks) {
+function push(
+	args: string[],
+	asked: boolean,
+	found: Set<Rule>,
+	dir: Directory,
+	checks: Checks,
+	headKnown: boolean,
+	repoKnown: boolean,
+	tagsKnown: boolean,
+) {
 	const positionals: string[] = [];
 	const flags: string[] = [];
-	let repo: string | undefined;
+	let repo = false;
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		if (arg === "--") {
 			positionals.push(...args.slice(i + 1));
 			break;
 		}
-		if (arg === "--repo") repo = args[i + 1];
-		else if (arg.startsWith("--repo=")) repo = arg.slice("--repo=".length);
+		if (arg === "--repo" || arg.startsWith("--repo=")) repo = true;
 		if (PUSH_VALUE_OPTIONS.has(arg)) i++;
 		else if (arg.startsWith("-")) flags.push(arg);
 		else positionals.push(arg);
 	}
 	// `--repo` names the remote, so every positional is a refspec.
-	const remoteArg = repo ?? positionals[0];
-	const refspecs = repo !== undefined ? positionals : positionals.slice(1);
+	const refspecs = repo ? positionals : positionals.slice(1);
 	const forced =
 		refspecs.some((spec) => spec.startsWith("+")) ||
 		flags.some((flag) => /^(--force|--force-with-lease(=.*)?|--mirror|-[a-zA-Z]*f[a-zA-Z]*)$/.test(flag));
@@ -1055,7 +1137,7 @@ function push(args: string[], asked: boolean, found: Set<Rule>, dir: Directory, 
 	let head: string | undefined;
 	const currentHead = () => {
 		if (head !== undefined) return head;
-		const ref = dir.known ? gitOutput(dir.path, ["symbolic-ref", "--quiet", "HEAD"]) : "";
+		const ref = dir.known && headKnown ? gitOutput(dir.path, ["symbolic-ref", "--quiet", "HEAD"]) : "";
 		head = ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : "";
 		return head;
 	};
@@ -1083,7 +1165,7 @@ function push(args: string[], asked: boolean, found: Set<Rule>, dir: Directory, 
 		if (hitsBase) found.add("base");
 	}
 	if (needsRefspec && !hitsBase) {
-		const hint = explicitRefspecHint(remoteArg, refspecs, currentHead);
+		const hint = explicitRefspecHint(refspecs, dir, headKnown, repoKnown, tagsKnown, currentHead);
 		if (hint !== null && !checks.refspecHints.includes(hint)) checks.refspecHints.push(hint);
 	}
 }

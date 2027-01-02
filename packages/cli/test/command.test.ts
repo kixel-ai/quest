@@ -72,6 +72,18 @@ test("shell wrappers keep their script after shell options", () => {
 		argv: ["quest", "check"],
 		dirs: ["/repo"],
 	});
+	expect(unwrap(["bun", "--cwd", "/repo", "quest", "check"])).toEqual({
+		argv: ["quest", "check"],
+		dirs: ["/repo"],
+	});
+	expect(unwrap(["bun", "-C", "/repo", "quest", "pr", "land", "1", "--pick"])).toEqual({
+		argv: ["quest", "pr", "land", "1", "--pick"],
+		dirs: ["/repo"],
+	});
+	expect(unwrap(["bun", "--cwd", "/repo", "test"])).toEqual({
+		argv: ["bun", "--cwd", "/repo", "test"],
+		dirs: [],
+	});
 });
 
 // Each form ran its script on Windows 11, in PowerShell 7 or Windows PowerShell 5.1.

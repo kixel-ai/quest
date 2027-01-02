@@ -110,12 +110,12 @@ test("non-Quest and telemetry-disabled sessions neither write SessionStart marke
 	expect(hook(nonQuestInput, nonQuest.deps)).toBe("");
 	expect(nonQuest.counts.flushes).toBe(0);
 
-	// Quest checkout with telemetry disabled (no ingest target): SessionEnd exits cleanly.
+	// Quest checkout with telemetry disabled (no ingest target): no marker written and SessionEnd exits cleanly.
 	const disabled = ending();
 	const noIngestEnv = { ...disabled.env, XDG_CONFIG_HOME: tempDir() };
 	const disabledDeps = { ...disabled.deps, env: noIngestEnv };
 	hook({ ...disabled.input, hook_event_name: "SessionStart", source: "startup" }, disabledDeps);
-	expect(readSessionStart(noIngestEnv, "claude", "c1")).toBe(true);
+	expect(readSessionStart(noIngestEnv, "claude", "c1")).toBeNull();
 	expect(hook(disabled.input, disabledDeps)).toBe("");
 	expect(disabled.counts.flushes).toBe(0);
 });
