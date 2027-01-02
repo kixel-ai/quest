@@ -168,12 +168,10 @@ export interface LandFacts extends IdleFacts {
 	queued?: boolean;
 	/** The base has a required check, required workflow, or merge queue, so landing waits for what still runs. */
 	gated?: boolean;
-	/** The base's workflows are expected to run checks on this PR's head and changed files. */
-	expectsPrChecks?: boolean;
 	/**
 	 * Expected base PR workflow paths (e.g. `.github/workflows/ci.yml`) that have not reported any check run on this head
-	 * yet. When present, takes precedence over `checks.passed` count so unrelated passing contexts (e.g. CLA) cannot
-	 * satisfy an expected workflow.
+	 * yet. Evaluated in all unpicked landing modes so unrelated passing contexts (e.g. CLA) cannot clear an expected
+	 * workflow.
 	 */
 	unreportedWorkflows?: readonly string[];
 	/** Whether this PR is a `quest-park/*` routine PR, which skips unreported-check waiting. */
@@ -567,34 +565,23 @@ const sameHead = (head?: string, picked?: string) =>
  * (`triage` and `auto_land`) refuse only when the base's workflows are expected to run on this PR (`expectsPrChecks`).
  */
 function unreportedChecks(
-	facts: Partial<
-		Pick<
-			LandFacts,
-			"checks" | "gated" | "queued" | "expectsPrChecks" | "unreportedWorkflows" | "parks" | "reviewOnHead"
-		>
-	>,
+	facts: Partial<Pick<LandFacts, "checks" | "gated" | "queued" | "unreportedWorkflows" | "parks" | "reviewOnHead">>,
 	strict: boolean,
 ): PrBlocker<"checks_unreported"> | null {
 	if (facts.parks === true || facts.gated === true || facts.queued === true) return null;
-	if (!strict) {
-		if (facts.unreportedWorkflows !== undefined) {
-			if (facts.unreportedWorkflows.length === 0) return null;
-			return blocker(
-				"checks_unreported",
-				`its base has PR workflows whose checks have not reported yet (${facts.unreportedWorkflows.join(", ")}), so landing would not wait for them to start`,
-			);
-		}
-		if (facts.expectsPrChecks !== true) return null;
-	}
+	if (facts.checks !== undefined && (failing(facts.checks).length > 0 || facts.checks.pending.length > 0)) return null;
+	if (facts.unreportedWorkflows !== undefined && facts.unreportedWorkflows.length > 0)
+		return blocker(
+			"checks_unreported",
+			`its base has PR workflows whose checks have not reported yet (${facts.unreportedWorkflows.join(", ")}), so landing would not wait for them to start`,
+		);
+	if (!strict) return null;
 	if (facts.checks === undefined || facts.checks.passed === undefined) return null;
-	if (failing(facts.checks).length > 0 || facts.checks.pending.length > 0) return null;
 	// Its own review status is a check too, and CI that has not started yet lists none.
 	if (facts.checks.passed > (facts.reviewOnHead ? 1 : 0)) return null;
 	return blocker(
 		"checks_unreported",
-		strict
-			? "its base requires no check and none has reported, so landing would not wait for one still to start"
-			: "its base has a PR workflow whose checks have not reported yet, so landing would not wait for them to start",
+		"its base requires no check and none has reported, so landing would not wait for one still to start",
 	);
 }
 

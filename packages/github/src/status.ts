@@ -258,7 +258,7 @@ export async function pullRequestStatus(
 			? { checks: [], workflows: [], landApps: [] }
 			: (base?.needs ?? (await sharedRequirements(github, pr, baseRef, known.required)));
 	if (first!.state === "OPEN") await readEjections(github, pr, first!, needs.landApps);
-	const status = summarize(first!, rollup, current, runs, needs, reviewNodes, threadNodes);
+	const status = summarize(first!, rollup, current, runs, needs, reviewNodes, threadNodes, pr);
 	status.landingStopped = await landingStoppedOf(github, pr, first!, needs.landApps);
 	// Read once per author for many PRs: they are read at the same moment, so none outlives a revocation.
 	const who = `${`${pr.owner}/${pr.repo}`.toLowerCase()}\0${login(first!.author)}\0${String(first!.authorAssociation)}`;
@@ -465,6 +465,7 @@ function summarize(
 	needs: Needs,
 	reviewNodes: ObjectValue[],
 	threadNodes: ObjectValue[],
+	repository: Repository,
 ): Status {
 	const head = string(pull.headRefOid);
 	const url = string(pull.url);
@@ -478,7 +479,7 @@ function summarize(
 		else if (check.result === "expected") checks.expected.push(check);
 		else checks[outcome].push(check);
 	}
-	checks.pending.push(...unfinishedWorkflowChecks(current, runs, needs));
+	checks.pending.push(...unfinishedWorkflowChecks(current, runs, needs, repository));
 	for (const name of missing) checks.expected.push({ name, required: true, result: "expected", url: null });
 	if (checks.failing.length) checks.state = "failure";
 	else if (checks.pending.length) checks.state = "pending";

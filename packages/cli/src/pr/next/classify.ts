@@ -14,7 +14,7 @@ import {
 import { onMaintainer } from "@kixel-ai/quest-core/waiting";
 import { PARKING, supersededDraft } from "../routine";
 import { type Reason, reason } from "./action";
-import { expectedPrWorkflows, expectsPrChecks, reporter } from "./checks";
+import { reporter, unreportedPrWorkflows } from "./checks";
 import type { NextFacts, PullState } from "./gather";
 
 /** How long a draft blocked on a person or an outside party stays open before its quest takes it back, by maintainer decision. */
@@ -39,11 +39,13 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 	const knownFiles = state.unswept === null ? null : files;
 	const fork = pull.head?.toLowerCase() !== facts.repository.toLowerCase();
 	const prFilter = { base: sweep.base!, branch: pull.branch, fork, files: knownFiles };
-	const reportedSet = state.reportedWorkflows === undefined ? undefined : new Set(state.reportedWorkflows);
-	const unreportedWorkflows =
-		state.workflowFiles !== undefined && reportedSet !== undefined
-			? expectedPrWorkflows(state.workflowFiles, prFilter).filter((path) => !reportedSet.has(path))
-			: undefined;
+	const unreportedWorkflows = unreportedPrWorkflows(state.workflowFiles, prFilter, {
+		reportedPaths: new Set(state.reportedWorkflows),
+		...(state.headWorkflowPaths !== undefined && { headPaths: new Set(state.headWorkflowPaths) }),
+		...(state.activeWorkflows !== undefined && {
+			activePaths: state.activeWorkflows === null ? null : new Set(state.activeWorkflows),
+		}),
+	});
 	const verdict = evaluatePr(
 		{
 			...status,
@@ -82,9 +84,7 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 			},
 			queued: state.queued ?? false,
 			gated: state.gated ?? false,
-			...(unreportedWorkflows !== undefined
-				? { unreportedWorkflows }
-				: { expectsPrChecks: expectsPrChecks(state.workflows, prFilter) }),
+			unreportedWorkflows,
 			resolvesThreads: state.resolvesThreads,
 			optOut: state.optOut,
 			orchestratorDecisions: state.orchestratorDecisions ?? false,

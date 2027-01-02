@@ -89,6 +89,9 @@ export function pull(given: Given = {}, number = 1): PullState {
 	} = rest;
 	const { optOut = null, routine = null, parkable = true, recorded = null, stall = null, ...status } = others;
 	const url = `https://github.com/o/r/pull/${number}`;
+	const workflowFiles = workflows.map((text, index) => ({ path: `.github/workflows/w${index}.yml`, text }));
+	const passed = checks?.passed ?? 1;
+	const reportedWorkflows = passed > 1 ? workflowFiles.map(({ path }) => path) : [];
 	return {
 		sweep: { number, url, files, changes: {}, headSha: HEAD, base: "main", idleSince: LATER, ...sweep },
 		...(unswept !== undefined && { unswept }),
@@ -100,6 +103,8 @@ export function pull(given: Given = {}, number = 1): PullState {
 		queued,
 		gated,
 		workflows,
+		workflowFiles,
+		reportedWorkflows,
 		optOut,
 		routine,
 		parkable,

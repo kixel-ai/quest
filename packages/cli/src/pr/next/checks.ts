@@ -179,19 +179,23 @@ export function expectedPrWorkflows(
 }
 
 /**
- * Whether any workflow on the base branch is definitely expected to trigger and report checks for this PR's head and
- * changed files. Undecidable (`maybe`) and skipped (`never`) workflows return `false` so docs-only PRs and no-CI
- * repositories never wait forever.
+ * Expected base PR workflow paths that have not reported on this head yet, excluding workflows absent from the PR
+ * head's own tree (e.g. added or renamed on base after the PR's last push) and workflows disabled in GitHub Actions.
  */
-export function expectsPrChecks(
-	workflows: readonly string[],
+export function unreportedPrWorkflows(
+	workflows: readonly { path: string; text: string }[],
 	pr: { base: string; branch: string; fork?: boolean; files: readonly string[] | null },
-): boolean {
-	return (
-		expectedPrWorkflows(
-			workflows.map((text, index) => ({ path: `#${index}`, text })),
-			pr,
-		).length > 0
+	seen: {
+		reportedPaths?: ReadonlySet<string>;
+		headPaths?: ReadonlySet<string>;
+		activePaths?: ReadonlySet<string> | null;
+	} = {},
+): string[] {
+	return expectedPrWorkflows(workflows, pr).filter(
+		(path) =>
+			!seen.reportedPaths?.has(path) &&
+			(seen.headPaths === undefined || seen.headPaths.has(path)) &&
+			(seen.activePaths == null || seen.activePaths.has(path)),
 	);
 }
 

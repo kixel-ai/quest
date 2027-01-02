@@ -36,7 +36,7 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-github/client";
-import { baseWorkflows, headFiles } from "@kixel-ai/quest-github/files";
+import { activeWorkflowPaths, baseWorkflows, headFiles, workflowPathsAt } from "@kixel-ai/quest-github/files";
 import { type Snapshot, starterHeld } from "@kixel-ai/quest-github/hold";
 import { LAND_CHECK } from "@kixel-ai/quest-github/land";
 import { cleanAutoMergeRefusal, immediateMerge, queueHead } from "@kixel-ai/quest-github/merge";
@@ -48,7 +48,7 @@ import { closed, holder, Labels, letGo, open, starter } from "./hold-lock";
 import { enqueue } from "./land";
 import type { LandingCheck } from "./landed";
 import { baseDecisions, needsFilePick, readGates, readLandingFacts } from "./landing-gates";
-import { expectedPrWorkflows } from "./next/checks";
+import { expectedPrWorkflows, unreportedPrWorkflows } from "./next/checks";
 import { changedClosures, landingHead, miscaused, titlesOf, untitled } from "./ready";
 import { retire } from "./retire";
 import { PARKING } from "./routine";
@@ -221,12 +221,23 @@ async function inspect(labels: Labels, request: LandRequest, deps: GitHubDepende
 		if (!auto || parks || checkState.gated || checkState.queued) return [];
 		if (checkState.checks.failing.length > 0 || checkState.checks.pending.length > 0) return [];
 		const workflows = await baseWorkflows(labels.reader, pr, fresh.base);
-		return expectedPrWorkflows(workflows, {
+		const filter = {
 			base: fresh.base,
 			branch: fresh.branch,
 			fork: fresh.crossRepository,
 			files: changedPaths,
-		}).filter((path) => !checkState.reportedWorkflows.has(path));
+		};
+		const missing = expectedPrWorkflows(workflows, filter).filter((path) => !checkState.reportedWorkflows.has(path));
+		if (missing.length === 0) return [];
+		const [headPaths, activePaths] = await Promise.all([
+			workflowPathsAt(labels.reader, pr, fresh.head),
+			activeWorkflowPaths(labels.reader, pr),
+		]);
+		return unreportedPrWorkflows(workflows, filter, {
+			reportedPaths: checkState.reportedWorkflows,
+			headPaths,
+			activePaths,
+		});
 	};
 	const recheckChecks = async (fresh: Snapshot) => {
 		const freshNeeds = await requirements(labels.reader, pr, fresh.base);
@@ -609,7 +620,7 @@ async function liveChecks(
 			if (check.name === REVIEW_CONTEXT) reviewOnHead = true;
 		}
 	}
-	pending.push(...unfinishedWorkflowChecks(current, runs, requiredNeeds));
+	pending.push(...unfinishedWorkflowChecks(current, runs, requiredNeeds, pr));
 	const queued = needs.mergeQueue || needs.landApps.length > 0;
 	const gated = queued || needs.checks.length > 0 || needs.workflows.length > 0;
 	return {

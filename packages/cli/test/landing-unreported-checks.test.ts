@@ -10,7 +10,7 @@ import { REVIEW_CONTEXT } from "@kixel-ai/quest-core/pr-policy";
 import type { Infer } from "@kixel-ai/quest-protocol/schema";
 import type { NextAction } from "../src/pr/next/action";
 import type { applyOutput } from "../src/pr/next/apply";
-import { expectsPrChecks } from "../src/pr/next/checks";
+import { expectedPrWorkflows } from "../src/pr/next/checks";
 import { UPSTREAM } from "./claim-fakes";
 import { ExternalGitHub } from "./external-github";
 import { initRepository, tempDir } from "./fixture";
@@ -113,7 +113,16 @@ async function setupRepo(baseFiles: Record<string, string> = {}) {
 	return { github, quest, runQuest, git, work, openReviewedPr, next, apply };
 }
 
-test("expectsPrChecks distinguishes PR workflows, path filters, queue/manual workflows, and undecidable filters", () => {
+const expectsPrChecks = (
+	workflows: readonly string[],
+	pr: { base: string; branch: string; fork?: boolean; files: readonly string[] | null },
+) =>
+	expectedPrWorkflows(
+		workflows.map((text, index) => ({ path: `.github/workflows/w${index}.yml`, text })),
+		pr,
+	).length > 0;
+
+test("expectedPrWorkflows distinguishes PR workflows, path filters, queue/manual workflows, and undecidable filters", () => {
 	const pr = { base: "main", branch: "quest/m0/two", fork: false, files: ["src/lib.ts"] };
 	expect(expectsPrChecks([], pr)).toBe(false);
 	expect(expectsPrChecks(["on: merge_group\njobs:\n  q:\n    runs-on: linux\n"], pr)).toBe(false);
@@ -331,3 +340,39 @@ test("CHANGES_REQUESTED blocks quest pr land and quest next --apply", async () =
 	expect(refusedAuto.stderr).toContain("requested changes");
 	expect(github.pulls).toMatchObject([{ state: "open" }]);
 });
+
+test("a disabled workflow or a workflow added on base after the PR's push does not deadlock landing", async () => {
+	const { github, runQuest, openReviewedPr, next, work, git } = await setupRepo({
+		".github/workflows/ci.yml": "on:\n  pull_request:\njobs:\n  test:\n    runs-on: ubuntu-latest\n",
+		".github/workflows/disabled.yml": "on:\n  pull_request:\njobs:\n  old:\n    runs-on: ubuntu-latest\n",
+	});
+	github.disabledWorkflows.add(".github/workflows/disabled.yml");
+	const { url, head } = await openReviewedPr({ "src/lib.ts": "export const x = 2;\n" });
+	github.postCheckRun(head, {
+		name: "test",
+		status: "COMPLETED",
+		conclusion: "SUCCESS",
+		suiteId: 10,
+		suiteStatus: "COMPLETED",
+		workflowPath: ".github/workflows/ci.yml",
+	});
+	// `disabled.yml` is disabled in Actions settings, so `ci.yml` passing makes it a merge candidate.
+	expect(await next()).toMatchObject([{ action: "merge_candidate", pr: url, head }]);
+
+	// Main now gains a brand-new PR workflow after the PR's last push.
+	write(work, ".github/workflows/new.yml", "on:\n  pull_request:\njobs:\n  lint:\n    runs-on: ubuntu-latest\n");
+	git(work, "add", ".github/workflows/new.yml");
+	git(work, "commit", "-qm", "ci: add lint workflow");
+	git(work, "push", "-q", "origin", "HEAD:main");
+
+	// `new.yml` is absent from the PR head's tree, so triage does NOT hide it behind `checks_unreported`;
+	// `next --apply` reaches `land` which surfaces the actionable "does not contain main" refusal.
+	expect(await next()).toMatchObject([{ action: "merge_candidate", pr: url, head }]);
+	const applied = await runQuest(work, ["next", "--apply", "--json"]);
+	expect(applied.code).toBe(1);
+	const round = JSON.parse(applied.stdout) as Applied;
+	expect(round.applied).toEqual([]);
+	expect(round.errors).toMatchObject([
+		{ stage: "land", target: url, message: expect.stringContaining("does not contain main") },
+	]);
+}, 60_000);

@@ -115,6 +115,50 @@ describe("merge --land", () => {
 		);
 		expect(lateOptOut.writes).toEqual([]);
 
+		// Mixed required-job + optional downstream job in an IN_PROGRESS workflow suite must block auto_land (not inherit required).
+		const mixedSuite = new FakePull();
+		mixedSuite.required = ["build"];
+		mixedSuite.mergeState = "CLEAN";
+		mixedSuite.checks = [
+			{
+				__typename: "CheckRun",
+				databaseId: 3,
+				name: "build",
+				status: "COMPLETED",
+				conclusion: "SUCCESS",
+				completedAt: "2026-10-21T11:31:00Z",
+				detailsUrl: "https://ci.example/3",
+				isRequired: true,
+				checkSuite: {
+					databaseId: 30,
+					status: "IN_PROGRESS",
+					app: { databaseId: 15368 },
+					workflowRun: { file: { path: ".github/workflows/ci.yml", repositoryName: "example/project" } },
+				},
+			},
+		];
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, mixedSuite.deps()))).toContain(
+			".github/workflows/ci.yml",
+		);
+		expect(mixedSuite.writes).toEqual([]);
+
+		// A workflow added on base after the PR's last push (absent from head tree) does not stall on checks_unreported.
+		const addedOnBase = new FakePull();
+		addedOnBase.workflows = { "lint.yml": "on: pull_request\njobs:\n  lint:\n    runs-on: ubuntu-latest\n" };
+		addedOnBase.headWorkflowNames = [];
+		addedOnBase.comparison = "behind";
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, addedOnBase.deps()))).toContain(
+			"does not contain main",
+		);
+		expect(addedOnBase.writes).toEqual([]);
+
+		// A workflow disabled in GitHub Actions settings does not block landing.
+		const disabled = new FakePull();
+		disabled.workflows = { "slow.yml": "on: pull_request\njobs:\n  slow:\n    runs-on: ubuntu-latest\n" };
+		disabled.disabledWorkflows.add(".github/workflows/slow.yml");
+		await land(PR, { sha: HEAD, method: "merge", check: clean }, disabled.deps());
+		expect(disabled.writes).not.toEqual([]);
+
 		// Fails closed if branch protection or pull-request rules change mid-flight.
 		const changedRules = new FakePull();
 		const flipRules = async () => {

@@ -53,6 +53,10 @@ export class FakePull {
 	manifestText: string | null = null;
 	/** The base branch's `.github/workflows` files, by file name. */
 	workflows: Record<string, string> = {};
+	/** Workflow file names present on the PR head's tree; defaults to `Object.keys(this.workflows)`. */
+	headWorkflowNames?: string[];
+	/** Workflow paths marked disabled in GitHub Actions settings (e.g. `.github/workflows/slow.yml`). */
+	disabledWorkflows = new Set<string>();
 	/** The base branch's release-plz config, by file name, when it has one. */
 	releasePlz: string | null = null;
 	/** The PR's author as GitHub's REST API shows it. */
@@ -340,6 +344,11 @@ export class FakePull {
 				}));
 				return json(200, { data: { repository: { object: entries.length === 0 ? null : { entries } } } });
 			}
+			if (query.includes("query WorkflowPaths(")) {
+				const names = this.headWorkflowNames ?? Object.keys(this.workflows);
+				const entries = names.map((name) => ({ name, type: "blob" }));
+				return json(200, { data: { repository: { object: entries.length === 0 ? null : { entries } } } });
+			}
 			if (query.includes("query FileTexts(")) {
 				const vars = (body.variables ?? {}) as Record<string, string>;
 				const repository: Record<string, { text: string; isTruncated: false } | null> = {};
@@ -384,6 +393,13 @@ export class FakePull {
 		if (url.pathname === "/repos/example/project/activity") return json(200, this.pushes);
 		if (url.pathname === "/repos/example/project/actions/runs" && url.searchParams.get("head_sha") === this.head)
 			return json(200, { total_count: this.runs.length, workflow_runs: this.runs });
+		if (url.pathname === "/repos/example/project/actions/workflows") {
+			const workflows = Object.keys(this.workflows).map((name, index) => {
+				const path = `.github/workflows/${name}`;
+				return { id: index + 1, name, path, state: this.disabledWorkflows.has(path) ? "disabled_manually" : "active" };
+			});
+			return json(200, { total_count: workflows.length, workflows });
+		}
 		const compared = /^\/repos\/example\/project\/compare\/[\w-]+\.\.\.(\w+)$/.exec(url.pathname);
 		const routed = compared?.[1] === this.head ? undefined : await this.git?.(url, init);
 		if (routed) return routed;

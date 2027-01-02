@@ -563,10 +563,10 @@ test.each<[string, Changes, string, [string | null, string | null, string | null
 	[
 		"an unreported PR workflow on an ungated base",
 		{
-			checks: { ...clean.checks, passed: 1 },
+			checks: { ...clean.checks, passed: 2 },
 			gated: false,
 			queued: false,
-			expectsPrChecks: true,
+			unreportedWorkflows: [".github/workflows/ci.yml"],
 		},
 		"wait checks_unreported",
 		[null, "checks_unreported", null, "checks_unreported"],

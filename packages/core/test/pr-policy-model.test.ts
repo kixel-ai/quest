@@ -87,7 +87,7 @@ const base: Partial<LandFacts> = {
 	optOut: null,
 	queued: false,
 	gated: true,
-	expectsPrChecks: false,
+	unreportedWorkflows: [],
 	parks: false,
 	reviewOnHead: true,
 };
@@ -448,7 +448,7 @@ test("triage, CLI auto-enqueue, and automatic landing are bidirectionally consis
 		inBase: true,
 		gated: true,
 		queued: false,
-		expectsPrChecks: false,
+		unreportedWorkflows: [],
 		ambiguousMethod: false,
 		parks: false,
 		reviewOnHead: true,
@@ -502,9 +502,11 @@ test("triage, CLI auto-enqueue, and automatic landing are bidirectionally consis
 			patch: {
 				gated: false,
 				queued: false,
-				expectsPrChecks: true,
-				checks: { failing: [], pending: [], passed: 1 },
-				triageChecks: { state: "success", failing: [], pending: [], expected: [], passed: 1 },
+				// Two passed contexts (review + unrelated CLA) must still trigger checks_unreported in all three modes
+				// when an expected base PR workflow has not reported yet.
+				unreportedWorkflows: [".github/workflows/ci.yml"],
+				checks: { failing: [], pending: [], passed: 2 },
+				triageChecks: { state: "success", failing: [], pending: [], expected: [], passed: 2 },
 			},
 		},
 		{ gate: "changes_requested", patch: { reviewDecision: "changes_requested" } },
@@ -631,7 +633,7 @@ test("triage, CLI auto-enqueue, and automatic landing are bidirectionally consis
 			patch: {
 				gated: false,
 				queued: false,
-				expectsPrChecks: false,
+				unreportedWorkflows: [],
 				checks: { failing: [], pending: [], passed: 1 },
 				triageChecks: { state: "success", failing: [], pending: [], expected: [], passed: 1 },
 			},
@@ -683,7 +685,7 @@ test("queue_tick merge-queue behavior stays unchanged for optOut, optional check
 		optOut: "the base's quest.toml sets [repo] auto_merge = false",
 		gated: false,
 		queued: false,
-		expectsPrChecks: true,
+		unreportedWorkflows: [".github/workflows/ci.yml"],
 		reviewOnHead: true,
 		checks: { failing: [], pending: [check("CI", false)], passed: 1 },
 	} as unknown as QueueFacts;

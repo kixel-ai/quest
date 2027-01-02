@@ -322,6 +322,7 @@ export function unfinishedWorkflowChecks(
 	current: readonly RollupContext[],
 	runs: readonly WorkflowRun[] | undefined,
 	needs: Needs,
+	repository?: Repository,
 ): Check[] {
 	const pendingSuites = new Set<number>();
 	const pendingNames = new Set<string>();
@@ -351,24 +352,29 @@ export function unfinishedWorkflowChecks(
 		const path = typeof suite.workflowRun.file?.path === "string" ? suite.workflowRun.file.path : null;
 		const name = path ?? String(context.name ?? "workflow");
 		const entry = reported(context);
+		// Only mark an unfinished workflow required when the workflow file itself is required, never by inheriting a
+		// completed required job's flag (otherwise a mixed workflow with a downstream optional job could merge early).
+		const required = entry.workflow !== undefined && needs.workflows.includes(entry.workflow);
 		extra.push({
 			name,
-			required: requiredContext(entry, needs, context.isRequired === true),
+			required,
 			result: suite.status.toLowerCase(),
 			url: typeof context.detailsUrl === "string" ? context.detailsUrl : null,
 		});
 	}
+	const repoName = repository ? `${repository.owner}/${repository.repo}` : null;
 	for (const run of runs ?? []) {
 		if (typeof run.status !== "string" || run.status === "" || run.status.toLowerCase() === "completed") continue;
 		if (pendingSuites.has(run.check_suite_id) || seenSuites.has(run.check_suite_id)) continue;
 		seenSuites.add(run.check_suite_id);
 		const name = typeof run.name === "string" && run.name !== "" ? run.name : `workflow #${run.workflow_id}`;
 		if (pendingNames.has(name)) continue;
-		const required = typeof run.path === "string" && needs.workflows.some((wf) => wf.endsWith(`:${run.path}`));
+		const required =
+			typeof run.path === "string" && repoName !== null && needs.workflows.includes(workflowKey(repoName, run.path));
 		extra.push({
 			name,
 			required,
-			result: String(run.status ?? "in_progress").toLowerCase(),
+			result: String(run.status).toLowerCase(),
 			url: typeof run.html_url === "string" ? run.html_url : null,
 		});
 	}

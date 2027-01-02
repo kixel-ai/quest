@@ -63,6 +63,8 @@ export class ExternalGitHub extends FakeGitHub {
 	private readonly checkRuns = new Map<string, CheckRun[]>();
 	/** Optional review decision override per PR number (e.g. `CHANGES_REQUESTED`). */
 	readonly reviewDecisions = new Map<number, string | null>();
+	/** Repository-relative workflow paths marked disabled in GitHub Actions settings. */
+	readonly disabledWorkflows = new Set<string>();
 	private posted = 0;
 
 	constructor(override readonly bare: string) {
@@ -197,9 +199,30 @@ export class ExternalGitHub extends FakeGitHub {
 				mergeable: true,
 			});
 		}
-		// No push since the fake opened, no workflow, and no issue to import.
+		// No push since the fake opened, no workflow run, and no issue to import.
 		if (at(/^(?:activity|issues)$/)) return Response.json([]);
 		if (at(/^actions\/runs$/)) return Response.json({ total_count: 0, workflow_runs: [] });
+		if (at(/^actions\/workflows$/)) {
+			const listed = git(this.bare, "ls-tree", "main", ".github/workflows");
+			const entries =
+				listed === ""
+					? []
+					: git(this.bare, "ls-tree", "main:.github/workflows")
+							.split("\n")
+							.filter(Boolean)
+							.map((line) => line.split("\t")[1]!)
+							.filter((name) => /\.ya?ml$/i.test(name))
+							.map((name, index) => {
+								const path = `.github/workflows/${name}`;
+								return {
+									id: index + 1,
+									name,
+									path,
+									state: this.disabledWorkflows.has(path) ? "disabled_manually" : "active",
+								};
+							});
+			return Response.json({ total_count: entries.length, workflows: entries });
+		}
 
 		const answer = super.handle(url, init);
 		if (answer.status === 404) throw new Error("no route, or nothing there");

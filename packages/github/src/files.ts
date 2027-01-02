@@ -26,6 +26,7 @@ import {
 	array,
 	ChangedWhileReading,
 	type GitHubReader,
+	link,
 	type ObjectValue,
 	object,
 	repositoryPath,
@@ -462,6 +463,60 @@ const BASE_WORKFLOWS = `query BaseWorkflows($owner: String!, $repo: String!, $ex
 		}
 	}
 }`;
+
+const WORKFLOW_PATHS = `query WorkflowPaths($owner: String!, $repo: String!, $expression: String!) {
+	repository(owner: $owner, name: $repo) {
+		object(expression: $expression) {
+			... on Tree {
+				entries { name type }
+			}
+		}
+	}
+}`;
+
+/**
+ * Repository-relative paths of `.yml`/`.yaml` files under `.github/workflows` at `revision`.
+ * Returns an empty set when the directory does not exist.
+ */
+export async function workflowPathsAt(
+	github: GitHubReader,
+	{ owner, repo }: Repository,
+	revision: string,
+): Promise<Set<string>> {
+	const data = await github.graphql(WORKFLOW_PATHS, {
+		owner,
+		repo,
+		expression: `${revision}:.github/workflows`,
+	});
+	const tree = data.repository == null ? null : object(data.repository).object;
+	const paths = new Set<string>();
+	if (tree == null) return paths;
+	for (const entry of array(object(tree).entries ?? [])) {
+		const name = typeof entry.name === "string" ? entry.name : "";
+		if (entry.type === "blob" && /\.ya?ml$/i.test(name)) paths.add(`.github/workflows/${name}`);
+	}
+	return paths;
+}
+
+/**
+ * Repository-relative paths of workflows GitHub Actions currently marks `active`, or null when the Actions workflows
+ * endpoint is unavailable to this token (403/404). Disabled workflows are excluded so they never stall PR landing.
+ */
+export async function activeWorkflowPaths(github: GitHubReader, repository: Repository): Promise<Set<string> | null> {
+	const active = new Set<string>();
+	let path: string | undefined = `${repositoryPath(repository)}/actions/workflows?per_page=100`;
+	while (path) {
+		const response = await github.request(path, { allow: [403, 404] });
+		if (response.status === 403 || response.status === 404) return null;
+		const body = object(await response.json());
+		for (const row of array(body.workflows ?? [])) {
+			const file = typeof row.path === "string" ? row.path : "";
+			if (file !== "" && row.state === "active") active.add(file);
+		}
+		path = link(response, "next");
+	}
+	return active;
+}
 
 /**
  * Each `.yml`/`.yaml` workflow file under `.github/workflows` at `revision`, with its repository-relative path and text.
