@@ -11,8 +11,10 @@ import {
 	committedMemory,
 	type Host,
 	memorySaturated,
+	type Pressure,
 	reserved,
 	SETTLE_MS,
+	samplePressure,
 	sustainedSaturated,
 	thisHost,
 } from "./gate";
@@ -45,8 +47,8 @@ export interface AdmissionDependencies {
 }
 
 /** Read current capacity without claiming any. */
-export function probe(deps: AdmissionDependencies) {
-	const result = capacity(deps.host, deps.ledger.leases(), deps.ledger.now());
+export function probe(deps: AdmissionDependencies, pressure = deps.host.pressure()) {
+	const result = capacity(deps.host, deps.ledger.leases(), deps.ledger.now(), pressure);
 	const quota = deps.quota?.();
 	return quota !== undefined && Object.keys(quota).length > 0 ? { ...result, quota } : result;
 }
@@ -81,7 +83,7 @@ function admissibleQueued(queued: Lease[], freeCpus: number, cpuBudget: number):
 }
 
 /** Room for one more agent beside `leases`. */
-function capacity(host: Host, leases: Lease[], now: number) {
+function capacity(host: Host, leases: Lease[], now: number, pressure: Pressure | null) {
 	const { total, available } = host.memory();
 	const need = commandMemory(total);
 	const agents = leases.filter(({ kind }) => kind === "agent");
@@ -113,11 +115,11 @@ function capacity(host: Host, leases: Lease[], now: number) {
 		queued,
 		queuedCpu,
 		backlog: runningCpu + queuedCpu + pendingCpu >= budget || sustainedQueue,
-		pressure: host.pressure(),
+		pressure,
 	};
 	const memory =
 		!memorySaturated(host.memoryPressure?.() ?? null) && ((!host.idleFloor && leases.length === 0) || headroom >= need);
-	const load = sustainedSaturated(cpu.pressure, settlingActive);
+	const load = sustainedSaturated(cpu.pressure, budget, settlingActive);
 	const reason = !memory ? "memory" : load ? "load" : cpu.backlog ? "queue" : null;
 	return { memory: { total, available, need, headroom }, pending, cpu, ready: reason === null, reason } as const;
 }
@@ -142,9 +144,11 @@ export async function admit(
 	try {
 		for (;;) {
 			signal.throwIfAborted();
+			const pressure = await samplePressure(host, signal);
+			signal.throwIfAborted();
 			const claimed = ledger.claimAgent(
 				{ cpus: COMMAND_CPUS, predictedBytes: commandMemory(host.memory().total) },
-				(leases, now) => capacity(host, leases, now).reason,
+				(leases, now) => capacity(host, leases, now, pressure).reason,
 			);
 			if ("id" in claimed) return claimed.id;
 			const { reason } = claimed;

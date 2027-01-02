@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type AdmissionDependencies, admit, probe, processAdmission } from "../src/ci/admission";
-import { COMMAND_CPUS, type Host, type Pressure, SETTLE_MS } from "../src/ci/gate";
+import { COMMAND_CPUS, type Host, type Pressure, SETTLE_MS, samplePressure } from "../src/ci/gate";
 import { PENDING_MS, REFRESH_MS } from "../src/ci/lease-ledger";
 import { tempDir } from "./fixture";
 import { hold, ids, queue, start, stateOf, testLedger } from "./gate-shared";
@@ -209,6 +209,32 @@ test.each<Pressure>([
 	// Ten seconds on, the spacing ends, but the other has waited long enough to hold agents itself.
 	state.now++;
 	expect(probe(deps)).toMatchObject({ ready: false, reason: "queue" });
+});
+
+test("one-shot probes and agent claims distinguish pinned stalls from saturation even while settling", async () => {
+	const { state, deps, gated, atOnce } = host();
+	gated(2);
+	let ticks = 0;
+	deps.host.cpuTicks = () => ({ idle: 177 * ticks, busy: 63 * ticks++ });
+	expect(await samplePressure(deps.host)).toBeNull();
+	expect(ticks).toBe(0);
+	state.cpu = { avg10: 65, avg60: 69 };
+	const read = async () => probe(deps, await samplePressure(deps.host));
+	expect(await read()).toMatchObject({
+		ready: true,
+		reason: null,
+		cpu: { pressure: { ...state.cpu, idlePercent: 73.75 } },
+	});
+	expect(await atOnce()).toBe(true);
+	state.cpu = { avg10: 12, avg60: 20 };
+	expect(await read()).toMatchObject({ ready: true, reason: null });
+	deps.host.cpuTicks = () => ({ idle: 43 * ticks, busy: 1237 * ticks++ });
+	expect(await read()).toMatchObject({ ready: false, reason: "load" });
+	state.cpu = { avg10: 22, avg60: 20 };
+	expect(await atOnce()).toBe(false);
+	state.cpu = { avg10: 60, avg60: 60, idlePercent: 12 };
+	deps.host.cpuBudget = 16;
+	expect(probe(deps).reason).toBe("load");
 });
 
 test("a cooled host admits beside a lone command, which nothing sees wait", () => {

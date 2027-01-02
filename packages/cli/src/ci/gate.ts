@@ -82,13 +82,23 @@ export interface Host {
 	memoryPressure?(): Pressure | null;
 	/** How contended its CPUs are, whatever uses them, or null where nothing measures it, as on Windows. */
 	pressure(): Pressure | null;
+	/** Linux aggregate CPU counters, for measuring spare capacity over a poll. */
+	cpuTicks?(): CpuTicks;
 }
+
+type Stalls = { avg10: number; avg60: number; idlePercent?: number };
 
 /**
  * A short and a long average of CPU contention: on Linux, the percent of the last 10 and 60 seconds some task waited
  * for a CPU (PSI `some`); on macOS, the load average per CPU over 1 and 5 minutes.
  */
-export type Pressure = { avg10: number; avg60: number } | { load1: number; load5: number };
+export type Pressure = Stalls | { load1: number; load5: number };
+
+// The saturated builder had 4.3 of 128 CPUs idle (3.4%). Require at least twice that margin, rounded
+// up to a tenth of the host, before ignoring stalls. Pinned simulators left 17.7 of 24 idle (74%).
+// Smaller hosts must also have room for a default command beside work outside the gate.
+const spare = (pressure: Pressure, budget: number) =>
+	"avg10" in pressure && (pressure.idlePercent ?? 0) >= Math.max(10, (100 * COMMAND_CPUS) / budget);
 
 /**
  * Whether the host's CPUs have more work than they can run: a spike in the short average alone, or a lower level both
@@ -99,8 +109,8 @@ export type Pressure = { avg10: number; avg60: number } | { load1: number; load5
  * https://github.com/kixel-ai/quest/issues/2493. 40% catches the burst reported there, which stalled Linux 41% before
  * its 60-second average showed it.
  */
-export function saturated(pressure: Pressure | null): boolean {
-	if (pressure === null) return false;
+export function saturated(pressure: Pressure | null, budget: number): boolean {
+	if (pressure === null || spare(pressure, budget)) return false;
 	const { short, long, sustained, spike } = levels(pressure);
 	return short >= spike || (short >= sustained && long >= sustained);
 }
@@ -111,8 +121,8 @@ export function saturated(pressure: Pressure | null): boolean {
  * false busy readings on high-core hosts during short parallel test bursts. On macOS, `load1` already spans a minute.
  * While the gate spaces out queued commands, the long average alone keeps the throttle in force.
  */
-export function sustainedSaturated(pressure: Pressure | null, settlingActive = false): boolean {
-	if (pressure === null) return false;
+export function sustainedSaturated(pressure: Pressure | null, budget: number, settlingActive = false): boolean {
+	if (pressure === null || spare(pressure, budget)) return false;
 	const { short, long, sustained, spike } = levels(pressure);
 	return "avg10" in pressure
 		? long >= sustained && (settlingActive || short >= sustained)
@@ -120,8 +130,12 @@ export function sustainedSaturated(pressure: Pressure | null, settlingActive = f
 }
 
 /** Either window reaching the gate's sustained level leaves little room for discretionary spillover. */
-export function pressured(pressure: Pressure | null): boolean {
-	if (pressure == null) return false;
+export function pressured(pressure: Pressure | null, budget: number): boolean {
+	if (pressure == null || spare(pressure, budget)) return false;
+	return elevated(pressure);
+}
+
+function elevated(pressure: Pressure): boolean {
 	const { short, long, sustained } = levels(pressure);
 	return Math.max(short, long) >= sustained;
 }
@@ -143,6 +157,7 @@ export const thisHost: Host = {
 		return Math.max(COMMAND_CPUS, hostCpus());
 	},
 	idleFloor: process.platform !== "darwin",
+	cpuTicks: process.platform === "linux" ? linuxCpuTicks : undefined,
 	memory() {
 		const total = totalmem();
 		if (process.platform === "darwin") return { total, available: readDarwinMemory() };
@@ -195,6 +210,45 @@ export function linuxPressure(file = "/proc/pressure/cpu"): Pressure | null {
 	const some = /^some avg10=(\d+(?:\.\d+)?) avg60=(\d+(?:\.\d+)?) /m.exec(text);
 	if (some === null) throw new Error(`gate cannot read pressure from ${file}`);
 	return { avg10: Number(some[1]), avg60: Number(some[2]) };
+}
+
+interface CpuTicks {
+	busy: number;
+	idle: number;
+}
+
+/** /proc/stat counts guest time in user/nice already. Stolen time is unavailable to this host. */
+export function linuxCpuTicks(stat = readFileSync("/proc/stat", "utf8")): CpuTicks {
+	const ticks = /^cpu +((?:\d+ +){7}\d+)\b/.exec(stat);
+	if (!ticks) throw new Error("gate cannot read CPU ticks from /proc/stat");
+	const [user, nice, system, idle, iowait, irq, softirq, steal] = ticks[1]!.split(/ +/).map(Number);
+	const busy = user! + nice! + system! + irq! + softirq! + steal!;
+	// A CPU waiting for I/O is free. Linux can reclassify a whole sleep between these counters,
+	// so sum them before differencing (proc_stat(5)).
+	return { busy, idle: idle! + iowait! };
+}
+
+/** A reclassification between the kernel's two reads can still make combined idle fall. */
+export function measuredPressure(pressure: Stalls, before: CpuTicks, after: CpuTicks): Stalls {
+	const idle = Math.max(0, after.idle - before.idle);
+	const busy = after.busy - before.busy;
+	if (busy < 0 || idle + busy === 0) throw new Error("gate cannot measure CPU usage from /proc/stat");
+	return { ...pressure, idlePercent: (100 * idle) / (idle + busy) };
+}
+
+/**
+ * Measure across a waiting command's normal backoff. One-shot agent probes and claims have no earlier
+ * poll, so take one head-of-queue interval only when PSI could hold work. Always outside the ledger.
+ */
+export async function samplePressure(host: Host, signal?: AbortSignal, backoff?: number): Promise<Pressure | null> {
+	const pressure = host.pressure();
+	const before = pressure && "avg10" in pressure && elevated(pressure) ? host.cpuTicks?.() : undefined;
+	if (!before && backoff === undefined) return pressure;
+	await sleep(backoff ?? admissionBackoff(0), undefined, { signal });
+	const current = host.pressure();
+	return before && host.cpuTicks && current && "avg10" in current
+		? measuredPressure(current, before, host.cpuTicks())
+		: current;
 }
 
 /** macOS's load averages per CPU, rounded to hundredths as the kernel reports Linux's stalls. */
@@ -377,13 +431,18 @@ export function schedule(host: Host, leases: Lease[], own: Lease, now: number): 
 	if (pressure === null) return STARTS;
 	// Right after saturation, start one at a time, or all it held would start at once. Linux's average shows each before
 	// the next; macOS's 1-minute load shows it only in part, so there this just spaces them.
-	return saturated(pressure) || settling(pressure, running, now, ahead.length > 0) ? wait("load") : STARTS;
+	return held(pressure, cpuBudget, running, now, ahead.length > 0) ? wait("load") : STARTS;
 }
 
-/** Whether commands still start one at a time after `pressure` saturated the host, and it is not yet time for another. */
-function settling(pressure: Pressure, running: Lease[], now: number, waiting: boolean): boolean {
+/** After saturation, space starts until either the long average cools or spare capacity returns. */
+function held(pressure: Pressure, budget: number, running: Lease[], now: number, waiting: boolean): boolean {
+	if (saturated(pressure, budget)) return true;
 	const { long, sustained } = levels(pressure);
-	return long >= sustained && (waiting || running.some(({ admittedAt }) => Math.abs(now - admittedAt!) < SETTLE_MS));
+	return (
+		!spare(pressure, budget) &&
+		long >= sustained &&
+		(waiting || running.some(({ admittedAt }) => Math.abs(now - admittedAt!) < SETTLE_MS))
+	);
 }
 
 /**
@@ -418,7 +477,7 @@ function backfills(host: Host, own: Lease, head: Lease, ahead: Lease[], running:
 	if (available - sum(running, residual) < sum(starting, ({ predictedBytes }) => predictedBytes)) return false;
 	if (cpuBudget - sum(running, cpusOf) < sum(starting, cpusOf)) return false;
 	const pressure = host.pressure();
-	return pressure === null || !(saturated(pressure) || settling(pressure, running, now, ahead.length > 0));
+	return pressure === null || !held(pressure, cpuBudget, running, now, ahead.length > 0);
 }
 
 /**
@@ -451,7 +510,10 @@ export async function admit(
 	{ waited, notice, ...request }: Admission,
 ): Promise<string> {
 	signal.throwIfAborted();
-	const decide: Decide<Wait> = (leases, own, now) => schedule(host, leases, own, now);
+	// On enqueue PSI alone can defer a command to its first poll. Each wait then supplies its own
+	// sampling interval, even when several gates share this process.
+	let sampled = host;
+	const decide: Decide<Wait> = (leases, own, now) => schedule(sampled, leases, own, now);
 	const queued = ledger.enqueue(request, decide);
 	const { id } = queued;
 	try {
@@ -459,9 +521,12 @@ export async function admit(
 			notice(wait);
 			const { reason } = wait;
 			const since = performance.now();
-			await sleep(admissionBackoff(wait.ahead), undefined, { signal }).finally(() => {
+			try {
+				const pressure = await samplePressure(host, signal, admissionBackoff(wait.ahead));
+				sampled = { ...host, pressure: () => pressure };
+			} finally {
 				waited[reason] += performance.now() - since;
-			});
+			}
 		}
 		return id;
 	} catch (error) {

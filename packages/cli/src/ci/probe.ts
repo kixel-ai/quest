@@ -7,6 +7,7 @@ import { reviewLadders } from "../review/models-config";
 import { which } from "../sys/program";
 import { providerQuotaMap } from "../telemetry/provider-quota";
 import { probe, processAdmission } from "./admission";
+import { samplePressure } from "./gate";
 import { nativeOs } from "./manifest";
 
 /** What `quest admit --probe` and `quest gate status` print. */
@@ -29,7 +30,11 @@ export const hostProbeOutput = s.object({
 		backlog: s.boolean,
 		/** Linux's stall percentages or macOS's load averages per CPU; null where neither exists. */
 		pressure: s.nullable(
-			s.having("avg10", s.object({ avg10: s.count, avg60: s.count }), s.object({ load1: s.count, load5: s.count })),
+			s.having(
+				"avg10",
+				s.object({ avg10: s.count, avg60: s.count, idlePercent: s.optional(s.number({ min: 0, max: 100 })) }),
+				s.object({ load1: s.count, load5: s.count }),
+			),
 		),
 	}),
 	ready: s.boolean,
@@ -54,10 +59,11 @@ export const localHost = (env: NodeJS.ProcessEnv): HostFacts => ({
 /** Read this host, reserving nothing. */
 export async function hostProbe(env: NodeJS.ProcessEnv): Promise<HostProbe> {
 	const reviewers = await cachedReadiness(env);
+	const deps = processAdmission(env, () => {});
 	return {
 		printLease: true,
 		...localHost(env),
-		...probe(processAdmission(env, () => {})),
+		...probe(deps, await samplePressure(deps.host)),
 		reviewers,
 		reviews: ladders().reviews,
 	};
