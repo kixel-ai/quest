@@ -6,12 +6,24 @@ import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { getPriority, hostname } from "node:os";
 import { join } from "node:path";
+import { Refusal } from "@kixel-ai/quest-core/errors";
 import { parseHostLogEntry } from "@kixel-ai/quest-core/host-metrics";
 import { GATE_OPTIONS } from "@kixel-ai/quest-core/wrappers";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { repeated, worktree } from "../src/ci/failures";
-import { COMMAND_CPUS, COMMAND_MEMORY, gate, LIGHT_CPUS, LIGHT_MEMORY, linuxMemory } from "../src/ci/gate";
+import {
+	COMMAND_CPUS,
+	COMMAND_MEMORY,
+	cgroupMemory,
+	gate,
+	type Host,
+	LIGHT_CPUS,
+	LIGHT_MEMORY,
+	linuxHostMemory,
+	linuxMemory,
+} from "../src/ci/gate";
 import type { Lease } from "../src/ci/lease-ledger";
+import { MemoryProfile } from "../src/ci/memory-profile";
 import { argumentBoundary } from "../src/commands/arguments";
 import { createCli } from "../src/commands/cli";
 import { registerGate } from "../src/commands/gate";
@@ -19,6 +31,7 @@ import { main } from "../src/main";
 import { processStart } from "../src/pr/hold-owners";
 import { readWaits } from "../src/pr/waits";
 import { canceller, type GroupProbe, signalGroup, statProcess } from "../src/sys/interrupt";
+import * as supervision from "../src/sys/supervise";
 import { alive, CANCEL_GRACE, job, supervise } from "../src/sys/supervise";
 import { created, pipeReceipt, run, tempDir } from "./fixture";
 import {
@@ -484,7 +497,7 @@ test.each([
 /** Runs a gate with `options` on `host`, returning what its command's lease reserved and what the gate said. */
 async function reserves(
 	options: { cpus?: number; memory?: number },
-	host = testHost({ commands: 8 }),
+	host: Host = testHost({ commands: 8 }),
 	command = [process.execPath, "-e", "0"],
 	heavy?: () => Promise<void>,
 ) {
@@ -528,14 +541,179 @@ test("a gate reserves what its command declares, a light one's share for little 
 	expect(await reserved({ cpus: 1 })).toEqual([1, COMMAND_MEMORY, false]);
 });
 
-test("a gate that declares more than the host has says so once, and reserves all of it", async () => {
+test("a gate refuses an explicit memory declaration above usable host memory before touching leases, profiles, or logs", async () => {
+	const { logs } = hostMetricsConfig(true);
+	stubEnv("CLAUDE_CODE_SESSION_ID", "session");
+	const state = process.env.XDG_STATE_HOME!;
+	const host = testHost({ available: 64 * GiB });
+	let heavyCalled = false;
+	const runOptions = {
+		cwd: process.cwd(),
+		env: process.env,
+		cancel: canceller(),
+		output: () => {},
+		say: () => {},
+		admitted: () => ({}),
+		tree: () => null,
+		heavy: async () => {
+			heavyCalled = true;
+		},
+	};
+	const failed = await gate([process.execPath, "-e", "0"], { host, memory: 100 * GiB, run: runOptions }).catch(
+		(error: unknown) => error,
+	);
+	expect(failed).toBeInstanceOf(Refusal);
+	expect((failed as Error).message).toContain("100 GiB");
+	expect((failed as Error).message).toContain("64 GiB");
+	expect((failed as Error).message).toContain("lower the declared memory or run on a host with more usable memory");
+	expect((failed as Error).message).not.toContain("cgroup");
+	expect(heavyCalled).toBe(false);
+	expect(existsSync(join(state, "quest", "gate"))).toBe(false);
+	expect(existsSync(join(state, "quest", "waits"))).toBe(false);
+	expect(existsSync(logs)).toBe(false);
+
+	// Exact boundary succeeds, and host.memory() is read only once during sizing.
+	let memoryReads = 0;
+	const counted: Host = {
+		...testHost({ commands: 2, available: 64 * GiB }),
+		memory: () => {
+			memoryReads++;
+			return { total: 64 * GiB, available: 64 * GiB };
+		},
+	};
+	const { held } = await reserves({ memory: 64 * GiB }, counted);
+	expect(held).toMatchObject([{ predictedBytes: 64 * GiB }]);
+	// Once for sizing (reused from the upfront check) and once inside admit()'s host sample.
+	expect(memoryReads).toBe(2);
+
+	// Near-boundary declarations (< 0.05 GiB, < 1 MiB, 1 byte, and above zero) never print identical rounded numbers.
+	const MiB = 2 ** 20;
+	const KiB = 2 ** 10;
+	for (const [declared, total] of [
+		[16 * GiB, 16 * GiB - 30 * MiB],
+		[16 * GiB, 16 * GiB - 4 * MiB],
+		[16 * GiB, 16 * GiB - 100 * KiB],
+		[16 * GiB, 16 * GiB - 1],
+		[1, 0],
+	] as const) {
+		const tight: Host = { ...testHost(), memory: () => ({ total, available: total }) };
+		const err = await gate([process.execPath, "-e", "0"], { host: tight, memory: declared }).catch(
+			(error: unknown) => error,
+		);
+		expect(err).toBeInstanceOf(Refusal);
+		const match = /declares ([^ ]+ [A-Za-z]+) of memory, but this host has ([^ ]+ [A-Za-z]+) usable/.exec(
+			(err as Error).message,
+		);
+		expect(match, (err as Error).message).not.toBeNull();
+		expect(match![1]).not.toBe(match![2]);
+	}
+
+	// Does not upgrade or consume QUEST_GATE_ADMIT_LEASE, and refuses nested gates without mutating QUEST_GATE_LEASE.
 	outermost();
-	const { held, said } = await reserves({ cpus: 12, memory: 100 * GiB }, testHost({ available: 11 * GiB }));
-	expect(held).toMatchObject([{ cpus: 8, predictedBytes: 64 * GiB }]);
-	expect(said).toEqual([
-		"quest gate: this command reserves 100 GiB, but the host has 64 GiB, so it reserves all of it",
+	const ledger = testLedger(undefined, process.env.XDG_STATE_HOME);
+	const admittedAgent = ledger.claimAgent({ cpus: 4, predictedBytes: COMMAND_MEMORY }, () => null);
+	if (!("id" in admittedAgent)) throw new Error("expected agent lease");
+	stubEnv("QUEST_GATE_ADMIT_LEASE", admittedAgent.id);
+	await expect(gate([process.execPath, "-e", "0"], { host, memory: 100 * GiB })).rejects.toBeInstanceOf(Refusal);
+	expect(ledger.leases()).toMatchObject([{ id: admittedAgent.id, kind: "agent", state: "pending" }]);
+	ledger.release(admittedAgent.id);
+
+	const outer = hold(ledger, { cpus: 4, predictedBytes: COMMAND_MEMORY });
+	stubEnv("QUEST_GATE_ADMIT_LEASE", undefined);
+	stubEnv("QUEST_GATE_LEASE", outer);
+	await expect(gate([process.execPath, "-e", "0"], { host, memory: 100 * GiB })).rejects.toBeInstanceOf(Refusal);
+	expect(ledger.leases()).toMatchObject([
+		{ id: outer, kind: "command", state: "running", predictedBytes: COMMAND_MEMORY },
+	]);
+
+	// Standalone CLI exits 3 and creates no state.
+	outermost();
+	const cliState = process.env.XDG_STATE_HOME!;
+	const cli = spawnSync(process.execPath, [config, bin, "gate", "--memory", "1000000G", process.execPath, "-e", "0"], {
+		encoding: "utf8",
+		env: { ...process.env, XDG_STATE_HOME: cliState },
+	});
+	expect(cli.status).toBe(3);
+	expect(cli.stderr).toContain("declares");
+	expect(cli.stderr).toContain("lower the declared memory or run on a host with more usable memory");
+	expect(existsSync(join(cliState, "quest", "gate"))).toBe(false);
+});
+
+test("a gate names a Linux cgroup cap in oversized memory refusals and omits it when uncapped", async () => {
+	outermost();
+	const root = tempDir();
+	const writeCgroup = (high: string, max: string) => {
+		const slice = join(root, "user", "background.slice");
+		mkdirSync(slice, { recursive: true });
+		writeFileSync(join(slice, "memory.high"), `${high}\n`);
+		writeFileSync(join(slice, "memory.max"), `${max}\n`);
+		writeFileSync(join(slice, "memory.current"), `${4 * GiB}\n`);
+		writeFileSync(join(slice, "memory.stat"), `anon ${4 * GiB}\nactive_file 0\ninactive_file 0\n`);
+	};
+	writeCgroup(String(32 * GiB), "max");
+	const capped = linuxHostMemory(
+		64 * GiB,
+		40 * GiB,
+		cgroupMemory(root, "user", () => "/caller"),
+	);
+	expect(capped).toEqual({ total: 32 * GiB, available: 28 * GiB, capped: true });
+	const cgroupHost: Host = { ...testHost(), memory: () => capped };
+	const err = await gate([process.execPath, "-e", "0"], { host: cgroupHost, memory: 45 * GiB }).catch(
+		(error: unknown) => error,
+	);
+	expect(err).toBeInstanceOf(Refusal);
+	expect((err as Error).message).toContain("45 GiB");
+	expect((err as Error).message).toContain("32 GiB");
+	expect((err as Error).message).toContain("memory.high/memory.max");
+
+	writeCgroup("max", "max");
+	const uncapped = linuxHostMemory(
+		64 * GiB,
+		40 * GiB,
+		cgroupMemory(root, "user", () => "/caller"),
+	);
+	expect(uncapped).toEqual({ total: 64 * GiB, available: 40 * GiB });
+	const plainHost: Host = { ...testHost(), memory: () => uncapped };
+	const plainErr = await gate([process.execPath, "-e", "0"], { host: plainHost, memory: 100 * GiB }).catch(
+		(error: unknown) => error,
+	);
+	expect(plainErr).toBeInstanceOf(Refusal);
+	expect((plainErr as Error).message).not.toContain("cgroup");
+});
+
+test("a gate still warns and clamps oversized CPUs when memory fits or is undeclared", async () => {
+	outermost();
+	const fitting = await reserves({ cpus: 12, memory: 10 * GiB }, testHost({ available: 11 * GiB }));
+	expect(fitting.held).toMatchObject([{ cpus: 8, predictedBytes: 10 * GiB }]);
+	expect(fitting.said).toEqual([
 		"quest gate: this command reserves 12 CPUs, but the host has 8, so it reserves them all",
 	]);
+	const undeclared = await reserves({ cpus: 12 }, testHost({ available: 11 * GiB }));
+	expect(undeclared.held).toMatchObject([{ cpus: 8, predictedBytes: COMMAND_MEMORY }]);
+	expect(undeclared.said).toEqual([
+		"quest gate: this command reserves 12 CPUs, but the host has 8, so it reserves them all",
+	]);
+});
+
+test("a learned peak above usable memory still clamps to the host without refusal", async () => {
+	outermost();
+	const state = process.env.XDG_STATE_HOME!;
+	const command = [process.execPath, "-e", "0"];
+	const profile = new MemoryProfile({ XDG_STATE_HOME: state }, process.cwd(), command);
+	profile.record(80 * GiB, 0, COMMAND_MEMORY);
+	expect(profile.prediction(64 * GiB)).toBe(64 * GiB);
+	profile.close();
+
+	const scope = vi.spyOn(supervision, "scopeUnit").mockReturnValue(join(state, "learned.scope"));
+	const runSpy = vi.spyOn(supervision, "supervise").mockResolvedValue(0);
+	try {
+		const { held, said } = await reserves({}, testHost({ available: 64 * GiB }), command);
+		expect(held).toMatchObject([{ predictedBytes: 64 * GiB }]);
+		expect(said).toEqual([]);
+	} finally {
+		runSpy.mockRestore();
+		scope.mockRestore();
+	}
 });
 
 // The stubs are shell scripts, which Windows cannot start by name.

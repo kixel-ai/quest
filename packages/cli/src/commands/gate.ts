@@ -31,8 +31,8 @@ export function registerGate(cli: Cli): void {
 				"QUEST_GATE_CPUS is set inside the admitted command to its effective reserved CPU count; expand it " +
 				"inside the command (e.g. `quest gate --cpus 8 sh -c 'make -j\"$QUEST_GATE_CPUS\"'`). " +
 				"QUEST_GATE_PRIORITY=1 puts a check that lands PRs past the queue, waiting only for memory.\n\n" +
-				"Exits with the command's status, 124 at the deadline, or 128 plus the signal's number once " +
-				"cancelled.\n\n" +
+				"Exits with the command's status, 3 when --memory exceeds the host's usable memory, 124 at the " +
+				"deadline, or 128 plus the signal's number once cancelled.\n\n" +
 				`${DOCS}/gate.md`,
 		)
 		.argument("<command>", "Executable to run, or status")

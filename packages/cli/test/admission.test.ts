@@ -3,9 +3,11 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { Refusal } from "@kixel-ai/quest-core/errors";
 import { type AdmissionDependencies, admit, probe, processAdmission } from "../src/ci/admission";
-import { COMMAND_CPUS, type Host, type Pressure, SETTLE_MS, samplePressure } from "../src/ci/gate";
+import { COMMAND_CPUS, gate, type Host, type Pressure, SETTLE_MS, samplePressure } from "../src/ci/gate";
 import { PENDING_MS, REFRESH_MS } from "../src/ci/lease-ledger";
+import { canceller } from "../src/sys/interrupt";
 import { tempDir } from "./fixture";
 import { hold, ids, queue, start, stateOf, testLedger } from "./gate-shared";
 
@@ -573,4 +575,54 @@ test("probe exposes fresh provider quota headroom while keeping ready compute-on
 	};
 	deps.quota = () => quota;
 	expect(probe(deps)).toMatchObject({ ready: true, reason: null, quota });
+});
+
+test("a refused oversized gate never enqueues a lease, blocks queued commands, or flips probe to busy", async () => {
+	const { state, deps, commands } = host();
+	state.memory = 40 * GiB;
+	const stateDir = stateOf(deps.ledger);
+	const runningId = hold(deps.ledger, { cpus: 4, predictedBytes: 4 * GiB });
+	const before = probe(deps);
+	expect(before).toMatchObject({
+		ready: true,
+		reason: null,
+		memory: { total: 64 * GiB, headroom: 36 * GiB },
+		cpu: { running: 1, queued: 0 },
+	});
+
+	await expect(
+		gate([process.execPath, "-e", "0"], {
+			host: deps.host,
+			memory: 100 * GiB,
+			run: {
+				cwd: process.cwd(),
+				env: { ...process.env, XDG_STATE_HOME: stateDir, QUEST_GATE_LEASE: undefined },
+				cancel: canceller(),
+				output: () => {},
+				say: () => {},
+				admitted: () => ({}),
+				tree: () => null,
+			},
+		}),
+	).rejects.toBeInstanceOf(Refusal);
+
+	expect(commands().map(({ id }) => id)).toEqual([runningId]);
+	expect(probe(deps)).toEqual(before);
+
+	// A fitting command still runs cleanly beside the existing one.
+	const fitting = await gate([process.execPath, "-e", "0"], {
+		host: deps.host,
+		memory: 8 * GiB,
+		run: {
+			cwd: process.cwd(),
+			env: { ...process.env, XDG_STATE_HOME: stateDir, QUEST_GATE_LEASE: undefined },
+			cancel: canceller(),
+			output: () => {},
+			say: () => {},
+			admitted: () => ({}),
+			tree: () => null,
+		},
+	});
+	expect(fitting).toBe(0);
+	expect(probe(deps)).toEqual(before);
 });

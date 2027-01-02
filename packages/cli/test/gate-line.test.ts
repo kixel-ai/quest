@@ -136,12 +136,12 @@ test("a nested command with a reservation of its own leaves the enclosing one's 
 });
 
 test("alone, a command that reserves more than is free starts on what one takes by default, then holds all of it", () => {
-	for (const [total, available] of [
-		[16 * GiB, 11 * GiB],
-		[32 * GiB, 18 * GiB],
+	// 16 GiB represents a learned peak clamped to host total; 20 GiB on 32 GiB is a valid declaration <= total.
+	for (const [total, available, predictedBytes] of [
+		[16 * GiB, 11 * GiB, 16 * GiB],
+		[32 * GiB, 18 * GiB, 20 * GiB],
 	] as const) {
 		const host: Host = { ...testHost({ commands: 8 }), memory: () => ({ total, available }) };
-		const predictedBytes = Math.min(20 * GiB, total);
 		expect(waits(host, [lease(1, { predictedBytes })], 1)).toBeUndefined();
 		const held = [lease(1, running({ predictedBytes })), lease(2)];
 		expect(waits(host, held, 2)).toEqual({ reason: "memory", ahead: 0, running: 1 });
@@ -456,12 +456,13 @@ test("Linux /proc and cgroup sampling runs outside the write lock with injected 
 	ledger.release(runningId);
 });
 
-test("light commands stop passing one that needs more than the host has as soon as it could run alone", () => {
+test("light commands stop passing a clamped learned peak or CPU-heavy command as soon as it could run alone", () => {
 	const passed = lease(3, { ...light, ...running({ backfilled: true }) });
 	const memory = (total: number, available: number) => () => ({ total, available });
 	for (const [host, head] of [
 		[testHost(), { cpus: 12 }],
-		[{ ...testHost({ commands: 8 }), memory: memory(16 * GiB, 11 * GiB) }, { predictedBytes: 20 * GiB }],
+		// Learned peak clamped to host usable memory (16 GiB), or valid declaration <= total.
+		[{ ...testHost({ commands: 8 }), memory: memory(16 * GiB, 11 * GiB) }, { predictedBytes: 16 * GiB }],
 		[{ ...testHost({ commands: 8, idleFloor: false }), memory: memory(16 * GiB, 3 * GiB) }, {}],
 	] as [Host, Partial<Lease>][]) {
 		const leases = [lease(2, head), passed, lease(4, light)];
