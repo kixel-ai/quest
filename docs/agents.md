@@ -129,7 +129,7 @@ The rules a program can check are enforced instead of read. A `PreToolUse`
 hook denies the following calls and explains why. It checks calls made in a
 checkout with the `Quests: ` line, and shell commands made elsewhere that run
 `git`, `gh`, or `quest` and enter or name such a checkout with `cd`, `git -C`,
-or `quest --root`. It follows commands inside shell wrappers including
+`env -C`, `sudo -D`, `bun -C`, or `quest --root`. It follows commands inside shell wrappers including
 `pwsh -Command`, `powershell -c`, and `cmd /c`. On native Windows it reads
 Claude Code's `PowerShell` tool, Codex's shell and Antigravity's `run_command`
 as PowerShell, where `$env:QUEST_USER_ASKED = '1';` right
@@ -146,13 +146,11 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
   `reasoningEffort`, or `thought_level` to `max`, in a checkout with either
   `quest/README.md` or the `Quests: ` line. Nothing overrides it; use a stronger
   model.
-- a `git push` whose refspecs lack a `:`, except one that starts the command
-  line and pushes the current branch (`git push`, `git push -u origin HEAD`) to
-  its own name. Where the Quest hook is installed, Claude Code and Codex rewrite safe chained pushes in place,
-  including a single literal existing-directory `cd` or `Set-Location` prefix.
-  Antigravity continues to deny chained bare pushes. It is still denied when
-  the branch tracks one of another name, or when `push.default` or the remote's
-  own `push` or `mirror` setting could send it elsewhere. Every other harness and unrewritten command must include the explicit refspec;
+- a `git push` with no refspec or with any refspec lacking a `:` (except
+  `--delete`, `--all`, `--branches`, `--mirror`, or `--tags` with no
+  refspecs), across every harness; the denial prints the exact
+  `refs/heads/<branch>:refs/heads/<branch>` refspec to run when the branch is
+  known;
 - a POSIX `sleep` or PowerShell `Start-Sleep` (including the `sleep` alias) that
   totals 5 seconds or more, or any sleep in a `for`, `while`, or `until` loop.
   Use a blocking command, `quest wait`, or background the wait or gate and end
@@ -164,7 +162,7 @@ before one command replaces the `QUEST_USER_ASKED=1` prefix below:
 - a force-push, `git rebase`, or `git pull --rebase`, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
 - `git push --no-verify`, a global package install (`apt`, `dnf`, `brew`,
-  `npm -g`, `pip --user`, or `nix profile`), or a `git clone` or `gh repo clone`
+  `npm -g`, `pip --user`, `nix profile`, or `nix-env`), or a `git clone` or `gh repo clone`
   into a system temp directory such as `/tmp` or `$TMPDIR`, with the same
   `QUEST_USER_ASKED=1` way through;
 - a GitHub issue or PR write outside the checkout's `origin` owner, unless
@@ -220,9 +218,6 @@ that may not have run where it would have moved the line, as in
 `make && cd /a; git push` or `if test -d /a; then cd /a; fi; git push`, and one
 in a loop, or in a function from its definition on. A `cd` or `git -C` to a
 literal absolute path, or one under `~`, makes it known again.
-
-A push is rewritten only when its name cannot be a tag's too, and never in a
-loop or function, which can run after a later command checks out another branch.
 
 Antigravity gets this `PreToolUse` check, running `quest hook --harness agy` on
 its `run_command`, `ask_question`, and `call_mcp_tool` calls. Only T3 delegation

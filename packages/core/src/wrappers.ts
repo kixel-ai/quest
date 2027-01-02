@@ -22,13 +22,10 @@ const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 const KEYWORDS = new Set(["!", "{", "}", "if", "then", "elif", "else", "while", "until", "do", "coproc"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash"]);
 const POWERSHELL_SHELLS = new Set(["pwsh", "powershell"]);
-const PREFIXES = new Set(["command", "exec", "nohup", "setsid", "time", "builtin", "env", "nice", "sudo"]);
+const PREFIXES = new Set(["command", "exec", "nohup", "setsid", "time", "builtin", "nice"]);
 const OPTION_VALUES: Record<string, string[]> = {
-	bun: ["-C", "--cwd"],
-	env: ["-u", "-C", "--unset", "--chdir"],
 	exec: ["-a"],
 	nice: ["-n", "--adjustment"],
-	sudo: ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-R", "-D", "--user", "--group", "--chdir", "--chroot"],
 	time: ["-f", "-o", "--format", "--output"],
 	timeout: ["-s", "-k", "--signal", "--kill-after"],
 };
@@ -121,7 +118,7 @@ export function shellScriptSyntax(argv: string[]): ScriptSyntax {
 /** The installable `nix run` runs `quest` from: this repository's flake at any revision, or a flake's `quest` output. */
 const QUEST_FLAKE = /^github:kixel-ai\/quest(?:[/?#]|$)|#quest$/i;
 
-/** The command after wrappers, with any wrapper options the caller collects; `quest` gets its arguments past the global options, then all of them, and `bun` its own before the `quest` script it runs. */
+/** The command after wrappers, with any wrapper options and working directories the caller collects; `quest` gets its arguments past the global options, then all of them, and `bun` its own before the `quest` script it runs. */
 export function unwrap(
 	argv: string[],
 	options: {
@@ -130,8 +127,10 @@ export function unwrap(
 		quest?(args: string[], all: string[]): void;
 		bun?(args: string[]): void;
 	} = {},
-): { argv: string[] } {
+): { argv: string[]; dirs: string[] } {
 	let rest = argv;
+	const dirs: string[] = [];
+	let envSplits = 0;
 	for (;;) {
 		const [path, ...args] = rest;
 		if (path === undefined) break;
@@ -152,29 +151,21 @@ export function unwrap(
 			name === "command" &&
 			args.slice(0, args.length - dropOptions(args).length).some((arg) => /^-p*[vV]/.test(arg))
 		)
-			return { argv: [] };
+			return { argv: [], dirs };
 		else if (name === "env" && args.length) {
-			let splitAt = -1;
-			for (let at = 0; at < args.length; at++) {
-				const arg = args[at]!;
-				if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(arg)) continue;
-				if (SPLIT_STRING.test(arg)) {
-					splitAt = at;
-					break;
-				}
-				if (arg === "--") break;
-				if (!arg.startsWith("-")) break;
-				if (["-u", "-C", "--unset", "--chdir"].includes(arg)) at++;
+			const parsed = parseEnv(args);
+			if (parsed === null) break;
+			if (parsed.split !== undefined) {
+				if (envSplits++ >= 8) break;
+				rest = [path, ...parsed.split];
+				continue;
 			}
-			if (splitAt >= 0) {
-				const attached = SPLIT_STRING.exec(args[splitAt]!)![1] || undefined;
-				const split = attached ?? args[splitAt + 1];
-				if (split === undefined) break;
-				const parsed = splitEnvString(split);
-				if (!parsed.length) break;
-				// The string can start with options and assignments of `env`'s own.
-				rest = [path, ...parsed, ...args.slice(splitAt + (attached === undefined ? 2 : 1))];
-			} else rest = dropOptions(args, OPTION_VALUES[name]);
+			if (parsed.dir !== undefined) dirs.push(parsed.dir);
+			rest = parsed.rest;
+		} else if (name === "sudo" && args.length) {
+			const parsed = parseSudo(args);
+			if (parsed.dir !== undefined) dirs.push(parsed.dir);
+			rest = parsed.rest;
 		} else if (PREFIXES.has(name) && args.length) {
 			rest = dropOptions(args, OPTION_VALUES[name]);
 		} else if (name === "timeout" && args.length) rest = dropOptions(args, OPTION_VALUES.timeout).slice(1);
@@ -184,13 +175,20 @@ export function unwrap(
 			rest = next;
 		} else if (name === "xargs" && args.length) rest = dropXargsOptions(args);
 		else if (name === "direnv" && args[0] === "exec" && args.length >= 3) rest = args.slice(2);
-		else if (
-			name === "bun" &&
-			dropOptions(args, OPTION_VALUES.bun)[0] === "run" &&
-			programName(dropOptions(dropOptions(args, OPTION_VALUES.bun).slice(1), OPTION_VALUES.bun)[0] ?? "") === "quest"
-		) {
-			rest = dropOptions(dropOptions(args, OPTION_VALUES.bun).slice(1), OPTION_VALUES.bun);
-			options.bun?.(args.slice(0, args.length - rest.length));
+		else if (name === "bun") {
+			const beforeRun = parseBunOptions(args);
+			if (beforeRun.rest[0] === "run") {
+				const afterRun = parseBunOptions(beforeRun.rest.slice(1));
+				if (programName(afterRun.rest[0] ?? "") !== "quest") break;
+				const dir = afterRun.dir ?? beforeRun.dir;
+				if (dir !== undefined) dirs.push(dir);
+				rest = afterRun.rest;
+				options.bun?.(args.slice(0, args.length - rest.length));
+			} else if (programName(beforeRun.rest[0] ?? "") === "quest") {
+				if (beforeRun.dir !== undefined) dirs.push(beforeRun.dir);
+				rest = beforeRun.rest;
+				options.bun?.(args.slice(0, args.length - rest.length));
+			} else break;
 		} else if (name === "nix" && (args[0] === "develop" || args[0] === "shell")) {
 			const at = nixCommand(args, false);
 			if (at < 0 || args[at + 1] === undefined) break;
@@ -218,7 +216,120 @@ export function unwrap(
 		else break;
 		options.wrappers?.add(name);
 	}
-	return { argv: rest };
+	return { argv: rest, dirs };
+}
+
+/** Parse `env` options, preserving `-C`/`--chdir` and expanding `-S`/`--split-string` inline. */
+function parseEnv(args: string[]): { rest: string[]; dir?: string; split?: string[] } | null {
+	let dir: string | undefined;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") return { rest: args.slice(i + 1), dir };
+		if (arg === "-") continue;
+		if (!arg.startsWith("-")) return { rest: args.slice(i), dir };
+		if (arg.startsWith("--")) {
+			if (arg === "--chdir") {
+				if (args[i + 1] !== undefined) dir = args[++i]!;
+			} else if (arg.startsWith("--chdir=")) dir = arg.slice("--chdir=".length);
+			else if (arg === "--split-string" || arg.startsWith("--split-string=")) {
+				const attached = arg.startsWith("--split-string=") ? arg.slice("--split-string=".length) : undefined;
+				const value = attached ?? args[i + 1];
+				if (value === undefined) return null;
+				const parsed = splitEnvString(value);
+				if (!parsed.length) return null;
+				return {
+					rest: [],
+					split: [...args.slice(0, i), ...parsed, ...args.slice(i + (attached === undefined ? 2 : 1))],
+				};
+			} else if (arg === "--unset" || arg === "--argv0") i++;
+			continue;
+		}
+		for (let j = 1; j < arg.length; j++) {
+			const ch = arg[j]!;
+			if (ch === "C") {
+				const attached = arg.slice(j + 1);
+				const value = attached || args[++i];
+				if (value !== undefined) dir = value;
+				break;
+			}
+			if (ch === "S") {
+				const attached = arg.slice(j + 1);
+				const value = attached || args[i + 1];
+				if (value === undefined) return null;
+				const parsed = splitEnvString(value);
+				if (!parsed.length) return null;
+				return {
+					rest: [],
+					split: [...args.slice(0, i), ...parsed, ...args.slice(i + (attached ? 1 : 2))],
+				};
+			}
+			if (ch === "u" || ch === "P") {
+				if (j === arg.length - 1) i++;
+				break;
+			}
+		}
+	}
+	return { rest: [], dir };
+}
+
+/** Parse `sudo` options, preserving `-D`/`--chdir` without confusing `-C` (`--close-from`). */
+function parseSudo(args: string[]): { rest: string[]; dir?: string } {
+	let dir: string | undefined;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") return { rest: args.slice(i + 1), dir };
+		if (!arg.startsWith("-") || arg === "-") return { rest: args.slice(i), dir };
+		if (arg.startsWith("--")) {
+			if (arg === "--chdir") {
+				if (args[i + 1] !== undefined) dir = args[++i]!;
+			} else if (arg.startsWith("--chdir=")) dir = arg.slice("--chdir=".length);
+			else if (
+				[
+					"--user",
+					"--group",
+					"--close-from",
+					"--host",
+					"--prompt",
+					"--role",
+					"--type",
+					"--chroot",
+					"--other-user",
+					"--command-timeout",
+				].includes(arg)
+			)
+				i++;
+			continue;
+		}
+		for (let j = 1; j < arg.length; j++) {
+			const ch = arg[j]!;
+			if (ch === "D") {
+				const attached = arg.slice(j + 1);
+				const value = attached || args[++i];
+				if (value !== undefined) dir = value;
+				break;
+			}
+			if ("ugChprtRUT".includes(ch)) {
+				if (j === arg.length - 1) i++;
+				break;
+			}
+		}
+	}
+	return { rest: [], dir };
+}
+
+/** Parse `bun` options before `run` or its script, preserving `-C`/`--cwd`. */
+function parseBunOptions(args: string[]): { rest: string[]; dir?: string } {
+	let dir: string | undefined;
+	for (let i = 0; i < args.length; i++) {
+		const arg = args[i]!;
+		if (arg === "--") return { rest: args.slice(i + 1), dir };
+		if (!arg.startsWith("-") || arg === "-") return { rest: args.slice(i), dir };
+		if (arg === "-C" || arg === "--cwd") {
+			if (args[i + 1] !== undefined) dir = args[++i]!;
+		} else if (arg.startsWith("--cwd=")) dir = arg.slice("--cwd=".length);
+		else if (arg.startsWith("-C") && arg.length > 2) dir = arg.slice(2);
+	}
+	return { rest: [], dir };
 }
 
 /** A flag used as option data must never become an execution boundary. */
@@ -281,9 +392,6 @@ function dropOptions(args: string[], values: string[] = []): string[] {
 	}
 	return args.slice(i);
 }
-
-/** `env`'s `-S`, alone or after options that take no value, and a string attached to it. */
-const SPLIT_STRING = /^(?:-[iv0]*S|--split-string(?:=|$))(.*)$/s;
 
 /** What a backslash makes of these letters in `env -S`; before any other but the punctuation below, `env` refuses it. */
 const ENV_ESCAPES: Record<string, string> = { f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", _: " " };

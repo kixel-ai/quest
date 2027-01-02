@@ -48,14 +48,14 @@ test.each(["startup", "clear", "resume", "compact"])(
 	},
 );
 
-test("the SessionStart marker is kept without a GitHub origin", () => {
+test("the SessionStart marker is kept without a GitHub origin, and SessionEnd exits cleanly when telemetry skips it", () => {
 	const { env, deps, input } = ending();
 	const root = input.cwd;
 	// The fixture's remote is only needed by keepStart, not by the universal marker.
 	execFileSync("git", ["-C", root, "remote", "remove", "origin"]);
 	hook({ ...input, hook_event_name: "SessionStart", source: "startup" }, deps);
 	expect(readSessionStart(env, "claude", "c1")).toBe(true);
-	expect(() => hook(input, deps)).toThrow("ENOENT");
+	expect(hook(input, deps)).toBe("");
 });
 
 test("a session with a kept start is never exempt", () => {
@@ -97,4 +97,25 @@ test("a Claude MCP command still reports every other failure", () => {
 	writeFileSync(ingestPath(env), "{");
 	expect(() => hook(input, deps)).toThrow();
 	expect(counts).toEqual({ flushes: 0 });
+});
+
+test("non-Quest and telemetry-disabled sessions neither write SessionStart markers nor crash SessionEnd (#3133)", () => {
+	// Non-Quest checkout: no marker written and SessionEnd exits cleanly.
+	const nonQuest = ending();
+	const nonQuestCwd = tempDir();
+	execFileSync("git", ["init", "-q", nonQuestCwd]);
+	const nonQuestInput = { ...nonQuest.input, cwd: nonQuestCwd };
+	expect(hook({ ...nonQuestInput, hook_event_name: "SessionStart", source: "startup" }, nonQuest.deps)).toBe("");
+	expect(readSessionStart(nonQuest.env, "claude", "c1")).toBeNull();
+	expect(hook(nonQuestInput, nonQuest.deps)).toBe("");
+	expect(nonQuest.counts.flushes).toBe(0);
+
+	// Quest checkout with telemetry disabled (no ingest target): no marker written and SessionEnd exits cleanly.
+	const disabled = ending();
+	const noIngestEnv = { ...disabled.env, XDG_CONFIG_HOME: tempDir() };
+	const disabledDeps = { ...disabled.deps, env: noIngestEnv };
+	hook({ ...disabled.input, hook_event_name: "SessionStart", source: "startup" }, disabledDeps);
+	expect(readSessionStart(noIngestEnv, "claude", "c1")).toBeNull();
+	expect(hook(disabled.input, disabledDeps)).toBe("");
+	expect(disabled.counts.flushes).toBe(0);
 });

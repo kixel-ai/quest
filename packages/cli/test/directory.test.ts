@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, realpathSync, statSync, symlinkSync, writeFileSy
 import { join } from "node:path";
 import { type ScriptSyntax, simpleCommands } from "@kixel-ai/quest-core/command";
 import * as fc from "fast-check";
-import { follow, known } from "../src/quest/directory";
+import { enterDirs, follow, known } from "../src/quest/directory";
 import { broken, RULES } from "../src/quest/rules";
 import { initRepository, tempDir } from "./fixture";
 import { oracleShell, startOracle } from "./shell-oracle";
@@ -126,6 +126,11 @@ test("a cd that may not run leaves the directory unknown, unless every outcome l
 			[`${"while x; do ".repeat(60)}cd a; ${"done; ".repeat(60)}git push`]: null,
 			"time cd a; git push": "a",
 			"env cd a; git push": null,
+			"env -C a git push": "top",
+			"env -C a git status; git push": "top",
+			"sudo -D a git push": "top",
+			"sudo -C 3 git push": "top",
+			"bun -C a run quest check": "top",
 			"f() { cd a; }; cd $TOP/c; f; git push": null,
 			"f() { git push; }": "top",
 			"f() { (cd a); }; f; git push": "top",
@@ -133,9 +138,12 @@ test("a cd that may not run leaves the directory unknown, unless every outcome l
 		},
 		"posix",
 	);
+	const { paths, top } = maze();
+	expect(enterDirs(known(top), ["a"], "posix")).toEqual(known(paths.a!));
+	expect(enterDirs(known(top), ["a", "b"], "posix")).toEqual(known(paths.b!));
+	expect(enterDirs(known(top), ["missing"], "posix")).toEqual({ known: false });
 	// What is defined later can be called from a body before it.
 	const line = "f() { cd $TOP/a; g; git push; }; g() { cd c; }; f";
-	const { top } = maze();
 	const commands = simpleCommands(line.replaceAll("$TOP", top), "posix");
 	const push = commands.findIndex(({ argv }) => argv[1] === "push");
 	expect(follow(commands, "posix", known(top))[push]).toEqual({ known: false });

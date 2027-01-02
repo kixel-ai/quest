@@ -86,6 +86,13 @@ export function enter(from: Directory, path: string, syntax: ScriptSyntax, progr
 	}
 }
 
+/** Apply wrapper chdir options (`env -C`, `sudo -D`, `bun -C`) to `from` without moving the shell. */
+export function enterDirs(from: Directory, dirs: readonly string[], syntax: ScriptSyntax): Directory {
+	let at = from;
+	for (const dir of dirs) at = enter(at, dir, syntax, true);
+	return at;
+}
+
 /** The programs that change directory in each shell, and their options that leave the one operand's meaning alone. */
 const CHANGES: Record<ScriptSyntax, { programs: readonly string[]; plain: RegExp }> = {
 	posix: { programs: ["cd"], plain: /^-[-LP]$/ },
