@@ -166,7 +166,7 @@ test("a contributor's PR goes only to a host that can seat two reviewers, whatev
 		probed("both"),
 	];
 	const place = (access: "read" | "write") => {
-		const given = facts({ pulls: [pull({ reviewRecord: null })] });
+		const given = facts({ pulls: [pull({ branch: "fix/a", reviewRecord: null })] });
 		given.pulls[0]!.status!.author = { login: "author", access };
 		const [item] = rankFleet(plan(given), probes);
 		expect(item).toMatchObject({ action: "dispatch_review", pr: url });
@@ -505,8 +505,8 @@ test("each action counts on its first host before the next is ranked, and only d
 		entry: 0,
 		routeCommand: expect.stringMatching(/ --size XS .* --role iterating$/),
 	});
-	// A review without a recorded size dispatches at the default level.
-	const [review] = rankFleet(plan(facts({ pulls: [pull({ reviewRecord: null })] })), probes);
+	// A review without a quest or recorded size dispatches at the default level.
+	const [review] = rankFleet(plan(facts({ pulls: [pull({ branch: "x/y", reviewRecord: null })] })), probes);
 	expect(review).toMatchObject({
 		action: "dispatch_review",
 		size: "M",
@@ -600,7 +600,7 @@ test("every host is probed at once, through a login shell first, and a failure i
 });
 
 test("a review dispatch uses the recorded size for both host seats and the delegate's route, passing skipped entries in order", () => {
-	const pulls = [pull({ reviewRecord: null, body: "## Models\n\n- Size: XS" })];
+	const pulls = [pull({ branch: "fix/a", reviewRecord: null, body: "## Models\n\n- Size: XS" })];
 	const [review] = plan(facts({ pulls }));
 	const probes = [probed("one", { reviewers: { ...all, claude: bad("missing") }, quota: { codex: percent(0) } })];
 	const [ranked] = rankFleet([review!], probes);
@@ -860,4 +860,152 @@ test("a host in both pools has one capacity, so a review there displaces the nex
 		dispatch_start: ["spare", "both"],
 	});
 	expect(spread([start!], probes, pools)).toEqual({ dispatch_start: ["both", "spare"] });
+});
+
+test("dispatch_iterate checks host reviewers at the PR's non-lowering reviewSize, not M or its iterate size", () => {
+	const one = probed("one", { reviewers: { ...agyless, codex: bad("missing") } });
+	const two = probed("two");
+	const [opus] = models.REVIEWS.M.models;
+	// Can review M (two seats), but lists only one reviewer at L and XL.
+	const mOnly = probed("m-only", {
+		reviews: { ...models.REVIEWS, L: { seats: 2, models: [opus!] }, XL: { seats: 2, models: [opus!] } },
+	});
+	const failing3 = {
+		checks: {
+			failing: ["Build", "Test", "Lint"].map((name) => ({ name, required: true, result: "failure", url: null })),
+		},
+	};
+	const planOne = (given: Given, quest?: Size) => {
+		const docs = quest ? tree({ "a.md": "" }, quest) : tree({});
+		const [item] = plan(facts({ docs, pulls: [pull(given)] }));
+		if (item?.action !== "dispatch_iterate") throw new Error(`expected dispatch_iterate, got ${item?.action}`);
+		return item;
+	};
+
+	// XS and S PRs admit a 1-reviewer host even when iterateSize() is M for rework.
+	for (const questSize of ["XS", "S"] as const) {
+		const small = planOne({ mergeable: "conflicting" }, questSize);
+		const rework = planOne(failing3, questSize);
+		expect([small.size, small.reviewSize]).toEqual(["XS", questSize]);
+		expect([rework.size, rework.reviewSize]).toEqual(["M", questSize]);
+		for (const item of [small, rework]) {
+			const [ranked] = rankFleet([item], [one, two]);
+			expect(ranked!.fleet!.ranked.map(({ host }) => host)).toEqual(["one", "two"]);
+		}
+	}
+	// Non-quest PR with recorded Size: S also admits a 1-reviewer host.
+	const recordedS = planOne({ branch: "fix/typo", body: "## Models\n\n- Size: S", mergeable: "conflicting" });
+	expect([recordedS.size, recordedS.reviewSize]).toEqual(["XS", "S"]);
+	expect(rankFleet([recordedS], [one])[0]!.fleet!.ranked.map(({ host }) => host)).toEqual(["one"]);
+
+	// M, L, and XL PRs (and non-quest PRs with no size) still require two reviewers even for an XS iterate.
+	for (const [label, item, expected] of [
+		["M", planOne({ mergeable: "conflicting" }, "M"), "M"],
+		["L", planOne({ mergeable: "conflicting" }, "L"), "L"],
+		["XL", planOne({ mergeable: "conflicting" }, "XL"), "XL"],
+		["default", planOne({ branch: "fix/typo", mergeable: "conflicting" }), "M"],
+	] as const) {
+		expect([label, item.size, item.reviewSize]).toEqual([label, "XS", expected]);
+		const [ranked] = rankFleet([item], [one, two]);
+		expect(
+			ranked!.fleet!.ranked.map(({ host }) => host),
+			label,
+		).toEqual(["two"]);
+		expect(ranked!.fleet!.excluded, label).toEqual([
+			{ host: "one", why: "too few reviewers can run: codex missing, agy missing" },
+		]);
+	}
+
+	// L and XL PRs with an XS iterate check host reviewers at L/XL, not M.
+	const mIterate = planOne({ mergeable: "conflicting" }, "M");
+	expect(rankFleet([mIterate], [mOnly])[0]!.fleet!.ranked.map(({ host }) => host)).toEqual(["m-only"]);
+	for (const level of ["L", "XL"] as const) {
+		const big = planOne({ mergeable: "conflicting" }, level);
+		const [ranked] = rankFleet([big], [mOnly, two]);
+		expect(
+			ranked!.fleet!.ranked.map(({ host }) => host),
+			level,
+		).toEqual(["two"]);
+		expect(ranked!.fleet!.excluded, level).toEqual([
+			{ host: "m-only", why: `its models.json lists too few reviewers at ${level}` },
+		]);
+	}
+
+	// Non-lowering floor applies to both dispatch_review and dispatch_iterate:
+	// stale Size: S cannot lower an [M] quest, posted level M cannot lower an [S] quest,
+	// and posted level S cannot lower the default M on a non-quest PR without ## Models.
+	const priorS = recorded([]);
+	priorS.progress.attempts = priorS.progress.attempts.map((attempt) => ({ ...attempt, level: "S" }));
+	const floorCases: [string, Given, Size | undefined][] = [
+		["stale Size: S on [M] quest", { body: "## Models\n\n- Size: S" }, "M"],
+		["posted M on [S] quest", { body: "## Models\n\n- Size: S", recorded: recorded([]) }, "S"],
+		["posted S without quest or ## Models", { branch: "fix/a", recorded: priorS }, undefined],
+	];
+	for (const [label, given, quest] of floorCases) {
+		const docs = quest ? tree({ "a.md": "" }, quest) : tree({});
+		const [iter] = rankFleet(plan(facts({ docs, pulls: [pull({ ...given, mergeable: "conflicting" })] })), [one, two]);
+		expect(iter, label).toMatchObject({ action: "dispatch_iterate", size: "XS", reviewSize: "M" });
+		expect(
+			iter!.fleet!.ranked.map(({ host }) => host),
+			label,
+		).toEqual(["two"]);
+		const [rev] = rankFleet(plan(facts({ docs, pulls: [pull({ ...given, reviewRecord: null })] })), [one, two]);
+		expect(rev, label).toMatchObject({ action: "dispatch_review", size: "M" });
+		expect(
+			rev!.fleet!.ranked.map(({ host }) => host),
+			label,
+		).toEqual(["two"]);
+	}
+
+	// `admit --rank` honors reviewSize on dispatch_iterate and defaults to M when omitted.
+	const base = { action: "dispatch_iterate", size: "XS", models: models.WRITERS.XS };
+	expect(
+		rankWork(JSON.stringify({ hosts: [one], work: { ...base, reviewSize: "S" } })).ranked.map(({ host }) => host),
+	).toEqual(["one"]);
+	expect(rankWork(JSON.stringify({ hosts: [one], work: base })).ranked).toEqual([]);
+	expect(rankWork(JSON.stringify({ hosts: [mOnly], work: base })).ranked.map(({ host }) => host)).toEqual(["m-only"]);
+	expect(rankWork(JSON.stringify({ hosts: [mOnly], work: { ...base, reviewSize: "L" } })).excluded).toEqual([
+		{ host: "m-only", why: "its models.json lists too few reviewers at L" },
+	]);
+	expect(() => rankWork(JSON.stringify({ hosts: [one], work: { ...base, reviewSize: "XXL" } }))).toThrow("reviewSize");
+
+	// A protected path, CODEOWNERS, or unlisted files requires two reviewers on S PRs too.
+	const guardedCases: [string, Given][] = [
+		["workflow", { files: [".github/workflows/ci.yml"] }],
+		["CODEOWNERS", { files: ["CODEOWNERS"] }],
+		["renamed out of CODEOWNERS", { files: ["docs/owners.md"], unswept: [".github/CODEOWNERS"] }],
+		["unlisted files", { unswept: null }],
+	];
+	for (const [label, extra] of guardedCases) {
+		const [iter] = rankFleet(plan(facts({ pulls: [pull({ ...extra, mergeable: "conflicting" })] })), [one, two]);
+		expect(iter, label).toMatchObject({
+			action: "dispatch_iterate",
+			reviewSize: "S",
+			twoSeats: { contributor: false },
+		});
+		expect(
+			iter!.fleet!.ranked.map(({ host }) => host),
+			label,
+		).toEqual(["two"]);
+		const [rev] = rankFleet(plan(facts({ pulls: [pull({ ...extra, reviewRecord: null })] })), [one, two]);
+		expect(rev, label).toMatchObject({ action: "dispatch_review", size: "S", twoSeats: { contributor: false } });
+		expect(
+			rev!.fleet!.ranked.map(({ host }) => host),
+			label,
+		).toEqual(["two"]);
+	}
+
+	// A PR targeting a non-default base resolves its quest size against that base, not the default branch.
+	const onRelease = { ...pull({ mergeable: "conflicting" }), baseQuestSize: "M" as const };
+	const [releaseIter] = rankFleet(plan(facts({ docs: tree({ "a.md": "" }, "S"), pulls: [onRelease] })), [one, two]);
+	expect(releaseIter).toMatchObject({ action: "dispatch_iterate", size: "XS", reviewSize: "M" });
+	expect(releaseIter!.fleet!.ranked.map(({ host }) => host)).toEqual(["two"]);
+	// Absent on the target base falls back to DEFAULT_SIZE (M), never the default branch's S quest.
+	const absentOnRelease = { ...pull({ mergeable: "conflicting" }), baseQuestSize: null };
+	const [absentIter] = rankFleet(plan(facts({ docs: tree({ "a.md": "" }, "S"), pulls: [absentOnRelease] })), [
+		one,
+		two,
+	]);
+	expect(absentIter).toMatchObject({ action: "dispatch_iterate", size: "XS", reviewSize: "M" });
+	expect(absentIter!.fleet!.ranked.map(({ host }) => host)).toEqual(["two"]);
 });

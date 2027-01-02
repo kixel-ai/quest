@@ -348,9 +348,9 @@ command did not list. It reads this JSON and prints that `fleet`:
 
 `models` is `quest models <size> --json`'s list, `hosts` a quest's as
 `quest unblocked --json` prints it, and `action` is `dispatch_start`,
-`dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `twoSeats`, and each host's `error` are
-optional. Copy `twoSeats` from the action `quest next --json` prints, since without it
-a guarded base's or contributor's PR can rank a host that seats one reviewer. Extra fields (such as `routeCommand`) are ignored. A top-level
+`dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `reviewSize`, `twoSeats`, and each host's `error` are
+optional. Copy `reviewSize` (for `dispatch_iterate`, defaulting to M when omitted) and `twoSeats` from the action `quest next --json` prints, since without them
+a PR's review level or a guarded base's or contributor's two-seat requirement can misrank hosts. Extra fields (such as `routeCommand`) are ignored. A top-level
 `"readOnlyReview": true` ranks a `dispatch_review` for
 [read-only review](pull-requests/next.md#send-reviews-to-other-hosts) on every host. It refuses a
 review whose `needsEdits` is true.
