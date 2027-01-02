@@ -47,4 +47,7 @@ afterAll(endProcess);
 
 await import("./state");
 // `test/live` runs the real agent CLIs, whose turns take minutes: no CPU budget, only a hung CLI's timeout.
-if (process.env.QUEST_LIVE !== "1") await import("./budget");
+if (process.env.QUEST_LIVE !== "1") {
+	const { installCpuBudget } = await import("./budget");
+	installCpuBudget();
+}
