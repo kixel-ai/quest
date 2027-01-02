@@ -195,15 +195,25 @@ export function reservations(leases: Lease[]): (id: string) => Lease | undefined
 	return find;
 }
 
+/** A command's lease as the host's capacity sees it. */
+export interface Command extends Lease {
+	/** When the last command to start on its reservation did, from when its memory may still climb to what it reserves. */
+	growsFrom: number | null;
+}
+
 /**
  * The commands' leases as the host's capacity sees them. One that inherited its parent's reservation is folded into it,
  * raising it to the larger of the two. A scope's memory counts the scopes nested in it, so that of a nested command
  * with a reservation of its own comes off its parent's.
  */
-export function commands(leases: Lease[]): Lease[] {
+export function commands(leases: Lease[]): Command[] {
 	const all = leases.filter(({ kind }) => kind === "command");
 	const holderOf = reservations(all);
-	const folded = new Map(all.filter((lease) => holderOf(lease.id) === lease).map((lease) => [lease.id, { ...lease }]));
+	const folded = new Map(
+		all
+			.filter((lease) => holderOf(lease.id) === lease)
+			.map((lease): [string, Command] => [lease.id, { ...lease, growsFrom: lease.admittedAt }]),
+	);
 	for (const lease of all) {
 		if (!occupies(lease) || lease.parentId === null) continue;
 		const holder = folded.get(holderOf(lease.parentId)?.id ?? "");
@@ -211,6 +221,7 @@ export function commands(leases: Lease[]): Lease[] {
 		if (lease.inheritsParent) {
 			holder.cpus = Math.max(holder.cpus, lease.cpus);
 			holder.predictedBytes = Math.max(holder.predictedBytes, lease.predictedBytes);
+			holder.growsFrom = Math.max(holder.growsFrom!, lease.admittedAt!);
 		} else holder.currentRssBytes = Math.max(0, holder.currentRssBytes - lease.currentRssBytes);
 	}
 	return [...folded.values()];

@@ -1,5 +1,5 @@
-// The gate's schedule over hours of a busy host's work, one arrival or completion at a time: that it never promises more than the host
-// has, keeps light commands quick, and never lets a stream of them hold back a heavy one.
+// The gate's schedule over hours of a busy host's work, one arrival or completion at a time: that commands climbing to their peaks
+// together never pass what the host has, that it keeps light commands quick, and never lets a stream of them hold back a heavy one.
 
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
@@ -7,7 +7,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import * as fc from "fast-check";
 import { admit, probe } from "../src/ci/admission";
-import { COMMAND_CPUS, type Host, LIGHT_CPUS, LIGHT_MEMORY, SETTLE_MS, schedule, type Wait } from "../src/ci/gate";
+import { COMMAND_CPUS, type Host, LIGHT_CPUS, LIGHT_MEMORY, RAMP_MS, SETTLE_MS, schedule, type Wait } from "../src/ci/gate";
 import { commands, type Decide, type Lease, occupies, PENDING_MS } from "../src/ci/lease-ledger";
 import { MemoryProfile } from "../src/ci/memory-profile";
 import { leasedWorkers } from "../src/ci/test-workers";
@@ -15,20 +15,24 @@ import { tempDir } from "./fixture";
 import { GiB, lease, request, testHost, testLedger } from "./gate-shared";
 
 // The reference host keeps a list in arrival order. It has one inherited child per running build,
-// four CPU slots, no priority, and a single shared build profile. Independently derive each start
+// eight CPU slots, no priority, and a single shared build profile. Independently derive each start
 // and agent claim, including what RSS is already missing from available memory.
 const event = fc.record({
-	action: fc.constantFrom(
-		"enqueue",
-		"enqueue",
-		"nested",
-		"poll",
-		"claim",
-		"measure",
-		"finish",
-		"SIGKILL",
-		"step",
-		"psi",
+	// Weighted so that hosts fill up and commands outlive their ramps.
+	action: fc.oneof(
+		{ weight: 6, arbitrary: fc.constant("enqueue" as const) },
+		{ weight: 3, arbitrary: fc.constantFrom("poll" as const, "step" as const) },
+		{
+			weight: 6,
+			arbitrary: fc.constantFrom(
+				"nested" as const,
+				"claim" as const,
+				"measure" as const,
+				"finish" as const,
+				"SIGKILL" as const,
+				"psi" as const,
+			),
+		},
 	),
 	index: fc.nat(),
 	value: fc.integer({ min: 1, max: 18 }),
@@ -50,10 +54,13 @@ test("joint ledger, profile, pressure and admission transitions match a reservat
 	child.kill("SIGKILL");
 	await exited;
 	const deadPid = child.pid!;
-	const total = 24 * GiB;
+	const total = 72 * GiB;
 	const need = 4 * GiB;
+	const slots = 8;
+	/** Events at which room was kept for only a share of some command's growth. */
+	let shared = 0;
 	await fc.assert(
-		fc.asyncProperty(fc.array(event, { minLength: 30, maxLength: 60 }), async (events) => {
+		fc.asyncProperty(fc.array(event, { minLength: 40, maxLength: 80 }), async (events) => {
 			const state = tempDir();
 			let now = PENDING_MS * 10;
 			const ledger = testLedger(() => now, state);
@@ -68,11 +75,19 @@ test("joint ledger, profile, pressure and admission transitions match a reservat
 			const queued = () => builds.filter((b) => b.start === undefined);
 			const nested = (root: Build) => builds.find((b) => b.parent === root.id);
 			const available = () => total - running().reduce((sum, b) => sum + b.rss, 0);
-			const remaining = () =>
-				available() -
-				running().reduce((sum, b) => sum + Math.max(0, Math.max(b.memory, nested(b)?.memory ?? 0) - b.rss), 0);
+			// Each keeps a quarter of its growth. Those climbing, and the four largest others, keep the other three too.
+			const remaining = () => {
+				const grows = running().map((b) => {
+					const bytes = Math.max(0, Math.max(b.memory, nested(b)?.memory ?? 0) - b.rss);
+					return { bytes, climbs: now < Math.max(b.start!, nested(b)?.start ?? 0) + 600_000 };
+				});
+				const late = grows.filter(({ climbs }) => !climbs).sort((a, b) => a.bytes - b.bytes);
+				const small = late.slice(0, Math.max(0, late.length - 4)).reduce((sum, { bytes }) => sum + bytes, 0);
+				if (small > 0) shared++;
+				return available() - grows.reduce((sum, { bytes }) => sum + bytes, 0) + Math.floor((small * 3) / 4);
+			};
 			const host: Host = {
-				cpuBudget: 16,
+				cpuBudget: 4 * slots,
 				idleFloor: true,
 				memory: () => ({ total, available: available() }),
 				pressure: () => ({ avg10: psi === 1 || psi === 2 ? 50 : 0, avg60: psi === 2 || psi === 3 ? 20 : 0 }),
@@ -85,7 +100,7 @@ test("joint ledger, profile, pressure and admission transitions match a reservat
 				if (psi === 4) return false;
 				if (!running().length && !ahead.length) return available() >= need;
 				return (
-					running().length + ahead.length < 4 &&
+					running().length + ahead.length < slots &&
 					remaining() >= ahead.reduce((sum, b) => sum + b.memory, memory) &&
 					(psi === 0 || (psi === 3 && !ahead.length && !recent()))
 				);
@@ -96,7 +111,7 @@ test("joint ledger, profile, pressure and admission transitions match a reservat
 					const root = pick(running());
 					const waiting = queued();
 					const share = [...agents.values()].reduce((sum, at) => sum + 1 - Math.abs(now - at) / PENDING_MS, 0);
-					const freeSlots = Math.max(0, 4 - running().length);
+					const freeSlots = Math.max(0, slots - running().length);
 					const queuedMemory = Math.min(
 						Math.max(0, remaining()),
 						waiting.slice(0, freeSlots).reduce((sum, b) => sum + b.memory, 0),
@@ -108,7 +123,7 @@ test("joint ledger, profile, pressure and admission transitions match a reservat
 						psi !== 4 &&
 						psi !== 2 &&
 						!(psi === 3 && settling) &&
-						4 * (running().length + waiting.length) + Math.round(share * 4) < 16 &&
+						4 * (running().length + waiting.length) + Math.round(share * 4) < 4 * slots &&
 						waiting.every((b) => now - b.at < SETTLE_MS);
 					const snapshot = probe(deps);
 					expect(snapshot.ready).toBe(ready);
@@ -170,7 +185,7 @@ test("joint ledger, profile, pressure and admission transitions match a reservat
 							break;
 						}
 						case "step":
-							now += (value - 9) * SETTLE_MS * 4;
+							now += (value - 5) * SETTLE_MS * 6;
 							for (const [id, at] of agents) if (Math.abs(at - now) >= PENDING_MS) agents.delete(id);
 							break;
 						case "psi":
@@ -188,8 +203,9 @@ test("joint ledger, profile, pressure and admission transitions match a reservat
 				profile.close();
 			}
 		}),
-		{ seed: 3060, numRuns: 40 },
+		{ seed: 3060, numRuns: 60 },
 	);
+	expect(shared).toBeGreaterThan(100);
 });
 
 interface Job {
@@ -287,6 +303,27 @@ function simulate(
 	const waits = (which: (job: Job) => boolean) => jobs.filter(which).map((job) => waited.get(job)!);
 	return { heavy: waits((job) => !job.light && !job.priority), light: waits((job) => job.light === true), waits };
 }
+
+test("commands that peak within their ramp never pass the host's memory, however many climb together", () => {
+	// `simulate` checks each start, and a command climbs over the first half of its run.
+	const job = fc.record({
+		at: fc.integer({ min: 0, max: 900 }),
+		seconds: fc.integer({ min: 30, max: (2 * RAMP_MS) / 1000 }),
+		cpus: fc.integer({ min: 1, max: 8 }),
+		memory: fc.integer({ min: 2, max: 24 }).map((size) => size * GiB),
+	});
+	fc.assert(
+		fc.property(fc.array(job, { minLength: 8, maxLength: 24 }), fc.nat(), (jobs, seed) => {
+			simulate(jobs, { cpus: 32, memory: 60, baseline: 6, seed });
+			// The same builds, started as one.
+			simulate(
+				jobs.map(() => ({ ...jobs[0]!, at: 0 })),
+				{ cpus: 32, memory: 60, baseline: 6, seed },
+			);
+		}),
+		{ seed: 3212, numRuns: 60 },
+	);
+});
 
 /** A light command every `gap` seconds until `end`. */
 const stream = (end: number, gap: number) => Array.from({ length: Math.floor(end / gap) }, (_, i) => light(i * gap));

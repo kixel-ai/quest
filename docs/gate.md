@@ -135,9 +135,12 @@ Commands start first come, first served, once all hold:
   host.
 - **Its memory is available**, on top of that of each command waiting ahead and
   what each one running reserved but does not hold yet, since a build may stay
-  small for minutes before it grows. What a command holds is read from its Linux
-  systemd scope and those nested in it every 5 seconds; elsewhere, its whole
-  reservation counts until it ends. On Linux no command starts while some
+  small for minutes before it grows. Builds started together peak together, so
+  each counts in full for its first 10 minutes. After that, peaks seldom
+  coincide: the four commands that may yet take the most still count in full, and
+  the others for a quarter. What a command holds is read from its Linux
+  systemd scope and those nested in it every 5 seconds; elsewhere, nothing it
+  holds comes off its reservation. On Linux no command starts while some
   task stalls for memory for 25% of the last 10 seconds, or 15% of both the last
   10 and 60, half or less of what makes systemd-oomd kill by default. That is PSI
   `some` in the `memory.pressure` of the cgroup gated commands run in, or

@@ -21,7 +21,7 @@ import {
 	thisHost,
 	withHostSample,
 } from "./gate";
-import { commands, type Lease, LeaseLedger, occupies, PENDING_MS } from "./lease-ledger";
+import { type Command, commands, type Lease, LeaseLedger, occupies, PENDING_MS } from "./lease-ledger";
 
 /** How often a waiting coordinator checks the host's memory, its CPU pressure, and the gate's queue again. */
 const AGENT_POLL_MS = 5000;
@@ -67,19 +67,20 @@ export function probe(deps: AdmissionDependencies, pressure = deps.host.pressure
  */
 function admissibleQueuedMemory(
 	host: Pick<Host, "cpuBudget" | "idleFloor">,
-	queued: Lease[],
-	running: Lease[],
+	queued: Command[],
+	running: Command[],
 	total: number,
 	available: number,
+	now: number,
 ): number {
 	const { cpuBudget } = host;
 	const cpusOf = ({ cpus }: Lease) => Math.min(cpus, cpuBudget);
 	const memoryOf = ({ predictedBytes }: Lease) => Math.min(predictedBytes, total);
 	const ordered = [...queued].sort((a, b) => Number(b.priority) - Number(a.priority) || a.seq - b.seq);
 	let remainingCpus = Math.max(0, cpuBudget - running.reduce((sum, lease) => sum + cpusOf(lease), 0));
-	let remainingMemory = Math.max(0, available - committedMemory(total, running, []));
+	let remainingMemory = Math.max(0, available - committedMemory(total, running, [], now));
 	let backfillSlots = Math.max(0, backfillLimit(cpuBudget) - running.filter(({ backfilled }) => backfilled).length);
-	const startedAhead: Lease[] = [];
+	const startedAhead: Command[] = [];
 	let committed = 0;
 	let priorityBlocked = false;
 	let normalBlocked = false;
@@ -94,7 +95,7 @@ function admissibleQueuedMemory(
 			if (memory <= remainingMemory) {
 				remainingMemory -= memory;
 				committed += memory;
-				startedAhead.push({ ...lease, backfilled: false, currentRssBytes: 0 });
+				startedAhead.push({ ...lease, backfilled: false, currentRssBytes: 0, growsFrom: now });
 			} else {
 				committed += remainingMemory;
 				remainingMemory = 0;
@@ -109,13 +110,13 @@ function admissibleQueuedMemory(
 				remainingCpus -= cpus;
 				remainingMemory -= memory;
 				committed += memory;
-				startedAhead.push({ ...lease, backfilled: false, currentRssBytes: 0 });
+				startedAhead.push({ ...lease, backfilled: false, currentRssBytes: 0, growsFrom: now });
 			} else {
 				normalBlocked = true;
 				if (cpus <= remainingCpus) {
 					committed += remainingMemory;
 					remainingMemory = 0;
-				} else if (headFitsWithoutBackfills(host, lease, [...running, ...startedAhead], total, available)) {
+				} else if (headFitsWithoutBackfills(host, lease, [...running, ...startedAhead], total, available, now)) {
 					// Matches schedule()/backfills(): stop admitting light backfills once the head fits without them.
 					lightBlocked = true;
 				}
@@ -159,8 +160,8 @@ function capacity(host: Host, leases: Lease[], now: number, pressure: Pressure |
 	const headroom =
 		available -
 		Math.round(share * need) -
-		committedMemory(total, runningLeases, []) -
-		admissibleQueuedMemory(host, queuedLeases, runningLeases, total, available);
+		committedMemory(total, runningLeases, [], now) -
+		admissibleQueuedMemory(host, queuedLeases, runningLeases, total, available, now);
 	const cpu = {
 		budget,
 		running,
