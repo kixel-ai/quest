@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { type Connection, exec, rows } from "./shared/clickhouse";
-import { repositoryName, sessionName, spendScale } from "./shared/spend";
+import { repositoryName, sessionName, spendScale, subscriptionPools } from "./shared/spend";
 
 /** The database production's schema lives in, which the baseline's materialized views name. */
 export const DATABASE = "quest";
@@ -72,6 +72,7 @@ function viewSql(source: string): string {
 	return source.replace(/'(?:(?:''|\\.)|[^'\\])*'|--.*$|\{\{([^{}\n]+)\}\}/gm, (text, fragment?: string) => {
 		if (!fragment) return text;
 		if (fragment === "spendScale") return spendScale;
+		if (fragment === "subscriptionPools") return subscriptionPools("daily");
 		if (fragment === "sessionName") return sessionName;
 		const [name, id, unresolved, seen, extra] = fragment.split(" ");
 		if (name === "repositoryName" && id && unresolved && extra === undefined)

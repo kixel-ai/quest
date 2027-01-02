@@ -7,9 +7,11 @@ import { createHash } from "node:crypto";
 import { parseSubscriptionQuota } from "@kixel-ai/quest-core/subscription-quota";
 import { INGEST } from "@kixel-ai/quest-protocol/ingest";
 
+import { hourlySql } from "../scripts/subscription-weights";
 import { ingestTokens } from "../src/auth";
 import { routes } from "../src/main";
 import { type Connection, insert, rows } from "../src/shared/clickhouse";
+import { subscriptionPools } from "../src/shared/spend";
 import { sharedClickHouse } from "./clickhouse";
 import { session } from "./seed";
 
@@ -343,6 +345,70 @@ test("Grok 5 sessions use X Ultra multipliers but contribute full API dollars on
 	const [codex, grok] = await pools(day);
 	expect(codex).toMatchObject({ pool: "codex", api_usd: 5, api_complete: true });
 	expect(grok).toMatchObject({ pool: "grok", api_usd: 91, api_complete: true });
+});
+
+test("pool mapping handles Grok and rejects unknown harnesses even before the session filters", async () => {
+	expect(
+		await rows(
+			db,
+			`SELECT harness, tuple(model) AS part,
+				${subscriptionPools("daily")} AS daily, ${subscriptionPools("hourly")} AS hourly
+			FROM values('harness String, model Nullable(String)',
+				('grok', 'grok-5'), ('other', 'gpt-6.3-astra'), ('other', 'gemini-4-neon'), ('other', NULL))
+			ORDER BY harness, model NULLS LAST`,
+		),
+	).toEqual([
+		{ harness: "grok", part: ["grok-5"], daily: ["grok"], hourly: ["grok"] },
+		{ harness: "other", part: ["gemini-4-neon"], daily: [], hourly: [] },
+		{ harness: "other", part: ["gpt-6.3-astra"], daily: [], hourly: [] },
+		{ harness: "other", part: [null], daily: [], hourly: [] },
+	]);
+});
+
+test("daily cost drops unnamed agy spend, but both candidate pools lose that hour from the fit", async () => {
+	const day = D0 - 2 * 24 * HOUR;
+	const start = iso(day + HOUR);
+	const poolsWithReadings = ["codex", "claude", "gemini", "antigravity_claude_gpt", "grok"];
+	await insert(
+		db,
+		"subscription_quota_samples",
+		poolsWithReadings.flatMap((pool) => {
+			const provider = pool === "gemini" || pool === "antigravity_claude_gpt" ? "antigravity" : pool;
+			return [115, 120].map((minute) => sample(day + minute * MINUTE, 0, { provider, pool, account: "split" }));
+		}),
+	);
+	const run = (harness: string, model: string, cost: number) =>
+		session({ harness, session: `split-${model}`, start, model, cost, models: [part(model, cost)] });
+	await insert(db, "sessions", [
+		run("codex", "gpt-6.3-astra", 1),
+		run("claude", "claude-opus-5-6", 2),
+		run("agy", "gemini-4-neon", 3),
+		run("agy", "claude-sonnet-5-6", 4),
+		run("grok", "grok-5", 5),
+		session({ harness: "agy", session: "split-unnamed", start: iso(day + 2 * HOUR), model: null, cost: 6 }),
+	]);
+
+	const daily = await pools(day);
+	const hourly = await rows(db, hourlySql(1).replaceAll("now64(3)", `fromUnixTimestamp64Milli(${day + 24 * HOUR})`));
+	expect(daily.map(({ pool, api_usd, api_complete }) => [pool, api_usd, api_complete])).toEqual([
+		["antigravity_claude_gpt", 4, true],
+		["claude", 2, true],
+		["codex", 1, true],
+		["gemini", 3, true],
+		["grok", 5, true],
+	]);
+	expect(hourly.map(({ pool, incomplete, models }) => [pool, incomplete, models])).toEqual([
+		["antigravity_claude_gpt", false, [["claude-sonnet-5-6", 4, 0]]],
+		["antigravity_claude_gpt", true, []],
+		["claude", false, [["claude-opus-5-6", 2, 0]]],
+		["claude", false, []],
+		["codex", false, [["gpt-6.3-astra", 1, 0]]],
+		["codex", false, []],
+		["gemini", false, [["gemini-4-neon", 3, 0]]],
+		["gemini", true, []],
+		["grok", false, []],
+		["grok", false, []],
+	]);
 });
 
 function part(model: string, cost: number) {
