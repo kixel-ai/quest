@@ -7,17 +7,21 @@ import {
 	hostMismatch,
 	questBranch,
 	questRole,
+	type Size,
 	size,
 	standingHosts,
 	treeIndex,
 } from "@kixel-ai/quest-core/doc";
+import { protectedPathReason } from "@kixel-ai/quest-core/paths";
 import { recordedSize } from "@kixel-ai/quest-core/pr-body";
 import { staleWaits } from "@kixel-ai/quest-core/pr-policy";
 import { ready } from "@kixel-ai/quest-core/ready";
 import { type CheckedWait, unblocked } from "@kixel-ai/quest-core/unblocked";
 import { isPhysicalWait, onMaintainer, standingWaits } from "@kixel-ai/quest-core/waiting";
+import type { PullProgress } from "@kixel-ai/quest-protocol/pr-state";
 import { leavesFindings } from "../../review/hydrate";
-import { DEFAULT_SIZE, ladders, questWriters } from "../../review/models";
+import { DEFAULT_SIZE, higher, ladders, questWriters } from "../../review/models";
+import { postedLevel } from "../../review/size";
 import type { TwoSeats } from "../fleet";
 import { iterateWriters } from "../writers";
 import { ACTIONS, JUDGE, type JudgeGate, type NextAction, reason } from "./action";
@@ -33,6 +37,18 @@ const seated = (guard: string | null | undefined, contributor = false): { twoSea
 	if (contributor) return { twoSeats: { why: "for a contributor's PR", contributor } };
 	return guard ? { twoSeats: { why: `since ${guard}`, contributor } } : {};
 };
+
+/**
+ * The review level resolved from metadata `quest next` reads without a PR checkout, matching `review/size.ts`'s
+ * non-lowering invariant: the highest of `## Models` and the target base's quest size (`DEFAULT_SIZE` when neither is
+ * set), floored by any prior reviewed level. Diff-only `plannedSize()` floors are enforced locally by `quest review`.
+ */
+function prReviewSize(body: string, docSize: Size | null, progress: PullProgress | null): Size {
+	const sizes = [recordedSize(body), docSize].filter((each): each is Size => each !== null);
+	const base = sizes.length > 0 ? sizes.reduce(higher) : DEFAULT_SIZE;
+	const posted = postedLevel(progress);
+	return posted === null ? base : higher(base, posted);
+}
 
 const judging = (gates: readonly JudgeGate[]) => gates.map((gate) => ({ gate, question: JUDGE[gate] }));
 
@@ -95,22 +111,30 @@ export function plan(facts: NextFacts): NextAction[] {
 			};
 			return [{ ...item, action, hold }];
 		}
-		const seats = seated(state.reviewGuard, status?.author?.access !== "write");
+		const files = state.unswept?.length ? [...sweep.files, ...state.unswept] : sweep.files;
+		const protectedGuard =
+			state.protectedPath ??
+			(state.unswept === null ? "its changed files could not all be listed" : protectedPathReason(files));
+		const seats = seated(protectedGuard ?? state.reviewGuard, status?.author?.access !== "write");
+		const doc = byPath.get(named);
+		const docSize = state.baseQuestSize !== undefined ? state.baseQuestSize : doc ? size(doc) : null;
 		if (action === "dispatch_review") {
 			// This session runs /quest-review. Keep the review ladder so Neon still covers review-only fallbacks.
-			const size = recordedSize(pull.body) ?? DEFAULT_SIZE;
-			const route = { arm: null, cohort: null, models: ladders().reviews[size].models };
+			const sized = prReviewSize(pull.body, docSize, state.recorded?.progress ?? null);
+			const route = { arm: null, cohort: null, models: ladders().reviews[sized].models };
 			// No session edits a contributor's PR or answers its findings, so its review is read-only anywhere.
 			const answers = status?.author?.access === "write" && state.recorded !== null;
 			const needsEdits =
 				reasons.some(({ code }) => code === "cleared_wait" || code === "decisions_pending") ||
 				(answers && leavesFindings(state.recorded!.progress));
-			return [{ ...item, action, needsEdits, size, ...route, models: withRoutes(action, size, route), ...seats }];
+			return [
+				{ ...item, action, needsEdits, size: sized, ...route, models: withRoutes(action, sized, route), ...seats },
+			];
 		}
 		if (action === "dispatch_iterate") {
-			const doc = byPath.get(named);
 			// `classify` sends only a PR whose status was read to an iterate.
-			const sized = iterateSize(reasons, { status: status!, recorded: state.recorded }, doc ? size(doc) : null);
+			const sized = iterateSize(reasons, { status: status!, recorded: state.recorded }, docSize);
+			const reviewSize = prReviewSize(pull.body, docSize, state.recorded?.progress ?? null);
 			const role = doc ? questRole(doc) : "code";
 			const writer = state.recorded?.writers;
 			const { arm, cohort, models } = iterateWriters(sized, writer ?? null, role);
@@ -119,6 +143,7 @@ export function plan(facts: NextFacts): NextAction[] {
 					...item,
 					action,
 					size: sized,
+					reviewSize,
 					role,
 					...(role === "code" &&
 						writer?.arm &&

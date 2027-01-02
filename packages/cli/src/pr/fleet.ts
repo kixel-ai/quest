@@ -35,7 +35,7 @@ const routingInputs = s.object({
 });
 
 /** What ranking reads of an action: any `quest next` action is one. */
-type Placed = { needsEdits?: boolean; twoSeats?: TwoSeats } & (
+type Placed = { needsEdits?: boolean; reviewSize?: Size; twoSeats?: TwoSeats } & (
 	| (Infer<typeof routingInputs> & {
 			action: RoutedAction;
 			hosts: Infer<typeof hostsNamed> | null;
@@ -205,6 +205,7 @@ const rankInput = s.object({
 		arm: s.optional(s.nullable(s.enum(ARMS))),
 		cohort: s.optional(s.nullable(s.string())),
 		needsEdits: s.optional(s.boolean),
+		reviewSize: s.optional(s.enum(SIZES)),
 		twoSeats: s.optional(twoSeats),
 	}),
 	/** Rank a review as `--review-hosts` does: whatever the quest's hosts, and read-only on every one. */
@@ -431,7 +432,7 @@ function place(
 	}
 	if (unmet !== null && review === null) return unmet;
 	// An iterate's size is the work left, while its review covers the whole PR.
-	const level = item.action === "dispatch_iterate" ? DEFAULT_SIZE : item.size;
+	const level = item.action === "dispatch_iterate" ? (item.reviewSize ?? DEFAULT_SIZE) : item.size;
 	const broken = unreviewable({ host, probe }, level, item.twoSeats, quota);
 	if (broken !== null) return broken;
 	const passed: Routing["passed"] = [];

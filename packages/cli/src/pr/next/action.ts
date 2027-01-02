@@ -91,13 +91,15 @@ const dispatches = [
 		needsEdits: s.boolean,
 		...routed,
 	}),
-	// Its size is the work left on the PR, not its quest's.
+	// Its size is the work left on the PR, while reviewSize is the whole PR's review level.
 	s.object({
 		action: s.literal("dispatch_iterate"),
 		...common,
 		role: s.enum(QUEST_ROLES),
 		writer: s.optional(assignment),
 		...routed,
+		/** The level `quest review` runs at for the whole PR, used to check host reviewer readiness. */
+		reviewSize: s.enum(SIZES),
 	}),
 	s.object({
 		action: s.literal("dispatch_start"),

@@ -23,7 +23,15 @@ import {
 import { gateContext, gateSource, isoTime, logHostRun } from "../telemetry/host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "../telemetry/telemetry-config";
 import { repeated, worktree } from "./failures";
-import { commands, type Decide, type Lease, LeaseLedger, type LeaseRequest, occupies } from "./lease-ledger";
+import {
+	commands,
+	type Decide,
+	type Lease,
+	LeaseLedger,
+	type LeaseRequest,
+	type LedgerSample,
+	occupies,
+} from "./lease-ledger";
 import { MemoryProfile } from "./memory-profile";
 
 /** How often a gate checks whether its parent still runs. */
@@ -53,8 +61,10 @@ const BACKFILL = 2;
 
 /**
  * The most light commands that may backfill ahead of a waiting heavy command on a host with `cpuBudget` CPUs:
- * two on small hosts, scaling to an eighth of the CPU budget on large hosts (16 on a 128-core host) while
- * `backfills()` still stops new backfills as soon as `head` would fit without them.
+ * two on small hosts (<= 23 CPUs), scaling to an eighth of the CPU budget on large build hosts (16 light 1-CPU /
+ * <= 1 GiB commands, <= 16 GiB combined, on a 128-core / 256 GiB host where #3131 observed 76-83 queued commands,
+ * keeping >= 87.5% of CPUs and RAM for steady builds) while `backfills()` still stops new backfills as soon as
+ * `head` would fit without them.
  */
 export const backfillLimit = (cpuBudget: number): number => Math.max(BACKFILL, Math.floor(cpuBudget / 8));
 
@@ -129,17 +139,10 @@ export function sustainedSaturated(pressure: Pressure | null, budget: number, se
 		: short >= spike || (long >= sustained && (settlingActive || short >= sustained));
 }
 
-/** Either window reaching the gate's sustained level leaves little room for discretionary spillover. */
-export function pressured(pressure: Pressure | null, budget: number): boolean {
-	if (pressure == null || spare(pressure, budget)) return false;
-	return elevated(pressure);
-}
-
 function elevated(pressure: Pressure): boolean {
 	const { short, long, sustained } = levels(pressure);
 	return Math.max(short, long) >= sustained;
 }
-
 const levels = (pressure: Pressure) =>
 	"avg10" in pressure
 		? { short: pressure.avg10, long: pressure.avg60, sustained: 15, spike: 40 }
@@ -411,16 +414,18 @@ export function schedule(host: Host, leases: Lease[], own: Lease, now: number): 
 	const alone = running.length + ahead.length === 0;
 	const stalled = memorySaturated(host.memoryPressure?.() ?? null);
 	const head = priority ? undefined : [...ahead].sort((a, b) => Number(b.priority) - Number(a.priority))[0];
+	let sampledMemory: { total: number; available: number } | undefined;
+	const readMemory = () => (sampledMemory ??= host.memory());
 	/** Whether it may start ahead of those waiting, given why it would otherwise wait. */
 	const orBackfill = (reason: WaitReason): Verdict =>
-		head !== undefined && !stalled && backfills(host, own, head, ahead, running, now)
+		head !== undefined && !stalled && backfills(host, readMemory, own, head, ahead, running, now)
 			? { backfilled: true, inheritsParent: false }
 			: wait(reason);
 
 	if (!priority && !alone && freeCpus < cpusOf(own) + sum(ahead, cpusOf)) return orBackfill("queue");
 	if (stalled) return wait("memory");
 	if (!host.idleFloor && alone) return STARTS;
-	const { total, available } = host.memory();
+	const { total, available } = readMemory();
 	const memoryOf = ({ predictedBytes }: Lease) => Math.min(predictedBytes, total);
 	const needed = alone
 		? Math.min(memoryOf(own), commandMemory(total))
@@ -446,18 +451,17 @@ function held(pressure: Pressure, budget: number, running: Lease[], now: number,
 }
 
 /**
- * Whether the light command `own` may start ahead of `head`, the first of those waiting. It may only while `head` would
- * not fit even without the light ones that already did, so they never delay it by more than the few still running once
- * it does, however many keep coming. Light ones start in order.
+ * Whether `head` would fit in CPUs and memory once the already-backfilled commands in `running` exit.
+ * Shared by `backfills()` and `admission.ts` so both stop admitting new light backfills at the exact same boundary.
  */
-function backfills(host: Host, own: Lease, head: Lease, ahead: Lease[], running: Lease[], now: number): boolean {
-	if (!own.light || head.priority) return false;
-	const lights = ahead.filter(({ light }) => light);
+export function headFitsWithoutBackfills(
+	{ cpuBudget, idleFloor }: Pick<Host, "cpuBudget" | "idleFloor">,
+	head: Lease,
+	running: Lease[],
+	total: number,
+	available: number,
+): boolean {
 	const passed = running.filter(({ backfilled }) => backfilled);
-	if (passed.length + lights.length >= backfillLimit(host.cpuBudget)) return false;
-
-	const { total, available } = host.memory();
-	const { cpuBudget, idleFloor } = host;
 	const steady = running.filter(({ backfilled }) => !backfilled);
 	const headMemory =
 		steady.length > 0
@@ -468,11 +472,36 @@ function backfills(host: Host, own: Lease, head: Lease, ahead: Lease[], running:
 	const cpusOf = ({ cpus }: Lease) => Math.min(cpus, cpuBudget);
 	// What it holds may be unmeasured. Counting all it reserved can only stop the light ones early.
 	const frees = ({ predictedBytes, currentRssBytes }: Lease) => Math.max(predictedBytes, currentRssBytes);
-	const headFits =
+	return (
 		available + sum(passed, frees) - sum(steady, residual) >= headMemory &&
-		cpuBudget - sum(steady, cpusOf) >= cpusOf(head);
-	if (headFits) return false;
+		cpuBudget - sum(steady, cpusOf) >= cpusOf(head)
+	);
+}
 
+/**
+ * Whether the light command `own` may start ahead of `head`, the first of those waiting. It may only while `head` would
+ * not fit even without the light ones that already did, so they never delay it by more than the few still running once
+ * it does, however many keep coming. Light ones start in order.
+ */
+function backfills(
+	host: Host,
+	readMemory: () => { total: number; available: number },
+	own: Lease,
+	head: Lease,
+	ahead: Lease[],
+	running: Lease[],
+	now: number,
+): boolean {
+	if (!own.light || head.priority) return false;
+	const lights = ahead.filter(({ light }) => light);
+	const passed = running.filter(({ backfilled }) => backfilled);
+	if (passed.length + lights.length >= backfillLimit(host.cpuBudget)) return false;
+
+	const { total, available } = readMemory();
+	if (headFitsWithoutBackfills(host, head, running, total, available)) return false;
+
+	const { cpuBudget } = host;
+	const cpusOf = ({ cpus }: Lease) => Math.min(cpus, cpuBudget);
 	const starting = [own, ...lights];
 	if (available - sum(running, residual) < sum(starting, ({ predictedBytes }) => predictedBytes)) return false;
 	if (cpuBudget - sum(running, cpusOf) < sum(starting, cpusOf)) return false;
@@ -502,6 +531,95 @@ interface Admission extends LeaseRequest {
 	notice(wait: Wait): void;
 }
 
+class NeedsSample extends Error {
+	constructor(readonly field: "memory" | "pressure" | "memoryPressure") {
+		super(`needs host ${field}`);
+	}
+}
+
+/**
+ * Sample `host` outside any SQLite write lock and freeze those readings before `run` enters `BEGIN IMMEDIATE`.
+ * Before sampling `memory()`, records each running lease's `currentRssBytes` and caps committed rows to those values
+ * inside the lock so a concurrent `measure()` cannot double-count newly allocated RAM against a pre-growth `available`
+ * reading. If the committed queue changes between sampling and the lock so an unsampled field is needed, the
+ * transaction rolls back and this retries after sampling that field outside the lock.
+ */
+export function withHostSample<T>(
+	ledger: LeaseLedger,
+	host: Host,
+	warm: (sampled: Host, preLeases: Lease[], now: number) => void,
+	run: (sampled: Host, capLeases: (leases: Lease[]) => Lease[], sample: LedgerSample) => T,
+): T {
+	// Capture cpuBudget and idleFloor once outside BEGIN IMMEDIATE so os.cpus() never runs under the SQLite write lock.
+	const { cpuBudget, idleFloor } = host;
+	let sealed = false;
+	let memory: { total: number; available: number } | undefined;
+	let pressure: Pressure | null | undefined;
+	let memoryPressure: Pressure | null | undefined;
+	let preSample: LedgerSample | undefined;
+	let preSampleRss: Map<string, number> | undefined;
+	const readPreSample = () => (preSample ??= ledger.preSample());
+	const sampleMemory = () => {
+		// Use raw rows (including dead owners about to transition to `reaping`) so a crashed scope keeps its recorded RSS.
+		preSampleRss = new Map(readPreSample().raw.map((lease) => [lease.id, lease.currentRssBytes]));
+		memory = host.memory();
+	};
+	const sampled: Host = {
+		cpuBudget,
+		idleFloor,
+		memory() {
+			if (memory !== undefined) return memory;
+			if (sealed) throw new NeedsSample("memory");
+			sampleMemory();
+			return memory!;
+		},
+		pressure() {
+			if (pressure !== undefined) return pressure;
+			if (sealed) throw new NeedsSample("pressure");
+			pressure = host.pressure();
+			return pressure;
+		},
+		memoryPressure() {
+			if (memoryPressure !== undefined) return memoryPressure;
+			if (sealed) throw new NeedsSample("memoryPressure");
+			memoryPressure = host.memoryPressure?.() ?? null;
+			return memoryPressure;
+		},
+	};
+	const capLeases = (leases: Lease[]): Lease[] => {
+		if (preSampleRss === undefined) return leases;
+		let changed = false;
+		const capped = leases.map((lease) => {
+			if (lease.currentRssBytes === 0) return lease;
+			const prior = preSampleRss!.get(lease.id) ?? 0;
+			if (lease.currentRssBytes <= prior) return lease;
+			changed = true;
+			return { ...lease, currentRssBytes: prior };
+		});
+		return changed ? capped : leases;
+	};
+	const initial = readPreSample();
+	warm(sampled, initial.live, ledger.now());
+	sealed = true;
+	for (;;) {
+		try {
+			return run(sampled, capLeases, readPreSample());
+		} catch (error) {
+			if (!(error instanceof NeedsSample)) throw error;
+			sealed = false;
+			if (error.field === "memory") {
+				preSample = undefined;
+				sampleMemory();
+			} else if (error.field === "pressure") {
+				pressure = host.pressure();
+			} else {
+				memoryPressure = host.memoryPressure?.() ?? null;
+			}
+			sealed = true;
+		}
+	}
+}
+
 /** Wait in `ledger` until the host has room, adding the wait to `waited`; returns the lease to release. */
 export async function admit(
 	ledger: LeaseLedger,
@@ -512,18 +630,75 @@ export async function admit(
 	signal.throwIfAborted();
 	// On enqueue PSI alone can defer a command to its first poll. Each wait then supplies its own
 	// sampling interval, even when several gates share this process.
-	let sampled = host;
-	const decide: Decide<Wait> = (leases, own, now) => schedule(sampled, leases, own, now);
-	const queued = ledger.enqueue(request, decide);
+	let currentHost = host;
+	const queued = withHostSample(
+		ledger,
+		currentHost,
+		(sampled, preLeases, now) => {
+			const upgraded =
+				request.agent === undefined
+					? undefined
+					: preLeases.find(({ id, kind }) => id === request.agent && kind === "agent");
+			const prospective: Lease = {
+				id: upgraded?.id ?? "",
+				seq: upgraded?.seq ?? (preLeases.at(-1)?.seq ?? 0) + 1,
+				kind: "command",
+				state: "queued",
+				host: "",
+				bootId: null,
+				pid: 0,
+				pidStart: null,
+				unit: request.unit,
+				priority: request.priority,
+				backfilled: false,
+				light: request.light,
+				parentId: request.parentId,
+				inheritsParent: false,
+				cpus: request.cpus,
+				predictedBytes: request.predictedBytes,
+				currentRssBytes: 0,
+				createdAt: now,
+				admittedAt: null,
+				refreshedAt: now,
+				reapStartedAt: null,
+			};
+			schedule(sampled, [...preLeases, prospective], prospective, now);
+		},
+		(sampled, cap, sample) =>
+			ledger.enqueue(request, (leases, own, now) => schedule(sampled, cap(leases), own, now), sample),
+	);
 	const { id } = queued;
 	try {
-		for (let { wait } = queued; wait !== undefined; wait = ledger.poll(id, decide)) {
+		for (
+			let { wait } = queued;
+			wait !== undefined;
+			wait = withHostSample(
+				ledger,
+				currentHost,
+				(sampled, preLeases, now) => {
+					const own = preLeases.find((lease) => lease.id === id);
+					if (own !== undefined) schedule(sampled, preLeases, own, now);
+				},
+				(sampled, cap, sample) =>
+					ledger.poll(id, (leases, own, now) => schedule(sampled, cap(leases), own, now), sample),
+			)
+		) {
 			notice(wait);
 			const { reason } = wait;
 			const since = performance.now();
 			try {
 				const pressure = await samplePressure(host, signal, admissionBackoff(wait.ahead));
-				sampled = { ...host, pressure: () => pressure };
+				currentHost = {
+					get cpuBudget() {
+						return host.cpuBudget;
+					},
+					get idleFloor() {
+						return host.idleFloor;
+					},
+					memory: () => host.memory(),
+					memoryPressure: host.memoryPressure ? () => host.memoryPressure!() : undefined,
+					pressure: () => pressure,
+				};
 			} finally {
 				waited[reason] += performance.now() - since;
 			}
@@ -634,6 +809,7 @@ export interface GateRun extends Required<Placement> {
 export interface GateGrant {
 	grantedCpus: number;
 	cpuBudget: number;
+	backfilled?: boolean;
 	leases: Lease[];
 }
 
@@ -850,7 +1026,9 @@ async function gated(
 			});
 			lease = id;
 			started = true;
-			const inheritsParent = ledger.running(id)?.inheritsParent ?? false;
+			const active = ledger.running(id);
+			const inheritsParent = active?.inheritsParent ?? false;
+			const backfilled = active?.backfilled ?? false;
 			observed.admitted = Date.now();
 			// CI runs each command once, with nobody to advise, and an enclosing gate tracks a `quest gate` nested in it.
 			if (gateContext(env) === undefined && (run || !nested))
@@ -858,6 +1036,7 @@ async function gated(
 			grant = {
 				grantedCpus: reservation.cpus,
 				cpuBudget: host.cpuBudget,
+				backfilled,
 				// A run dividing an explicit worker budget needs no lease read.
 				get leases() {
 					return ledger.snapshot();

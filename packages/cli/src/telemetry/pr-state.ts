@@ -108,7 +108,9 @@ export async function pullStates(
 				return batch.map((_, i) => ({ writers: writers[i]!, progress: progress[i]! }));
 			} catch (error) {
 				const why = error instanceof Error ? error.message : String(error);
-				deps.warn(`cannot read PR records: ${why}. Iterates are sized without review findings or writer A/B arms.`);
+				deps.warn(
+					`cannot read PR records: ${why}. Iterates and host checks proceed without review findings, prior review levels, or writer A/B arms.`,
+				);
 				return batch.map(() => null);
 			}
 		}),

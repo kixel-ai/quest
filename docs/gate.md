@@ -274,8 +274,10 @@ anything or joining the queue. It reports `os`, `arch`, `nix` (on PATH outside W
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need`, and `headroom`, which is `available` minus pending agent shares,
 the reservations of queued commands that can start beside the running ones
-(priority waiters plus the FIFO prefix fitting in remaining CPUs), and the part
-of running commands’ reservations they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
+(priority waiters, which still consume free CPUs ahead of normal waiters, the
+FIFO prefix fitting in remaining CPUs and memory, and up to `backfillLimit`
+queued light tasks behind a blocked non-priority head, capped at remaining
+headroom), and the part of running commands’ reservations they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
 reserve, `runningCpu` and `queuedCpu`, the `budget` those are
 held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
 decaying CPU reservations reach `budget`, or any command has waited in the queue
@@ -353,9 +355,9 @@ command did not list. It reads this JSON and prints that `fleet`:
 
 `models` is `quest models <size> --json`'s list, `hosts` a quest's as
 `quest unblocked --json` prints it, and `action` is `dispatch_start`,
-`dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `twoSeats`, and each host's `error` are
-optional. Copy `twoSeats` from the action `quest next --json` prints, since without it
-a guarded base's or contributor's PR can rank a host that seats one reviewer. Extra fields (such as `routeCommand`) are ignored. A top-level
+`dispatch_review` or `dispatch_iterate`. `hosts`, `arm`, `cohort`, `needsEdits`, `reviewSize`, `twoSeats`, and each host's `error` are
+optional. Copy `reviewSize` (for `dispatch_iterate`, defaulting to M when omitted) and `twoSeats` from the action `quest next --json` prints, since without them
+a PR's review level or a guarded base's or contributor's two-seat requirement can misrank hosts. Extra fields (such as `routeCommand`) are ignored. A top-level
 `"readOnlyReview": true` ranks a `dispatch_review` for
 [read-only review](pull-requests/next.md#send-reviews-to-other-hosts) on every host. It refuses a
 review whose `needsEdits` is true.

@@ -130,10 +130,10 @@ it does not meet the `## Hosts` of the quest or an epic above it, or null;
 another host still may), `dependents`, `size`, `role`, `arm`,
 `cohort`, and `models`, each entry with the `routeCommand` its session runs before
 any work ([Headless agents](../routing.md#headless-agents)). `dispatch_iterate` adds
-`size`, `role`, `arm`, `cohort`, and `models`, sized by [the work left on the PR](../routing.md#size-an-iterate).
+`size`, `reviewSize`, `role`, `arm`, `cohort`, and `models`, sized by [the work left on the PR](../routing.md#size-an-iterate),
+with `reviewSize` carrying the PR's non-lowering review level (the highest of its recorded `## Models` size and target-base quest size, M when neither is set, floored by any prior reviewed level; diff-only planned-quest floors are enforced locally by `quest review`).
 Its optional `writer` preserves the PR's recorded arm and cohort even if the coordinator opts out.
-`dispatch_review` adds `size`, `arm`, `cohort`, and `models`, with the PR's recorded `## Models` size
-(M when absent), null arm and cohort, and `--role reviewing`, plus
+`dispatch_review` adds `size`, `arm`, `cohort`, and `models`, using that review level as `size`, null arm and cohort, and `--role reviewing`, plus
 [`needsEdits`](#send-reviews-to-other-hosts). Any dispatch has
 [`twoSeats`](#choose-a-host) when two reviewers read it whatever its size. Its `models`
 rank the delegate that runs `/quest-review`. The chosen host seats the actual
@@ -173,13 +173,14 @@ Only models skipped on that host appear in its `--passed` flags.
 A host is excluded when it does not meet the quest's `## Hosts`, when none of its
 models can run there (its CLI is missing or logged out, or its quota is
 at 0%), or when a primary reviewer cannot be confined or too few reviewers are
-available. Starts check reviewer availability at the quest's size and reviews
-at the recorded PR size. Iterates check at M because their own size covers
-only the work left. XS and S need one reviewer and larger sizes need two unless
+available. Starts check reviewer availability at the quest's size, reviews
+at the PR's review level, and iterates at `reviewSize` (defaulting to M when
+omitted in `quest admit --rank`), because an iterate's `size` covers only the
+work left while its review covers the whole PR. XS and S need one reviewer and larger sizes need two unless
 [that host's `models.json`](../routing.md#configure-a-hosts-models) says otherwise.
-A PR by a non-writer, including an in-base bot exempt from the security pass, and
-work into a base whose `quest.toml` sets `[repo] review = "guarded"`, always need
-two, and their dispatch says why in `twoSeats`.
+A PR by a non-writer, including an in-base bot exempt from the security pass, a PR
+changing a protected path or `CODEOWNERS`, and work into a base whose `quest.toml`
+sets `[repo] review = "guarded"`, always need two, and their dispatch says why in `twoSeats`.
 
 Hosts sharing an account use the same quota for both writer and reviewer
 selection. The freshest model-specific reading takes precedence unless the

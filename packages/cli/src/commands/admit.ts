@@ -17,8 +17,8 @@ export function registerAdmit(cli: Cli): void {
 				"admits one dispatch. Waits without a deadline, naming on stderr what holds it. Admission also pauses while a command has been queued for 10 seconds.\n\n" +
 				"--print-lease prints the claimed lease's ID. Set it as QUEST_GATE_ADMIT_LEASE in the agent's " +
 				"environment, and its first quest gate takes the claim over instead of counting beside it.\n\n" +
-				"--probe claims nothing and prints a JSON snapshot of the host's platform, capacity, provider quota, " +
-				"reviewer readiness, and model ladders. Its ready and reason say whether an agent fits. It exits 0 " +
+				"--probe claims nothing and prints a JSON snapshot of the host's platform, capacity, provider quota, writer and advice ladders, " +
+				"reviewer readiness, and review ladders. Its ready and reason say whether an agent fits. It exits 0 " +
 				"even when none does, and fails on an invalid models.json.\n\n" +
 				"--rank reads {hosts, work} as JSON and prints {ranked, excluded} as quest next --hosts does. " +
 				"Use --probe for each host and a dispatch from quest next --json for work. readOnlyReview: true beside them ranks a " +

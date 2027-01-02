@@ -1,6 +1,6 @@
 // The facts `plan` decides from, and the reads that collect them.
 
-import { type Doc, type HostFacts, questBranch } from "@kixel-ai/quest-core/doc";
+import { branchQuest, type Doc, type HostFacts, parse, questBranch, type Size, size } from "@kixel-ai/quest-core/doc";
 import {
 	InputError,
 	type OpenPull,
@@ -94,6 +94,11 @@ export interface PullState {
 	protectedPath?: string | null;
 	/** Why the root manifest's decision owner or review policy changed, or null. */
 	repoDecisions?: string | null;
+	/**
+	 * The PR's claimed quest size on its actual target base when that base differs from the default branch (`null` when
+	 * absent or unsized there). Omitted for default-branch PRs, whose quests live in {@link NextFacts.docs}.
+	 */
+	baseQuestSize?: Size | null;
 }
 
 /** Everything `plan` decides from. */
@@ -244,6 +249,7 @@ export async function gather(
 						orchestrator,
 						parkable,
 						tip,
+						read,
 					},
 				] as const;
 			}),
@@ -326,11 +332,17 @@ export async function gather(
 		docs,
 		prefix,
 		pulls: pulls.map((sweep) => {
+			const pull = byNumber.get(sweep.number)!;
 			const at = required.get(sweep.base!);
+			const baseQuestSize =
+				at !== undefined && sweep.base !== defaultBranch && pull.branch.startsWith("quest/")
+					? questSizeAt(at.read, prefix, branchQuest(pull.branch))
+					: undefined;
 			return {
 				sweep,
 				...fileState(sweep, landing.get(sweep.number)),
-				pull: byNumber.get(sweep.number)!,
+				pull,
+				...(baseQuestSize !== undefined && { baseQuestSize }),
 				status: settled(sweep) ? null : (status.get(sweep.number) ?? null),
 				...(only && { shown: status.get(sweep.number)! }),
 				waits: handed.get(sweep.url)?.waits ?? [],
@@ -460,6 +472,12 @@ async function stallSince(
 	const answered = Math.max(told, ...set.filter(({ state }) => state === "success").map(({ at }) => at));
 	if (answered === -Infinity) return recordedStall(attempts);
 	return recordedStall(attempts, set.filter(({ state, at }) => state === "failure" && at > answered).length);
+}
+
+/** The size of `path` under `prefix` on a non-default base, or null when absent or unsized. */
+function questSizeAt(read: ReturnType<typeof commitReader>, prefix: string, path: string): Size | null {
+	const file = read(prefix + path);
+	return file?.kind === "file" ? size(parse(path, file.text)) : null;
 }
 
 /** The text of each workflow file at `commit`. */

@@ -18,7 +18,7 @@ import * as gathering from "../src/pr/next/gather";
 import { GitHubWrites } from "../src/pr/writes";
 import { git } from "../src/sys/git";
 import { described, initRepository, run, Tree } from "./fixture";
-import { facts, HEAD, OLD, plan, probed, pull, starts, tree } from "./next-fixture";
+import { facts, HEAD, OLD, plan, probed, pull, recorded, starts, tree } from "./next-fixture";
 
 afterEach(() => {
 	mock.restore();
@@ -267,6 +267,7 @@ test("a PR whose files only a person may pick is never landed, whoever decides o
 test.each([false, true])(
 	"refused and skipped parks surface why, and only completed parks count (afk: %s)",
 	async (afk) => {
+		expect(park.action === "dispatch_iterate" && park.reviewSize).toBe("S");
 		const ops = operations();
 		ops.park
 			.mockRejectedValueOnce(new Refusal("held"))
@@ -284,6 +285,8 @@ test.each([false, true])(
 			},
 			items[2],
 		]);
+		expect("reviewSize" in report.remaining[0]!).toBe(false);
+		expect("reviewSize" in report.remaining[1]!).toBe(false);
 		expect(report.errors).toMatchObject([{ stage: "park", target: pr(3), message: "offline" }]);
 		expect(ops.admit).not.toHaveBeenCalled();
 	},
@@ -437,7 +440,12 @@ test.each([
 	["an ordinary base", null],
 	["a base that guards every review", "the base guards it"],
 ])("an in-base bot on %s still needs two review seats despite its security pass exemption", async (_, reviewGuard) => {
-	const bot = pull({ author: { login: "dependabot", access: "read" }, securityPassExempt: true, reviewRecord: null });
+	const bot = pull({
+		branch: "dependabot/npm",
+		author: { login: "dependabot", access: "read" },
+		securityPassExempt: true,
+		reviewRecord: null,
+	});
 	const { probe } = round(HEAD, facts({ pulls: [{ ...bot, reviewGuard }] }));
 	probe.mockResolvedValue([
 		probed("single", { reviews: { M: { seats: 1, models: [local.probe!.reviews!.M!.models[0]!] } } }),
@@ -720,6 +728,55 @@ test("losing the loop mid-round keeps earlier receipts and never returns an excl
 	expect(report.errors).toMatchObject([{ stage: "loop", code: "refused", message: "lost loop" }]);
 	expect(report.applied).toMatchObject([{ stage: "land", pr: pr(2) }]);
 	expect(report.remaining.map((item) => item.pr)).toEqual([3, 5].map(pr));
+});
+
+test("an applied round on a single-reviewer host admits XS/S iterates and defers M+ iterates", async () => {
+	const missing = { state: "missing" as const, error: "not installed" };
+	const one = probed("local", {
+		printLease: true,
+		reviewers: { ...local.probe!.reviewers, codex: missing, agy: missing },
+	});
+	const failing3 = {
+		checks: {
+			failing: ["Build", "Test", "Lint"].map((name) => ({ name, required: true, result: "failure", url: null })),
+		},
+	};
+	const docs = [
+		...tree({ "s.md": "", "s2.md": "" }, "S"),
+		...tree({ "m.md": "" }, "M").slice(2),
+		...tree({ "xs.md": "" }, "XS").slice(2),
+	];
+	const pulls = [
+		pull({ branch: "quest/m0/xs", mergeable: "conflicting" }, 1),
+		pull({ branch: "quest/m0/s", ...failing3 }, 2),
+		pull({ branch: "quest/m0/m", body: "## Models\n\n- Size: S", mergeable: "conflicting" }, 3),
+		pull({ branch: "fix/default", policy: { orchestratorDecisions: true }, mergeable: "conflicting" }, 4),
+		pull(
+			{ branch: "quest/m0/s2", body: "## Models\n\n- Size: S", recorded: recorded([]), mergeable: "conflicting" },
+			5,
+		),
+	];
+	const claims = [
+		{ branch: "quest/m0/xs", url: pr(1) },
+		{ branch: "quest/m0/s", url: pr(2) },
+		{ branch: "quest/m0/m", url: pr(3) },
+		{ branch: "quest/m0/s2", url: pr(5) },
+	];
+	const ops = operations();
+	const report = await apply(plan(facts({ docs, pulls, claims })), ops, [one]);
+	expect(
+		report.dispatches.map(({ item }) => [item.pr, item.size, item.action === "dispatch_iterate" && item.reviewSize]),
+	).toEqual([
+		[pr(1), "XS", "XS"],
+		[pr(2), "M", "S"],
+	]);
+	expect(report.deferred).toEqual([
+		{ target: pr(3), reason: "no_eligible_host" },
+		{ target: pr(4), reason: "no_eligible_host" },
+		{ target: pr(5), reason: "no_eligible_host" },
+	]);
+	expect(report.errors).toEqual([]);
+	expect(ops.admit).toHaveBeenCalledTimes(2);
 });
 
 test("every admitted dispatch agrees with the accepting host's ladder, even after a busy host and skips", async () => {
