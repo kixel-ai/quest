@@ -111,7 +111,9 @@ function triggers(filter: unknown, branch: string, files?: readonly string[] | n
 	if (("tags" in filters || "tags-ignore" in filters) && branches === undefined && !("branches-ignore" in filters))
 		return "never";
 	const types = filters.types === undefined ? undefined : [filters.types].flat().map(String);
-	if (types !== undefined && !types.includes("synchronize")) return "maybe";
+	// Without knowing whether the current head arrived via `opened`, `synchronize`, or `ready_for_review`, only a
+	// `types` filter covering both `opened` and `synchronize` (GitHub's default) is guaranteed to fire on every PR head.
+	if (types !== undefined && (!types.includes("opened") || !types.includes("synchronize"))) return "maybe";
 	return matchesPaths(filters, files);
 }
 
@@ -150,10 +152,30 @@ function pullTrigger(
 		event === "pull_request" || event === "pull_request_target"
 			? triggers(filter, base, files)
 			: event === "push" && !fork
-				? triggers(filter, branch, files)
+				? // GitHub evaluates `push` path filters against only the latest push's commit range, not the whole PR diff,
+					// so path-filtered `push` workflows stay `maybe` (non-blocking) when only the PR diff is known.
+					triggers(filter, branch)
 				: ("never" as const),
 	);
 	return runs.find((each) => each === "always") ?? runs.find((each) => each === "maybe") ?? "never";
+}
+
+/**
+ * The repository-relative paths of base workflows definitely expected to trigger and report checks for this PR's head
+ * and changed files. Undecidable (`maybe`) and skipped (`never`) workflows are omitted so docs-only PRs and no-CI
+ * repositories never wait forever.
+ */
+export function expectedPrWorkflows(
+	workflows: readonly { path: string; text: string }[],
+	pr: { base: string; branch: string; fork?: boolean; files: readonly string[] | null },
+): string[] {
+	const expected: string[] = [];
+	for (const { path, text } of workflows) {
+		const workflow = parseWorkflow(text);
+		if (workflow === null || workflow.jobs.length === 0) continue;
+		if (pullTrigger(workflow.on, pr) === "always") expected.push(path);
+	}
+	return expected;
 }
 
 /**
@@ -165,12 +187,12 @@ export function expectsPrChecks(
 	workflows: readonly string[],
 	pr: { base: string; branch: string; fork?: boolean; files: readonly string[] | null },
 ): boolean {
-	for (const text of workflows) {
-		const workflow = parseWorkflow(text);
-		if (workflow === null || workflow.jobs.length === 0) continue;
-		if (pullTrigger(workflow.on, pr) === "always") return true;
-	}
-	return false;
+	return (
+		expectedPrWorkflows(
+			workflows.map((text, index) => ({ path: `#${index}`, text })),
+			pr,
+		).length > 0
+	);
 }
 
 /** Skip one balanced matrix suffix. A reusable workflow's inner job can have its own matrix. */

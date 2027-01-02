@@ -42,11 +42,25 @@ interface Status {
 	createdAt: string;
 }
 
+interface CheckRun {
+	databaseId: number;
+	name: string;
+	status: string;
+	conclusion: string | null;
+	completedAt: string | null;
+	detailsUrl: string | null;
+	suiteId: number;
+	suiteStatus: string;
+	workflowPath: string | null;
+}
+
 export class ExternalGitHub extends FakeGitHub {
 	/** The requests the fake refused since it models no answer, which a test expects none of. */
 	readonly unmodeled: string[] = [];
 	/** Each commit's statuses, newest last. */
 	private readonly statuses = new Map<string, Status[]>();
+	/** Each commit's Actions check runs, newest last. */
+	private readonly checkRuns = new Map<string, CheckRun[]>();
 	/** Optional review decision override per PR number (e.g. `CHANGES_REQUESTED`). */
 	readonly reviewDecisions = new Map<number, string | null>();
 	private posted = 0;
@@ -92,6 +106,39 @@ export class ExternalGitHub extends FakeGitHub {
 	/** The `quest review` status on `sha`. */
 	reviewOf(sha: string): Status | undefined {
 		return (this.statuses.get(sha) ?? []).filter(({ context }) => context === REVIEW_CONTEXT).at(-1);
+	}
+
+	/** Post a GitHub Actions CheckRun on `sha`, optionally tied to a workflow file and suite status. */
+	postCheckRun(
+		sha: string,
+		{
+			name,
+			status = "COMPLETED",
+			conclusion = "SUCCESS",
+			suiteId = 1,
+			suiteStatus = status,
+			workflowPath = null,
+		}: {
+			name: string;
+			status?: string;
+			conclusion?: string | null;
+			suiteId?: number;
+			suiteStatus?: string;
+			workflowPath?: string | null;
+		},
+	): void {
+		const run: CheckRun = {
+			databaseId: ++this.posted,
+			name,
+			status,
+			conclusion,
+			completedAt: status === "COMPLETED" ? new Date().toISOString() : null,
+			detailsUrl: `https://github.com/${NAME}/runs/${this.posted}`,
+			suiteId,
+			suiteStatus,
+			workflowPath,
+		};
+		this.checkRuns.set(sha, [...(this.checkRuns.get(sha) ?? []), run]);
 	}
 
 	/** Set a status on `sha`, given as GitHub's REST API takes one. */
@@ -225,6 +272,23 @@ export class ExternalGitHub extends FakeGitHub {
 			...status,
 			id: `SC_${status.id}`,
 		}));
+		const runs = (this.checkRuns.get(sha) ?? []).map((run) => ({
+			__typename: "CheckRun",
+			databaseId: run.databaseId,
+			name: run.name,
+			status: run.status,
+			conclusion: run.conclusion,
+			completedAt: run.completedAt,
+			detailsUrl: run.detailsUrl,
+			isRequired: false,
+			checkSuite: {
+				databaseId: run.suiteId,
+				status: run.suiteStatus,
+				app: { databaseId: 15368 },
+				workflowRun: run.workflowPath ? { file: { path: run.workflowPath, repositoryName: NAME } } : null,
+			},
+		}));
+		const contexts = [...latest, ...runs];
 		return {
 			__typename: "Commit",
 			oid: sha,
@@ -233,7 +297,8 @@ export class ExternalGitHub extends FakeGitHub {
 				latest.length === 0
 					? null
 					: { context: ({ name }: Node) => latest.find(({ context }) => context === name) ?? null },
-			statusCheckRollup: latest.length === 0 ? null : { __typename: "StatusCheckRollup", contexts: connection(latest) },
+			statusCheckRollup:
+				contexts.length === 0 ? null : { __typename: "StatusCheckRollup", contexts: connection(contexts) },
 		};
 	}
 

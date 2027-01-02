@@ -75,7 +75,7 @@ describe("merge --land", () => {
 		unreported.workflows = { "ci.yml": workflow };
 		unreported.files = ["src/a.ts"];
 		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, unreported.deps()))).toContain(
-			"PR workflow whose checks have not reported yet",
+			".github/workflows/ci.yml",
 		);
 		expect(unreported.writes).toEqual([]);
 		// Docs-only PR skipped by the path filter lands without waiting.
@@ -103,10 +103,27 @@ describe("merge --land", () => {
 		expect(await refused(land(PR, { sha: HEAD, method: "merge", check }, midFlight.deps()))).toContain("Slow CI");
 		expect(midFlight.writes).toEqual([]);
 
-		// Fails closed if branch protection changes mid-flight.
+		// Re-reads opt-out on the live base ref even when `baseRefOid` lags unchanged.
+		const lateOptOut = new FakePull();
+		lateOptOut.queue = true;
+		const flipOptOut = async () => {
+			lateOptOut.manifestText = "[repo]\nauto_merge = false\n";
+			return [];
+		};
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: flipOptOut }, lateOptOut.deps()))).toContain(
+			"auto_merge = false",
+		);
+		expect(lateOptOut.writes).toEqual([]);
+
+		// Fails closed if branch protection or pull-request rules change mid-flight.
 		const changedRules = new FakePull();
 		const flipRules = async () => {
-			changedRules.required = ["ci"];
+			changedRules.rules = [
+				{
+					type: "pull_request",
+					parameters: { required_review_thread_resolution: true, required_approving_review_count: 1 },
+				},
+			];
 			return [];
 		};
 		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: flipRules }, changedRules.deps()))).toContain(

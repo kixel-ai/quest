@@ -21,8 +21,11 @@ import {
 	ROLLUP_CONTEXT_FIELDS,
 	readCheckContexts,
 	reported,
+	reportedWorkflowPaths,
 	requiredContext,
+	unfinishedWorkflowChecks,
 	unreported,
+	type WorkflowRun,
 } from "./checks";
 import { QUEUE_APP } from "./claims";
 import {
@@ -172,6 +175,8 @@ interface Known {
 	signals?: { head: string; signals: Signal[] };
 	/** The session behind the hold, when read in a batch. */
 	holding?: HoldState;
+	/** Optional collector for workflow file paths reported on each PR's head, keyed by PR number. */
+	reportedWorkflows?: Map<number, string[]>;
 }
 
 /** Read the paged PR state and its hold ownership, reusing what `known` holds. */
@@ -245,14 +250,15 @@ export async function pullRequestStatus(
 		);
 	const ownership = known.hold ?? (await readHoldFromNode(github, pr, first!));
 	const head = string(first!.headRefOid);
-	const { checks: current } = await currentChecks(github, pr, head, contexts);
+	const { checks: current, runs } = await currentChecks(github, pr, head, contexts);
+	known.reportedWorkflows?.set(pr.number, [...reportedWorkflowPaths(current, pr)]);
 	// Only an open PR can still merge, and a closed one's base may be gone.
 	const needs: GatedNeeds =
 		first!.state !== "OPEN"
 			? { checks: [], workflows: [], landApps: [] }
 			: (base?.needs ?? (await sharedRequirements(github, pr, baseRef, known.required)));
 	if (first!.state === "OPEN") await readEjections(github, pr, first!, needs.landApps);
-	const status = summarize(first!, rollup, current, needs, reviewNodes, threadNodes);
+	const status = summarize(first!, rollup, current, runs, needs, reviewNodes, threadNodes);
 	status.landingStopped = await landingStoppedOf(github, pr, first!, needs.landApps);
 	// Read once per author for many PRs: they are read at the same moment, so none outlives a revocation.
 	const who = `${`${pr.owner}/${pr.repo}`.toLowerCase()}\0${login(first!.author)}\0${String(first!.authorAssociation)}`;
@@ -372,6 +378,7 @@ export async function pullRequestStatuses(
 	pulls: PullRequest[],
 	deps: GitHubReadDependencies,
 	decisionSource: "review" | "pr" = "pr",
+	reportedWorkflows?: Map<number, string[]>,
 ): Promise<Status[]> {
 	const github = new GitHubReader(deps);
 	const states = await eachPull(github, pulls, {
@@ -410,6 +417,7 @@ export async function pullRequestStatuses(
 			holding: holding[index]!,
 			reviews: reviews[index]!,
 			signals: signals.get(`${pull.owner}/${pull.repo}`.toLowerCase())!.get(pull.number)!,
+			reportedWorkflows,
 		};
 		return pullRequestStatus(pull, deps, known);
 	});
@@ -453,6 +461,7 @@ function summarize(
 	pull: ObjectValue,
 	rollup: ObjectValue | null,
 	current: ObjectValue[],
+	runs: readonly WorkflowRun[] | undefined,
 	needs: Needs,
 	reviewNodes: ObjectValue[],
 	threadNodes: ObjectValue[],
@@ -469,6 +478,7 @@ function summarize(
 		else if (check.result === "expected") checks.expected.push(check);
 		else checks[outcome].push(check);
 	}
+	checks.pending.push(...unfinishedWorkflowChecks(current, runs, needs));
 	for (const name of missing) checks.expected.push({ name, required: true, result: "expected", url: null });
 	if (checks.failing.length) checks.state = "failure";
 	else if (checks.pending.length) checks.state = "pending";

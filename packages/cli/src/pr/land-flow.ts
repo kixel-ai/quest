@@ -14,7 +14,14 @@ import {
 	UNATTESTED,
 } from "@kixel-ai/quest-core/pr-policy";
 import { formatFinding } from "@kixel-ai/quest-core/rules";
-import { commitCheckContexts, currentChecks, reported, requiredContext } from "@kixel-ai/quest-github/checks";
+import {
+	commitCheckContexts,
+	currentChecks,
+	reported,
+	reportedWorkflowPaths,
+	requiredContext,
+	unfinishedWorkflowChecks,
+} from "@kixel-ai/quest-github/checks";
 import {
 	ALLOWS,
 	type GitHubDependencies,
@@ -41,7 +48,7 @@ import { closed, holder, Labels, letGo, open, starter } from "./hold-lock";
 import { enqueue } from "./land";
 import type { LandingCheck } from "./landed";
 import { baseDecisions, needsFilePick, readGates, readLandingFacts } from "./landing-gates";
-import { expectsPrChecks } from "./next/checks";
+import { expectedPrWorkflows } from "./next/checks";
 import { changedClosures, landingHead, miscaused, titlesOf, untitled } from "./ready";
 import { retire } from "./retire";
 import { PARKING } from "./routine";
@@ -210,45 +217,35 @@ async function inspect(labels: Labels, request: LandRequest, deps: GitHubDepende
 					string(file.filename),
 					...(typeof file.previous_filename === "string" ? [file.previous_filename] : []),
 				]));
-	const expectsFor = async (fresh: Snapshot, checkState: LiveChecks) => {
-		if (!auto || parks || checkState.gated || checkState.queued) return false;
-		if (
-			checkState.checks.failing.length > 0 ||
-			checkState.checks.pending.length > 0 ||
-			checkState.checks.passed > (checkState.reviewOnHead ? 1 : 0)
-		)
-			return false;
+	const unreportedFor = async (fresh: Snapshot, checkState: LiveChecks): Promise<string[]> => {
+		if (!auto || parks || checkState.gated || checkState.queued) return [];
+		if (checkState.checks.failing.length > 0 || checkState.checks.pending.length > 0) return [];
 		const workflows = await baseWorkflows(labels.reader, pr, fresh.base);
-		return expectsPrChecks(workflows, {
+		return expectedPrWorkflows(workflows, {
 			base: fresh.base,
 			branch: fresh.branch,
 			fork: fresh.crossRepository,
 			files: changedPaths,
-		});
+		}).filter((path) => !checkState.reportedWorkflows.has(path));
 	};
 	const recheckChecks = async (fresh: Snapshot) => {
 		const freshNeeds = await requirements(labels.reader, pr, fresh.base);
 		if (!sameProtection(needs, freshNeeds))
 			throw new Refusal(`${snapshot.url} branch protection settings changed on ${fresh.base}; land it again`);
 		const checkState = await liveChecks(labels.reader, pr, sha, freshNeeds);
-		const updatedOptOut =
-			auto && fresh.baseSha !== snapshot.baseSha
-				? (await baseDecisions(labels.reader, pr, fresh.base)).optOut
-				: undefined;
-		const updatedExpects =
-			auto && (fresh.baseSha !== snapshot.baseSha || facts.expectsPrChecks === undefined)
-				? await expectsFor(fresh, checkState)
-				: undefined;
+		// Re-read base opt-out and workflow expectations against the live base ref, since `baseRefOid` can lag.
+		const updatedOptOut = auto ? (await baseDecisions(labels.reader, pr, fresh.base)).optOut : undefined;
+		const unreportedWorkflows = auto ? await unreportedFor(fresh, checkState) : undefined;
 		permit(fresh, {
 			...checkState,
 			parks,
 			...(updatedOptOut !== undefined && { optOut: updatedOptOut }),
-			...(updatedExpects !== undefined && { expectsPrChecks: updatedExpects }),
+			...(unreportedWorkflows !== undefined && { unreportedWorkflows }),
 		});
 	};
 	if (auto) {
-		const expects = await expectsFor(snapshot, initialChecks);
-		permit(snapshot, { parks, expectsPrChecks: expects, optOut: gates.optOut });
+		const unreportedWorkflows = await unreportedFor(snapshot, initialChecks);
+		permit(snapshot, { parks, unreportedWorkflows, optOut: gates.optOut });
 	}
 	if (request.allowUnreviewed) {
 		const protectedBy = await pathProtected(labels.reader, target, sha);
@@ -565,12 +562,18 @@ interface LiveChecks {
 	reviewOnHead: boolean;
 	queued: boolean;
 	gated: boolean;
+	reportedWorkflows: ReadonlySet<string>;
 }
 
-/** Whether two branch-protection reads still name the same queue, landing-gate apps, required checks, and workflows. */
+/** Whether two branch-protection reads still name the same queue, landing-gate apps, checks, workflows, and PR rules. */
 function sameProtection(a: Requirements, b: Requirements): boolean {
 	return (
 		a.mergeQueue === b.mergeQueue &&
+		a.classic === b.classic &&
+		a.resolvesThreads === b.resolvesThreads &&
+		a.requiredApprovals === b.requiredApprovals &&
+		a.allowedMergeMethods.length === b.allowedMergeMethods.length &&
+		a.allowedMergeMethods.every((method, index) => method === b.allowedMergeMethods[index]) &&
 		a.landApps.length === b.landApps.length &&
 		a.landApps.every((app, index) => app === b.landApps[index]) &&
 		a.checks.length === b.checks.length &&
@@ -580,14 +583,14 @@ function sameProtection(a: Requirements, b: Requirements): boolean {
 	);
 }
 
-/** Live checks on `sha` classified against `needs`: failing, pending (with required flags), and passed count. */
+/** Live checks on `sha` classified against `needs`: failing, pending (including unfinished suites), and passed count. */
 async function liveChecks(
 	github: GitHubReader,
 	pr: PullRequest,
 	sha: string,
 	needs: Requirements,
 ): Promise<LiveChecks> {
-	const current = (await currentChecks(github, pr, sha, await commitCheckContexts(github, pr, sha))).checks;
+	const { checks: current, runs } = await currentChecks(github, pr, sha, await commitCheckContexts(github, pr, sha));
 	const failing: LandFacts["checks"]["failing"] = [];
 	const pending: LandFacts["checks"]["pending"] = [];
 	let passed = 0;
@@ -606,9 +609,16 @@ async function liveChecks(
 			if (check.name === REVIEW_CONTEXT) reviewOnHead = true;
 		}
 	}
+	pending.push(...unfinishedWorkflowChecks(current, runs, requiredNeeds));
 	const queued = needs.mergeQueue || needs.landApps.length > 0;
 	const gated = queued || needs.checks.length > 0 || needs.workflows.length > 0;
-	return { checks: { failing, pending, passed }, reviewOnHead, queued, gated };
+	return {
+		checks: { failing, pending, passed },
+		reviewOnHead,
+		queued,
+		gated,
+		reportedWorkflows: reportedWorkflowPaths(current, pr),
+	};
 }
 
 /** What `snapshot` alone says of landing its PR, whose active hold is the caller's own when `mine`. */

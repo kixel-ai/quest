@@ -14,7 +14,7 @@ import {
 import { onMaintainer } from "@kixel-ai/quest-core/waiting";
 import { PARKING, supersededDraft } from "../routine";
 import { type Reason, reason } from "./action";
-import { expectsPrChecks, reporter } from "./checks";
+import { expectedPrWorkflows, expectsPrChecks, reporter } from "./checks";
 import type { NextFacts, PullState } from "./gather";
 
 /** How long a draft blocked on a person or an outside party stays open before its quest takes it back, by maintainer decision. */
@@ -38,6 +38,12 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 	const files = state.unswept?.length ? [...sweep.files, ...state.unswept] : sweep.files;
 	const knownFiles = state.unswept === null ? null : files;
 	const fork = pull.head?.toLowerCase() !== facts.repository.toLowerCase();
+	const prFilter = { base: sweep.base!, branch: pull.branch, fork, files: knownFiles };
+	const reportedSet = state.reportedWorkflows === undefined ? undefined : new Set(state.reportedWorkflows);
+	const unreportedWorkflows =
+		state.workflowFiles !== undefined && reportedSet !== undefined
+			? expectedPrWorkflows(state.workflowFiles, prFilter).filter((path) => !reportedSet.has(path))
+			: undefined;
 	const verdict = evaluatePr(
 		{
 			...status,
@@ -71,24 +77,14 @@ export function classify(state: PullState, facts: NextFacts, tracked: boolean): 
 				...status.checks,
 				expected: status.checks.expected.map((check) => ({
 					...check,
-					runs: check.required
-						? reporter(check.name, state.workflows, {
-								base: sweep.base!,
-								branch: pull.branch,
-								fork,
-								files: knownFiles,
-							})
-						: "unknown",
+					runs: check.required ? reporter(check.name, state.workflows, prFilter) : "unknown",
 				})),
 			},
 			queued: state.queued ?? false,
 			gated: state.gated ?? false,
-			expectsPrChecks: expectsPrChecks(state.workflows, {
-				base: sweep.base!,
-				branch: pull.branch,
-				fork,
-				files: knownFiles,
-			}),
+			...(unreportedWorkflows !== undefined
+				? { unreportedWorkflows }
+				: { expectsPrChecks: expectsPrChecks(state.workflows, prFilter) }),
 			resolvesThreads: state.resolvesThreads,
 			optOut: state.optOut,
 			orchestratorDecisions: state.orchestratorDecisions ?? false,

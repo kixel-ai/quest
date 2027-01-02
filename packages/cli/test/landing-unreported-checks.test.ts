@@ -149,10 +149,28 @@ test("expectsPrChecks distinguishes PR workflows, path filters, queue/manual wor
 	expect(expectsPrChecks([negated], { ...pr, files: ["docs/guide.md"] })).toBe(false);
 	expect(expectsPrChecks([negated], { ...pr, files: ["docs/guide.md", "src/lib.ts"] })).toBe(true);
 
-	// Undecidable `maybe` filters (non-synchronize types, exotic glob syntax, unreadable YAML, unlisted files) never deadlock.
+	// Path-filtered `push` workflows are evaluated by GitHub on the latest push only, never the full PR diff, so they
+	// stay undecidable (`maybe` -> non-blocking) rather than deadlocking after a follow-up docs/quest commit.
+	expect(
+		expectsPrChecks(
+			["on:\n  push:\n    branches: ['quest/**']\n    paths: ['src/**']\njobs:\n  ci:\n    runs-on: linux\n"],
+			pr,
+		),
+	).toBe(false);
+
+	// Undecidable `maybe` filters (partial `types`, exotic glob syntax, unreadable YAML, unlisted files) never deadlock.
 	expect(expectsPrChecks(["on:\n  pull_request:\n    types: [labeled]\njobs:\n  ci:\n    runs-on: linux\n"], pr)).toBe(
 		false,
 	);
+	expect(
+		expectsPrChecks(["on:\n  pull_request:\n    types: [synchronize]\njobs:\n  ci:\n    runs-on: linux\n"], pr),
+	).toBe(false);
+	expect(expectsPrChecks(["on:\n  pull_request:\n    types: [opened]\njobs:\n  ci:\n    runs-on: linux\n"], pr)).toBe(
+		false,
+	);
+	expect(
+		expectsPrChecks(["on:\n  pull_request:\n    types: [opened, synchronize]\njobs:\n  ci:\n    runs-on: linux\n"], pr),
+	).toBe(true);
 	expect(
 		expectsPrChecks(["on:\n  pull_request:\n    paths: ['src/[a-z]/**']\njobs:\n  ci:\n    runs-on: linux\n"], pr),
 	).toBe(false);
@@ -160,7 +178,7 @@ test("expectsPrChecks distinguishes PR workflows, path filters, queue/manual wor
 	expect(expectsPrChecks([srcOnly], { ...pr, files: null })).toBe(false);
 });
 
-test("quest next --apply and quest pr land wait on unreported and pending optional checks, then merge once passed", async () => {
+test("quest next --apply and quest pr land wait on unreported and pending optional checks, ignoring unrelated passing statuses and in-progress suites", async () => {
 	const { github, runQuest, openReviewedPr, next, apply } = await setupRepo({
 		".github/workflows/ci.yml": "on:\n  pull_request:\njobs:\n  test:\n    runs-on: ubuntu-latest\n",
 	});
@@ -177,11 +195,25 @@ test("quest next --apply and quest pr land wait on unreported and pending option
 	});
 	const directUnreported = await runQuest(worktree, ["pr", "land", url, head]);
 	expect(directUnreported.code).toBe(3);
-	expect(directUnreported.stderr).toContain("PR workflow whose checks have not reported yet");
+	expect(directUnreported.stderr).toContain(".github/workflows/ci.yml");
 	expect(github.pulls).toMatchObject([{ state: "open" }]);
 
-	// Once CI starts (pending optional check), all modes still wait/refuse.
-	github.post(head, { context: "test", state: "pending" });
+	// An unrelated passing status (e.g. CLA) must NOT clear the expected `.github/workflows/ci.yml` workflow.
+	github.post(head, { context: "license/cla", state: "success" });
+	expect(await next()).toMatchObject([{ action: "wait", pr: url, head, reasons: [{ code: "checks_unreported" }] }]);
+	const directAfterCla = await runQuest(worktree, ["pr", "land", url, head]);
+	expect(directAfterCla.code).toBe(3);
+	expect(directAfterCla.stderr).toContain(".github/workflows/ci.yml");
+
+	// Once CI starts (pending optional check), all modes wait/refuse with `checks_pending`.
+	github.postCheckRun(head, {
+		name: "test",
+		status: "IN_PROGRESS",
+		conclusion: null,
+		suiteId: 10,
+		suiteStatus: "IN_PROGRESS",
+		workflowPath: ".github/workflows/ci.yml",
+	});
 	expect(await next()).toMatchObject([{ action: "wait", pr: url, head, reasons: [{ code: "checks_pending" }] }]);
 	expect(await apply()).toMatchObject({
 		applied: [],
@@ -193,15 +225,36 @@ test("quest next --apply and quest pr land wait on unreported and pending option
 	expect(directPending.stderr).toContain("test");
 	expect(github.pulls).toMatchObject([{ state: "open" }]);
 
-	// Once CI passes, `quest next --apply` merges cleanly.
-	github.post(head, { context: "test", state: "success" });
+	// Even after job 1 completes, an IN_PROGRESS workflow check suite (between dependent jobs) still waits.
+	github.postCheckRun(head, {
+		name: "test",
+		status: "COMPLETED",
+		conclusion: "SUCCESS",
+		suiteId: 10,
+		suiteStatus: "IN_PROGRESS",
+		workflowPath: ".github/workflows/ci.yml",
+	});
+	expect(await next()).toMatchObject([{ action: "wait", pr: url, head, reasons: [{ code: "checks_pending" }] }]);
+	const directBetweenJobs = await runQuest(worktree, ["pr", "land", url, head]);
+	expect(directBetweenJobs.code).toBe(3);
+	expect(directBetweenJobs.stderr).toContain(".github/workflows/ci.yml");
+
+	// Once the workflow check suite completes cleanly, `quest next --apply` merges.
+	github.postCheckRun(head, {
+		name: "test",
+		status: "COMPLETED",
+		conclusion: "SUCCESS",
+		suiteId: 10,
+		suiteStatus: "COMPLETED",
+		workflowPath: ".github/workflows/ci.yml",
+	});
 	expect(await next()).toMatchObject([{ action: "merge_candidate", pr: url, head }]);
 	expect(await apply()).toMatchObject({
 		applied: [{ stage: "land", pr: url, head, outcome: "merged" }],
 		errors: [],
 	});
 	expect(github.pulls).toMatchObject([{ state: "closed" }]);
-});
+}, 60_000);
 
 test("a repository with no CI lands cleanly via quest next --apply while quest pr ready still holds back", async () => {
 	const { github, openReviewedPr, next, apply } = await setupRepo();

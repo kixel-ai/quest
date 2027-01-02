@@ -464,14 +464,14 @@ const BASE_WORKFLOWS = `query BaseWorkflows($owner: String!, $repo: String!, $ex
 }`;
 
 /**
- * The text of each `.yml`/`.yaml` workflow file under `.github/workflows` at `revision`.
+ * Each `.yml`/`.yaml` workflow file under `.github/workflows` at `revision`, with its repository-relative path and text.
  * Returns `[]` when the directory does not exist, and skips truncated or non-text blobs.
  */
 export async function baseWorkflows(
 	github: GitHubReader,
 	{ owner, repo }: Repository,
 	revision: string,
-): Promise<string[]> {
+): Promise<{ path: string; text: string }[]> {
 	const data = await github.graphql(BASE_WORKFLOWS, {
 		owner,
 		repo,
@@ -480,13 +480,13 @@ export async function baseWorkflows(
 	const tree = data.repository == null ? null : object(data.repository).object;
 	if (tree == null) return [];
 	const entries = array(object(tree).entries ?? []);
-	const workflows: string[] = [];
+	const workflows: { path: string; text: string }[] = [];
 	for (const entry of entries) {
 		const name = typeof entry.name === "string" ? entry.name : "";
 		if (entry.type !== "blob" || !/\.ya?ml$/i.test(name)) continue;
 		const blob = entry.object == null ? null : object(entry.object);
 		if (blob === null || typeof blob.text !== "string" || blob.isTruncated === true) continue;
-		workflows.push(blob.text);
+		workflows.push({ path: `.github/workflows/${name}`, text: blob.text });
 	}
 	return workflows;
 }

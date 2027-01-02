@@ -131,6 +131,43 @@ test("a clean PR passes every mode", () => {
 		expect(land(mode)).toEqual({ action: "land", blockers: [], judge: [], idleReason: "actionable" });
 });
 
+test("optional check waits and unreported PR workflows in triage never hide reviews, releases, or human picks", () => {
+	const unreported: Changes = {
+		gated: false,
+		queued: false,
+		unreportedWorkflows: [".github/workflows/ci.yml"],
+		checks: { ...clean.checks, passed: 2 },
+	};
+	const optionalPending: Changes = {
+		queued: false,
+		checks: { ...clean.checks, pending: [check("optional", false)] },
+	};
+	for (const waitState of [unreported, optionalPending]) {
+		expect(triage({ ...waitState, branch: "release-plz/main" })).toMatchObject({
+			action: "ask_human",
+			blockers: [{ code: "release" }],
+		});
+		expect(triage({ ...waitState, reviewRecord: null })).toMatchObject({
+			action: "dispatch_review",
+			blockers: [{ code: "missing_review" }],
+		});
+		expect(triage({ ...waitState, optOut: "auto_merge = false" })).toMatchObject({
+			action: "ask_human",
+			blockers: [{ code: "auto_merge_off" }],
+		});
+		expect(triage(waitState).action).toBe("wait");
+	}
+	// Unrelated passing checks do not clear `unreportedWorkflows`.
+	expect(triage(unreported)).toMatchObject({
+		action: "wait",
+		blockers: [{ code: "checks_unreported", detail: expect.stringContaining(".github/workflows/ci.yml") }],
+	});
+	expect(land("auto_land", unreported)).toMatchObject({
+		action: "refuse",
+		blockers: [{ code: "checks_unreported", detail: expect.stringContaining(".github/workflows/ci.yml") }],
+	});
+});
+
 test.each(["current", "diff-identical"] as const)("a %s local review answers Ask first", (state) => {
 	const record = { ...clean.reviewRecord, state, head: state === "current" ? HEAD : OLD };
 	expect(triage({ reviewRecord: record })).toMatchObject({ action: "merge_candidate", judge: [] });

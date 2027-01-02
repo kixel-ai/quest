@@ -2,7 +2,7 @@
 // GitHub lists every check run on a head, including those a newer run of the same check replaced,
 // and its rollup `state` counts them all; mergeability counts only each check's latest run.
 
-import type { Repository } from "@kixel-ai/quest-core/forge";
+import type { Check, Repository } from "@kixel-ai/quest-core/forge";
 import {
 	array,
 	ChangedWhileReading,
@@ -288,6 +288,91 @@ function completedCheckRun(context: RollupContext): boolean {
 		context.completedAt !== "" &&
 		suite?.status === "COMPLETED"
 	);
+}
+
+/**
+ * Workflow file paths (e.g. `.github/workflows/ci.yml`) that have reported at least one check run on this head
+ * from `repository` (or any repository when omitted).
+ */
+export function reportedWorkflowPaths(contexts: readonly RollupContext[], repository?: Repository): Set<string> {
+	const paths = new Set<string>();
+	const expectedRepo = repository ? `${repository.owner}/${repository.repo}`.toLowerCase() : null;
+	for (const context of contexts) {
+		if (context.__typename !== "CheckRun") continue;
+		const file = workflowOf(context);
+		if (!file || typeof file[1] !== "string" || file[1] === "") continue;
+		if (
+			expectedRepo !== null &&
+			typeof file[0] === "string" &&
+			file[0] !== "" &&
+			file[0].toLowerCase() !== expectedRepo
+		)
+			continue;
+		paths.add(file[1]);
+	}
+	return paths;
+}
+
+/**
+ * Synthetic pending checks for GitHub Actions workflow runs that are still in progress even when no individual
+ * CheckRun is currently pending (for example, between dependent jobs of a workflow or during a replacement run
+ * after a cancellation).
+ */
+export function unfinishedWorkflowChecks(
+	current: readonly RollupContext[],
+	runs: readonly WorkflowRun[] | undefined,
+	needs: Needs,
+): Check[] {
+	const pendingSuites = new Set<number>();
+	const pendingNames = new Set<string>();
+	for (const context of current) {
+		if (context.__typename !== "CheckRun") continue;
+		if (contextOutcome(context) !== "pending") continue;
+		const suiteId = (context.checkSuite as { databaseId?: unknown } | null | undefined)?.databaseId;
+		if (typeof suiteId === "number") pendingSuites.add(suiteId);
+		if (typeof context.name === "string") pendingNames.add(context.name);
+	}
+	const extra: Check[] = [];
+	const seenSuites = new Set<number>();
+	for (const context of current) {
+		if (context.__typename !== "CheckRun") continue;
+		const suite = context.checkSuite as
+			| {
+					databaseId?: unknown;
+					status?: unknown;
+					workflowRun?: { file?: { path?: unknown; repositoryName?: unknown } | null } | null;
+			  }
+			| null
+			| undefined;
+		if (!suite?.workflowRun || typeof suite.status !== "string" || suite.status === "COMPLETED") continue;
+		const suiteId = typeof suite.databaseId === "number" ? suite.databaseId : undefined;
+		if (suiteId !== undefined && (pendingSuites.has(suiteId) || seenSuites.has(suiteId))) continue;
+		if (suiteId !== undefined) seenSuites.add(suiteId);
+		const path = typeof suite.workflowRun.file?.path === "string" ? suite.workflowRun.file.path : null;
+		const name = path ?? String(context.name ?? "workflow");
+		const entry = reported(context);
+		extra.push({
+			name,
+			required: requiredContext(entry, needs, context.isRequired === true),
+			result: suite.status.toLowerCase(),
+			url: typeof context.detailsUrl === "string" ? context.detailsUrl : null,
+		});
+	}
+	for (const run of runs ?? []) {
+		if (typeof run.status !== "string" || run.status === "" || run.status.toLowerCase() === "completed") continue;
+		if (pendingSuites.has(run.check_suite_id) || seenSuites.has(run.check_suite_id)) continue;
+		seenSuites.add(run.check_suite_id);
+		const name = typeof run.name === "string" && run.name !== "" ? run.name : `workflow #${run.workflow_id}`;
+		if (pendingNames.has(name)) continue;
+		const required = typeof run.path === "string" && needs.workflows.some((wf) => wf.endsWith(`:${run.path}`));
+		extra.push({
+			name,
+			required,
+			result: String(run.status ?? "in_progress").toLowerCase(),
+			url: typeof run.html_url === "string" ? run.html_url : null,
+		});
+	}
+	return extra;
 }
 
 /** Whether a context passed, failed, or is still pending. Neutral and skipped check runs pass. */

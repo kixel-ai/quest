@@ -74,6 +74,10 @@ export interface PullState {
 	gated?: boolean;
 	/** The workflow files on its base, which say where a required check runs. */
 	workflows: readonly string[];
+	/** Base workflow files with their repository-relative paths, used to match reported Actions workflow runs. */
+	workflowFiles?: readonly { path: string; text: string }[];
+	/** Workflow file paths (e.g. `.github/workflows/ci.yml`) that have reported a check run on this PR's head. */
+	reportedWorkflows?: readonly string[];
 	/** Why its base lands nothing without a maintainer's pick, or null when it does. */
 	optOut: string | null;
 	/** What makes its base require Conventional Commits PR titles, or null. */
@@ -211,10 +215,13 @@ export async function gather(
 	// A PR asked for by name shows its status even where the sweep decides its action.
 	const shown = only ? pulls : unsettled;
 	const bases = [...new Set(unsettled.map((sweep) => sweep.base!))];
+	const reportedWorkflows = new Map<number, string[]>();
 	const [statuses, recorded, waiting, needs] = await Promise.all([
 		pullRequestStatuses(
 			shown.map(({ number }) => ({ ...repository, number })),
 			reader.deps,
+			"pr",
+			reportedWorkflows,
 		),
 		pullStates(
 			unsettled.map(({ number }) => ({ repositoryId, number })),
@@ -239,13 +246,15 @@ export async function gather(
 				const read = commitReader((args) => git(root, args), tip);
 				const optOut = autoMergeOptOut(read);
 				const orchestrator = orchestratorDecisions(read);
+				const workflowFiles = workflowsAt(root, tip);
 				return [
 					branch,
 					{
 						resolvesThreads,
 						queued,
 						gated,
-						workflows: workflowsAt(root, tip),
+						workflows: workflowFiles.map(({ text }) => text),
+						workflowFiles,
 						optOut,
 						guard: reviewGuard(read),
 						titles: conventionalTitles(read),
@@ -346,6 +355,8 @@ export async function gather(
 				queued: at?.queued ?? false,
 				gated: at?.gated ?? false,
 				workflows: at?.workflows ?? [],
+				workflowFiles: at?.workflowFiles,
+				reportedWorkflows: reportedWorkflows.get(sweep.number),
 				optOut: at?.optOut ?? null,
 				conventionalTitles: at?.titles ?? null,
 				orchestratorDecisions: at?.orchestrator ?? false,
@@ -472,10 +483,10 @@ async function stallSince(
 	return recordedStall(attempts, set.filter(({ state, at }) => state === "failure" && at > answered).length);
 }
 
-/** The text of each workflow file at `commit`. */
-function workflowsAt(root: string, commit: string): string[] {
+/** Each workflow file's path and text at `commit`. */
+function workflowsAt(root: string, commit: string): { path: string; text: string }[] {
 	return git(root, ["ls-tree", "--full-tree", "-z", "--name-only", commit, ".github/workflows/"])
 		.split("\0")
 		.filter((path) => /\.ya?ml$/.test(path))
-		.map((path) => git(root, ["show", `${commit}:${path}`]));
+		.map((path) => ({ path, text: git(root, ["show", `${commit}:${path}`]) }));
 }
