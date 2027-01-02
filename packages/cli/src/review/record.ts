@@ -482,8 +482,8 @@ export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promi
 }
 
 /**
- * Keep CLOSED distinct from MERGED: another PR may continue the former's rounds. Leave a repository GitHub cannot
- * show out of the answers. An outage throws before cleanup can change anything.
+ * Keep CLOSED distinct from MERGED: another PR may continue the former's rounds. Only explicit nulls count as missing.
+ * Omit incomplete or refused reads. On an outage stop asking, preserving complete answers for other repositories.
  */
 export async function pullStates(pulls: PostedOn[], deps: ClaimDependencies): Promise<Map<string, PullState>> {
 	const answers = new Map<string, PullState>();
@@ -491,20 +491,24 @@ export async function pullStates(pulls: PostedOn[], deps: ClaimDependencies): Pr
 		const [owner, repo] = repository.split("/") as [string, string];
 		const asked = pulls.filter((pull) => pull.repository === repository);
 		try {
+			const missing = {};
 			const states = await eachPull(
 				await deps.reader({ owner, repo }),
 				asked.map(({ number }) => ({ owner, repo, number })),
-				{ operation: "PullStates", select: () => "{ state }" },
+				{ operation: "PullStates", select: () => "{ state }", missing },
 			);
-			const checked = states.map(({ state }) => {
+			const checked = states.map((row) => {
+				if (row === missing) return "MISSING";
+				const { state } = row;
 				if (state !== "OPEN" && state !== "CLOSED" && state !== "MERGED")
 					throw new Error(`unexpected pull request state: ${state}`);
 				return state;
 			});
 			for (const [i, pull] of asked.entries()) answers.set(pullKey(pull), checked[i]!);
 		} catch (error) {
-			if (unanswered(error)) throw error;
-			deps.warn(`kept all saved reviews and ${repository}'s pins: ${(error as Error).message}`);
+			if (unanswered(error) && (!answers.size || (error as Error).name === "AbortError")) throw error;
+			deps.warn(`kept ${repository}'s saved reviews and pins: ${(error as Error).message}`);
+			if (unanswered(error)) break;
 		}
 	}
 	return answers;

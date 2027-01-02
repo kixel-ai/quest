@@ -116,6 +116,7 @@ export interface Run {
 	head_branch: string;
 	head_sha: string;
 	created_at: string;
+	updated_at?: string;
 	conclusion: string | null;
 	status?: string;
 	event?: "push" | "merge_group" | "schedule";
@@ -436,6 +437,7 @@ export function deps(world: World): GitHubDependencies {
 					// Like GitHub, leaving the queue also disarms auto-merge.
 					if (mutation === "dequeuePullRequest") pull.queued = undefined;
 					pull.armed = undefined;
+					pull.arm = undefined;
 					return Response.json({ data: { [mutation]: { clientMutationId: null } } });
 				}
 				if (mutation === "enqueuePullRequest" || mutation === "enablePullRequestAutoMerge") {
@@ -446,8 +448,10 @@ export function deps(world: World): GitHubDependencies {
 					const refusal = mutation === "enqueuePullRequest" ? world.refuseEnqueue?.(pull) : undefined;
 					if (refusal) return Response.json({ errors: [{ type: "UNPROCESSABLE", message: refusal }] });
 					const now = new Date(world.now).toISOString().replace(".000", "");
-					if (mutation === "enablePullRequestAutoMerge") pull.armed = now;
-					else {
+					if (mutation === "enablePullRequestAutoMerge") {
+						pull.armed = now;
+						pull.arm = { commitBody: variables.body ?? "", enabledBy: { __typename: "Bot", login: APP } };
+					} else {
 						pull.queued = now;
 						pull.enqueues.push({ createdAt: now, actor: APP });
 						if (world.dropEnqueueReply) {
@@ -593,6 +597,7 @@ export function deps(world: World): GitHubDependencies {
 				const event = url.searchParams.get("event");
 				const sha = url.searchParams.get("head_sha");
 				const branch = url.searchParams.get("branch");
+				const status = url.searchParams.get("status");
 				const created = url.searchParams.get("created");
 				if (event === "push") expect(branch).toBe("main");
 				const [from, to] = created ? created.split("..") : [undefined, undefined];
@@ -603,7 +608,8 @@ export function deps(world: World): GitHubDependencies {
 								(!from || (run.created_at >= from && run.created_at <= to!)) &&
 								(!event || (run.event ?? "merge_group") === event) &&
 								(!sha || run.head_sha === sha) &&
-								(!branch || run.head_branch === branch),
+								(!branch || run.head_branch === branch) &&
+								(!status || (run.status ?? "completed") === status),
 						)
 						.map(({ jobs: _, ...run }) => ({ status: "completed", ...run })),
 				});

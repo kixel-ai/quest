@@ -8,7 +8,10 @@ import { tempDir } from "@kixel-ai/quest-test-support/teardown";
 
 import { brokerTokens, ingestTokens, tokenDigests } from "../src/auth";
 import { routes } from "../src/main";
+import { views } from "../src/migrate";
 import { applyRates, type Catalog, type DatedRate, priceCatalog } from "../src/prices";
+import { rows } from "../src/shared/clickhouse";
+import { sharedClickHouse } from "./clickhouse";
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const asset = <T>(name: string): T =>
@@ -79,6 +82,33 @@ test("the shipped dated rates each hold until they end, then the catalog's own d
 		expect(before.etag).not.toBe(after.etag);
 		// The catalog kept from the last request never answers for another time.
 		expect(priceCatalog(end - 1)).toEqual(before);
+	}
+});
+
+test("ui_prompt_cache saves list input less cached input for every priced model", async () => {
+	const { db } = await sharedClickHouse();
+	// Run the view's rate expression in ClickHouse. Enumerate its map, plus the dated models priced outside it.
+	const view = views().find(({ name }) => name === "ui_prompt_cache")!;
+	const [rates] = view.sql.match(/\bWITH\b[\s\S]+? AS saved\b/)!;
+	// Derive both lists from SQL so pruning expired catalog entries cannot silently drop coverage.
+	const [, flash] = rates.match(/\bmodel IN \(([^)]+)\)/)!;
+	const cutoffs = new Set([Date.UTC(2027, 0, 1), ...DATED.map(({ until }) => Date.parse(until))]);
+	for (const at of [...cutoffs].flatMap((end) => [end - 1, end])) {
+		const catalog = JSON.parse(priceCatalog(at).body) as Catalog;
+		const savings = await rows<{ model: string; rate: number }>(
+			db,
+			`${rates}
+			SELECT arrayJoin(arrayConcat(mapKeys(rates), [${flash}])) AS model,
+				saved(model, fromUnixTimestamp64Milli(${at})) AS rate`,
+		);
+		expect(savings.length).toBeGreaterThan(0);
+		expect(new Set(savings.map(({ model }) => model)).size).toBe(savings.length);
+		for (const { model, rate } of savings) {
+			const source = ["openai", "anthropic", "google", "xai"].filter((provider) => catalog[provider]?.models[model]);
+			expect(source, model).toHaveLength(1);
+			const price = cost(catalog, { provider: source[0]!, model }) as { input: number; cache_read: number };
+			expect(rate, `${model} at ${new Date(at).toISOString()}`).toBeCloseTo(price.input - price.cache_read, 12);
+		}
 	}
 });
 

@@ -111,10 +111,24 @@ interface RedAutomation {
 	url?: string;
 }
 
+/** Last observed state of an in-progress scheduled run attempt, to bound job polling. */
+interface InProgressRun {
+	/** The run's `updated_at` timestamp when its jobs were last read (empty when absent). */
+	updatedAt: string;
+	/** When its jobs were last read, in ISO-8601 UTC. */
+	polledAt: string;
+	/** The run's `created_at` timestamp, used to age out stale entries with {@link REMEMBER}. */
+	createdAt: string;
+}
+
 /** The watcher's red-suite state, in `red.json`. */
 interface RedState {
-	/** Each scheduled run attempt read, `<run id>:<attempt>`, by its run's creation time, so none is read again. */
+	/** Each completed scheduled run attempt fully read, `<run id>:<attempt>`, by its run's creation time, so none is read again. */
 	handled: Record<string, string>;
+	/** Each failed job already processed before its run completed, `<run id>:<attempt>:<job id>`, by its run's creation time. */
+	handledJobs?: Record<string, string>;
+	/** Polling checkpoints for in-progress scheduled run attempts, keyed by `<run id>:<attempt>`. */
+	inProgress?: Record<string, InProgressRun>;
 	/** At most one open filing per suite. */
 	filings: RedFiling[];
 	/** At most one auto-revert or bisect per `(suite, os, arch, lastGreenSha)` streak. */
@@ -126,6 +140,8 @@ const FAILED = ["failure", "timed_out", "startup_failure"];
 /** How far back scheduled runs are read, and how long a read attempt is remembered after. */
 const WINDOW = 7 * 24 * 60 * 60_000;
 const REMEMBER = 2 * WINDOW;
+/** Minimum interval between re-reading an in-progress run's jobs when its `updated_at` has not changed. */
+const IN_PROGRESS_POLL_INTERVAL = 5 * 60_000;
 /** The run attempts a quest lists as evidence, newest kept. */
 const SEEN = 10;
 /** A failing run's job links a quest takes, GitHub's own only. */
@@ -137,11 +153,24 @@ export function readRed(state: string): RedState {
 	const path = redPath(state);
 	if (!existsSync(path)) return { handled: {}, filings: [], automations: [] };
 	const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<RedState>;
-	return { handled: parsed.handled ?? {}, filings: parsed.filings ?? [], automations: parsed.automations ?? [] };
+	return {
+		handled: parsed.handled ?? {},
+		...(parsed.handledJobs && Object.keys(parsed.handledJobs).length > 0 ? { handledJobs: parsed.handledJobs } : {}),
+		...(parsed.inProgress && Object.keys(parsed.inProgress).length > 0 ? { inProgress: parsed.inProgress } : {}),
+		filings: parsed.filings ?? [],
+		automations: parsed.automations ?? [],
+	};
 }
 
 export function saveRed(state: string, red: RedState): void {
-	save(redPath(state), red);
+	const normalized: RedState = {
+		handled: red.handled,
+		...(red.handledJobs && Object.keys(red.handledJobs).length > 0 ? { handledJobs: red.handledJobs } : {}),
+		...(red.inProgress && Object.keys(red.inProgress).length > 0 ? { inProgress: red.inProgress } : {}),
+		filings: red.filings,
+		automations: red.automations,
+	};
+	save(redPath(state), normalized);
 }
 
 /** The unit a log line reports failed, `quest: <unit> failed`, and what the line says after it. */
@@ -442,13 +471,38 @@ export interface RedContext {
 	token?: PushToken;
 }
 
+const isCompleted = (run: ObjectValue) =>
+	run.status === "completed" || (run.status === undefined && typeof run.conclusion === "string");
+const isInProgress = (run: ObjectValue) => run.status === "in_progress";
+const runUpdatedAt = (run: ObjectValue) => (typeof run.updated_at === "string" ? run.updated_at : "");
+const isAncestor = (root: string, ancestor: string, descendant: string) =>
+	tryGit(root, ["merge-base", "--is-ancestor", ancestor, descendant]).status === 0;
+
+function shouldPollInProgress(red: RedState, run: ObjectValue, now: number): boolean {
+	const prior = red.inProgress?.[attempt(run)];
+	if (prior === undefined) return true;
+	if (runUpdatedAt(run) !== prior.updatedAt) return true;
+	const polled = Date.parse(prior.polledAt);
+	return !Number.isFinite(polled) || now < polled || now - polled >= IN_PROGRESS_POLL_INTERVAL;
+}
+
+function clearRunTracking(red: RedState, runKey: string): void {
+	if (red.inProgress) delete red.inProgress[runKey];
+	if (red.handledJobs) {
+		const prefix = `${runKey}:`;
+		for (const key of Object.keys(red.handledJobs)) if (key.startsWith(prefix)) delete red.handledJobs[key];
+	}
+}
+
 /**
- * Read the merge branch's newest completed, non-cancelled scheduled run of each workflow, and for each failed attempt not read
- * before, file each release-gating suite it shows failing that its open quest or pending filing does not already
- * list: a new filing adds its quest, an open one is rebuilt with the failures merged, and a quest already on the base
- * is updated by a new filing. Each attempt is read once, so a restart, or a rescan after a maintainer deleted the
- * quest, files nothing again, while a later failed attempt files anew. Off the merge branch, it files nothing.
- * Unreadable run history or membership fails the pass loudly; a run whose failure cannot be attributed is said once.
+ * Read the merge branch's newest completed, non-cancelled scheduled run and newest in-progress scheduled run of each
+ * workflow, and for each failed completed job not read before, file each release-gating suite it shows failing that
+ * its open quest or pending filing does not already list: a new filing adds its quest, an open one is rebuilt with the
+ * failures merged, and a quest already on the base is updated by a new filing. Late-completing jobs are suppressed only
+ * when a newer completed scheduled run on an ancestor of the base already verified a green pass for the same
+ * `(suite, platform)`. Each job/attempt is read once, so a restart, or a rescan after a maintainer deleted the quest,
+ * files nothing again, while a later failed attempt files anew. Off the merge branch, it files nothing. Unreadable run
+ * or job history or membership fails the pass loudly; a run whose failure cannot be attributed is said once.
  */
 export async function scanRed(
 	github: GitHub,
@@ -461,104 +515,221 @@ export async function scanRed(
 ): Promise<string[]> {
 	const red = readRed(state);
 	const until = Math.floor(now / 1000) * 1000;
-	const history = `/repos/${repository}/actions/runs?event=schedule&branch=${encodeURIComponent(base.ref)}&status=completed`;
+	const history = `/repos/${repository}/actions/runs?event=schedule&branch=${encodeURIComponent(base.ref)}`;
 	const runs = await workflowRuns(github, history, until - WINDOW, until);
-	const newest = new Map<number, ObjectValue>();
-	for (const run of runs.sort((a, b) => string(b.created_at).localeCompare(string(a.created_at)))) {
+	const completedRuns = runs.filter(isCompleted);
+	const inProgressRuns = runs.filter(isInProgress);
+	const byCreatedDesc = (a: ObjectValue, b: ObjectValue) =>
+		string(b.created_at).localeCompare(string(a.created_at)) || Number(b.id) - Number(a.id);
+
+	const newestCompleted = new Map<number, ObjectValue>();
+	for (const run of [...completedRuns].sort(byCreatedDesc)) {
 		if (run.conclusion === "cancelled" || run.conclusion === "skipped") continue;
 		const workflow = Number(run.workflow_id);
-		if (!newest.has(workflow)) newest.set(workflow, run);
+		if (!newestCompleted.has(workflow)) newestCompleted.set(workflow, run);
 	}
-	const unread = [...newest.values()].filter(
-		(run) => typeof run.conclusion === "string" && FAILED.includes(run.conclusion) && !(attempt(run) in red.handled),
+	const tracked = new Set([
+		...Object.keys(red.inProgress ?? {}),
+		...Object.keys(red.handledJobs ?? {}).map((key) => key.slice(0, key.lastIndexOf(":"))),
+	]);
+	const completedToInspect = new Map<string, ObjectValue>();
+	for (const run of newestCompleted.values()) {
+		if (typeof run.conclusion === "string" && FAILED.includes(run.conclusion) && !(attempt(run) in red.handled))
+			completedToInspect.set(attempt(run), run);
+	}
+	for (const run of completedRuns) {
+		const key = attempt(run);
+		if (
+			tracked.has(key) &&
+			typeof run.conclusion === "string" &&
+			FAILED.includes(run.conclusion) &&
+			!(key in red.handled)
+		)
+			completedToInspect.set(key, run);
+	}
+
+	const newestInProgress = new Map<number, ObjectValue>();
+	for (const run of [...inProgressRuns].sort(byCreatedDesc)) {
+		const workflow = Number(run.workflow_id);
+		if (!newestInProgress.has(workflow)) newestInProgress.set(workflow, run);
+	}
+	const inProgressToInspect = [...newestInProgress.values()].filter(
+		(run) => !(attempt(run) in red.handled) && shouldPollInProgress(red, run, now),
 	);
+
+	let dirty = false;
 	const kept = new Date(now - REMEMBER).toISOString();
-	const forgotten = Object.entries(red.handled).filter(([, at]) => at < kept);
-	for (const [key] of forgotten) delete red.handled[key];
+	for (const [key, at] of Object.entries(red.handled)) {
+		if (at < kept) {
+			delete red.handled[key];
+			dirty = true;
+		}
+	}
+	const completedKeys = new Set(completedRuns.map(attempt));
+	if (red.handledJobs) {
+		for (const [jobKey, at] of Object.entries(red.handledJobs)) {
+			const runKey = jobKey.slice(0, jobKey.lastIndexOf(":"));
+			if (at < kept || runKey in red.handled || (completedKeys.has(runKey) && !completedToInspect.has(runKey))) {
+				delete red.handledJobs[jobKey];
+				dirty = true;
+			}
+		}
+	}
+	if (red.inProgress) {
+		for (const [runKey, entry] of Object.entries(red.inProgress)) {
+			if (
+				entry.createdAt < kept ||
+				runKey in red.handled ||
+				(completedKeys.has(runKey) && !completedToInspect.has(runKey))
+			) {
+				delete red.inProgress[runKey];
+				dirty = true;
+			}
+		}
+	}
 	const before = red.automations.length;
 	red.automations = red.automations.filter((item) => item.created >= kept);
-	if (forgotten.length || red.automations.length !== before) saveRed(state, red);
+	if (red.automations.length !== before) dirty = true;
+	if (dirty) saveRed(state, red);
+
+	const work: { run: ObjectValue; completed: boolean }[] = [
+		...[...completedToInspect.values()].map((run) => ({ run, completed: true })),
+		...inProgressToInspect.map((run) => ({ run, completed: false })),
+	].sort(
+		(a, b) => string(a.run.created_at).localeCompare(string(b.run.created_at)) || Number(a.run.id) - Number(b.run.id),
+	);
+
 	const active = (item: RedAutomation) => item.status === "pending" || item.status === "dispatching";
-	if (!unread.length && !red.automations.some(active)) return [];
+	if (!work.length && !red.automations.some(active)) return [];
 	await fetched(context, repository, base.sha);
 	pinBase(context.root, base.ref, base.sha);
 	if (mergeBranch(context.root, base.sha) !== base.ref) return [];
 	const milestone = firstMilestone(context.root, base.sha);
 	const output: string[] = [];
-	for (const run of unread.sort((a, b) => string(a.created_at).localeCompare(string(b.created_at)))) {
+	for (const { run, completed } of work) {
 		github.deps.signal?.throwIfAborted();
 		const key = attempt(run);
 		const url = string(run.html_url);
+		let runUnfiled = false;
+		let inspectedJobs: string[] = [];
 		try {
-			const failing = await failingSuites(github, repository, context, run);
+			const failing = await failingSuites(github, repository, context, run, {
+				completed,
+				handledJobs: red.handledJobs ?? {},
+				runKey: key,
+			});
+			inspectedJobs = failing.inspectedJobs;
 			if (failing.unknown.length) output.push(`red unattributed ${url}: ${failing.unknown.join(", ")}`);
-			if (milestone === null && failing.suites.size > 0) throw new Unfiled("the base keeps no milestone under quest/");
-			for (const [suite, { failures, seen, platforms }] of failing.suites) {
-				try {
-					const redSha = string(run.head_sha);
-					const ranges: PlatformRange[] = [];
-					for (const platform of platforms) {
-						const green = await lastGreen(github, repository, base.ref, run, suite, runs, context, platform);
-						if (!green) continue;
-						const range = suspectRange(context.root, green, redSha);
-						if (!range) continue;
-						const revert = range.commits.length === 1 ? reverse(context.root, base.sha, redSha, green) : undefined;
-						ranges.push({ platform, range, note: revert?.note });
+			const redSha = string(run.head_sha);
+			const activeSuites = new Map<string, { failures: string[]; seen: string; platforms: BisectPlatform[] }>();
+			for (const [suite, entries] of failing.suites) {
+				const keptEntries = [];
+				for (const entry of entries) {
+					const green =
+						entry.verified === null
+							? null
+							: await supersededByGreen(github, repository, base, run, suite, completedRuns, context, entry.verified);
+					if (green !== null) {
+						output.push(`red suppressed ${suite} ${platformName(entry.verified!)} ${url}: passed at ${green}`);
+						continue;
 					}
-					const line = await fileSuite(red, base, context.root, milestone!, suite, failures, seen, open, ranges);
-					if (line !== undefined) output.push(line);
-					// Save the intent in the same write as handled, before any remote side effect.
-					for (const { range, platform, note } of ranges) {
-						if (note) continue;
-						const previous = red.automations.find(
-							(item) =>
-								item.suite === suite &&
-								item.lastGreenSha === range.lastGreenSha &&
-								samePlatform(item.platform, platform),
-						);
-						// An unanswered dispatch covers only its exact range. A newer failure may advance
-						// the endpoint, but never send an earlier request again, even on a rerun.
-						if (
-							previous &&
-							(previous.status !== "dispatching" ||
-								previous.redSha === redSha ||
-								previous.unanswered?.some((prior) => prior.redSha === redSha) ||
-								previous.created >= string(run.created_at))
-						)
-							continue;
-						const intent: RedAutomation = {
-							suite,
-							platform,
-							lastGreenSha: range.lastGreenSha,
-							redSha,
-							suspects: range.commits.map(({ sha }) => sha),
-							kind: range.commits.length === 1 ? "revert" : "bisect",
-							status: "pending",
-							runUrl: url,
-							milestone: milestone!,
-							created: string(run.created_at),
-						};
-						if (previous) {
-							const { redSha, created, runUrl, suspects } = previous;
-							intent.unanswered = [...(previous.unanswered ?? []), { redSha, created, runUrl, suspects }].filter(
-								(prior) => prior.created >= kept,
-							);
-							Object.assign(previous, intent);
-						} else red.automations.push(intent);
-					}
-				} catch (error) {
-					if (!(error instanceof Unfiled)) throw error;
-					output.push(`red unfiled ${url}: ${error.message}`);
+					keptEntries.push(entry);
 				}
+				if (keptEntries.length === 0) continue;
+				const failures = [...new Set(keptEntries.flatMap((entry) => entry.failures))].sort();
+				const links = [...new Set(keptEntries.flatMap((entry) => entry.links))];
+				const platforms = new Map<string, BisectPlatform>();
+				for (const entry of keptEntries) platforms.set(platformName(entry.platform), entry.platform);
+				activeSuites.set(suite, {
+					failures,
+					seen: `${failing.evidence}${links.length ? `: ${links.join(", ")}` : ""}`,
+					platforms: [...platforms.values()],
+				});
 			}
+			if (milestone === null && activeSuites.size > 0) {
+				if (completed) throw new Unfiled("the base keeps no milestone under quest/");
+				output.push(`red unfiled ${url}: the base keeps no milestone under quest/`);
+			} else
+				for (const [suite, { failures, seen, platforms }] of activeSuites) {
+					try {
+						const ranges: PlatformRange[] = [];
+						for (const platform of platforms) {
+							const green = await lastGreen(github, repository, base.ref, run, suite, completedRuns, context, platform);
+							if (!green) continue;
+							const range = suspectRange(context.root, green, redSha);
+							if (!range) continue;
+							const revert = range.commits.length === 1 ? reverse(context.root, base.sha, redSha, green) : undefined;
+							ranges.push({ platform, range, note: revert?.note });
+						}
+						const line = await fileSuite(red, base, context.root, milestone!, suite, failures, seen, open, ranges);
+						if (line !== undefined) output.push(line);
+						// Save the intent in the same write as handled, before any remote side effect.
+						for (const { range, platform, note } of ranges) {
+							if (note) continue;
+							const previous = red.automations.find(
+								(item) =>
+									item.suite === suite &&
+									item.lastGreenSha === range.lastGreenSha &&
+									samePlatform(item.platform, platform),
+							);
+							// An unanswered dispatch covers only its exact range. A newer failure may advance
+							// the endpoint, but never send an earlier request again, even on a rerun.
+							if (
+								previous &&
+								(previous.status !== "dispatching" ||
+									previous.redSha === redSha ||
+									previous.unanswered?.some((prior) => prior.redSha === redSha) ||
+									previous.created >= string(run.created_at))
+							)
+								continue;
+							const intent: RedAutomation = {
+								suite,
+								platform,
+								lastGreenSha: range.lastGreenSha,
+								redSha,
+								suspects: range.commits.map(({ sha }) => sha),
+								kind: range.commits.length === 1 ? "revert" : "bisect",
+								status: "pending",
+								runUrl: url,
+								milestone: milestone!,
+								created: string(run.created_at),
+							};
+							if (previous) {
+								const { redSha, created, runUrl, suspects } = previous;
+								intent.unanswered = [...(previous.unanswered ?? []), { redSha, created, runUrl, suspects }].filter(
+									(prior) => prior.created >= kept,
+								);
+								Object.assign(previous, intent);
+							} else red.automations.push(intent);
+						}
+					} catch (error) {
+						if (!(error instanceof Unfiled)) throw error;
+						output.push(`red unfiled ${url}: ${error.message}`);
+					}
+				}
 		} catch (error) {
 			if (!(error instanceof Unfiled)) {
 				saveRed(state, red);
 				throw error;
 			}
+			runUnfiled = true;
 			output.push(`red unfiled ${url}: ${error.message}`);
 		}
-		red.handled[key] = string(run.created_at);
+		if (completed || runUnfiled) {
+			red.handled[key] = string(run.created_at);
+			clearRunTracking(red, key);
+		} else {
+			if (inspectedJobs.length > 0) {
+				red.handledJobs ??= {};
+				for (const jobKey of inspectedJobs) red.handledJobs[jobKey] = string(run.created_at);
+			}
+			red.inProgress ??= {};
+			red.inProgress[key] = {
+				updatedAt: runUpdatedAt(run),
+				polledAt: new Date(now).toISOString(),
+				createdAt: string(run.created_at),
+			};
+		}
 		saveRed(state, red);
 	}
 	for (const item of red.automations) {
@@ -581,8 +752,116 @@ export async function scanRed(
 	return output;
 }
 
-const platformName = ({ os, arch }: BisectPlatform) => `${os}/${arch}`;
-const samePlatform = (a: BisectPlatform, b: BisectPlatform) => a.os === b.os && a.arch === b.arch;
+type PlatformKey = Pick<BisectPlatform, "os" | "arch">;
+
+const platformName = ({ os, arch }: PlatformKey) => `${os}/${arch}`;
+const samePlatform = (a: PlatformKey, b: PlatformKey) => a.os === b.os && a.arch === b.arch;
+
+const normalizeOs = (value: unknown): BisectPlatform["os"] | undefined =>
+	value === "linux" || value === "macos" || value === "windows" ? value : undefined;
+
+const normalizeArch = (value: unknown): BisectPlatform["arch"] | undefined =>
+	value === "aarch64" || value === "arm64" ? "arm64" : value === "x86_64" || value === "x64" ? "x64" : undefined;
+
+const runnerFor = ({ os, arch }: PlatformKey): string =>
+	os === "windows"
+		? arch === "arm64"
+			? "windows-11-arm"
+			: "windows-2022"
+		: os === "macos"
+			? "macos-15"
+			: arch === "arm64"
+				? "ubuntu-22.04-arm"
+				: "ubuntu-latest";
+
+/** Parse structured `quest: suite-result v1` `(os, arch)` for `suite`: `"absent"` when no line carries them, `null` on conflict/malformed. */
+function structuredPlatform(log: string, suite: string): PlatformKey | "absent" | null {
+	let found: PlatformKey | undefined;
+	let sawPlatformField = false;
+	for (const line of log.split("\n")) {
+		const prefix = "quest: suite-result v1 ";
+		if (!line.startsWith(prefix)) continue;
+		try {
+			const result = JSON.parse(line.slice(prefix.length)) as {
+				suite?: unknown;
+				os?: unknown;
+				arch?: unknown;
+			};
+			if (typeof result.suite !== "string") return null;
+			if (result.suite !== suite && !result.suite.startsWith(`${suite}:`)) continue;
+			if (result.os === undefined && result.arch === undefined) continue;
+			sawPlatformField = true;
+			const os = normalizeOs(result.os);
+			const arch = normalizeArch(result.arch);
+			if (os === undefined || arch === undefined) return null;
+			if (found !== undefined && !samePlatform(found, { os, arch })) return null;
+			found = { os, arch };
+		} catch {
+			return null;
+		}
+	}
+	return sawPlatformField ? (found ?? null) : "absent";
+}
+
+/** Unambiguous `(os, arch)` from job name and manifest constraints alone, with no fallback defaults. */
+function exactNamePlatform(jobName: string, suite: string, manifest: Manifest): PlatformKey | null {
+	const task = manifest.tasks.find((candidate) => candidate.name === suite);
+	const allowed = task?.platforms.map(platformParts) ?? [];
+	const named = jobName.toLowerCase();
+	const namedOs: BisectPlatform["os"] | undefined = named.includes("windows")
+		? "windows"
+		: named.includes("mac")
+			? "macos"
+			: named.includes("linux")
+				? "linux"
+				: undefined;
+	const namedArch: BisectPlatform["arch"] | undefined = /arm|aarch/.test(named)
+		? "arm64"
+		: /x64|x86_64|amd64/.test(named)
+			? "x64"
+			: undefined;
+	const matching = allowed.filter(
+		([os, arch]) =>
+			(namedOs === undefined || os === namedOs) && (namedArch === undefined || normalizeArch(arch) === namedArch),
+	);
+	const uniformOs =
+		matching.length > 0 && matching.every(([os]) => os === matching[0]![0]) ? matching[0]![0] : undefined;
+	const uniformArch =
+		matching.length > 0 && matching.every(([, arch]) => normalizeArch(arch) === normalizeArch(matching[0]![1]))
+			? normalizeArch(matching[0]![1])
+			: undefined;
+	const os = namedOs ?? uniformOs;
+	const arch = namedArch ?? uniformArch;
+	return os !== undefined && arch !== undefined ? { os, arch } : null;
+}
+
+/** Unambiguous platform identity for suppression: structured `suite-result v1` first, else explicit job/manifest. */
+function verifiedPlatform(log: string, jobName: string, suite: string, manifest: Manifest): PlatformKey | null {
+	const structured = structuredPlatform(log, suite);
+	if (structured === null) return null;
+	if (structured !== "absent") return structured;
+	return exactNamePlatform(jobName, suite, manifest);
+}
+
+/** Whether `jobName` could have run on `target`, before reading its log. */
+function platformCompatible(jobName: string, target: PlatformKey): boolean {
+	const named = jobName.toLowerCase();
+	const namedOs: BisectPlatform["os"] | undefined = named.includes("windows")
+		? "windows"
+		: named.includes("mac")
+			? "macos"
+			: named.includes("linux")
+				? "linux"
+				: undefined;
+	const namedArch: BisectPlatform["arch"] | undefined = /arm|aarch/.test(named)
+		? "arm64"
+		: /x64|x86_64|amd64/.test(named)
+			? "x64"
+			: undefined;
+	if (namedOs !== undefined && namedOs !== target.os) return false;
+	if (namedArch !== undefined && namedArch !== target.arch) return false;
+	return true;
+}
 
 interface PlatformRange {
 	platform: BisectPlatform;
@@ -628,6 +907,60 @@ async function runJobs(github: GitHub, repository: string, run: ObjectValue): Pr
 	return jobs;
 }
 
+/** Whether a completed scheduled run verified `suite` passed on `platform`, failed it, or was inconclusive. */
+async function runSuiteStatus(
+	github: GitHub,
+	repository: string,
+	run: ObjectValue,
+	suite: string,
+	context: RedContext,
+	platform: PlatformKey,
+	strictInconclusive: boolean,
+): Promise<"passed" | "failed" | "inconclusive"> {
+	const sha = string(run.head_sha);
+	await fetched(context, repository, sha);
+	const shown = tryGit(context.root, ["show", `${sha}:${MANIFEST_FILE}`]);
+	if (shown.status !== 0) return "inconclusive";
+	const parsed = loadQuestManifest(commitReader((args) => git(context.root, args), sha));
+	if (!parsed.ok) return "inconclusive";
+	const jobs = await runJobs(github, repository, run);
+	let passed = false;
+	let inconclusive = false;
+	for (const job of jobs) {
+		const jobName = string(job.name);
+		if (!platformCompatible(jobName, platform)) continue;
+		const failed = typeof job.conclusion === "string" && FAILED.includes(job.conclusion);
+		if (job.status !== "completed" || (job.conclusion !== "success" && !failed)) {
+			if (strictInconclusive && job.conclusion !== "skipped") inconclusive = true;
+			continue;
+		}
+		const response = await github.request(`/repos/${repository}/actions/jobs/${Number(job.id)}/logs`, {
+			allow: [404, 410],
+		});
+		// A passing sibling on the same OS and architecture cannot disprove a failing shard.
+		const log = response.ok ? cleanLog(await response.text()) : undefined;
+		if (failed) {
+			if (log === undefined) return "failed";
+			const actual = verifiedPlatform(log, jobName, suite, parsed.manifest);
+			if (strictInconclusive) {
+				if (actual !== null && !samePlatform(actual, platform)) continue;
+			} else if (!samePlatform(actual ?? platformFor(jobName, suite, parsed.manifest), platform)) continue;
+			const found = redSuites(log, parsed.manifest);
+			if (found.suites.has(suite)) return "failed";
+			if (strictInconclusive && (found.units === 0 || found.unknown.length > 0)) inconclusive = true;
+			continue;
+		}
+		if (log !== undefined && verifiedSuitePass(log, suite)) {
+			const actual = verifiedPlatform(log, jobName, suite, parsed.manifest);
+			const matched = strictInconclusive
+				? actual !== null && samePlatform(actual, platform)
+				: samePlatform(actual ?? platformFor(jobName, suite, parsed.manifest), platform);
+			if (matched) passed = true;
+		}
+	}
+	return inconclusive ? "inconclusive" : passed ? "passed" : "inconclusive";
+}
+
 /** Find the newest earlier scheduled run that explicitly ran and passed `suite`. */
 async function lastGreen(
 	github: GitHub,
@@ -649,34 +982,55 @@ async function lastGreen(
 				string(run.event ?? "schedule") === "schedule" &&
 				string(run.head_branch) === ref &&
 				string(run.created_at) < created &&
-				(run.conclusion === "success" || FAILED.includes(string(run.conclusion))),
+				typeof run.conclusion === "string" &&
+				(run.conclusion === "success" || FAILED.includes(run.conclusion)),
+		)
+		.sort((a, b) => string(b.created_at).localeCompare(string(a.created_at)));
+	for (const run of candidates) {
+		if ((await runSuiteStatus(github, repository, run, suite, context, platform, false)) === "passed")
+			return string(run.head_sha);
+	}
+	return null;
+}
+
+/**
+ * Return the `head_sha` of a newer completed scheduled run of the same workflow on `base.ref` that already recorded a
+ * verified green pass for `(suite, platform)` on a strict descendant of `red.head_sha` and ancestor of `base.sha`, or
+ * null when no newer verified pass supersedes it (fail-closed on inconclusive or later-failing runs).
+ */
+async function supersededByGreen(
+	github: GitHub,
+	repository: string,
+	base: { ref: string; sha: string },
+	red: ObjectValue,
+	suite: string,
+	completedRuns: ObjectValue[],
+	context: RedContext,
+	platform: PlatformKey,
+): Promise<string | null> {
+	const workflow = Number(red.workflow_id);
+	const created = string(red.created_at);
+	const redSha = string(red.head_sha);
+	const candidates = completedRuns
+		.filter(
+			(run) =>
+				run !== red &&
+				Number(run.workflow_id) === workflow &&
+				string(run.event ?? "schedule") === "schedule" &&
+				string(run.head_branch) === base.ref &&
+				string(run.created_at) > created &&
+				string(run.head_sha) !== redSha &&
+				typeof run.conclusion === "string" &&
+				(run.conclusion === "success" || FAILED.includes(run.conclusion)),
 		)
 		.sort((a, b) => string(b.created_at).localeCompare(string(a.created_at)));
 	for (const run of candidates) {
 		const sha = string(run.head_sha);
 		await fetched(context, repository, sha);
-		const shown = tryGit(context.root, ["show", `${sha}:${MANIFEST_FILE}`]);
-		if (shown.status !== 0) continue;
-		const parsed = loadQuestManifest(commitReader((args) => git(context.root, args), sha));
-		if (!parsed.ok) continue;
-		const jobs = await runJobs(github, repository, run);
-		let passed = false;
-		for (const job of jobs) {
-			if (!samePlatform(platformFor(string(job.name), suite, parsed.manifest), platform)) continue;
-			const failed = typeof job.conclusion === "string" && FAILED.includes(job.conclusion);
-			if (job.conclusion !== "success" && !failed) continue;
-			const response = await github.request(`/repos/${repository}/actions/jobs/${Number(job.id)}/logs`, {
-				allow: [404, 410],
-			});
-			// A passing sibling on the same OS and architecture cannot disprove a failing shard.
-			const log = response.ok ? cleanLog(await response.text()) : undefined;
-			if (failed && (log === undefined || redSuites(log, parsed.manifest).suites.has(suite))) {
-				passed = false;
-				break;
-			}
-			if (!failed && log !== undefined && verifiedSuitePass(log, suite)) passed = true;
-		}
-		if (passed) return sha;
+		if (!isAncestor(context.root, redSha, sha) || !isAncestor(context.root, sha, base.sha)) continue;
+		const status = await runSuiteStatus(github, repository, run, suite, context, platform, true);
+		if (status === "passed") return sha;
+		if (status === "failed") return null;
 	}
 	return null;
 }
@@ -866,73 +1220,152 @@ export async function fetched(context: RedContext, repository: string, sha: stri
 }
 
 /**
- * The release-gating suites `run`'s latest attempt failed, by its failed jobs' logs and the `quest.toml` of the
- * revision it ran, each with its failures and its evidence line naming the run and the jobs that failed it, and what
- * failed that no suite names: units no test of that manifest names, and jobs with no unit or log.
+ * The release-gating suites `run`'s latest attempt failed among completed failed jobs not yet in `handledJobs`, grouped
+ * by suite and platform, along with its run evidence prefix, newly inspected job keys, and what failed that no suite
+ * names: units no test of that manifest names, and jobs with no unit or log.
  */
 async function failingSuites(
 	github: GitHub,
 	repository: string,
 	context: RedContext,
 	run: ObjectValue,
+	options: { completed: boolean; handledJobs: Record<string, string>; runKey: string },
 ): Promise<{
-	suites: Map<string, { failures: string[]; seen: string; platforms: BisectPlatform[] }>;
+	suites: Map<
+		string,
+		{ platform: BisectPlatform; verified: PlatformKey | null; failures: string[]; links: string[] }[]
+	>;
+	evidence: string;
 	unknown: string[];
+	inspectedJobs: string[];
 }> {
 	const sha = string(run.head_sha);
+	const runUrl = string(run.html_url);
+	const title = `${string(run.name).replace(/[[\]]/g, "")} run ${Number(run.id)} attempt ${Number(run.run_attempt ?? 1)}`;
+	const evidence = `- ${GITHUB_URL.test(runUrl) ? `[${title}](${runUrl})` : title} at \`${sha}\``;
+	const jobs = await runJobs(github, repository, run);
+	const failed = jobs.filter(
+		(job) => job.status === "completed" && typeof job.conclusion === "string" && FAILED.includes(job.conclusion),
+	);
+	if (options.completed && failed.length === 0) throw new Unfiled("no job failed, so no suite can be named");
+	const unhandled = failed.filter((job) => !(`${options.runKey}:${Number(job.id)}` in options.handledJobs));
+	if (unhandled.length === 0) return { suites: new Map(), evidence, unknown: [], inspectedJobs: [] };
 	await fetched(context, repository, sha);
 	const shown = tryGit(context.root, ["show", `${sha}:${MANIFEST_FILE}`]);
 	if (shown.status !== 0) throw new Unfiled(`${sha} has no ${MANIFEST_FILE}`);
 	const parsed = loadQuestManifest(commitReader((args) => git(context.root, args), sha));
 	if (!parsed.ok) throw new Unfiled(`${sha}'s ${MANIFEST_FILE} does not parse: ${parsed.problems.join("; ")}`);
-	const jobs = await runJobs(github, repository, run);
-	const failed = jobs.filter((job) => typeof job.conclusion === "string" && FAILED.includes(job.conclusion));
-	if (failed.length === 0) throw new Unfiled("no job failed, so no suite can be named");
-	const suites = new Map<string, { failures: Set<string>; links: string[]; platforms: Map<string, BisectPlatform> }>();
+	const suites = new Map<
+		string,
+		Map<string, { platform: BisectPlatform; verified: PlatformKey | null; failures: Set<string>; links: string[] }>
+	>();
 	const unknown: string[] = [];
-	for (const job of failed) {
+	const inspectedJobs: string[] = [];
+	for (const job of unhandled) {
+		const jobKey = `${options.runKey}:${Number(job.id)}`;
 		const jobName = string(job.name).replace(/[[\]]/g, "");
 		const response = await github.request(`/repos/${repository}/actions/jobs/${Number(job.id)}/logs`, {
 			allow: [404, 410],
 		});
 		if (!response.ok) {
+			// A 404 while the run is still in progress can be transient log-upload lag; retry on a later pass.
+			if (!options.completed && response.status === 404) continue;
 			unknown.push(`the job ${jobName}, whose log GitHub no longer keeps (HTTP ${response.status})`);
+			inspectedJobs.push(jobKey);
 			continue;
 		}
-		const found = redSuites(cleanLog(await response.text()), parsed.manifest);
+		inspectedJobs.push(jobKey);
+		const log = cleanLog(await response.text());
+		const found = redSuites(log, parsed.manifest);
 		// A job that failed before `quest test` reported any unit, such as in its setup, names no suite.
 		if (found.units === 0) unknown.push(`the job ${jobName}`);
 		unknown.push(...found.unknown);
 		const jobUrl = string(job.html_url);
 		for (const [suite, failures] of found.suites) {
-			const entry = suites.get(suite) ?? {
-				failures: new Set<string>(),
-				links: [],
-				platforms: new Map<string, BisectPlatform>(),
-			};
-			const platform = platformFor(jobName, suite, parsed.manifest);
-			entry.platforms.set(platformName(platform), platform);
-			suites.set(suite, entry);
+			const byPlatform =
+				suites.get(suite) ??
+				new Map<
+					string,
+					{ platform: BisectPlatform; verified: PlatformKey | null; failures: Set<string>; links: string[] }
+				>();
+			suites.set(suite, byPlatform);
+			const verified = verifiedPlatform(log, jobName, suite, parsed.manifest);
+			const platform =
+				verified !== null ? { ...verified, runner: runnerFor(verified) } : platformFor(jobName, suite, parsed.manifest);
+			const pKey = `${platformName(platform)}:${verified ? platformName(verified) : "ambiguous"}`;
+			const entry = byPlatform.get(pKey) ?? { platform, verified, failures: new Set<string>(), links: [] };
+			byPlatform.set(pKey, entry);
 			for (const failure of failures) entry.failures.add(failure);
 			if (GITHUB_URL.test(jobUrl)) entry.links.push(`[${jobName}](${jobUrl})`);
 		}
 	}
-	const runUrl = string(run.html_url);
-	const title = `${string(run.name).replace(/[[\]]/g, "")} run ${Number(run.id)} attempt ${Number(run.run_attempt ?? 1)}`;
-	const evidence = `- ${GITHUB_URL.test(runUrl) ? `[${title}](${runUrl})` : title} at \`${sha}\``;
 	return {
 		suites: new Map(
-			[...suites].map(([suite, { failures, links, platforms }]) => [
+			[...suites].map(([suite, byPlatform]) => [
 				suite,
-				{
+				[...byPlatform.values()].map(({ platform, verified, failures, links }) => ({
+					platform,
+					verified,
 					failures: [...failures].sort(),
-					seen: `${evidence}${links.length ? `: ${links.join(", ")}` : ""}`,
-					platforms: [...platforms.values()],
-				},
+					links,
+				})),
 			]),
 		),
+		evidence,
 		unknown,
+		inspectedJobs,
 	};
+}
+
+/**
+ * Collapse evidence lines sharing a run-attempt prefix, preserving the first line's text (including coordinator notes)
+ * while appending only missing job links, and moving the newly seen run to the end before taking the newest {@link SEEN}.
+ */
+function mergeSeen(earlier: string[], seen: string): string[] {
+	const linkPattern = /\[[^\]]+\]\([^)]+\)/g;
+	const result: string[] = [];
+	const indexByPrefix = new Map<string, number>();
+	const add = (line: string, promote: boolean) => {
+		const match = /^(.+ at `[0-9a-f]+`)(?:: (.+))?$/.exec(line);
+		if (!match) {
+			const at = result.indexOf(line);
+			if (at >= 0) {
+				if (!promote) return;
+				result.splice(at, 1);
+				for (const [k, idx] of indexByPrefix) if (idx > at) indexByPrefix.set(k, idx - 1);
+			}
+			result.push(line);
+			return;
+		}
+		const [, prefix, rest] = match;
+		const at = indexByPrefix.get(prefix!);
+		if (at === undefined) {
+			indexByPrefix.set(prefix!, result.length);
+			result.push(line);
+			return;
+		}
+		const base = result[at]!;
+		const incoming = rest ? (rest.match(linkPattern) ?? []) : [];
+		const present = new Set(base.match(linkPattern) ?? []);
+		const missing = incoming.filter((item) => !present.has(item));
+		const merged =
+			missing.length === 0
+				? base
+				: base.startsWith(`${prefix}: `)
+					? `${base}, ${missing.join(", ")}`
+					: `${base}: ${missing.join(", ")}`;
+		if (!promote) {
+			result[at] = merged;
+			return;
+		}
+		result.splice(at, 1);
+		for (const [k, idx] of indexByPrefix) if (idx > at) indexByPrefix.set(k, idx - 1);
+		indexByPrefix.set(prefix!, result.length);
+		result.push(merged);
+	};
+	for (const line of earlier) add(line, false);
+	add(seen, true);
+	return result.slice(-SEEN);
 }
 
 /**
@@ -979,8 +1412,8 @@ async function fileSuite(
 	);
 	if (added.length === 0 && !evidence.changed) return undefined;
 	const merged = [...new Set([...known, ...failures])].sort();
-	const earlier = [...new Set(listed.flatMap((each) => each.seen))].filter((line) => line !== seen);
-	const lines = [...earlier, seen].slice(-SEEN);
+	const earlier = [...new Set(listed.flatMap((each) => each.seen))];
+	const lines = mergeSeen(earlier, seen);
 	let updated = text === null ? redQuest(suite, base.ref, merged, lines) : updateRedQuest(text, merged, lines);
 	if (evidence.lines.length) updated = replaceSuspectRangeLines(updated, [SUSPECTS, ...evidence.lines]);
 	const head = fileCommit(

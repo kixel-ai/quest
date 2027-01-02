@@ -26,7 +26,6 @@ Decided 2027-01-02 (orchestrator, `/quest-import` triage): ✅ keep Grok admissi
 
 ## Required
 
-- [Share ClickHouse harness-to-pool SQL mapping and verify cache-savings rates against prices.ts](/quest/m1/unify-clickhouse-harness-pool-mapping.md) - extracts the shared explicit harness-to-pool SQL helper and removes the `else -> antigravity_claude_gpt` catch-all
 - [Bump token-max pin and wire Grok session telemetry](/quest/m1/grok/token-max-pin-and-telemetry.md) - supplies live `grok` session telemetry to `v_priced_sessions`
 
 ## Waiting

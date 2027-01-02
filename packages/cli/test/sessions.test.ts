@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { stubEnv, unstubAllEnvs, waitFor } from "@kixel-ai/quest-test-support/stubs";
+import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { Interrupted, processes } from "../src/sys/interrupt";
+import { CANCEL_GRACE } from "../src/sys/supervise";
 import { implementer } from "../src/telemetry/models-record";
 import { fold, parseSessions, pricingKey, runTokenMax } from "../src/telemetry/sessions";
-import { tempDir } from "./fixture";
+import { pipeReceipt, tempDir } from "./fixture";
 
 const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
 const CLAUDE = "0d8d9084-40a0-48e2-921b-8ba0d67baa2f";
@@ -55,8 +56,55 @@ const exported = (session: string, model: string, effort: string, cost: number, 
 
 const parse = (...rows: object[]) => parseSessions(`${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
 
+/** Keeps timers of these delays from firing on their own, so the test fires them after readiness. */
+function holdTimers(...delays: number[]) {
+	const held = new Map<number, { handle: ReturnType<typeof setTimeout>; fire: () => void }>();
+	const arm = globalThis.setTimeout;
+	const disarm = globalThis.clearTimeout;
+	const hold = (callback: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
+		if (delay === undefined || !delays.includes(delay)) return arm(callback, delay, ...args);
+		const handle = arm(() => {}, 0);
+		held.set(delay, { handle, fire: () => callback(...args) });
+		return handle;
+	};
+	const clear = (handle?: ReturnType<typeof setTimeout>) => {
+		for (const [delay, entry] of held) if (entry.handle === handle) held.delete(delay);
+		return disarm(handle);
+	};
+	stubGlobal("setTimeout", hold);
+	stubGlobal("clearTimeout", clear);
+	return {
+		armed: (delay: number) => held.has(delay),
+		fire: (delay: number) => {
+			const entry = held.get(delay);
+			if (entry === undefined) throw new Error(`no timer of ${delay} ms is armed`);
+			held.delete(delay);
+			entry.fire();
+		},
+	};
+}
+
+/** Creates the FIFO reader before starting `start`, and aborts the read if `start` settles before writing. */
+function startWithReceipt<T>(ready: string, start: () => Promise<T>) {
+	let resolve!: (value: T) => void;
+	let reject!: (reason: unknown) => void;
+	const done = new Promise<T>((res, rej) => {
+		resolve = res;
+		reject = rej;
+	});
+	const started = pipeReceipt(ready, done);
+	const work = start();
+	work.then(resolve, reject);
+	return { started, work };
+}
+
+const TIMEOUT = 30_000;
+
 describe.skipIf(process.platform === "win32")("runTokenMax", () => {
-	afterEach(unstubAllEnvs);
+	afterEach(() => {
+		unstubAllEnvs();
+		unstubAllGlobals();
+	});
 
 	// A fake token-max that records its arguments, or fails as v0.1.2 does on --session.
 	const fake = (script: string) => {
@@ -101,46 +149,67 @@ describe.skipIf(process.platform === "win32")("runTokenMax", () => {
 
 	test("times out and reaps token-max's descendants", async () => {
 		const bin = tempDir();
-		const marker = tempDir();
+		const ready = join(tempDir(), "ready");
 		writeFileSync(
 			join(bin, "token-max"),
 			`#!/bin/sh
-echo $$ > "${join(marker, "parent")}";
-(trap '' TERM; while :; do sleep 1; done) &
-echo $! > "${join(marker, "child")}";
 trap '' TERM
+sh -c 'trap "" TERM; printf "%s %s\\n" "$1" "$$" > "$2"; while :; do sleep 1; done' _ "$$" "${ready}" &
 while :; do sleep 1; done
 `,
 			{ mode: 0o755 },
 		);
 		stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
-		const timedOut = runTokenMax(prices, since, undefined, { timeout: 1_000 });
-		await waitFor(() => {
-			for (const name of ["parent", "child"])
-				if (!existsSync(join(marker, name))) throw new Error(`${name} has not started`);
-		});
-		await expect(timedOut).rejects.toThrow("token-max sessions timed out after 1s");
-		for (const name of ["parent", "child"]) {
-			expect(existsSync(join(marker, name))).toBe(true);
-			const pid = Number(readFileSync(join(marker, name), "utf8"));
+		const timers = holdTimers(TIMEOUT, CANCEL_GRACE);
+		const { started, work: timedOut } = startWithReceipt(ready, () =>
+			runTokenMax(prices, since, undefined, { timeout: TIMEOUT }),
+		);
+		const [parent, child] = (await started).trim().split(/\s+/).map(Number);
+		expect(Number.isInteger(parent) && parent! > 0).toBe(true);
+		expect(Number.isInteger(child) && child! > 0 && child !== parent).toBe(true);
+		expect(timers.armed(CANCEL_GRACE)).toBe(false);
+		timers.fire(TIMEOUT);
+		timers.fire(CANCEL_GRACE);
+		await expect(timedOut).rejects.toThrow("token-max sessions timed out after 30s");
+		for (const pid of [parent, child]) {
 			// A killed orphan stays a zombie, which signal 0 still finds, until init collects it.
 			expect(processes().some((each) => each.pid === pid)).toBe(false);
 		}
-		await expect(pricingKey(prices, { timeout: 1_000 })).rejects.toThrow("token-max --version timed out after 1s");
+		const versionReady = join(tempDir(), "version-ready");
+		writeFileSync(
+			join(bin, "token-max"),
+			`#!/bin/sh\ntrap '' TERM\nprintf '%s\\n' "$$" > "${versionReady}"\nwhile :; do sleep 1; done\n`,
+			{ mode: 0o755 },
+		);
+		const { started: versionStarted, work: versionTimedOut } = startWithReceipt(versionReady, () =>
+			pricingKey(prices, { timeout: TIMEOUT }),
+		);
+		const versionPid = Number((await versionStarted).trim());
+		expect(Number.isInteger(versionPid) && versionPid > 0).toBe(true);
+		expect(timers.armed(CANCEL_GRACE)).toBe(false);
+		timers.fire(TIMEOUT);
+		timers.fire(CANCEL_GRACE);
+		await expect(versionTimedOut).rejects.toThrow("token-max --version timed out after 30s");
+		expect(processes().some((each) => each.pid === versionPid)).toBe(false);
 	});
 
 	test("forwards SIGTERM and reaps a cancelled token-max", async () => {
 		const bin = tempDir();
-		writeFileSync(join(bin, "token-max"), `#!/bin/sh\ntouch "${join(bin, "ready")}"\ntrap '' TERM\nsleep 30\n`, {
-			mode: 0o755,
-		});
+		const ready = join(tempDir(), "ready");
+		writeFileSync(
+			join(bin, "token-max"),
+			`#!/bin/sh\ntrap '' TERM\nprintf '%s\\n' "$$" > "${ready}"\nwhile :; do sleep 1; done\n`,
+			{ mode: 0o755 },
+		);
 		stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
-		const running = runTokenMax(prices, since, undefined, { timeout: 5_000 });
-		await waitFor(() => {
-			if (!existsSync(join(bin, "ready"))) throw new Error("token-max has not started");
-		});
+		const { started, work: running } = startWithReceipt(ready, () =>
+			runTokenMax(prices, since, undefined, { timeout: TIMEOUT }),
+		);
+		const pid = Number((await started).trim());
+		expect(Number.isInteger(pid) && pid > 0).toBe(true);
 		process.kill(process.pid, "SIGTERM");
 		await expect(running).rejects.toBeInstanceOf(Interrupted);
+		expect(processes().some((each) => each.pid === pid)).toBe(false);
 	});
 });
 

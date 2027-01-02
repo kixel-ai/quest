@@ -28,6 +28,8 @@ export function registerGate(cli: Cli): void {
 				"executable named status.\n\n" +
 				"Over SSH, gate the remote command last on its own non-pty connection: `ssh -S none host 'cd <dir> " +
 				"&& exec quest gate <command>'`, without exec in cmd.exe or PowerShell.\n\n" +
+				"QUEST_GATE_CPUS is set inside the admitted command to its effective reserved CPU count; expand it " +
+				"inside the command (e.g. `quest gate --cpus 8 sh -c 'make -j\"$QUEST_GATE_CPUS\"'`). " +
 				"QUEST_GATE_PRIORITY=1 puts a check that lands PRs past the queue, waiting only for memory.\n\n" +
 				"Exits with the command's status, 124 at the deadline, or 128 plus the signal's number once " +
 				"cancelled.\n\n" +

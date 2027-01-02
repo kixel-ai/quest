@@ -1,5 +1,5 @@
 import { afterEach, expect } from "bun:test";
-import { chmodSync, existsSync, readFileSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Status } from "@kixel-ai/quest-core/forge";
 import { GitHub } from "@kixel-ai/quest-github/client";
@@ -125,7 +125,13 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 		securityPass: null,
 		reviewRecord: { ...counts.reviewRecord, askFirst: [] },
 	};
+	const common = join(repo, ".git");
+	mkdirSync(join(common, "quest", "review"), { recursive: true });
+	const key = "pr:upstream/widget#7";
+	const clock = `${sessionPath(common, key)}.missing.v1.json`;
+	writeFileSync(clock, JSON.stringify({ key, since: Date.now() }));
 	expect(await why()).toBe(`the review of ${head} counts on this head`);
+	expect(existsSync(clock)).toBe(false);
 	expect(await why(writer)).toContain("counts on this head");
 	const stopped = { reason: "unreviewed", head, rerun: false };
 	expect(await why({ ...writer, landingStopped: stopped })).toBeNull();
@@ -170,6 +176,42 @@ fakes("--if-needed skips a round only for a head a counting review covers", asyn
 	expect(await why({ ...writer, ...stale })).toBeNull();
 	expect(await why({ ...pending, ...stale }, orchestrated)).toBeNull();
 	expect(await why(stale)).toBeNull();
+});
+
+fakes("checkout --if-needed clears a missing clock before skipping a covered PR", async () => {
+	const { repo } = setup();
+	const head = git(repo, "rev-parse", "HEAD");
+	onGitHub(repo, [{ number: 7, body: "", branch: "feature", sha: head }]);
+	const github = () => ({
+		token: "token",
+		fetch: globalThis.fetch,
+		now: Date.now,
+		sleep: async () => {},
+		warn: () => {},
+		quota: "fail" as const,
+	});
+	const common = join(repo, ".git");
+	const key = "pr:acme/widget#7";
+	const clock = `${sessionPath(common, key)}.missing.v1.json`;
+	mkdirSync(join(common, "quest", "review"), { recursive: true });
+	writeFileSync(clock, JSON.stringify({ key, since: Date.now() }));
+	const why = await covered(
+		resolveGitContext(repo),
+		{ base: "origin/main" },
+		{ github, reader: async () => new GitHub(github()), warn: () => {} },
+		async () =>
+			({
+				head,
+				author: { login: "writer", access: "write" },
+				reviewRecord: { state: "current", head, askFirst: [] },
+				decisions: "clear",
+				checks: { failing: [] },
+				landingStopped: null,
+			}) as unknown as Status,
+		async () => "",
+	);
+	expect(why).toContain("counts on this head");
+	expect(existsSync(clock)).toBe(false);
 });
 
 fakes("a named PR selects the repository, permission, PR and base tip in one GraphQL request", async () => {
@@ -494,6 +536,24 @@ fakes("a checkout round between PRs survives a reopening and a replacement", asy
 	pulls[0]!.number = 8;
 	const fourth = await quest(...args, ...responses);
 	expect(fourth.code, fourth.stderr).toBe(0);
+});
+
+fakes("a checkout review cleans up a merged PR after its branch disappears", async () => {
+	const { repo } = setup();
+	const pulls = [{ number: 7, body: "", branch: "feature" }];
+	const github = onGitHub(repo, pulls);
+	const run = async () => {
+		const result = await quest("--root", repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+	};
+	await run();
+	const path = sessionPath(join(repo, ".git"), "pr:acme/widget#7");
+	expect(existsSync(path)).toBe(true);
+	git(repo, "branch", "-m", "next");
+	pulls[0] = { number: 8, body: "", branch: "next" };
+	github.merged.add(7);
+	await run();
+	expect(existsSync(path)).toBe(false);
 });
 
 fakes("a closed PR keeps only the head its next round diffs against, and continues from it once reopened", async () => {

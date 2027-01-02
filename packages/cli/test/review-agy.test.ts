@@ -1,7 +1,9 @@
 // Antigravity's CLI as the reviewer that backs up the other two.
 
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { once } from "node:events";
+import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { inside } from "../src/review/claude-sandbox";
@@ -110,32 +112,73 @@ function deniedBeside(prepare: (path: string) => void) {
 	return { sibling, denied: paths(JSON.parse(settings).permissions.deny) };
 }
 
-// Linux resolves a closed directory's own path, so only an injected failure covers this on every platform.
-for (const [code, denies] of [
-	["EACCES", true],
-	["EPERM", true],
-	["EIO", false],
-	["ELOOP", false],
-	["ENOTDIR", false],
-] as const)
-	fakes(
-		`a neighbor whose path fails to resolve with ${code} ${denies ? "is denied by its own path" : "fails the turn"}`,
-		() => {
-			const real = sysPath.nativeRealpath;
-			const resolving = spyOn(sysPath, "nativeRealpath");
-			onTestEnd(async () => resolving.mockRestore());
-			const refuse = (closed: string) =>
-				resolving.mockImplementation((path) => {
-					if (path === closed) throw Object.assign(new Error(`${code}: realpath '${path}'`), { code });
-					return real(path);
-				});
-			if (denies) {
-				const { sibling, denied } = deniedBeside(refuse);
-				expect(resolving).toHaveBeenCalledWith(sibling);
-				expect(denied).toContain(sibling);
-			} else expect(() => deniedBeside(refuse)).toThrow(code);
-		},
-	);
+fakes("a Unix socket and a private directory beside the diffs are denied without resolving them", async () => {
+	const given = context();
+	const beside = realpathSync(tempDir());
+	const readable = join(beside, "diffs");
+	const closed = join(beside, "closed");
+	const socket = join(beside, "s");
+	mkdirSync(readable);
+	mkdirSync(closed);
+	const server = createServer().listen(socket);
+	await once(server, "listening");
+	onTestEnd(async () => {
+		server.close();
+	});
+	const resolving = spyOn(realpathSync, "native");
+	onTestEnd(async () => resolving.mockRestore());
+	const { deny } = JSON.parse(agySettings({ ...given, readable, env: { ...process.env, TMPDIR: beside } })).permissions;
+	for (const path of [socket, closed]) {
+		expect(paths(deny)).toContain(path);
+		expect(resolving).not.toHaveBeenCalledWith(path);
+	}
+});
+
+fakes("a cyclic symlink beside the diffs is denied", () => {
+	const { sibling, denied } = deniedBeside((path) => {
+		rmSync(path, { recursive: true });
+		symlinkSync(path, path);
+	});
+	expect(denied).toContain(sibling);
+});
+
+fakes("a link through a regular file is denied beside the diffs and as a configured location", () => {
+	const { sibling, denied } = deniedBeside((path) => {
+		const file = join(dirname(path), "file");
+		writeFileSync(file, "");
+		rmSync(path, { recursive: true });
+		symlinkSync(join(file, "child"), path);
+	});
+	expect(denied).toContain(sibling);
+	const given = context();
+	const settings = agySettings({ ...given, env: { ...given.env, NETRC: sibling } });
+	expect(paths(JSON.parse(settings).permissions.deny)).toContain(sibling);
+});
+
+for (const code of ["EACCES", "EPERM", "EOPNOTSUPP", "ENOENT", "EIO", "ENOTDIR"])
+	fakes(`a symlink beside the diffs fails to resolve with ${code}`, () => {
+		const paths: { native(path: string): string } = realpathSync;
+		const real = paths.native;
+		const resolving = spyOn(paths, "native");
+		onTestEnd(async () => resolving.mockRestore());
+		const refuse = (path: string) => {
+			rmSync(path, { recursive: true });
+			symlinkSync(dirname(path), path);
+			resolving.mockImplementation((candidate) => {
+				if (candidate === path) {
+					if (code === "ENOENT") rmSync(path);
+					throw Object.assign(new Error(code), { code });
+				}
+				return real(candidate);
+			});
+		};
+		if (code === "EIO") expect(() => deniedBeside(refuse)).toThrow(code);
+		else {
+			const { sibling, denied } = deniedBeside(refuse);
+			expect(resolving).toHaveBeenCalledWith(sibling);
+			expect(denied.includes(sibling)).toBe(code !== "ENOENT");
+		}
+	});
 
 test.if(process.platform === "darwin")("a neighbor closed to this user is denied by its own path", () => {
 	const { sibling, denied } = deniedBeside((path) => {

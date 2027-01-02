@@ -1,6 +1,6 @@
 // Which heads a clone keeps from Git's garbage collection, and when it lets one go.
 
-import { expect, test } from "bun:test";
+import { expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
@@ -10,7 +10,7 @@ import { pullStates } from "../src/review/record";
 import type { RoundRecord } from "../src/review/reducer";
 import { parseState } from "../src/review/state";
 import { type PostedOn, type PullState, pullKey } from "../src/review/types";
-import { initRepository } from "./fixture";
+import { initRepository, onTestEnd } from "./fixture";
 import { git } from "./review-fakes";
 import { finish, pick, pull, second } from "./review-log";
 
@@ -75,6 +75,9 @@ function log(runs: Run[]): { records: RoundRecord[]; needs: string[] } {
 }
 
 test("a pin goes only once its PR closed, and only for a head no next round would diff against", async () => {
+	// Exercise mixed-version clones during the SHA-only grace window, independent of wall time.
+	setSystemTime(new Date("2027-01-02T00:00:00Z"));
+	onTestEnd(async () => void setSystemTime());
 	const head = fc.nat({ max: heads.length - 1 });
 	const run = fc.record({
 		head,
@@ -124,10 +127,12 @@ test("a pin goes only once its PR closed, and only for a head no next round woul
 				});
 				const goes = pins.filter(({ pull, head }) => closed.includes(pull) && !needed.includes(heads[head]!));
 				const gone = new Set(goes.map(({ pull, head }) => pinOf(pull, heads[head]!)));
+				const matching =
+					latest && pins.filter(({ pull, head }) => pull.number === latest.number && head === latest.head);
 				const kept = new Set([
 					legacy,
 					...pins.map(({ pull, head }) => pinOf(pull, heads[head]!)).filter((each) => !gone.has(each)),
-					...(latest && !goes.some(({ pull, head }) => pull.number === latest.number && head === latest.head)
+					...(latest && (!matching?.length || matching.some((pin) => !goes.includes(pin)))
 						? [`refs/quest/pr/${latest.number}`]
 						: []),
 				]);
@@ -179,12 +184,14 @@ test("a concurrent cleanup removing the first pin does not strand the rest", asy
 	expect(refs()).toEqual([]);
 });
 
-test("GitHub distinguishes a merge from a closure and omits repositories it cannot show", async () => {
+test("GitHub distinguishes a merge from a closure and distinguishes explicit missing answers from partial reads", async () => {
 	const states: Record<string, Record<string, string>> = {
 		"acme/widget": { 1: "MERGED", 12: "OPEN" },
 		"acme/wid.get.lock": { 1: "CLOSED" },
 	};
 	let down = false;
+	let secondDown = false;
+	let reply: unknown;
 	const warnings: string[] = [];
 	const reader = async () =>
 		new GitHubReader({
@@ -192,6 +199,8 @@ test("GitHub distinguishes a merge from a closure and omits repositories it cann
 			fetch: async (_, init) => {
 				if (down) return new Response("", { status: 502 });
 				const { query, variables } = JSON.parse(String(init?.body));
+				if (secondDown && variables.repo === "wid.get.lock") return new Response("", { status: 502 });
+				if (reply) return Response.json(reply);
 				if (variables.owner === "gone") return Response.json({ data: { repository: null } });
 				const repository = Object.fromEntries(
 					[...query.matchAll(/p(\d+): pullRequest/g)].map(([, number]) => {
@@ -211,14 +220,30 @@ test("GitHub distinguishes a merge from a closure and omits repositories it cann
 	expect(warnings).toEqual([]);
 	// A deleted fork, and a PR number its repository lacks.
 	const gone = { repository: "gone/widget", number: 1 };
-	expect(await read([gone, ...PULLS])).toEqual(expected);
-	expect(await read([...PULLS, { repository: "acme/widget", number: 99 }])).toEqual(
-		answers([PULLS[2]!], () => "CLOSED"),
-	);
-	expect(warnings).toEqual([
-		expect.stringContaining("cannot read gone/widget"),
-		expect.stringContaining("acme/widget#99 is not a pull request"),
-	]);
+	expect(await read([gone, ...PULLS])).toEqual(new Map([...expected, [pullKey(gone), "MISSING"]]));
+	const absent = { repository: "acme/widget", number: 99 };
+	expect(await read([...PULLS, absent])).toEqual(new Map([...expected, [pullKey(absent), "MISSING"]]));
+	expect(warnings).toEqual([]);
+	reply = { data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"] }] };
+	expect(await read([gone])).toEqual(answers([gone], () => "MISSING"));
+	reply = { data: { repository: { p99: null } }, errors: [{ type: "NOT_FOUND", path: ["repository", "p99"] }] };
+	expect(await read([absent])).toEqual(answers([absent], () => "MISSING"));
+	for (const partial of [
+		{ data: {} },
+		{ data: { repository: {} } },
+		{ data: { repository: { p1: null } } },
+		{ errors: [{ type: "NOT_FOUND" }] },
+		{ data: { repository: null }, errors: [{ type: "FORBIDDEN" }] },
+		{ data: { repository: null }, errors: [{ type: "NOT_FOUND" }, { type: "INTERNAL" }] },
+	]) {
+		reply = partial;
+		expect(await read(PULLS.slice(0, 2))).toEqual(new Map());
+	}
+	expect(warnings).toHaveLength(6);
+	reply = undefined;
+	secondDown = true;
+	expect(await read(PULLS)).toEqual(answers(PULLS.slice(0, 2), (p) => expected.get(pullKey(p))!));
+	expect(warnings.at(-1)).toContain("HTTP 502");
 	down = true;
 	await expect(read(PULLS)).rejects.toThrow("HTTP 502");
 });

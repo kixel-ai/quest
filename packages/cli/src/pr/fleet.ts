@@ -24,7 +24,7 @@ export const twoSeats = s.object({
 export type TwoSeats = Infer<typeof twoSeats>;
 
 /** What ranking reads of an action: any `quest next` action is one. */
-type Placed = { needsEdits?: boolean; twoSeats?: TwoSeats } & (
+type Placed = { needsEdits?: boolean; reviewSize?: Size; twoSeats?: TwoSeats } & (
 	| {
 			action: RoutedAction;
 			hosts: Infer<typeof hostsNamed> | null;
@@ -192,6 +192,7 @@ const rankInput = s.object({
 		arm: s.optional(s.nullable(s.enum(ARMS))),
 		cohort: s.optional(s.nullable(s.string())),
 		needsEdits: s.optional(s.boolean),
+		reviewSize: s.optional(s.enum(SIZES)),
 		twoSeats: s.optional(twoSeats),
 	}),
 	/** Rank a review as `--review-hosts` does: whatever the quest's hosts, and read-only on every one. */
@@ -211,7 +212,17 @@ export function rankWork(input: string): Fleet {
 		throw new InputError(error instanceof Error ? error.message : String(error));
 	}
 	if (new Set(probes.map(({ host }) => host)).size !== probes.length) throw new InputError("give each host once");
-	const { action, size, models, hosts = null, arm = null, cohort = null, needsEdits, twoSeats } = given.work;
+	const {
+		action,
+		size,
+		models,
+		hosts = null,
+		arm = null,
+		cohort = null,
+		needsEdits,
+		reviewSize,
+		twoSeats,
+	} = given.work;
 	const work = {
 		action,
 		size,
@@ -219,6 +230,7 @@ export function rankWork(input: string): Fleet {
 		arm,
 		cohort,
 		needsEdits,
+		...(reviewSize && { reviewSize }),
 		...(twoSeats && { twoSeats }),
 		models: withRoutes(action, size, { arm, cohort, models }),
 	};
@@ -393,7 +405,7 @@ function place(
 	}
 	if (unmet !== null && review === null) return unmet;
 	// An iterate's size is the work left, while its review covers the whole PR.
-	const level = item.action === "dispatch_iterate" ? DEFAULT_SIZE : item.size;
+	const level = item.action === "dispatch_iterate" ? (item.reviewSize ?? DEFAULT_SIZE) : item.size;
 	const broken = unreviewable({ host, probe }, level, item.twoSeats, quota);
 	if (broken !== null) return broken;
 	const passed: Routing["passed"] = [];

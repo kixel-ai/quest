@@ -83,6 +83,16 @@ async function answered(...args: string[]) {
 	return run;
 }
 
+fakes("with no writer answer or pass, missing statuses do not truncate other hosts' attempts", async () => {
+	const a = await hostA();
+	const first = recorded(a.posts[0]!);
+	const prior = { ...first, seats: first.seats.map((s) => ({ ...s, id: `earlier-${s.id}`, findings: [] })) };
+	const b = host([prior, first]);
+	stubEnv("FAKE_DISPOSITION", "open");
+	const result = await answered(...b.answer, "--json");
+	expect(JSON.parse(result.stdout).stalled).toBe(true);
+});
+
 const FROM_A = [
 	{ harness: "claude", round: 1, finding: 1 },
 	{ harness: "codex", round: 1, finding: 1 },
