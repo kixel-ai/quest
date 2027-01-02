@@ -85,9 +85,15 @@ Quest does not bundle or start an agent. Install the native tools separately:
 - [Codex on Windows](https://developers.openai.com/codex/windows) supports
   native PowerShell and Windows sandboxing. Follow its current device and
   enterprise-policy requirements.
-  An OpenSSH session cannot follow the junction its installer puts on `PATH`, so
-  Quest then runs the newest release in `packages\standalone\releases` under
-  `%CODEX_HOME%` or `%USERPROFILE%\.codex`.
+  An OpenSSH session cannot follow the user-created junction its standalone
+  installer puts on `PATH` (`EnforceRedirectionTrust` / `EUNKNOWN`). `quest setup`
+  and `quest setup status` diagnose junction-backed or refused `codex` entries on
+  `PATH`: place an upgrade-safe non-junction launcher or npm shim
+  (such as `npm install -g @openai/codex`) ahead
+  of it on `PATH` instead of pinning a versioned `packages\standalone\releases\<ver>\bin`
+  directory. During rollout, Quest still keeps a temporary fallback to the
+  newest matching-architecture release under `%CODEX_HOME%` or `%USERPROFILE%\.codex`
+  so un-reprovisioned hosts do not regress to `missing`.
 
 [Quest's hooks](agents.md#configure-your-agent) check PowerShell commands from
 both and from Antigravity. They also check commands inside `cmd /c`, Git Bash's
@@ -111,11 +117,39 @@ closed for both on native Windows.
 
 Quest runs Codex reviewers in Codex's MXC sandbox, read-only and offline with
 user configuration disabled. Before a review, it checks that a sandboxed command
-can start another program and is denied a write. Where it cannot, as in a
-non-interactive session such as one over SSH, the review passes over Codex. It always passes over
-Antigravity on Windows, where nobody has tested its rules. A review reports
-an outage if the remaining models cannot fill its required seats. The merge
-queue's land daemon still runs on Linux or macOS.
+can start another program and is denied a write. A review executed directly
+inside a non-interactive OpenSSH session cannot start MXC (exit 66) and passes
+over Codex; however, work dispatched from an SSH coordinator into a live
+interactive Windows desktop/worker session can still run Codex reviews.
+
+To advertise interactive Codex readiness to SSH probes (`quest admit --probe`),
+run `quest admit --probe --publish` inside the interactive Windows desktop
+session (interactive `quest` runs also refresh it in the background when Codex
+is installed or upgraded, and every 5 minutes while unchanged). For idle worker
+hosts, schedule a user-session task at logon and hourly (`Run only when user is
+logged on`):
+
+```powershell
+quest admit --probe --publish
+```
+
+The published record lives in the user's private state directory
+(`$XDG_STATE_HOME/quest/readiness/windows-session-v1-*.json`, defaulting to
+`%USERPROFILE%\.local\state\quest\readiness`) and is valid for 6 hours. Only a
+verified interactive (non-SSH, non-Session-0) Windows session running as that
+user writes it, after live `codexSandbox` succeeds. Remote SSH probes consume it
+instead of launching MXC inside OpenSSH when the record is fresh and matches
+host, Windows username, OS/architecture, `QUEST_REVIEW_DIR`, and the live
+`codex` executable, resolved shim target, `codex --version`, mtime, and size—and
+still verify live `codex login status` and routing rules on every probe.
+Unreadable, symlinked, expired, future-dated, or mismatched records count as no
+record (reporting `unsupported` without starting MXC over SSH), and local
+`quest next` probes and actual `quest review` runs always execute `codexSandbox`
+live.
+
+Quest always passes over Antigravity on Windows, where nobody has tested its
+rules. A review reports an outage if the remaining models cannot fill its
+required seats. The merge queue's land daemon still runs on Linux or macOS.
 
 ## Update or remove
 

@@ -57,8 +57,16 @@ export const localHost = (env: NodeJS.ProcessEnv): HostFacts => ({
 });
 
 /** Read this host, reserving nothing. */
-export async function hostProbe(env: NodeJS.ProcessEnv): Promise<HostProbe> {
-	const reviewers = await cachedReadiness(env);
+export async function hostProbe(
+	env: NodeJS.ProcessEnv,
+	options: { publish?: boolean; sessionReadiness?: boolean; warn?: (line: string) => void } = {},
+): Promise<HostProbe> {
+	const reviewers = await cachedReadiness(env, {
+		publish: options.publish,
+		refresh: options.publish,
+		sessionReadiness: options.sessionReadiness,
+		warn: options.warn,
+	});
 	const deps = processAdmission(env, () => {});
 	return {
 		printLease: true,
