@@ -1,6 +1,6 @@
 name: Alert
 
-# Sends failed main runs that no pull request or queue shows to t3-alerts, or to
+# Sends failed main and stable runs that no pull request or queue shows to t3-alerts, or to
 # Discord when it does not take them. List workflows by `name:`.
 #
 # No concurrency group: a newer pending run would replace a queued one, dropping
@@ -8,9 +8,9 @@ name: Alert
 # arbitre ignore=concurrency-limits
 on:
   workflow_run: # zizmor: ignore[dangerous-triggers] never runs the failed run's code
-    workflows: [nix-cache, Release, Windows]
+    workflows: [nix-cache, Release, Windows, Sync stable to main]
     types: [completed]
-    branches: [main]
+    branches: [main, stable]
 
 permissions:
   contents: read
@@ -18,10 +18,13 @@ permissions:
 jobs:
   alert:
     # Skipped runs are not failures. A cancelled one alerts only if a job hit its time limit.
+    # The main dispatcher reports a failed daily child. Manual stable runs have no parent.
     if: >-
       contains(fromJSON('["failure", "timed_out", "startup_failure", "cancelled"]'), github.event.workflow_run.conclusion) &&
       contains(fromJSON('["schedule", "push", "deployment", "workflow_dispatch", "workflow_run"]'), github.event.workflow_run.event) &&
-      github.event.workflow_run.head_repository.full_name == github.repository
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      !(github.event.workflow_run.head_branch == 'stable' && github.event.workflow_run.event == 'workflow_dispatch' &&
+        github.event.workflow_run.display_title == 'Daily stable release')
     uses: ./.github/workflows/ci-alert.yml # zizmor: ignore[self-repository] actionlint cannot read `$/`.
     permissions:
       actions: read

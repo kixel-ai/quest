@@ -175,8 +175,9 @@ export function next(
 	{
 		allowRedSuites = false,
 		enforceRedSuites = true,
+		alsoCheckRed,
 		yanked = "",
-	}: { allowRedSuites?: boolean; enforceRedSuites?: boolean; yanked?: string } = {},
+	}: { allowRedSuites?: boolean; enforceRedSuites?: boolean; alsoCheckRed?: string; yanked?: string } = {},
 ): Plan {
 	// Greater than every tag, even one whose release never published.
 	let greatest: Version = [0n, 0n, 0n];
@@ -191,18 +192,22 @@ export function next(
 	else [major, minor, patch] = [major + 1n, 0n, 0n];
 	// A fix that only reverts a yanked release matches the one restored, but still has to supersede the yanked one.
 	const release = shipsSince(released, head, cwd) || (yanked !== "" && shipsSince(yanked, head, cwd));
-	const red = redSuites(head, cwd);
-	if (release && enforceRedSuites && red.length > 0 && !allowRedSuites)
-		throw new Error(
-			`release blocked by open red suites on ${head}: ${red.join(", ")}; pass --allow-red-suites for an emergency release`,
-		);
+	if (release && enforceRedSuites && !allowRedSuites) {
+		for (const ref of alsoCheckRed ? [head, alsoCheckRed] : [head]) {
+			const red = redSuites(ref, cwd);
+			if (red.length)
+				throw new Error(
+					`release blocked by open red suites on ${ref}: ${red.join(", ")}; pass --allow-red-suites for an emergency release`,
+				);
+		}
+	}
 	return { version: `${major}.${minor}.${patch}`, release };
 }
 
 if (import.meta.main) {
 	const usage = (): never => {
 		console.error(
-			"usage: release-plan.ts next <released-tag-or-empty> <head> [patch|minor|major] [--yanked <tag>] [--allow-red-suites|--skip-red-suite-gate]",
+			"usage: release-plan.ts next <released-tag-or-empty> <head> [patch|minor|major] [--yanked <tag>] [--also-check-red <ref>|--allow-red-suites|--skip-red-suite-gate]",
 		);
 		process.exit(2);
 	};
@@ -212,6 +217,7 @@ if (import.meta.main) {
 				allowPositionals: true,
 				options: {
 					yanked: { type: "string", default: "" },
+					"also-check-red": { type: "string" },
 					"allow-red-suites": { type: "boolean", default: false },
 					"skip-red-suite-gate": { type: "boolean", default: false },
 				},
@@ -230,12 +236,14 @@ if (import.meta.main) {
 		!head ||
 		positionals.length > 4 ||
 		(allowRedSuites && skipRedSuiteGate) ||
+		(values["also-check-red"] !== undefined && (!values["also-check-red"] || allowRedSuites || skipRedSuiteGate)) ||
 		!BUMPS.includes(bump as Bump)
 	)
 		usage();
 	const plan = next(released!, head!, bump as Bump, process.cwd(), {
 		allowRedSuites,
 		enforceRedSuites: !skipRedSuiteGate,
+		alsoCheckRed: values["also-check-red"],
 		yanked: values.yanked,
 	});
 	console.log(`version=${plan.version}\nrelease=${plan.release}`);

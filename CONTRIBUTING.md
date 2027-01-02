@@ -82,12 +82,20 @@ A PR lands once a maintainer's local `quest review` passes its head, or the
 maintainer accepts its open findings with `quest review accept`, as
 `/quest-merge` counts it.
 
-PRs land on `main` through Kixel Quest's queue (`quest-queue/main/candidate`), as squash commits, except sync PRs, which land as two-parent merge commits.
+The queue squashes ordinary PRs on both bases, including direct backports to
+`stable`. Only two same-repository syncs land alone as two-parent merge commits.
+`quest-sync/main-to-stable` promotes a verified main commit to stable, and
+`quest-sync/stable-to-main` brings changes back to main. The base is the first
+parent and the picked head is the second. Review and pick promotions manually.
+Resolve back-sync conflicts on the bot branch with `/quest-iterate`.
+
 Queue the reviewed head with `quest pr land <pr> <sha>` (`/quest-merge` does this).
-No online reviewer's approval is required, and none is waited for.
-Pull requests run no CI stub; the queue builds each candidate with `just gate` against the base on the self-hosted runner (reporting `Queue build / Build`), which skips the tests in `quest.toml` that the change cannot affect.
-That build lives in `.github/workflows/queue-build.yml`, which `queue.yml` calls from `main`, so a PR's edit to it runs only after the PR lands.
-The admin bypass of `main`'s ruleset is for emergencies.
+No online reviewer's approval is required. PRs run no CI. Both protected
+`quest-queue/<base>/candidate` refs call `queue-build.yml` from `main` and report
+`Queue build / Build`. Main runs `just gate` against the base and selects Windows
+by path. Stable runs `just release-gate --all` and the full Windows suite on
+every candidate. A PR's edits to the reusable build take effect after landing
+on main. The admin bypass of main's ruleset is for emergencies.
 
 The package stays `private`; GitHub releases will ship the `quest` binary.
 
@@ -115,24 +123,32 @@ gate or review lock.
 
 ## Releases
 
-The Release workflow cuts every release; no person or agent tags one. A daily
-schedule (06:17 UTC) and a manual run on `main` compare `main` with the latest
-published release, and cut the next one when that range changes what ships, so
-a day's merges become one release and a day with none cuts nothing. A push to
-`main` cuts no release; an urgent fix ships early once it merges, with
-`gh workflow run release.yml --ref main`. `scripts/release/release-plan.ts` judges the
-range's net change: everything the binaries and the flake package build from, every file
-Release publishes, and the workflows that build and check them. Pull requests
-don't run Release, and a failed run on `main` only emails, as GitHub does by
-default. The next version bumps the greatest `vX.Y.Z` tag's patch, so tools
-pinned to a minor version keep updating. A breaking release is an explicit
-choice: `gh workflow run release.yml --ref main -f bump=minor` (or `major`)
-cuts `0.(X+1).0` (or `(X+1).0.0`) and fails when nothing unreleased ships. A
-`!` before a commit subject's colon is informational and no longer bumps the
-version. Dispatch one while no other Release run is in progress: a run that
-fails before publishing, or a pending one a newer run replaces, must be
-re-dispatched with the same `-f bump=` before the next scheduled run, which
-would cut a patch instead.
+Only the Release workflow tags and publishes. Until the maintainer sets the
+Actions repository variable `QUEST_RELEASE_BRANCH=stable`, use `--ref main` in
+all commands below. An unset variable or `main` keeps both the daily cut and
+manual recovery on main, even while stable is being tested. Check the variable
+in Settings → Secrets and variables → Actions → Variables before dispatching.
+Never rerun an old workflow across the switch. Start a fresh run on the active
+branch.
+
+The 04:23 UTC Windows nightly on main refreshes the promotion PR after green
+suite evidence. Once switched, the 06:17 UTC schedule on main dispatches
+Release on stable with `scheduled=true` and waits for that exact run, including
+its install checks. Pushes never publish. For an urgent fix, promote it or land
+a reviewed backport, then run `gh workflow run release.yml --ref stable`.
+
+`scripts/release/release-plan.ts` compares the release commit with the latest
+published release. A new release needs a net change to the binaries, flake
+package, published files or workflows that build and check them. Open red-suite
+quests on the release commit or main block it. Only a manual emergency dispatch
+can override them with `-f allow_red_suites=true`.
+
+The next release bumps the greatest `vX.Y.Z` tag's patch. For a breaking release
+run `gh workflow run release.yml --ref stable -f bump=minor` (or `major`). This
+fails when nothing unreleased ships. A `!` in a commit subject is informational.
+Dispatch while no other Release run is in progress. If the run fails before
+publishing or a newer run replaces it, dispatch the same bump again before the
+next scheduled patch.
 
 A run compiles `quest` with Bun for Apple Silicon macOS and for Linux and Windows
 (arm64 and x64). It embeds the release version in each binary and runs the
@@ -149,12 +165,13 @@ as the next release.
 `dev`. `just compile` builds a binary for this machine; the Bun in the Nix
 shell is the version releases use.
 
-To contain a broken published release, dispatch
-`.github/workflows/rollback-release.yml` with its `bad_tag`. It marks that
+To contain a broken published release, run
+`gh workflow run rollback-release.yml --ref stable -f bad_tag=vX.Y.Z`. It marks that
 release `[yanked]` with `Rolled-back: true` and, when needed, restores the
 latest pointer to a validated earlier release. If it fails partway, dispatch it
 again with the same inputs. Scheduled release runs pause until a fixed release
-is published. Dispatch `release.yml` manually from `main` to publish the fix and
-resume the schedule; a run planned before the rollback refuses to publish.
+is published. Once the fix reaches stable, run
+`gh workflow run release.yml --ref stable` to resume the schedule. The publish
+job checks for a rollback again after the build.
 
 Do not push release tags or publish GitHub releases by hand.

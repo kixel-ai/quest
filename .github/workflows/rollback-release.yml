@@ -18,8 +18,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Reject a wrong-ref dispatch before it can cancel an active publish.
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require the release branch
+        env:
+          SOURCE: ${{ vars.QUEST_RELEASE_BRANCH }}
+        run: |
+          source=${SOURCE:-main}
+          case "$source" in main|stable) ;; *) echo "::error::Invalid QUEST_RELEASE_BRANCH" >&2; exit 1 ;; esac
+          [[ $GITHUB_REF_PROTECTED == true && $GITHUB_REF == "refs/heads/$source" ]] || {
+            echo "::error::Dispatch rollback on protected $source" >&2
+            exit 1
+          }
+
   rollback:
-    if: github.ref == 'refs/heads/main'
+    needs: validate
     # Cancel an active publish before marking its release yanked. The next
     # scheduled run sees the marker during its planning check.
     concurrency:

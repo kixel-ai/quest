@@ -140,13 +140,87 @@ test("either marker above latest pauses the schedule until a higher fix ships", 
 	expect(() => yankedAbove("latest", [])).toThrow();
 });
 
-test("workflow rechecks after build, skips a paused publish and allows the manual fix", () => {
-	const { YAML } = (globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }).Bun;
-	function step(workflow: string, job: string, name: string) {
-		const text = readFileSync(new URL(`../../.github/workflows/${workflow}.yml`, import.meta.url), "utf8");
-		const { jobs } = YAML.parse(text) as { jobs: Record<string, { steps: { name: string; run: string }[] }> };
-		return jobs[job]!.steps.find((s) => s.name === name)!.run;
+const { YAML } = (globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }).Bun;
+function step(workflow: string, job: string, name: string) {
+	const text = readFileSync(new URL(`../../.github/workflows/${workflow}.yml`, import.meta.url), "utf8");
+	const { jobs } = YAML.parse(text) as { jobs: Record<string, { steps: { name: string; run: string }[] }> };
+	return jobs[job]!.steps.find((s) => s.name === name)!.run;
+}
+
+function route(source: string, branch: string, event: string, scheduled = false, protectedRef = true) {
+	const env = {
+		PATH: process.env.PATH,
+		GITHUB_OUTPUT: join(scratchDir("release-route-"), "output"),
+		GITHUB_REF: `refs/heads/${branch}`,
+		GITHUB_REF_PROTECTED: String(protectedRef),
+		GITHUB_EVENT_NAME: event,
+		SOURCE: source,
+		SCHEDULED: String(scheduled),
+	};
+	const shell = (script: string) => run("bash", ["-eo", "pipefail", "-c", script], env);
+	writeFileSync(env.GITHUB_OUTPUT, "");
+	const release = shell(step("release", "route", "Select the release branch"));
+	const rollback = shell(step("rollback-release", "validate", "Require the release branch"));
+	const { mode, event: effective } = Object.fromEntries(
+		readFileSync(env.GITHUB_OUTPUT, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => line.split("=")),
+	);
+	return { status: release.status, mode, event: effective, rollback: rollback.status };
+}
+
+test("one publisher and rollback ref throughout bootstrap, promotion and cutover", () => {
+	// Before stable exists, even a lookup of that branch would break the daily release.
+	for (const source of ["", "main", "stable"]) {
+		const active = source || "main";
+		expect(route(source, "main", "schedule")).toMatchObject({
+			status: 0,
+			mode: active === "main" ? "publish" : "dispatch",
+			event: "schedule",
+		});
+		for (const branch of ["main", "stable"]) {
+			const manual = route(source, branch, "workflow_dispatch");
+			if (branch === active)
+				expect(manual).toEqual({ status: 0, mode: "publish", event: "workflow_dispatch", rollback: 0 });
+			else expect(manual).toMatchObject({ status: 1, rollback: 1 });
+		}
+		expect(route(source, active, "workflow_dispatch", false, false)).toMatchObject({ status: 1, rollback: 1 });
+		expect(route(source, "topic", "workflow_dispatch")).toMatchObject({ mode: "check", rollback: 1 });
 	}
+	expect(route("stabel", "main", "schedule")).toMatchObject({ status: 1, rollback: 1 });
+	expect(route("main", "stable", "workflow_dispatch", true).status).toBe(1);
+});
+
+test("the daily dispatcher waits for exactly its child and propagates dispatch, ID and publish failures", () => {
+	const dir = scratchDir("dispatch-");
+	mock(
+		dir,
+		"gh",
+		`#!/usr/bin/env bash
+case "$*" in
+  "api repos/example/project/actions/workflows/release.yml/dispatches -f ref=stable -F inputs[scheduled]=true -F return_run_details=true")
+    echo "$RESPONSE"; exit "$DISPATCH" ;;
+  "run watch 451 --exit-status --compact --interval "*) echo watched; exit "$WATCH" ;;
+  *) exit 2 ;;
+esac`,
+	);
+	const dispatch = (response: string, post = 0, watch = 0) =>
+		run("bash", ["-eo", "pipefail", "-c", step("release", "dispatch", "Dispatch and wait for stable")], {
+			PATH: `${dir}:${process.env.PATH}`,
+			GH_REPO: "example/project",
+			RESPONSE: response,
+			DISPATCH: String(post),
+			WATCH: String(watch),
+		});
+	const ok = JSON.stringify({ workflow_run_id: 451 });
+	expect(dispatch(ok)).toMatchObject({ status: 0, stdout: expect.stringContaining("watched") });
+	expect(dispatch(ok, 0, 7).status).toBe(7);
+	expect(dispatch(ok, 1).status).not.toBe(0);
+	for (const bad of ["", "{}", '{"workflow_run_id":"451"}', "not JSON"]) expect(dispatch(bad).status).not.toBe(0);
+});
+
+test("a scheduled stable dispatch stays paused at plan and stage after a yank, a manual dispatch publishes the fix", () => {
 	const dir = scratchDir("release-steps-");
 	mkdirSync(join(dir, "release"));
 	symlinkSync(fileURLToPath(new URL("../", import.meta.url)), join(dir, "scripts"), "junction");
@@ -176,7 +250,9 @@ esac`,
 		REQUESTED_TARGET: "",
 		RELEASED: "v1.0.0",
 		TAG: "v1.2.0",
-		EVENT: "schedule",
+		GITHUB_REF: "refs/heads/stable",
+		MODE: "publish",
+		EVENT: route("stable", "stable", "workflow_dispatch", true).event!,
 	};
 	const execute = (script: string) => run("bash", ["-eo", "pipefail", "-c", script], env, { cwd: dir });
 	const yank = step("rollback-release", "rollback", "Validate and roll back the release");
@@ -205,7 +281,7 @@ esac`,
 	// The manual fix ships during the pause, replacing only its own version's draft.
 	const drafts = [release(env.TAG, { id: 7, draft: true }), release("v1.3.0", { id: 8, draft: true })];
 	writeFileSync(pages, JSON.stringify([[good, ...drafts], [{ ...bad, prerelease: true, name: "[yanked] v1.1.0" }]]));
-	env.EVENT = "workflow_dispatch";
+	env.EVENT = route("stable", "stable", "workflow_dispatch", false).event!;
 	// Unless latest moved since its plan.
 	env.LATEST = "v0.9.0";
 	expect(execute(publish)).toMatchObject({ status: 1, stderr: expect.stringContaining("latest moved") });
@@ -236,10 +312,31 @@ esac`,
 	}
 	git("revert", "--no-edit", "HEAD");
 	writeFileSync(output, "");
-	const main = { GITHUB_REF: "refs/heads/main", GITHUB_SHA: git("rev-parse", "HEAD"), BUMP: "patch" };
-	Object.assign(env, main);
-	expect(execute(step("release", "build", "Plan the release"))).toMatchObject({ status: 0 });
+	const head = git("rev-parse", "HEAD");
+	git("update-ref", "refs/remotes/origin/main", head);
+	Object.assign(env, { GITHUB_SHA: head, BUMP: "patch" });
+	const plan = step("release", "build", "Plan the release");
+	expect(execute(plan)).toMatchObject({ status: 0 });
 	expect(readFileSync(output, "utf8")).toBe("build=true\nrelease=true\nreleased=v1.0.0\nversion=1.1.1\n");
+	const red = "quest/m0/red/windows.md";
+	mkdirSync(dirname(join(dir, red)), { recursive: true });
+	writeFileSync(join(dir, red), "failure");
+	git("add", red);
+	git("commit", "--quiet", "-m", "nightly failed on main after promotion");
+	git("update-ref", "refs/remotes/origin/main", "HEAD");
+	expect(execute(plan).stderr).toContain(red);
+	Object.assign(env, { ALLOW_RED_SUITES: "true" });
+	expect(execute(plan).status).toBe(0);
+	env.EVENT = "schedule";
+	writeFileSync(pages, JSON.stringify([[good]]));
+	// A scheduled run cannot opt out of the gate, even with a forged manual override.
+	env.LATEST = env.BAD_TAG;
+	expect(execute(plan).stderr).toContain(red);
+	Object.assign(env, { GITHUB_SHA: git("rev-parse", "HEAD") });
+	git("update-ref", "refs/remotes/origin/main", head);
+	expect(execute(plan).stderr).toContain(red);
+	Object.assign(env, { GITHUB_SHA: env.RELEASED });
+	expect(execute(plan).stderr).toContain("does not contain latest");
 });
 
 describe("next", () => {

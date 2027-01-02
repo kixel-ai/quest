@@ -1,0 +1,17 @@
+name: Sync stable to main
+
+# The reusable workflow serializes reconciliation in quest-stable-back-sync.
+# arbitre ignore=concurrency-limits
+on:
+  push:
+    branches: [stable]
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    # The environment writer executes only the reviewed Quest revision.
+    uses: kixel-ai/quest/.github/workflows/back-sync.yml@6df67ef114010ba8bd130277c09dd35bb1f47db4 # zizmor: ignore[self-repository] pin the writer independently of the triggering ref.
+    secrets:
+      BACK_SYNC_TOKEN: ${{ secrets.BACK_SYNC_TOKEN }}

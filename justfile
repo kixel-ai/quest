@@ -16,11 +16,12 @@ install:
 # Without Nix, the contributor's own tools run each test uncached.
 [private]
 [positional-arguments]
-_test tag *args:
+_test tier tag *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    tag=$1
-    shift
+    tier=$1
+    tag=$2
+    shift 2
     args=("$@")
     if [[ ${1:-} && $1 != -* ]]; then
         args=(--base "$@")
@@ -33,9 +34,8 @@ _test tag *args:
     chmod +x .tmp/shim/quest.$$
     mv -f .tmp/shim/quest.$$ .tmp/shim/quest
     export PATH=$PWD/.tmp/shim:$PATH
-    tier=gate
     # Nix runs no gate test on Windows, so the native suite's nightly tests stand in for them.
-    if [[ ${OS:-} == Windows_NT ]]; then tier=nightly; fi
+    if [[ $tier == gate && ${OS:-} == Windows_NT ]]; then tier=nightly; fi
     args=(--tier "$tier" ${args[@]+"${args[@]}"})
     if [[ -n $tag ]]; then args+=(--tag "$tag"); fi
     if ! command -v nix >/dev/null && [[ -z "${QUEST_DEV_SHELL:-}" ]]; then
@@ -58,7 +58,12 @@ _test tag *args:
 # Check and test everything the change affects, as the merge queue does: `just gate --base <sha>`.
 [positional-arguments]
 gate *args:
-    @just _test '' "$@"
+    @just _test gate '' "$@"
+
+# Stable candidates run the full release suite.
+[positional-arguments]
+release-gate *args:
+    @just _test release-gate '' "$@"
 
 # Alias for the merge gate.
 alias ci := gate
@@ -66,12 +71,12 @@ alias ci := gate
 # Check code, repository tooling, and the quest tree.
 [positional-arguments]
 check *args:
-    @just _test check "$@"
+    @just _test gate check "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]
 test *args:
-    @just _test test "$@"
+    @just _test gate test "$@"
 
 # Check the files named, or those changed since HEAD, in about a second: Biome, `tsc -b`, and the test named after each.
 # For the inner loop only; run `just check` and `just test` before handing off.

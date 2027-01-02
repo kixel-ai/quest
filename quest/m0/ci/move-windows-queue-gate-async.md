@@ -12,7 +12,7 @@ Decided 2027-01-01 (maintainer, `/quest-run`): ✅ move Windows verification com
 
 7-day CI telemetry shows `Queue / Windows` consumed 3.3h across just 37 runs (avg 324s) — nearly matching all 402 Linux `Queue build / Build` runs combined (3.7h, avg 33s) — because `.github/workflows/queue-build.yml` runs the full uncached `windows-2022` `nightly` suite (`bun run test`, `bun run build`, `lifecycle-check.ts`) whenever any pick in a candidate touches any of 16 `WINDOWS_SENSITIVE_PATHS`. Today `release.yml` runs only `install-check.ps1` + lifecycle check (not the Windows test suite), so removing `Queue / Windows` from `main` requires `stable`'s `release-gate` queue to be live first so Windows suite passes block promotions onto `stable` before `release.yml` publishes from `stable`.
 
-Once `quest-stable-release-cutover.md` lands, first confirm that every `stable` candidate runs the full Windows suite whatever its diff; if not, stop and fix that there. Then:
+Once the live cutover checklist is complete and only stable publishes, first confirm that every `stable` candidate runs the full Windows suite whatever its diff; if not, stop and fix that there. Then:
 
 - **Move completely off `main`:**
   - Remove the `select` and `windows` jobs from `.github/workflows/queue-build.yml` for `main` candidates, keeping `linux` and `build` (`Queue build / Build`) on `main`, while full Windows verification runs in daily `.github/workflows/windows.yml` and on `stable`'s `release-gate` queue ahead of `release.yml`.

@@ -9,7 +9,7 @@ const justfile = fileURLToPath(new URL("../../../justfile", import.meta.url));
 
 /** The `_test` recipe's script, run by Bash itself since the hosted Windows runners have no Just. */
 function testRecipe(): string {
-	const [, body] = /^_test tag \*args:\r?\n((?: {4}.*\r?\n|\r?\n)+)/m.exec(readFileSync(justfile, "utf8"))!;
+	const [, body] = /^_test tier tag \*args:\r?\n((?: {4}.*\r?\n|\r?\n)+)/m.exec(readFileSync(justfile, "utf8"))!;
 	return body!.replace(/^ {4}/gm, "").replaceAll("\r\n", "\n");
 }
 
@@ -44,7 +44,7 @@ else await Bun.write(${JSON.stringify(log)}, JSON.stringify(args));
 
 	const script = join(dir, "recipe.sh");
 	writeFileSync(script, testRecipe());
-	const ran = spawnSync("bash", [script, ""], { cwd: dir, env, encoding: "utf8" });
+	const ran = spawnSync("bash", [script, "gate", ""], { cwd: dir, env, encoding: "utf8" });
 	expect(ran.status, ran.stderr).toBe(0);
 	const args: string[] = JSON.parse(readFileSync(log, "utf8"));
 	expect(args.filter((_, index) => args[index - 1] === "--only")).toEqual(["windows-check", "windows-test"]);

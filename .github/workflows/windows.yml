@@ -33,6 +33,7 @@ jobs:
       contents: read
       actions: write
     with:
+      promote: ${{ github.event_name == 'schedule' }}
       suites: ${{ inputs.only && format('[{0}]', toJSON(inputs.arch)) || '["x64"]' }}
       only: ${{ inputs.only || '' }}
       head: ${{ inputs.head || '' }}
@@ -57,3 +58,18 @@ jobs:
       head: ${{ inputs.head || '' }}
       windows-runner: ${{ matrix.arch == 'arm64' && 'windows-11-arm' || 'windows-2022' }}
       timeout-minutes: 20
+
+  promote:
+    needs: [batch, windows]
+    if: "!cancelled() && github.event_name == 'schedule' && needs.batch.result == 'success'"
+    # The environment writer executes only the reviewed Quest revision.
+    uses: kixel-ai/quest/.github/workflows/promote.yml@6df67ef114010ba8bd130277c09dd35bb1f47db4 # zizmor: ignore[self-repository] pin the writer independently of the triggering ref.
+    permissions:
+      contents: read
+      pull-requests: read
+      actions: write
+    with:
+      suites: ${{ needs.batch.outputs.suites }}
+      pending: ${{ needs.batch.outputs.pending }}
+    secrets:
+      PROMOTION_TOKEN: ${{ secrets.PROMOTION_TOKEN }}

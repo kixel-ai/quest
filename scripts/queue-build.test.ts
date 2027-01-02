@@ -16,13 +16,18 @@ const ACTION = new URL("../.github/actions/queue-run/", import.meta.url);
 type Steps = { steps: { name: string; run?: string }[] };
 const { steps } = (YAML.parse(readFileSync(new URL("action.yml", ACTION), "utf8")) as { runs: Steps }).runs;
 const { jobs } = YAML.parse(readFileSync(new URL("../../workflows/queue-build.yml", ACTION), "utf8")) as {
-	jobs: { select: { steps: { name: string; run: string; env: { WINDOWS_SENSITIVE_PATHS: string } }[] }; build: Steps };
+	jobs: {
+		linux: { steps: { with?: { command?: string } }[] };
+		select: { steps: { name: string; run: string; env: { WINDOWS_SENSITIVE_PATHS: string } }[] };
+		build: Steps;
+	};
 };
 
 const { WINDOWS_SENSITIVE_PATHS } = jobs.select.steps[0].env;
 const patterns = WINDOWS_SENSITIVE_PATHS.split("\n");
 
 const REPO = "kixel-ai/quest";
+const STABLE_REF = "refs/heads/quest-queue/stable/candidate";
 const sha = (digit: string) => digit.repeat(40);
 const BASE = sha("0");
 const HEAD = sha("e");
@@ -68,13 +73,66 @@ esac
 		WINDOWS_SENSITIVE_PATHS,
 		PATH: `${work}:${process.env.PATH}`,
 		GITHUB_REPOSITORY: REPO,
+		GITHUB_REF: "refs/heads/quest-queue/main/candidate",
 		GITHUB_SHA: HEAD,
 		GITHUB_OUTPUT: output,
 	};
 	const ran = step("Select the Windows gate", env, work, diff?.map((path) => `${path}\0`).join(""));
 	if (ran.status !== 0) throw new Error(ran.stderr || `selection exited ${ran.status}`);
-	return readFileSync(output, "utf8");
+	const result = readFileSync(output, "utf8");
+	expect(result).toStartWith("base=main\n");
+	return result.slice("base=main\n".length);
 }
+
+test("Linux uses the main diff base but never treats the old stable tip as a deployed server", () => {
+	const work = scratchDir("queue-linux-");
+	mock(
+		work,
+		"nix",
+		`#!/usr/bin/env bash
+[[ $1 == develop && $2 == .#test && $3 == --command ]] || exit 1
+shift 3
+exec "$@"`,
+	);
+	mock(work, "bun", "#!/usr/bin/env bash\nexit 0\n");
+	mock(work, "just", `#!/usr/bin/env bash\necho "\${QUEST_LAND_BASE-unset} \${QUEST_GATE_CONTEXT-unset} $*"\n`);
+	const command = jobs.linux.steps.find((step) => step.with?.command)?.with?.command;
+	if (!command) throw new Error("missing queue build command");
+	for (const [branch, expected] of [
+		["main", `${BASE} unset gate --base ${BASE} --fail-fast --no-phases`],
+		["stable", "unset land release-gate --all --fail-fast"],
+	]) {
+		const result = run(
+			"bash",
+			["-eo", "pipefail", "-c", command],
+			{
+				PATH: `${work}:${process.env.PATH}`,
+				GITHUB_REF: `refs/heads/quest-queue/${branch}/candidate`,
+				QUEST_LAND_BASE: BASE,
+				BASE,
+			},
+			{ cwd: work },
+		);
+		expect(result).toMatchObject({ status: 0, stdout: `${expected}\n` });
+	}
+});
+
+test("stable always requires Windows without consulting the diff, and rejects lookalike refs", () => {
+	const work = scratchDir("queue-stable-");
+	const output = join(work, "output");
+	mock(work, "gh", "#!/usr/bin/env bash\nexit 2\n");
+	const env = { PATH: `${work}:${process.env.PATH}`, GITHUB_REF: STABLE_REF, GITHUB_OUTPUT: output };
+	expect(step("Select the Windows gate", env, work).status).toBe(0);
+	expect(readFileSync(output, "utf8")).toBe("base=stable\nwindows=true\n");
+	expect(step("Select the Windows gate", { ...env, GITHUB_REF: STABLE_REF.toUpperCase() }, work).status).toBe(1);
+	const gate = { GITHUB_REF: STABLE_REF, SELECT: "success", LINUX: "success" };
+	for (const [SELECTED, WINDOWS, status] of [
+		["true", "success", 0],
+		["true", "failure", 1],
+		["false", "skipped", 1],
+	] as const)
+		expect(step("Require every selected gate", { ...gate, SELECTED, WINDOWS }).status).toBe(status);
+});
 
 test.each([
 	"packages/cli/src/ci/mise.ts",

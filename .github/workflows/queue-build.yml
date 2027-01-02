@@ -1,7 +1,6 @@
 name: Queue build
 
-# The build of a Kixel Quest queue candidate on `quest-queue/main/candidate`
-# (picks squashed in order onto `main`, or one back-sync's merge commit), on the host's self-hosted `public-linux-arm64`
+# Build both protected queue candidates on the self-hosted `public-linux-arm64`
 # runners. Only queue.yml calls it. Because queue.yml calls it at `main` and
 # the `public-linux-arm64` runner group's allowlist admits this workflow at
 # refs/heads/main, no other workflow of this repository can reach the runners,
@@ -21,19 +20,21 @@ jobs:
     name: Select
     # GitHub's allowlist matches this called workflow, not its caller, and the
     # `public-linux-arm64` pool also serves other repositories, so this admits only this
-    # repository's protected candidate branch. A caller's own event and ref
+    # repository's protected candidates. A caller's own event and ref
     # decide the rest, so a pull request's workflow, or a push to any other
     # branch, that calls this file still gets no runner.
     if: >-
       github.repository == 'kixel-ai/quest' &&
       github.event_name == 'push' && !github.event.deleted && github.ref_protected &&
-      github.ref == 'refs/heads/quest-queue/main/candidate'
+      (github.ref == 'refs/heads/quest-queue/main/candidate' ||
+       github.ref == 'refs/heads/quest-queue/stable/candidate')
     runs-on: [self-hosted, public-linux-arm64]
     timeout-minutes: 10
     permissions:
       contents: read
     outputs:
       windows: ${{ steps.windows.outputs.windows }}
+      base: ${{ steps.windows.outputs.base }}
     steps:
       - name: Select the Windows gate
         id: windows
@@ -59,6 +60,15 @@ jobs:
             mise.lock
             .github/actions/setup-mise/*
         run: |
+          # GitHub expressions fold case. Check the exact ref before selecting a suite.
+          case "$GITHUB_REF" in
+            refs/heads/quest-queue/stable/candidate)
+              echo "base=stable" >> "$GITHUB_OUTPUT"
+              echo "windows=true" >> "$GITHUB_OUTPUT"
+              exit 0 ;;
+            refs/heads/quest-queue/main/candidate) echo "base=main" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Unexpected candidate ref" >&2; exit 1 ;;
+          esac
           tmp=$(mktemp -d)
           trap 'rm -rf "$tmp"' EXIT
           # GitHub caps an unpaginated comparison at 250 commits and 300 files.
@@ -96,7 +106,8 @@ jobs:
     if: >-
       github.repository == 'kixel-ai/quest' &&
       github.event_name == 'push' && !github.event.deleted && github.ref_protected &&
-      github.ref == 'refs/heads/quest-queue/main/candidate'
+      (github.ref == 'refs/heads/quest-queue/main/candidate' ||
+       github.ref == 'refs/heads/quest-queue/stable/candidate')
     runs-on: [self-hosted, public-linux-arm64]
     # Backstop a hang so Kixel Quest's queue drops a stalled candidate.
     timeout-minutes: 60
@@ -112,21 +123,24 @@ jobs:
         run: nix build --out-link "$RUNNER_TEMP/quest-base" .#quest
       # `$/` is the action at this workflow's own commit; `./` would be the checkout's, which a PR could edit.
       #
-      # The command runs the gate tests in quest.toml (including the flake's checks in `[tests.package-*]`) that the
-      # candidate changes since the base affects, in parallel; a test that already passed on the same files here is not
-      # run again. Most candidates passed the fast tests locally, so `--no-phases` starts every test at once. The test
-      # shell has no ClickHouse; `test-server-packages` enters the server shell for the ClickHouse suites, while
-      # `test-packages` stays in the smaller test shell. Landing goes ahead of other work on the
-      # host, waiting only for memory.
+      # Stable includes all release-gate tasks, even for a docs-only promotion or direct backport.
+      # The old stable tip is the picks' base, but never a deployment baseline for server-skew.
+      # Main keeps diff selection and starts both phases together. Both reuse identical task passes.
       - name: Check and test
         uses: $/.github/actions/queue-run
         with:
+          base: ${{ needs.select.outputs.base }}
           mbx: "false"
           check-picks: "true"
           quest-bin: ${{ runner.temp }}/quest-base/bin/quest
           command: >-
             QUEST_GATE_PRIORITY=1 nix develop .#test --command bash -eo pipefail -c
-            'bun install --frozen-lockfile && just gate --base "$BASE" --fail-fast --no-phases'
+            'bun install --frozen-lockfile &&
+            if [[ "$GITHUB_REF" == refs/heads/quest-queue/stable/candidate ]]; then
+              env -u QUEST_LAND_BASE QUEST_GATE_CONTEXT=land just release-gate --all --fail-fast
+            else
+              just gate --base "$BASE" --fail-fast --no-phases
+            fi'
 
   windows:
     name: Windows
@@ -138,13 +152,13 @@ jobs:
       id-token: write
     uses: ./.github/workflows/platform.yml # zizmor: ignore[self-repository] actionlint cannot read `$/`.
     with:
-      # Windows nightly includes windows-check and windows-test. No suite, head or only means no checkpoint.
-      tier: nightly
+      # Both tiers include windows-check and windows-test. No base, suite, head or only: full, uncached.
+      tier: ${{ needs.select.outputs.base == 'stable' && 'release-gate' || 'nightly' }}
       os: '["windows"]'
       windows-runner: windows-2022
       timeout-minutes: 20
 
-  # Its context, `Queue build / Build`, is required by `main`'s ruleset. It is
+  # Its context, `Queue build / Build`, is required by both rulesets. It is
   # the only result the queue needs, and includes the optional Windows gate.
   # Repeat the guard because `always()` runs even when selection fails and both gates skip.
   build:
@@ -154,7 +168,8 @@ jobs:
       always() &&
       github.repository == 'kixel-ai/quest' &&
       github.event_name == 'push' && !github.event.deleted && github.ref_protected &&
-      github.ref == 'refs/heads/quest-queue/main/candidate'
+      (github.ref == 'refs/heads/quest-queue/main/candidate' ||
+       github.ref == 'refs/heads/quest-queue/stable/candidate')
     runs-on: [self-hosted, public-linux-arm64]
     timeout-minutes: 10
     permissions:
@@ -169,6 +184,10 @@ jobs:
         run: |
           [[ "$SELECT" == success ]] || { echo "Windows selection ended with $SELECT" >&2; exit 1; }
           [[ "$LINUX" == success ]] || { echo "Linux queue gate ended with $LINUX" >&2; exit 1; }
+          if [[ $GITHUB_REF == refs/heads/quest-queue/stable/candidate && $SELECTED != true ]]; then
+            echo "Stable requires the full Windows gate" >&2
+            exit 1
+          fi
           [[ "$SELECTED:$WINDOWS" == true:success || "$SELECTED:$WINDOWS" == false:skipped ]] || {
             echo "Windows queue gate ended with $WINDOWS" >&2
             exit 1

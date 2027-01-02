@@ -706,16 +706,19 @@ whose permission GitHub reports as write or higher. A bot is never one.
 
 ## This repository's queue
 
-This repository lands through Kixel Quest's queue (see
-[CONTRIBUTING.md](../CONTRIBUTING.md) and [`--candidate-check`](#the-watchers-own-queue)), which
-squashes its picks in order onto `main` (a `quest-sync/stable-to-main`
-back-sync instead lands alone as a merge commit) and pushes that candidate to
-`quest-queue/main/candidate`. `.github/workflows/queue.yml` runs on each push
-there, checking every pick's quest with the base's `quest check` and running
-`just gate` against the base once for the whole candidate (`Queue build /
-Build`); the queue fast-forwards `main` to a candidate whose required checks
-pass; there, unlike on a PR head, a required check run passes only on
-`success`, so one a pick makes skip or conclude neutral fails it. An admin
+Each base has its own [queue](../CONTRIBUTING.md#pull-requests) and protected
+`quest-queue/<base>/candidate`. Ordinary picks squash. Only same-repository
+`quest-sync/main-to-stable` promotions onto stable and `quest-sync/stable-to-main`
+back-syncs onto main land alone as merges, with the old base first.
+
+On each candidate push, `queue.yml` calls main's `queue-build.yml`. Main's CLI
+checks every pick's quest against its parent. Main candidates run `just gate`
+against the base and select Windows by path. Stable candidates run the full
+Linux and Windows `release-gate` regardless of the diff. The queue fast-forwards
+the base only on success of `Queue build / Build`. Skipped and neutral checks
+fail on candidates.
+
+An admin
 lands an emergency fix, such as one for a deploy that broke the queue, by
 merging its PR past the ruleset after running `just ci` on its head:
 `gh pr merge <pr> --squash --admin`. Admins bypass only through a pull request,

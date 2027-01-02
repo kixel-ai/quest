@@ -156,7 +156,9 @@ build`, and `bun scripts/release/lifecycle-check.ts dist/quest.js dev`). In
 `windows-test`) run under `nix = false` (`toolchain = "host"`) in the `nightly`
 tier, standing in for the Nix gate on Windows, and run uncached on the host's
 Bun (`setup-mise` pins mise on CI). The queue runs this tier on `windows-2022`
-for [selected paths](../.github/workflows/queue-build.yml). If Linux fails
+for [selected paths on main](../.github/workflows/queue-build.yml). Every stable
+candidate runs the entire suite through `platform.yml` at `release-gate`, which
+includes these nightly tasks. If Linux fails
 while Windows is queued or running, the queue cancels the workflow and starts
 recovery. Locally, `just gate --all` runs the whole suite on a fresh checkout. `shfmt` and `nixfmt`
 do not run on Windows; only the merge queue checks shell and Nix formatting. The shared lifecycle checks

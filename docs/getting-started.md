@@ -141,12 +141,16 @@ When maintainers yank a broken release, its tag and downloads stay available.
 Run `quest upgrade --check` to see the restored version, then `quest upgrade`
 to install it.
 
-Maintainers can run `gh workflow run rollback-release.yml --ref main -f bad_tag=vX.Y.Z`
+During [rollout](../CONTRIBUTING.md#releases), use `--ref main` for both
+commands until the Actions variable `QUEST_RELEASE_BRANCH` is `stable`.
+
+Maintainers can run `gh workflow run rollback-release.yml --ref stable -f bad_tag=vX.Y.Z`
 with the broken tag. If it is latest, the workflow validates the previous stable
 release before restoring it. For an older tag, latest stays put. To choose the
 earlier release to promote in either case, add `-f target_tag=vA.B.C`. If the
 workflow fails partway, run it again with the same inputs.
 
 Daily cuts pause while a release marked `[yanked]` or `Rolled-back: true` is
-newer than latest. Once the fix merges, run `gh workflow run release.yml --ref main`.
-Publishing a higher version resumes the schedule.
+newer than latest. Once the fix reaches stable, run
+`gh workflow run release.yml --ref stable`. Leave `scheduled` at its manual
+default of false. Publishing a higher version resumes the schedule.

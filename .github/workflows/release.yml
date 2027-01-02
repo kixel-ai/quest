@@ -1,32 +1,20 @@
 name: Release
+# Alert reports this child's failure once, through the waiting schedule on main.
+run-name: ${{ inputs.scheduled && 'Daily stable release' || 'Release' }}
 
-# A run on `main` (the daily schedule, or a manual one) compares `main` with
-# the latest published release, and cuts the next one when that range changes
-# what ships, so a day's merges become one release and an urgent fix ships
-# early with `gh workflow run release.yml --ref main`. A push to `main` cuts
-# nothing. A run builds and checks every binary first, then uploads them to a
-# draft release and publishes it, which creates the tag, so no tag exists
-# without its complete release. A failed or cancelled run needs no recovery:
-# the next run sees the same unreleased range and replaces its version's draft.
-# Pull requests don't run this, so the daily run is where binaries are first
-# built and checked; manual runs on other branches only build and check.
-# scripts/release/release-plan.ts holds the decision, and github-release.ts reads
-# and changes the GitHub releases.
-#
-# Every release is a patch bump unless a manual run asks for more with
-# `gh workflow run release.yml --ref main -f bump=minor` (or `major`); commit
-# subjects never pick it. Such a run on `main` fails when nothing unreleased
-# ships. Dispatch one while no other Release run is in progress: a run that
-# fails before publishing, or a pending one a newer run replaces, must be
-# re-dispatched with the same `-f bump=` before the next scheduled run, which
-# would cut a patch instead.
-# Releases on `main` refuse while an open red-suite quest exists. An emergency
-# dispatch may pass `-f allow_red_suites=true`.
+# Only main receives schedules. Until the maintainer switches QUEST_RELEASE_BRANCH
+# to stable, main keeps publishing even during queue setup. Afterwards it dispatches
+# and waits without holding stable's concurrency group. No push cuts a release.
+# See CONTRIBUTING.md for manual bumps and rollback recovery.
 on:
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
     inputs:
+      scheduled:
+        description: Daily dispatcher only. Respect the post-rollback pause.
+        type: boolean
+        default: false
       bump:
         description: Version part to bump
         type: choice
@@ -36,24 +24,85 @@ on:
           - minor
           - major
       allow_red_suites:
-        description: Emergency release override when open quest/*/red/*.md suites remain on main
+        description: Emergency release override for open red suites on the release commit or main
         type: boolean
         default: false
 
 permissions:
   contents: read
 
-# Runs on `main` queue rather than cancel each other; a pending run that a newer
+# Runs on each ref queue rather than cancel each other; a pending run that a newer
 # one replaces loses only its `bump`, since the newer one sees its range too.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  route:
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+      event: ${{ steps.route.outputs.event }}
+    steps:
+      - name: Select the release branch
+        id: route
+        env:
+          SOURCE: ${{ vars.QUEST_RELEASE_BRANCH }}
+          SCHEDULED: ${{ inputs.scheduled }}
+        run: |
+          source=${SOURCE:-main}
+          case "$source" in main|stable) ;; *) echo "::error::Invalid QUEST_RELEASE_BRANCH" >&2; exit 1 ;; esac
+          event=$GITHUB_EVENT_NAME
+          if [[ $SCHEDULED == true ]]; then event=schedule; fi
+          if [[ $GITHUB_REF == refs/heads/main || $GITHUB_REF == refs/heads/stable ]]; then
+            [[ $GITHUB_REF_PROTECTED == true ]] || { echo "::error::Unprotected release branch" >&2; exit 1; }
+            if [[ $GITHUB_EVENT_NAME == schedule && $GITHUB_REF == refs/heads/main && $source == stable ]]; then
+              mode=dispatch
+            elif [[ $GITHUB_REF == "refs/heads/$source" ]]; then
+              mode=publish
+            else
+              echo "::error::Dispatch Release on $source" >&2
+              exit 1
+            fi
+          else
+            [[ $event == workflow_dispatch ]] || { echo "::error::Unexpected scheduled ref" >&2; exit 1; }
+            mode=check
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "event=$event" >> "$GITHUB_OUTPUT"
+
+  dispatch:
+    needs: route
+    if: needs.route.outputs.mode == 'dispatch' && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Build (20), native checks (15), publish (10) and install checks (15), plus runner queues.
+    timeout-minutes: 90
+    permissions:
+      actions: write
+      checks: read # gh run watch reads job annotations
+    steps:
+      - name: Dispatch and wait for stable
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          run=$(gh api "repos/$GH_REPO/actions/workflows/release.yml/dispatches" \
+            -f ref=stable -F 'inputs[scheduled]=true' -F return_run_details=true |
+            jq -er '.workflow_run_id | select(type == "number" and . > 0)')
+          [[ $run =~ ^[1-9][0-9]*$ ]] || { echo "::error::Missing stable run ID" >&2; exit 1; }
+          echo "Waiting for $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$run"
+          # Leave room in the repository's 1,000 requests/hour for other jobs.
+          gh run watch "$run" --exit-status --compact --interval 30
+
   # Plans the release, then builds it on the same runner: Bun cross-compiles every
   # target from Linux. A run with nothing to build stops after the plan, and every
   # later job skips.
   build:
+    needs: route
+    if: needs.route.outputs.mode == 'publish' || needs.route.outputs.mode == 'check'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
@@ -76,7 +125,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{ needs.route.outputs.event }}
+          MODE: ${{ needs.route.outputs.mode }}
           BUMP: ${{ inputs.bump }}
           ALLOW_RED_SUITES: ${{ inputs.allow_red_suites }}
         run: |
@@ -90,17 +140,24 @@ jobs:
           # A manual cut during that pause supersedes the yanked release, even by only reverting it.
           yanked=$(bun --no-env-file scripts/release/github-release.ts yanked)
           plan_args=(next "$released" "$GITHUB_SHA" "${BUMP:-patch}" --yanked "$yanked")
-          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+          if [[ $MODE == check ]]; then
             plan_args+=(--skip-red-suite-gate)
           elif [[ "$EVENT" == workflow_dispatch && "$ALLOW_RED_SUITES" == true ]]; then
             plan_args+=(--allow-red-suites)
+          elif [[ $GITHUB_REF == refs/heads/stable ]]; then
+            # The watcher files new red quests on main even after the promotion.
+            plan_args+=(--also-check-red refs/remotes/origin/main)
+          fi
+          if [[ $MODE == publish && -n $released ]] && ! git merge-base --is-ancestor "$released" "$GITHUB_SHA"; then
+            echo "::error::Release commit does not contain latest ($released)" >&2
+            exit 1
           fi
           plan=$(bun --no-env-file scripts/release/release-plan.ts "${plan_args[@]}")
           echo "$plan"
           version=$(sed -n 's/^version=//p' <<<"$plan")
           ships=$(sed -n 's/^release=//p' <<<"$plan")
           release=false
-          if [[ $GITHUB_REF == refs/heads/main ]]; then
+          if [[ $MODE == publish ]]; then
             if [[ ${BUMP:-patch} != patch && $ships != true ]]; then
               echo "::error::bump=$BUMP asks for a release, but nothing since ${released:-the start} ships" >&2
               exit 1
@@ -318,8 +375,8 @@ jobs:
         run: ./scripts/release/install-check.ps1 -Method archive -Target $env:TARGET -Tag $env:TAG -Repository $env:GITHUB_REPOSITORY -ReleaseDirectory (Resolve-Path release).Path
 
   publish:
-    needs: [build, check, gate-macos, windows]
-    if: needs.build.outputs.release == 'true'
+    needs: [route, build, check, gate-macos, windows]
+    if: needs.route.outputs.mode == 'publish' && needs.build.outputs.release == 'true'
     # rollback-release.yml uses this same job group to cancel an active publish
     # before it can recreate a yanked release.
     concurrency:
@@ -349,7 +406,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
+          EVENT: ${{ needs.route.outputs.event }}
           TAG: v${{ needs.build.outputs.version }}
           RELEASED: ${{ needs.build.outputs.released }}
         run: |
