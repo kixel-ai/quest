@@ -10,4 +10,4 @@ paths:
   - "skills/**"
 ---
 
-Before editing these, run `quest guide prompting` and follow it.
+Before editing these, run `quest context prompting` and follow it.

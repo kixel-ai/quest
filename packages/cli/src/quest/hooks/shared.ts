@@ -10,8 +10,21 @@ import { readStarted, saveStarted } from "../../review/routing";
 import { git } from "../../sys/git";
 import { checkoutRoot } from "../../sys/path";
 import { envSession } from "../../sys/session";
+import { version } from "../../sys/version";
+import { isCachedRunawaySession } from "../../telemetry/health";
+import { languageContext, nestedInstructionsContext, repositoryContext } from "../context";
 import { questRoot } from "../rules";
+import { checkout, stubFindings } from "../setup";
+import { CONTEXT } from "../skills";
 import type { Json } from "./types";
+
+/** Heads the injected rules, so agents do not run `quest context` for them again. */
+export const LOADED_NOTE =
+	"(`quest context` is already loaded for this session; do not run it again except to print a topic pack.)\n\n";
+
+/** Notice alerting a session whose spend the server flags as runaway. */
+export const RUNAWAY_ROTATION_NOTICE =
+	"quest: this session's spend is runaway (this-session-runaway rotate). A coordinator running a quest loop saves with `quest loop --save` and keeps going; any other session wraps up and asks the user to continue in a fresh one.";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
@@ -130,4 +143,44 @@ export function keepStart(
 		undefined,
 		entry,
 	);
+}
+
+/**
+ * The shared SessionStart/SubagentStart context injected for Claude Code, Codex, and Antigravity in a Quest checkout:
+ * rules, stub-drift note, optional extra harness line (such as Codex's polling guidance), primary language packs,
+ * nested `AGENTS.md` index, orchestrator decision-mode note, and runaway-session rotation notice.
+ */
+export function sessionContext(
+	root: string,
+	options: {
+		env: NodeJS.ProcessEnv;
+		harness: "claude" | "codex" | "agy";
+		session?: string;
+		extra?: string;
+	},
+): string {
+	// The rules load even when the stub comparison cannot read the checkout, such as a symlink loop.
+	let note = "";
+	try {
+		const stubs = stubFindings(checkout(root)).length;
+		if (stubs > 0)
+			note = `\nQuest found ${stubs} skill stub issues here (\`quest check\` lists them). With consent, update Quest before running \`quest init\` in a PR. Check the diff for unintended skill removals.\n`;
+	} catch {
+		// The error can quote checkout-controlled file names, which stay out of the rules.
+		note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
+	}
+	const languages = languageContext(root);
+	const nested = nestedInstructionsContext(root);
+	const repository = repositoryContext(root);
+	const runaway =
+		options.session !== undefined && isCachedRunawaySession(options.env, options.harness, options.session);
+	const parts = [
+		`${LOADED_NOTE}${CONTEXT}${note}`,
+		...(options.extra ? [options.extra] : []),
+		...(languages === "" ? [] : [languages]),
+		...(nested === "" ? [] : [nested]),
+		...(repository === "" ? [] : [repository]),
+		...(runaway ? [RUNAWAY_ROTATION_NOTICE] : []),
+	];
+	return parts.join("\n");
 }
