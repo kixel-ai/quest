@@ -130,27 +130,27 @@ test.if(posix)(
 		// one runs in the captured shell over the caller's whole environment, entering the shell no second time.
 		const first = await go();
 		expect(ran(first)).toEqual([
-			`build | build flags=shell profile=unset secret=unset token=unset home=${home} tmp=${tmp}`,
-			`lint  | lint flags=shell profile=unset secret=hidden token=t home=${home} tmp=${tmp}`,
-			`test  | test flags=shell profile=unset secret=unset token=t home=${home} tmp=${tmp}`,
+			`build | build flags=--cfg=shell profile=unset secret=unset token=unset home=${home} tmp=${tmp}`,
+			`lint  | lint flags=--cfg=shell profile=unset secret=hidden token=t home=${home} tmp=${tmp}`,
+			`test  | test flags=--cfg=shell profile=unset secret=unset token=t home=${home} tmp=${tmp}`,
 		]);
 		expect(first.log.filter((line) => line.startsWith("nix develop "))).toEqual([expect.stringContaining("quest-env")]);
 		// Neither a variable the digest leaves out, a carried or passed one, nor a keyed one equal to the dev shell's,
 		// as an entered shell's own is, changes the digest, so the pass holds.
-		const other = { SECRET: "other", HOME: "/home/other", TOKEN: "u", RUSTFLAGS: "shell" };
+		const other = { SECRET: "other", HOME: "/home/other", TOKEN: "u", RUSTFLAGS: "--cfg=shell" };
 		expect(ran(await go(other))).toEqual([
-			`build | build flags=shell profile=unset secret=unset token=unset home=/home/other tmp=${tmp}`,
-			`lint  | lint flags=shell profile=unset secret=other token=u home=/home/other tmp=${tmp}`,
+			`build | build flags=--cfg=shell profile=unset secret=unset token=unset home=/home/other tmp=${tmp}`,
+			`lint  | lint flags=--cfg=shell profile=unset secret=other token=u home=/home/other tmp=${tmp}`,
 		]);
 		// A keyed one misses the pass recorded without it, and reaches both, even over the dev shell's own value.
 		for (const [name, value, flags, profile] of [
-			["NEXTEST_PROFILE", "ci", "shell", "ci"],
+			["NEXTEST_PROFILE", "ci", "--cfg=shell", "ci"],
 			["RUSTFLAGS", "-D warnings", "-D warnings", "unset"],
-			["CI", "true", "shell", "unset"],
+			["CI", "true", "--cfg=shell", "unset"],
 		] as const) {
 			const keyed = (task: string, secret: string, token: string) =>
 				`${task.padEnd(5)} | ${task} flags=${flags} profile=${profile} secret=${secret} token=${token} home=${home} tmp=${tmp}`;
-			const lint = `lint  | lint flags=shell profile=${profile} secret=hidden token=t home=${home} tmp=${tmp}`;
+			const lint = `lint  | lint flags=--cfg=shell profile=${profile} secret=hidden token=t home=${home} tmp=${tmp}`;
 			expect(ran(await go({ [name]: value }))).toEqual([
 				keyed("build", "unset", "unset"),
 				lint,
@@ -169,7 +169,7 @@ test.if(posix)(
 		const config = join(dir, ".git", "cargo-home", "config.toml");
 		write(dir, { ".git/cargo-home/config.toml": "[build]\nrustflags = []\n" });
 		expect(ran(await go())).toContain(
-			`test  | test flags=shell profile=unset secret=unset token=t home=${home} tmp=${tmp}`,
+			`test  | test flags=--cfg=shell profile=unset secret=unset token=t home=${home} tmp=${tmp}`,
 		);
 		write(home, { ".cargo/config.toml": "[build]\nrustflags = []\n" });
 		expect((await go()).stderr).toContain("quest: cached (hit) test\n");

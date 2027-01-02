@@ -52,7 +52,7 @@ export const SH = `#!${pathExecutable("sh", process.env, process.platform) ?? "/
 
 /**
  * A PATH directory with a `nix` whose `develop <flake> --command`
- * runs its command in a dev shell exporting `RUSTFLAGS=shell` (or what `.git/stub-rustflags` holds), a session
+ * runs its command in a dev shell exporting `RUSTFLAGS=--cfg=shell` (or what `.git/stub-rustflags` holds), a session
  * `TMPDIR`, `QUEST_DEV_SHELL` and `out` in the checkout, a Cargo home of its own in the repository's `.git/cargo-home`
  * (or the directory `.git/stub-state` names), and `STUB_METADATA` (unless set, the
  * repository's `.git/stub-metadata.json`), whose hook prints a line before the capture of its environment, whose
@@ -96,7 +96,7 @@ export function stubs(): { bin: string; log: string } {
 				// hook and `nix develop` do.
 				'export CARGO_HOME="$state/cargo-home" QUEST_DEV_SHELL="$PWD" out="$PWD/outputs/out"',
 				// Its flags come from a file the repository does not track, as a hook may read them.
-				'flags=$(cat "$2/.git/stub-rustflags" 2>/dev/null || echo shell)',
+				'flags=$(cat "$2/.git/stub-rustflags" 2>/dev/null || echo --cfg=shell)',
 				'if [ -f "$2/.git/stub-hook" ]; then export shellHook="$(cat "$2/.git/stub-hook")"; . "$2/.git/stub-hook"; fi',
 				"shift 3",
 				'case "$*" in *quest-env*) echo "shell hook says hi" ;; esac',

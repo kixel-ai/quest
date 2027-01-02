@@ -1468,6 +1468,7 @@ function readsReference(task: ManifestTask, invalidateAll: string[], unit: Works
 	};
 	return (path: string, mode: string) =>
 		invalidateAll.some((pattern) => matches(pattern, path)) ||
+		(unit?.kind === "js" && path === "bun.lock") ||
 		(own(path, mode) && !task.exclude.some((pattern) => matches(pattern, path)));
 }
 

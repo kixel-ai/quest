@@ -9,7 +9,7 @@ on:
         default: true
     secrets:
       BACK_SYNC_TOKEN:
-        description: Contents and pull request write token from the back-sync environment.
+        description: "Contents, pull request, and workflows write token from the back-sync environment (workflows: write carries workflow edits)."
         required: true
 
 permissions:

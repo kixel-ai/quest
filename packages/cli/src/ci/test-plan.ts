@@ -12,18 +12,9 @@ import {
 import type { Manifest } from "@kixel-ai/quest-core/manifest-types";
 import { MANIFEST_FILE, type ManifestTask, type Platform, possibleAfter } from "@kixel-ai/quest-core/manifest-types";
 import { producersOf, unitSelected, type WorkspaceMember } from "./task-cache";
-import type { TestOptions } from "./test-exec";
-import type { Workspaces } from "./test-runtime";
+import type { CachePolicy, TestOptions, Unit, Workspaces } from "./test-types";
 
-/** What a task is cached and reported by: the task itself, or one crate or package of a workspace task. */
-export interface Unit {
-	task: ManifestTask;
-	member: WorkspaceMember | null;
-	/** The task's name, then `:` and the member's for one member. */
-	name: string;
-	/** The digest of the inputs, shared by all the selected crates of a Cargo task. */
-	digest: string | null;
-}
+export type { CachePolicy, Unit };
 
 const inFull = (name: string) =>
 	new InputError(`cannot select units of ${name}: another requested task needs it in full`);
@@ -99,9 +90,8 @@ export function cachePolicy(options: TestOptions, manifest: Manifest, target: Pl
 				for (const before of possibleAfter(task)) fingerprint.add(before);
 			}
 
-	return { local, shares, caching, fingerprint };
+	return { local, shares, caching, fingerprint } satisfies CachePolicy;
 }
-export type CachePolicy = ReturnType<typeof cachePolicy>;
 
 export function unitPlan(
 	manifest: Manifest,

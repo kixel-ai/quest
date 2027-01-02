@@ -4,10 +4,10 @@ import { type ManifestTask, type Platform, platformParts } from "@kixel-ai/quest
 import type { TaskResult } from "@kixel-ai/quest-protocol/task-cache";
 import { cancelled } from "../sys/interrupt";
 import type { JsWorkspace } from "./js-workspace";
-import type { TestIO } from "./test-exec";
-import type { SchedulePlan, Unit } from "./test-plan";
+import type { SchedulePlan } from "./test-plan";
 import { attribute, collect, declared, reportDir, writeReports } from "./test-reports";
 import { OUTCOMES, type Outcome } from "./test-scheduler";
+import type { TestIO, Unit } from "./test-types";
 
 export function batchReports(
 	top: string,

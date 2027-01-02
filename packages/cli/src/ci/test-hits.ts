@@ -2,10 +2,9 @@ import type { Manifest } from "@kixel-ai/quest-core/manifest-types";
 import { type TaskResult, type TaskUnit, taskNamesFit } from "@kixel-ai/quest-protocol/task-cache";
 import type { taskCache } from "./task-cache";
 import { remoteTaskCache } from "./task-cache-remote";
-import type { TestIO } from "./test-exec";
 import { cacheKey, taskKey } from "./test-keys";
-import type { CachePolicy, Unit } from "./test-plan";
 import { validLocalJunit, validRemoteHit } from "./test-reports";
+import type { CachePolicy, TestIO, Unit } from "./test-types";
 
 export async function lookupPasses(
 	top: string,

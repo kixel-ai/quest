@@ -2083,7 +2083,7 @@ test.if(posix)(
 		expect(first.code, first.stderr).toBe(0);
 		expect(first.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(1);
 		expect(first.stdout).toBe(
-			"check | gh=gh_secret_session_1 aws=AKIA_SESSION_1 sock=/tmp/ssh-1.sock claude=fixture-claude-session-one codex=fixture-codex-session-one first=/shim-one flags=shell nix=impure\n",
+			"check | gh=gh_secret_session_1 aws=AKIA_SESSION_1 sock=/tmp/ssh-1.sock claude=fixture-claude-session-one codex=fixture-codex-session-one first=/shim-one flags=--cfg=shell nix=impure\n",
 		);
 
 		// Persisted cache directory is 0700, file is 0600, and holds zero secret/session values or names.
@@ -2135,7 +2135,7 @@ test.if(posix)(
 		expect(second.code, second.stderr).toBe(0);
 		expect(second.log.filter((line) => line.startsWith("nix develop "))).toHaveLength(0);
 		expect(second.stdout).toBe(
-			"check | gh=gh_secret_session_2 aws=AKIA_SESSION_2 sock=/tmp/ssh-2.sock claude=fixture-claude-session-two codex=fixture-codex-session-two first=/shim-two flags=shell nix=impure\n",
+			"check | gh=gh_secret_session_2 aws=AKIA_SESSION_2 sock=/tmp/ssh-2.sock claude=fixture-claude-session-two codex=fixture-codex-session-two first=/shim-two flags=--cfg=shell nix=impure\n",
 		);
 
 		rmSync(join(dir, ".git/stub-nix-root"));

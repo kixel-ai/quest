@@ -14,27 +14,34 @@ export type CargoConfigs = CargoConfig[] | { uncached: string };
 const OVERRIDDEN_LOCK = { uncached: "it uses a Cargo lockfile override" };
 const CARGO_PATH_KEYS = new Set([
 	"build-dir",
+	"cainfo",
 	"dep-info-basedir",
 	"directory",
-	"linker",
 	"local-registry",
-	"lockfile-path",
-	"proxy-cainfo",
-	"runner",
-	"root",
-	"rustc",
-	"rustc-cdylib-link-arg",
-	"rustc-flags",
-	"rustc-link-search",
-	"rustc-wrapper",
-	"rustc-workspace-wrapper",
-	"rustdoc",
-	"cainfo",
-	"target",
-	"target-dir",
 	"path",
-	"paths",
+	"proxy-cainfo",
+	"root",
+	"rustc-link-search",
+	"target-dir",
 ]);
+
+/** Linker switches that take no operand, so they cannot name a file. */
+const OPERAND_FREE_LINKER_SWITCHES = new Set([
+	"as-needed",
+	"build-id",
+	"export-dynamic",
+	"gc-sections",
+	"no-as-needed",
+	"no-gc-sections",
+	"no-undefined",
+	"nostartfiles",
+	"strip-all",
+	"strip-debug",
+]);
+
+const NON_PORTABLE_ENV = {
+	uncached: "its Cargo environment names non-portable compiler flags or a checkout-local path",
+};
 
 function missing(error: unknown): boolean {
 	const code = (error as NodeJS.ErrnoException).code;
@@ -141,25 +148,102 @@ function insideCheckout(top: string, value: string): boolean {
 	return rel === "" || (!rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel));
 }
 
-function pathLikeFlag(value: unknown): boolean {
-	if (typeof value === "string") return /[\\/.@]/.test(value);
-	if (Array.isArray(value)) return value.some(pathLikeFlag);
-	return false;
+function pathIsLocal(top: string, value: string): boolean {
+	return !isAbsolute(value) || insideCheckout(top, value);
+}
+
+function executableHasLocalPath(top: string, value: string): boolean {
+	if (/\s/.test(value)) return true;
+	return /[\\/]/.test(value) && pathIsLocal(top, value);
+}
+
+function targetHasLocalPath(top: string, value: string): boolean {
+	return value.endsWith(".json") && pathIsLocal(top, value);
+}
+
+/** Whether `-C` option `option` is known to take no file path and depend on no host CPU feature. */
+function portableCodegenOption(option: string): boolean {
+	const linkArg = /^link-arg=(.*)$/.exec(option)?.[1];
+	if (linkArg !== undefined) {
+		// `-l:name` names a file, so only a bare library name passes.
+		if (/^-l[\w+.-]+$/.test(linkArg)) return true;
+		const linker = /^-Wl,--([\w-]+)$/.exec(linkArg)?.[1];
+		return linker !== undefined && OPERAND_FREE_LINKER_SWITCHES.has(linker);
+	}
+	return /^(?:opt-level=(?:0|1|2|3|s|z)|debuginfo=(?:0|1|2|none|limited|full|line-directives-only|line-tables-only)|(?:debug-assertions|overflow-checks|force-frame-pointers)(?:=(?:y|n|yes|no|on|off|true|false))?|panic=(?:unwind|abort)|lto(?:=(?:y|n|yes|no|on|off|true|false|thin|fat))?|codegen-units=[1-9]\d*|strip=(?:none|debuginfo|symbols)|instrument-coverage(?:=(?:y|n|yes|no|on|off|true|false|all|except-unused-generics|except-unused-functions))?|target-feature=[+-][\w-]+(?:,[+-][\w-]+)*)$/.test(
+		option,
+	);
+}
+
+/**
+ * Only an explicit allowlist of compiler flags is known never to read files or depend on the host CPU. Everything else
+ * (including bare relative arguments like `-L libs` or `--sysroot sysroot`) fails closed.
+ */
+function portableCompilerFlags(value: unknown, encoded = false): boolean {
+	const args =
+		typeof value === "string"
+			? encoded
+				? value === ""
+					? []
+					: value.split("\x1f")
+				: value.trim() === ""
+					? []
+					: value.trim().split(/\s+/)
+			: value;
+	if (!Array.isArray(args)) return false;
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index];
+		if (typeof arg !== "string" || arg === "") return false;
+		const codegen = /^-C(.*)$/.exec(arg)?.[1];
+		if (codegen !== undefined) {
+			const option = codegen === "" ? args[++index] : codegen;
+			if (typeof option !== "string" || !portableCodegenOption(option)) return false;
+			continue;
+		}
+		const cfg = /^--(?:check-)?cfg(?:=(.*))?$/.exec(arg);
+		if (cfg !== null) {
+			if (cfg[1] === undefined) {
+				const operand = args[++index];
+				if (typeof operand !== "string" || operand === "" || /^[-@]/.test(operand)) return false;
+			}
+			continue;
+		}
+		const cap = /^--cap-lints(?:=(.*))?$/.exec(arg);
+		if (cap !== null) {
+			const level = cap[1] ?? args[++index];
+			if (typeof level !== "string" || !/^(?:allow|warn|deny|forbid)$/.test(level)) return false;
+			continue;
+		}
+		const lint = /^(?:-[ADFW]|--(?:allow|deny|forbid|warn)(?=$|=))=?(.+)?$/.exec(arg);
+		if (lint === null) return false;
+		if (arg.startsWith("--") && arg.includes("=")) {
+			if (lint[1] === undefined || !/^[A-Za-z0-9_:-]+$/.test(lint[1])) return false;
+		} else if (lint[1] !== undefined) {
+			if (!/^[A-Za-z0-9_:-]+$/.test(lint[1])) return false;
+		} else {
+			const operand = args[++index];
+			if (typeof operand !== "string" || !/^[A-Za-z0-9_:-]+$/.test(operand) || operand.startsWith("-")) return false;
+		}
+	}
+	return true;
+}
+
+function nonEmptyValue(value: unknown): boolean {
+	if (typeof value === "string") return value.trim().length > 0;
+	if (Array.isArray(value)) return value.length > 0;
+	return value !== undefined && value !== null;
 }
 
 function configHasLocalPath(value: unknown, key = "", top = ""): boolean {
-	if (key === "rustflags" || key === "rustdocflags" || key === "rustc-flags" || key === "rustc-cdylib-link-arg")
-		return pathLikeFlag(value);
+	if (key === "rustflags" || key === "rustdocflags") return !portableCompilerFlags(value);
+	if (key === "rustc-flags" || key === "rustc-cdylib-link-arg") return nonEmptyValue(value);
 	if (key === "include") return value !== undefined;
-	if (key === "[patch]" || key === "[paths]" || key === "patch" || key === "paths") return value !== undefined;
+	if (key === "patch" || key === "paths") return value !== undefined;
 	if (typeof value === "string") {
-		if (["linker", "runner", "rustc", "rustdoc"].includes(key) || key.endsWith("-wrapper")) {
-			if (/\s/.test(value)) return true;
-			return /[\\/]/.test(value) && (!isAbsolute(value) || insideCheckout(top, value));
-		}
-		if (key === "target") return value.endsWith(".json") && (!isAbsolute(value) || insideCheckout(top, value));
-		if (CARGO_PATH_KEYS.has(key) || key.endsWith("-path") || key.endsWith("_path"))
-			return !isAbsolute(value) || insideCheckout(top, value);
+		if (["linker", "runner", "rustc", "rustdoc"].includes(key) || key.endsWith("-wrapper"))
+			return executableHasLocalPath(top, value);
+		if (key === "target") return targetHasLocalPath(top, value);
+		if (CARGO_PATH_KEYS.has(key) || key.endsWith("-path") || key.endsWith("_path")) return pathIsLocal(top, value);
 		return false;
 	}
 	if (Array.isArray(value)) {
@@ -172,6 +256,67 @@ function configHasLocalPath(value: unknown, key = "", top = ""): boolean {
 			([name, item]) => (name === "relative" && item === true) || configHasLocalPath(item, name, top),
 		);
 	return false;
+}
+
+/** Fail closed when Cargo environment variables carry non-portable flags or checkout-local paths. */
+export function cargoEnvInputs(top: string, env: NodeJS.ProcessEnv): { uncached: string } | null {
+	for (const [rawName, value] of Object.entries(env)) {
+		if (value === undefined) continue;
+		const name = rawName.toUpperCase();
+		if (name === "CARGO_HOME" || name === "CARGO_TARGET_DIR" || name === "CARGO_BUILD_TARGET_DIR") continue;
+		if (name === "CARGO_RESOLVER_LOCKFILE_PATH") return OVERRIDDEN_LOCK;
+		if (name === "CARGO_ENCODED_RUSTFLAGS" || name === "CARGO_ENCODED_RUSTDOCFLAGS") {
+			if (!portableCompilerFlags(value, true)) return NON_PORTABLE_ENV;
+			continue;
+		}
+		if (
+			name === "RUSTFLAGS" ||
+			name === "RUSTDOCFLAGS" ||
+			name === "CARGO_BUILD_RUSTFLAGS" ||
+			name === "CARGO_BUILD_RUSTDOCFLAGS" ||
+			/^CARGO_TARGET_.+_RUST(?:DOC)?FLAGS$/.test(name)
+		) {
+			if (!portableCompilerFlags(value)) return NON_PORTABLE_ENV;
+			continue;
+		}
+		if (/^CARGO_TARGET_.+_(?:RUSTC_FLAGS|RUSTC_CDYLIB_LINK_ARG)$/.test(name)) {
+			if (value.trim().length > 0) return NON_PORTABLE_ENV;
+			continue;
+		}
+		if (
+			name === "RUSTC" ||
+			name === "RUSTDOC" ||
+			name === "RUSTC_WRAPPER" ||
+			name === "RUSTC_WORKSPACE_WRAPPER" ||
+			name === "CARGO_BUILD_RUSTC" ||
+			name === "CARGO_BUILD_RUSTDOC" ||
+			name === "CARGO_BUILD_RUSTC_WRAPPER" ||
+			name === "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER" ||
+			/^CARGO_TARGET_.+_(?:LINKER|RUNNER)$/.test(name)
+		) {
+			if (executableHasLocalPath(top, value)) return NON_PORTABLE_ENV;
+			continue;
+		}
+		if (name === "CARGO_BUILD_TARGET") {
+			if (targetHasLocalPath(top, value)) return NON_PORTABLE_ENV;
+			continue;
+		}
+		if (name === "CARGO_PATHS" || name === "CARGO_INCLUDE" || /^CARGO_(?:PATCH|INCLUDE)_/.test(name)) {
+			if (value.trim().length > 0) return NON_PORTABLE_ENV;
+			continue;
+		}
+		if (
+			name === "CARGO_BUILD_BUILD_DIR" ||
+			name === "CARGO_BUILD_DEP_INFO_BASEDIR" ||
+			name === "CARGO_HTTP_CAINFO" ||
+			name === "CARGO_HTTP_PROXY_CAINFO" ||
+			/^CARGO_TARGET_.+_RUSTC_LINK_SEARCH$/.test(name) ||
+			/^CARGO_.+_(?:PATH|DIRECTORY|LOCAL_REGISTRY|ROOT)$/.test(name)
+		) {
+			if (value !== "" && pathIsLocal(top, value)) return NON_PORTABLE_ENV;
+		}
+	}
+	return null;
 }
 
 /** Cargo config paths are deliberately not guessed. Any checkout-local path or include disables caching. */
@@ -206,7 +351,8 @@ const RUST_PATTERN = /\.rs$|(?:^|\/)rust-toolchain(?:\.toml)?$/;
  */
 export function usesCargo(task: ManifestTask, files: Iterable<TreeFile>, hasCargoRepo: boolean): boolean {
 	if (task.workspace === "cargo" || task.caches.includes("mbx") || /\b(?:cargo|mbx)\b/.test(task.run)) return true;
-	if ([...Object.keys(task.environment), ...task.pass].some((name) => /^CARGO_/i.test(name))) return true;
+	if ([...Object.keys(task.environment), ...task.pass].some((name) => /^(?:CARGO_|RUST(?:DOC)?FLAGS$)/i.test(name)))
+		return true;
 	const coarseJs = task.workspace === "js" && task.unitScope !== "package";
 	const patterns = [...(task.paths ?? []), ...task.inputs, ...Object.values(task.unitInputs).flat()];
 	const suggestsCargo = (path: string) =>

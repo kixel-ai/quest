@@ -1,7 +1,8 @@
 // The scheduling state contains no promises, signals or clocks. A wave first scans every unit in
 // dependency order (including synchronous replays), then offers batches to the gate one at a time.
 import type { ManifestTask } from "@kixel-ai/quest-core/manifest-types";
-import type { SchedulePlan, Unit } from "./test-plan";
+import type { SchedulePlan } from "./test-plan";
+import type { Unit } from "./test-types";
 import type { WorkerBatch } from "./test-workers";
 
 export const OUTCOMES = ["passed", "failed", "cancelled", "skipped"] as const;

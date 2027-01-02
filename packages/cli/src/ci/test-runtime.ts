@@ -31,8 +31,7 @@ import {
 	type WorkspaceUnit,
 } from "./task-cache";
 import { taskCacheEnvironment } from "./task-cache-remote";
-import type { TestIO, TestOptions } from "./test-exec";
-import type { CachePolicy, Unit } from "./test-plan";
+import type { CachePolicy, TestIO, TestOptions, Unit, Workspaces } from "./test-types";
 
 /**
  * The caller's variables a keyed unit gets over the dev shell's, each recorded in its digest by value, as is the
@@ -376,9 +375,8 @@ export function discoverWorkspaces(
 		return EVERY_UNIT;
 	};
 
-	return { listed, js, workspaceUnit, lockFor, cargoWorkspaceFor, cargoWorkspaceKey };
+	return { listed, js, workspaceUnit, lockFor, cargoWorkspaceFor, cargoWorkspaceKey } satisfies Workspaces;
 }
-export type Workspaces = ReturnType<typeof discoverWorkspaces>;
 
 export function commands(
 	top: string,

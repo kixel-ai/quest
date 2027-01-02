@@ -254,7 +254,6 @@ export function reads(
 	const own = (path: string, mode: string, flags: number): boolean => {
 		if ((flags & INPUT) !== 0 || unitInputs.some((pattern) => matches(pattern, path))) return true;
 		if (shared.includes(path)) return true;
-		if (unit.kind === "js" && task.unitScope === "package" && path === "bun.lock") return true;
 		// A JS task with the coarse workspace key marks its member with the repository root.
 		if (unit.kind === "js" && dirs.includes("")) return true;
 		// The member owning it, with `""` for a root package.
@@ -276,7 +275,11 @@ export function reads(
 	};
 	return (path, mode) => {
 		const flags = flagsOf(path);
-		return (flags & INVALIDATES) !== 0 || ((flags & EXCLUDED) === 0 && own(path, mode, flags));
+		return (
+			(flags & INVALIDATES) !== 0 ||
+			(unit.kind === "js" && path === "bun.lock") ||
+			((flags & EXCLUDED) === 0 && own(path, mode, flags))
+		);
 	};
 }
 

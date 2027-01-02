@@ -13,7 +13,6 @@ import { unkeyedRun } from "@kixel-ai/quest-core/manifest-validate";
 import type { TaskUnit } from "@kixel-ai/quest-protocol/task-cache";
 import { git } from "../sys/git";
 import { hostCpuFeatures } from "./cpu-features";
-import { type JsWorkspace, jsWorkspace } from "./js-workspace";
 import { workingTree } from "./manifest";
 import { miseProblem } from "./mise-problem";
 import { digest } from "./nix-drv-cache";
@@ -22,6 +21,7 @@ import {
 	type CargoConfigs,
 	cargoConfigInputs,
 	cargoConfigs,
+	cargoEnvInputs,
 	DIRTY,
 	fileKey,
 	inputFiles,
@@ -32,9 +32,9 @@ import {
 	treeFiles,
 	usesCargo,
 } from "./task-cache";
-import type { TestIO } from "./test-exec";
-import type { Unit, UnitPlan } from "./test-plan";
-import { isCi, shellOf, type Tools, variables, type Workspaces } from "./test-runtime";
+import type { UnitPlan } from "./test-plan";
+import { isCi, shellOf, type Tools, variables } from "./test-runtime";
+import type { TestIO, Unit, Workspaces } from "./test-types";
 
 /** Why a host task is uncached. */
 const UNPINNED = "it runs on the host's own tools, which nothing pins";
@@ -211,16 +211,17 @@ export function testKeys(
 		}
 		// Cargo reads its configuration from the Cargo home the task runs with: the keyed environment's, then its
 		// pass list's, then its environment table's.
-		const cargoConfig = usesCargo(task, read, hasCargoRepo)
-			? cargoConfigs(
-					top,
-					{ ...shell.env, ...Object.fromEntries(variables(taskEnv, task.pass)), ...task.environment },
-					files === tree.files ? cargoHomes : undefined,
-				)
-			: [];
+		const cargoTask = usesCargo(task, read, hasCargoRepo);
+		const cargoEnv = cargoTask
+			? { ...shell.env, ...Object.fromEntries(variables(taskEnv, task.pass)), ...task.environment }
+			: null;
+		const cargoConfig =
+			cargoEnv !== null ? cargoConfigs(top, cargoEnv, files === tree.files ? cargoHomes : undefined) : [];
 		if ("uncached" in cargoConfig) return cargoConfig;
 		const cargoProblem = cargoConfigInputs(top, cargoConfig);
 		if ("uncached" in cargoProblem) return cargoProblem;
+		const cargoEnvProblem = cargoEnv !== null ? cargoEnvInputs(top, cargoEnv) : null;
+		if (cargoEnvProblem !== null) return cargoEnvProblem;
 		const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
 		if (uncachedBefore !== undefined)
 			return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
@@ -288,8 +289,6 @@ export function testKeys(
 		}
 		cached.push(group);
 	}
-	/** The JS workspace read again from each listing a batch's passes are checked against, once per batch. */
-	const rediscovered = new WeakMap<TreeFile[], JsWorkspace>();
 	/** Why a unit's inputs no longer match its digest, including its prerequisites' inputs. */
 	const changedSince = (unit: Unit, files: TreeFile[]): string | null => {
 		const fresh = new Map<Unit, string | null>();
@@ -303,21 +302,6 @@ export function testKeys(
 			for (const each of group) fresh.set(each, "digest" in again ? again.digest : null);
 		}
 		if (fresh.get(unit) !== unit.digest) return "its inputs changed while it ran";
-		// A JS package's digest names the lock packages discovery resolved, which an install meanwhile may
-		// have changed under its tests.
-		if (unit.task.workspace === "js" && stamp(top, "bun.lock") !== tree.stamps.get("bun.lock")) {
-			let workspace = rediscovered.get(files);
-			if (workspace === undefined) {
-				workspace = jsWorkspace(
-					top,
-					files.map(({ path }) => path),
-				);
-				rediscovered.set(files, workspace);
-			}
-			const again = workspace.forTask(unit.task).find(({ name }) => name === unit.member!.name);
-			if (JSON.stringify(again?.packages) !== JSON.stringify(unit.member!.packages))
-				return "its locked packages changed while it ran";
-		}
 		return null;
 	};
 
