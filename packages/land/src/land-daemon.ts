@@ -122,6 +122,13 @@ export const transient = (error: unknown): boolean =>
 /** What a file being replaced is written as first, after the file's own name. */
 export const DRAFT = /\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.new$/;
 
+/** Read a JSON state file when it exists, or return `fallback`. */
+export function readJson<T>(path: string): T | undefined;
+export function readJson<T>(path: string, fallback: T): T;
+export function readJson<T>(path: string, fallback?: T): T | undefined {
+	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as T) : fallback;
+}
+
 /**
  * Replace `path` atomically and durably, readable only by the daemon's user: a crash or a power loss leaves the old
  * value or the new one, never part of either. With `backup` the value it replaces stays at `<path>.prev`.

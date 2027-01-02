@@ -1,9 +1,9 @@
 // The merge queue watcher's red suites: each release-gating `quest.toml` test a scheduled run on the merge branch
 // failed, filed as one quest per suite in the base's first milestone through the watcher's own pull request.
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { isMilestone } from "@kixel-ai/quest-core/doc";
-import { commitReader, loadQuestManifest, type RepoBranches, repoBranches } from "@kixel-ai/quest-core/manifest-parse";
+import { type RepoBranches, repoBranches } from "@kixel-ai/quest-core/manifest-parse";
 import { MANIFEST_FILE, type Manifest, platformParts } from "@kixel-ai/quest-core/manifest-types";
 import { comparePaths } from "@kixel-ai/quest-core/path";
 import {
@@ -17,9 +17,10 @@ import {
 } from "@kixel-ai/quest-github/client";
 import { BOT } from "./land";
 import { cleanLog } from "./land-checks";
-import { save } from "./land-daemon";
-import { git, type PushToken, pinBase, tryGit } from "./land-git";
+import { readJson, save } from "./land-daemon";
+import { ensureCommit, git, loadManifestAt, type PushToken, pinBase, tryGit } from "./land-git";
 import { push, remoteHead } from "./land-head";
+import { listed, pruneOlder } from "./land-publish";
 
 const signature = (failure: string) => failure.replace(/[`'"]/g, "").replace(/\s+/g, " ").trim();
 
@@ -124,20 +125,18 @@ interface RedState {
 /** Conclusions of a scheduled run or job that failed. */
 const FAILED = ["failure", "timed_out", "startup_failure"];
 /** How far back scheduled runs are read, and how long a read attempt is remembered after. */
-const WINDOW = 7 * 24 * 60 * 60_000;
-const REMEMBER = 2 * WINDOW;
+export const WINDOW = 7 * 24 * 60 * 60_000;
+export const REMEMBER = 2 * WINDOW;
 /** The run attempts a quest lists as evidence, newest kept. */
 const SEEN = 10;
 /** A failing run's job links a quest takes, GitHub's own only. */
-const GITHUB_URL = /^https:\/\/github\.com\/[\w./-]+$/;
+export const GITHUB_URL = /^https:\/\/github\.com\/[\w./-]+$/;
 
 const redPath = (state: string) => join(state, "red.json");
 
 export function readRed(state: string): RedState {
-	const path = redPath(state);
-	if (!existsSync(path)) return { handled: {}, filings: [], automations: [] };
-	const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<RedState>;
-	return { handled: parsed.handled ?? {}, filings: parsed.filings ?? [], automations: parsed.automations ?? [] };
+	const parsed = readJson<Partial<RedState>>(redPath(state));
+	return { handled: parsed?.handled ?? {}, filings: parsed?.filings ?? [], automations: parsed?.automations ?? [] };
 }
 
 export function saveRed(state: string, red: RedState): void {
@@ -473,11 +472,10 @@ export async function scanRed(
 		(run) => typeof run.conclusion === "string" && FAILED.includes(run.conclusion) && !(attempt(run) in red.handled),
 	);
 	const kept = new Date(now - REMEMBER).toISOString();
-	const forgotten = Object.entries(red.handled).filter(([, at]) => at < kept);
-	for (const [key] of forgotten) delete red.handled[key];
+	const forgotten = pruneOlder(red.handled, kept);
 	const before = red.automations.length;
 	red.automations = red.automations.filter((item) => item.created >= kept);
-	if (forgotten.length || red.automations.length !== before) saveRed(state, red);
+	if (forgotten || red.automations.length !== before) saveRed(state, red);
 	const active = (item: RedAutomation) => item.status === "pending" || item.status === "dispatching";
 	if (!unread.length && !red.automations.some(active)) return [];
 	await fetched(context, repository, base.sha);
@@ -614,19 +612,8 @@ async function workflowRuns(github: GitHub, history: string, start: number, end:
 
 const attempt = (run: ObjectValue) => `${Number(run.id)}:${Number(run.run_attempt ?? 1)}`;
 
-async function runJobs(github: GitHub, repository: string, run: ObjectValue): Promise<ObjectValue[]> {
-	const jobs: ObjectValue[] = [];
-	for (
-		let next: string | undefined =
-			`/repos/${repository}/actions/runs/${Number(run.id)}/jobs?filter=latest&per_page=100`;
-		next;
-	) {
-		const response = await github.request(next);
-		jobs.push(...array(((await response.json()) as ObjectValue).jobs));
-		next = link(response, "next");
-	}
-	return jobs;
-}
+const runJobs = (github: GitHub, repository: string, run: ObjectValue) =>
+	listed(github, `/repos/${repository}/actions/runs/${Number(run.id)}/jobs?filter=latest&per_page=100`, "jobs");
 
 /** Find the newest earlier scheduled run that explicitly ran and passed `suite`. */
 async function lastGreen(
@@ -655,10 +642,8 @@ async function lastGreen(
 	for (const run of candidates) {
 		const sha = string(run.head_sha);
 		await fetched(context, repository, sha);
-		const shown = tryGit(context.root, ["show", `${sha}:${MANIFEST_FILE}`]);
-		if (shown.status !== 0) continue;
-		const parsed = loadQuestManifest(commitReader((args) => git(context.root, args), sha));
-		if (!parsed.ok) continue;
+		const parsed = loadManifestAt(context.root, sha);
+		if (!parsed?.ok) continue;
 		const jobs = await runJobs(github, repository, run);
 		let passed = false;
 		for (const job of jobs) {
@@ -717,8 +702,10 @@ async function automate(
 		});
 		const branch = `quest-land/revert-${culprit.slice(0, 12)}`;
 		const source = `${repository.split("/")[0]}:${branch}`;
-		const open = (await github.all(`/repos/${repository}/pulls?head=${encodeURIComponent(source)}&state=open`))[0];
-		let pull = open;
+		const existingPr = (
+			await github.all(`/repos/${repository}/pulls?head=${encodeURIComponent(source)}&state=open`)
+		)[0];
+		let pull = existingPr;
 		if (pull === undefined) {
 			const remote = `https://github.com/${repository}.git`;
 			const existing = await remoteHead(context.root, remote, `refs/heads/${branch}`, context.read);
@@ -746,7 +733,7 @@ async function automate(
 				).json(),
 			);
 		}
-		item.head = open ? string(object(pull.head).sha) : head;
+		item.head = existingPr ? string(object(pull.head).sha) : head;
 		item.number = Number(pull.number);
 		item.branch = branch;
 		item.status = "open";
@@ -808,11 +795,16 @@ async function automate(
 	return `red bisect dispatched ${suite} ${lastGreenSha}..${redSha}`;
 }
 
+const RUNNERS: Record<BisectPlatform["os"], Record<BisectPlatform["arch"], string>> = {
+	windows: { arm64: "windows-11-arm", x64: "windows-2022" },
+	macos: { arm64: "macos-15", x64: "macos-15" },
+	linux: { arm64: "ubuntu-22.04-arm", x64: "ubuntu-latest" },
+};
+
 /** @internal Resolve a failed job's native platform for the reusable bisect workflow. */
 export function platformFor(jobName: string, suite: string, manifest: Manifest): BisectPlatform {
-	const task = manifest.tasks.find((candidate) => candidate.name === suite);
+	const allowed = manifest.tasks.find((candidate) => candidate.name === suite)?.platforms.map(platformParts) ?? [];
 	const named = jobName.toLowerCase();
-	const allowed = task?.platforms.map(platformParts) ?? [];
 	const namedOs: BisectPlatform["os"] | undefined = named.includes("windows")
 		? "windows"
 		: named.includes("mac")
@@ -825,45 +817,26 @@ export function platformFor(jobName: string, suite: string, manifest: Manifest):
 		: /x64|x86_64|amd64/.test(named)
 			? "x64"
 			: undefined;
+	const toArch = (value: string): BisectPlatform["arch"] => (value === "aarch64" ? "arm64" : "x64");
 	const matching = allowed.filter(
 		([os, arch]) =>
-			(namedOs === undefined || os === namedOs) &&
-			(namedArch === undefined || (namedArch === "arm64" ? arch === "aarch64" : arch === "x86_64")),
+			(namedOs === undefined || os === namedOs) && (namedArch === undefined || toArch(arch) === namedArch),
 	);
 	const chosen = matching.length === 1 ? matching[0] : undefined;
-	const os: BisectPlatform["os"] =
-		chosen?.[0] ??
-		namedOs ??
-		(allowed.length > 0 && allowed.every(([value]) => value === allowed[0]![0]) ? allowed[0]![0] : "linux");
+	const uniform = <T>(values: T[]) =>
+		values.length > 0 && values.every((v) => v === values[0]) ? values[0] : undefined;
+	const os: BisectPlatform["os"] = chosen?.[0] ?? namedOs ?? uniform(allowed.map(([value]) => value)) ?? "linux";
 	const arch: BisectPlatform["arch"] =
-		chosen?.[1] === "aarch64"
-			? "arm64"
-			: chosen?.[1] === "x86_64"
-				? "x64"
-				: (namedArch ??
-					(allowed.length > 0 && allowed.every(([, value]) => value === allowed[0]![1])
-						? allowed[0]![1] === "aarch64"
-							? "arm64"
-							: "x64"
-						: "x64"));
-	const runner =
-		os === "windows"
-			? arch === "arm64"
-				? "windows-11-arm"
-				: "windows-2022"
-			: os === "macos"
-				? "macos-15"
-				: arch === "arm64"
-					? "ubuntu-22.04-arm"
-					: "ubuntu-latest";
-	return { os, arch, runner };
+		(chosen ? toArch(chosen[1]) : undefined) ??
+		namedArch ??
+		uniform(allowed.map(([, value]) => toArch(value))) ??
+		"x64";
+	return { os, arch, runner: RUNNERS[os][arch] };
 }
 
 /** Fetch `sha` into the watcher's repository unless it holds it. */
-export async function fetched(context: RedContext, repository: string, sha: string): Promise<void> {
-	if (tryGit(context.root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
-		await context.read(context.root, ["fetch", "--quiet", "--no-tags", `https://github.com/${repository}.git`, sha]);
-}
+export const fetched = (context: RedContext, repository: string, sha: string) =>
+	ensureCommit(context.root, `https://github.com/${repository}.git`, sha, context.read);
 
 /**
  * The release-gating suites `run`'s latest attempt failed, by its failed jobs' logs and the `quest.toml` of the
@@ -881,9 +854,8 @@ async function failingSuites(
 }> {
 	const sha = string(run.head_sha);
 	await fetched(context, repository, sha);
-	const shown = tryGit(context.root, ["show", `${sha}:${MANIFEST_FILE}`]);
-	if (shown.status !== 0) throw new Unfiled(`${sha} has no ${MANIFEST_FILE}`);
-	const parsed = loadQuestManifest(commitReader((args) => git(context.root, args), sha));
+	const parsed = loadManifestAt(context.root, sha);
+	if (parsed === null) throw new Unfiled(`${sha} has no ${MANIFEST_FILE}`);
 	if (!parsed.ok) throw new Unfiled(`${sha}'s ${MANIFEST_FILE} does not parse: ${parsed.problems.join("; ")}`);
 	const jobs = await runJobs(github, repository, run);
 	const failed = jobs.filter((job) => typeof job.conclusion === "string" && FAILED.includes(job.conclusion));

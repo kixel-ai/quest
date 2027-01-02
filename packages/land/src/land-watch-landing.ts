@@ -2,16 +2,25 @@
 // merge branch and uploads a JSON artifact judging the landing it ran on. Each failing landing is filed as one quest
 // in the base's first milestone through the watcher's own pull request. Its outcome-bearing path and structured
 // evidence keep batch counters able to identify it after the quest is deleted.
-import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { commitReader, loadQuestManifest } from "@kixel-ai/quest-core/manifest-parse";
-import { type LandingCheck, MANIFEST_FILE } from "@kixel-ai/quest-core/manifest-types";
+import type { LandingCheck } from "@kixel-ai/quest-core/manifest-types";
 import { Unreadable, unzip } from "@kixel-ai/quest-github/artifact";
-import { array, type GitHub, link, type ObjectValue, string } from "@kixel-ai/quest-github/client";
+import { type GitHub, type ObjectValue, string } from "@kixel-ai/quest-github/client";
 import * as schema from "@kixel-ai/quest-protocol/schema";
-import { save } from "./land-daemon";
-import { git, pinBase, tryGit } from "./land-git";
-import { type Filing, fetched, fileCommit, firstMilestone, mergeBranch, type RedContext } from "./land-watch-red";
+import { readJson, save } from "./land-daemon";
+import { loadManifestAt, pinBase, tryGit } from "./land-git";
+import { listed, pruneOlder } from "./land-publish";
+import {
+	type Filing,
+	fetched,
+	fileCommit,
+	firstMilestone,
+	GITHUB_URL,
+	mergeBranch,
+	REMEMBER,
+	type RedContext,
+	WINDOW,
+} from "./land-watch-red";
 
 /** What a landing check's artifact says of the landing it ran on. */
 const LANDING_OUTCOMES = ["pass", "accepted", "regression", "measurement_failure"] as const;
@@ -91,19 +100,13 @@ interface LandingState {
 	filings: LandingFiling[];
 }
 
-/** How far back push runs are read, and how long a read attempt is remembered after. */
-const WINDOW = 7 * 24 * 60 * 60_000;
-const REMEMBER = 2 * WINDOW;
 /** Run conclusions that never measured the landing, so a later attempt still may. */
 const UNFINISHED = ["cancelled", "skipped"];
-const GITHUB_URL = /^https:\/\/github\.com\/[\w./-]+$/;
 
 const landingPath = (state: string) => join(state, "landing.json");
 
-export function readLanding(state: string): LandingState {
-	const path = landingPath(state);
-	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as LandingState) : { handled: {}, filings: [] };
-}
+export const readLanding = (state: string): LandingState =>
+	readJson<LandingState>(landingPath(state), { handled: {}, filings: [] });
 
 export function saveLanding(state: string, landing: LandingState): void {
 	save(landingPath(state), landing);
@@ -191,17 +194,12 @@ export async function scanLanding(
 ): Promise<string[]> {
 	await fetched(context, repository, base.sha);
 	pinBase(context.root, base.ref, base.sha);
-	const shown = tryGit(context.root, ["show", `${base.sha}:${MANIFEST_FILE}`]);
-	if (shown.status !== 0) return [];
-	const parsed = loadQuestManifest(commitReader((args) => git(context.root, args), base.sha));
+	const parsed = loadManifestAt(context.root, base.sha);
 	// A base manifest that does not parse, which `quest check` reports, declares no check, as for `prune_empty_epics`.
-	const checks = parsed.ok ? parsed.manifest.land.landingChecks : [];
+	const checks = parsed?.ok ? parsed.manifest.land.landingChecks : [];
 	if (checks.length === 0 || mergeBranch(context.root, base.sha) !== base.ref) return [];
 	const landing = readLanding(state);
-	const kept = new Date(now - REMEMBER).toISOString();
-	const forgotten = Object.entries(landing.handled).filter(([, at]) => at < kept);
-	for (const [key] of forgotten) delete landing.handled[key];
-	if (forgotten.length) saveLanding(state, landing);
+	if (pruneOlder(landing.handled, new Date(now - REMEMBER).toISOString())) saveLanding(state, landing);
 	const milestone = firstMilestone(context.root, base.sha);
 	const output: string[] = [];
 	for (const check of checks) {
@@ -235,16 +233,11 @@ async function pushRuns(
 	now: number,
 ): Promise<ObjectValue[]> {
 	const created = encodeURIComponent(`${new Date(now - WINDOW).toISOString()}..${new Date(now).toISOString()}`);
-	const runs: ObjectValue[] = [];
-	for (
-		let next: string | undefined =
-			`/repos/${repository}/actions/workflows/${encodeURIComponent(check.workflow)}/runs?event=push&branch=${encodeURIComponent(ref)}&status=completed&created=${created}&per_page=100`;
-		next;
-	) {
-		const response = await github.request(next);
-		runs.push(...array(((await response.json()) as ObjectValue).workflow_runs));
-		next = link(response, "next");
-	}
+	const runs = await listed(
+		github,
+		`/repos/${repository}/actions/workflows/${encodeURIComponent(check.workflow)}/runs?event=push&branch=${encodeURIComponent(ref)}&status=completed&created=${created}&per_page=100`,
+		"workflow_runs",
+	);
 	return runs
 		.filter((run) => !UNFINISHED.includes(string(run.conclusion)))
 		.sort((a, b) => string(a.created_at).localeCompare(string(b.created_at)));
@@ -341,16 +334,11 @@ async function readReport(
 	run: ObjectValue,
 ): Promise<LandingReport> {
 	const started = string(run.run_started_at ?? run.created_at);
-	const artifacts: ObjectValue[] = [];
-	for (
-		let next: string | undefined =
-			`/repos/${repository}/actions/runs/${Number(run.id)}/artifacts?name=${encodeURIComponent(check.artifact)}&per_page=100`;
-		next;
-	) {
-		const response = await github.request(next);
-		artifacts.push(...array(((await response.json()) as ObjectValue).artifacts));
-		next = link(response, "next");
-	}
+	const artifacts = await listed(
+		github,
+		`/repos/${repository}/actions/runs/${Number(run.id)}/artifacts?name=${encodeURIComponent(check.artifact)}&per_page=100`,
+		"artifacts",
+	);
 	const [artifact] = artifacts
 		.filter((item) => item.name === check.artifact && string(item.created_at) >= started)
 		.sort((a, b) => string(b.created_at).localeCompare(string(a.created_at)));

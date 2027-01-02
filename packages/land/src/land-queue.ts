@@ -51,35 +51,49 @@ import {
 	readPull,
 	requiredChecks,
 	resolveQueue,
-	SETTLE_RETRIES,
 	unclearedPick,
 	unresolved,
 	type Waiting,
 } from "./land";
 import { type Alerts, alertBody } from "./land-alerts";
-import { IDLE_DELAY, type PassState, PermissionRefused, QUEUE_STATE, save, transient } from "./land-daemon";
+import { IDLE_DELAY, type PassState, PermissionRefused, QUEUE_STATE, readJson, save, transient } from "./land-daemon";
 import { requiredCheckFailures } from "./land-events";
 import { type HeadGates, headGates, unpicked } from "./land-gates";
-import { git, pinBase, tryGit } from "./land-git";
+import { ensureCommit, fetchRefs, git, pinBase, tryGit } from "./land-git";
 import { deleteRef, push, pushForbidden, remoteHead } from "./land-head";
-import { carriedBy, post, quoted } from "./land-publish";
+import {
+	armedAt,
+	carriedBy,
+	disableAutoMerge,
+	listed,
+	pollUntil,
+	post,
+	quoted,
+	sameRepo,
+	viewerLogin,
+} from "./land-publish";
 import {
 	emptiedSplits,
 	lostPushDecision,
 	nextPicks,
 	type PickKey,
 	promotionDecision,
+	type QueueActiveState,
+	type QueueMachineEffect,
 	type QueueMachineEvent,
 	type QueueMachineHead,
 	type QueueMachineState,
+	samePick,
 	singletons,
 	timedOutBeforeStart,
 	transitionQueue,
+	unexpectedEffect,
 } from "./land-queue-kernel";
 import {
 	advanceRemovals,
 	announceDrop,
-	endPick,
+	continuesOwnPick,
+	endPausedPick,
 	type Recovery,
 	readRemoval,
 	removalPath,
@@ -91,14 +105,12 @@ import {
 	AFTER,
 	account,
 	because,
+	buildRemoval,
 	type FailedJob,
 	failingJobs,
-	jobBlocks,
-	listed,
 	login,
 	type QueuePick,
 	type Removal,
-	removalLog,
 } from "./land-watch";
 import { runnerFailure, runnerShutdown, transientInfraFailure } from "./land-watch-flaky";
 import { branchesAt } from "./land-watch-red";
@@ -120,19 +132,22 @@ function nestedEmptiedEpics(root: string, before: string, after: string): string
 	const paths = (ref: string) => git(root, ["ls-tree", "-r", "-z", "--name-only", ref]).split("\0").filter(Boolean);
 	const beforePaths = paths(before);
 	const afterPaths = paths(after);
-	const roots = new Set<string>();
-	for (const path of [...beforePaths, ...afterPaths]) {
-		const marker = path.indexOf("/quest/");
-		if (marker >= 0) roots.add(path.slice(0, marker + 1));
-	}
+	const roots = new Set(
+		[...beforePaths, ...afterPaths].flatMap((path) => {
+			const marker = path.indexOf("/quest/");
+			return marker >= 0 ? [path.slice(0, marker + 1)] : [];
+		}),
+	);
 	const found: string[] = [];
 	for (const prefix of roots) {
 		const relative = (path: string) => path.slice(prefix.length);
-		const questPrefix = `${prefix}quest/`;
-		const beforeQuest = beforePaths.filter((path) => path.startsWith(questPrefix) && isQuest(relative(path)));
-		const afterQuest = afterPaths.filter((path) => path.startsWith(questPrefix) && isQuest(relative(path)));
+		const questsIn = (all: string[]) =>
+			all.filter((path) => path.startsWith(`${prefix}quest/`) && isQuest(relative(path)));
+		const afterQuest = questsIn(afterPaths);
 		const afterSet = new Set(afterQuest);
-		const removed = beforeQuest.filter((path) => !afterSet.has(path)).map(relative);
+		const removed = questsIn(beforePaths)
+			.filter((path) => !afterSet.has(path))
+			.map(relative);
 		if (removed.length === 0) continue;
 		const staged: Source[] = afterQuest.map((path) => {
 			const blob = tryGit(root, ["cat-file", "blob", `${after}:${path}`]);
@@ -140,12 +155,12 @@ function nestedEmptiedEpics(root: string, before: string, after: string): string
 			return { path: relative(path), text: blob.stdout };
 		});
 		const exists = new Set<string>();
-		for (const path of afterPaths.filter((path) => path.startsWith(prefix)).map(relative)) {
+		for (const path of afterPaths.filter((item) => item.startsWith(prefix)).map(relative)) {
 			const parts = path.split("/");
 			for (let length = 1; length <= parts.length; length++) exists.add(parts.slice(0, length).join("/"));
 		}
-		const emptied = emptiedEpics(staged, new Map(), removed, (candidate) => exists.has(candidate));
-		for (const path of emptied) if (!permanent(path)) found.push(prefix + path);
+		for (const path of emptiedEpics(staged, new Map(), removed, (candidate) => exists.has(candidate)))
+			if (!permanent(path)) found.push(prefix + path);
 	}
 	return [...new Set(found)].sort();
 }
@@ -230,41 +245,11 @@ interface Member {
 }
 
 /** The candidate under test, in `queue.json`, from its push until it lands or is given up. */
-interface Candidate {
+interface Candidate extends QueueActiveState<Member> {
 	/** The base it is built on. */
 	base: string;
-	members: Member[];
 	tip: string;
 	started: string;
-	/**
-	 * Pushes of this candidate GitHub Actions started no workflow run for, which the queue pushed again; `stalled`
-	 * once it stopped retrying and reported the stall.
-	 */
-	lost?: { pushes: number; stalled: boolean };
-	/** Whether it was already pushed again, intact, after its runner or other infrastructure failed it. */
-	infraRetried?: true;
-	/** First observation of a transient infrastructure failure, so its cooldown survives a restart. */
-	transient?: { at: number };
-	/** Record progress before the fast-forward, so a restart can finish the landing. */
-	landing?: Landing;
-}
-
-/** A landing in progress: the PRs told so far, and the head branches moved to their landed commits ahead of the base. */
-interface Landing {
-	settled: number[];
-	/** Whether the candidate base push reached the remote, persisted for crash-safe reducer replay. */
-	basePushed?: boolean;
-	/**
-	 * Same-repository head branches recorded before their push to the member's landed commit, as GitHub marks a PR
-	 * merged only when the base push brings in the head it already has. Restored, by lease, if the base never moves.
-	 */
-	heads: Head[];
-}
-
-/** A PR's head branch the landing moves from the tested head to its landed commit. */
-interface Head extends QueueMachineHead {
-	/** GitHub's refusals of putting it back by a rule or permission, never an outage, and when the last counted was. */
-	refused?: { count: number; at: number };
 }
 
 /** A drop being recorded, so a restart finishes it: the watcher's removal, and the PR's comment and its jobs. */
@@ -275,17 +260,8 @@ interface Drop {
 	blocks: string[];
 }
 
-/** Everything the own queue keeps across passes. */
-interface QueueState {
-	active?: Candidate;
-	/** Members ended during this candidate, retained across a restore restart before the candidate is forgotten. */
-	ended?: PickKey[];
-	/**
-	 * The picks of the last failed candidate that holds more than one, in pick order, those not yet landed or dropped.
-	 * The bisection's tree stays implicit: the next candidate is their first half, less any pick that conflicts with
-	 * those ahead of it.
-	 */
-	suspects: PickKey[];
+/** Everything the own queue keeps across passes; lifecycle fields are owned directly by `transitionQueue`. */
+interface QueueState extends QueueMachineState<Candidate> {
 	drop?: Drop;
 	/** Disarming may have reached GitHub before the watcher could post its reason. */
 	ejection?: { item: Ejection; summary?: string };
@@ -293,6 +269,20 @@ interface QueueState {
 	superseding?: Superseding[];
 	/** Landings kixel.quest has not taken yet, to post again on later passes. */
 	unreported?: QueueEvent[];
+}
+
+/** Side-effect inputs supplied by the caller when interpreting kernel effects. */
+interface EffectContext {
+	failedActive?: Candidate;
+	failure?: {
+		reason: Exclude<DropReason, "merge_conflict">;
+		jobs: (FailedJob & { log: string })[];
+		detail: string;
+		queueFailures: QueueFailure[];
+	};
+	resolvesThreads?: boolean;
+	head?: QueueMachineHead;
+	refusal?: string;
 }
 
 /** What a PR's queue check shows. */
@@ -482,9 +472,7 @@ class Queue {
 	readonly remote: string;
 	readonly lines: string[] = [];
 	/** The PRs this pass dropped, landed, or ejected, which its plan may still list as picks. */
-	readonly ended = new Set<number>();
-	/** Only quarantined members survive a restart, keyed by the pick that was quarantined. */
-	private persistedEnded: PickKey[] = [];
+	readonly passEnded = new Set<number>();
 	/** The sync PRs this pass found, which land as merge commits. */
 	readonly syncs = new Set<number>();
 	/**
@@ -507,13 +495,13 @@ class Queue {
 		this.github = new GitHub(deps);
 		this.name = `${repository.owner}/${repository.repo}`;
 		this.remote = baseRemote({ repository: this.name });
-		const path = shownPath(queue.state);
-		this.shown = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<number, Shown>) : {};
+		this.shown = readJson<Record<number, Shown>>(shownPath(queue.state), {});
 		this.data = readState(queue.state);
-		for (const pick of this.data.ended ?? []) {
-			this.ended.add(pick.number);
-			this.persistedEnded.push(pick);
-		}
+	}
+
+	/** Whether PR `number` already ended in this pass or was quarantined during the active candidate. */
+	isEnded(number: number): boolean {
+		return this.passEnded.has(number) || (this.data.ended?.some((pick) => pick.number === number) ?? false);
 	}
 
 	/** How `entry` lands: as the queue does, except that a sync PR lands as a merge commit. */
@@ -521,49 +509,72 @@ class Queue {
 		return this.syncs.has(entry.number) ? "merge" : this.queue.method;
 	}
 
-	/** Apply a pure lifecycle transition, then let the surrounding method interpret its effects. */
-	transition(event: QueueMachineEvent) {
-		const active = this.data.active;
-		const state: QueueMachineState = {
-			suspects: this.data.suspects,
-			...(active
-				? {
-						active: {
-							members: active.members.map(({ entry }) => entry.number),
-							retried: active.infraRetried === true,
-							landing: active.landing !== undefined,
-							basePushed: active.landing?.basePushed,
-							heads: active.landing?.heads.map(({ number, ref, from, to }) => ({ number, ref, from, to })),
-							settled: active.landing?.settled,
-							lostPushes: active.lost?.pushes ?? 0,
-							lostStalled: active.lost?.stalled === true,
-						},
-					}
-				: {}),
-			ended: [...this.ended],
-		};
-		const result = transitionQueue(state, event);
-		this.data.suspects = result.state.suspects;
-		this.ended.clear();
-		for (const number of result.state.ended ?? []) this.ended.add(number);
-		if (active && result.state.active) {
-			active.infraRetried = result.state.active.retried ? true : undefined;
-			if (
-				result.state.active.lostPushes !== undefined &&
-				(active.lost || event.type === "lost_push" || event.type === "lost_recovered")
-			)
-				active.lost = { pushes: result.state.active.lostPushes, stalled: result.state.active.lostStalled === true };
-			if (result.state.active.landing) {
-				active.landing ??= { heads: [], settled: [] };
-				const oldHeads = new Map(active.landing.heads.map((head) => [head.number, head]));
-				active.landing.heads = (result.state.active.heads ?? []).map(
-					({ number, ref, from, to }) => oldHeads.get(number) ?? { number, ref, from, to },
-				);
-				active.landing.settled = [...(result.state.active.settled ?? [])];
-				active.landing.basePushed = result.state.active.basePushed;
-			} else if (event.type === "resume") active.landing = undefined;
-		} else if (event.type === "fail" || event.type === "abandon") this.data.active = undefined;
-		return result.effects;
+	/** Reduce pure lifecycle state directly through the kernel and run every emitted effect exhaustively. */
+	async dispatch(event: QueueMachineEvent<Candidate>, ctx: EffectContext = {}): Promise<void> {
+		const { state, effects } = transitionQueue(this.data, event, ({ entry }) => ({
+			number: entry.number,
+			enabledAt: entry.enabledAt,
+		}));
+		this.data = state as QueueState;
+		await this.interpret(effects, ctx);
+	}
+
+	/** Exhaustive interpreter for every effect emitted by `transitionQueue`. */
+	async interpret(effects: readonly QueueMachineEffect[], ctx: EffectContext = {}): Promise<void> {
+		for (const effect of effects) {
+			switch (effect.type) {
+				case "wait_transient":
+					this.save();
+					break;
+				case "retry":
+					await this.clear(candidateBranch(this.base));
+					this.lines.push(`retrying ${numbers(this.data.active!.members)}`);
+					await this.publish(this.recommit(this.data.active!));
+					break;
+				case "drop": {
+					await this.clear(candidateBranch(this.base));
+					const active = ctx.failedActive!;
+					const [{ entry, pick }] = active.members;
+					const { reason, jobs, detail, queueFailures } = ctx.failure!;
+					await this.drop(entry, pick, active.base, reason, jobs, detail, queueFailures);
+					break;
+				}
+				case "bisect":
+					await this.clear(candidateBranch(this.base));
+					this.save();
+					this.lines.push(`bisecting ${numbers(ctx.failedActive!.members)}`);
+					break;
+				case "land":
+					this.save();
+					await this.executeLanding(ctx.resolvesThreads!);
+					break;
+				case "restore":
+					this.save();
+					await this.restoreHeads();
+					await this.dispatch({ type: "resume" });
+					this.save();
+					break;
+				case "settle":
+					this.save();
+					await this.settle();
+					break;
+				case "quarantine":
+					this.save();
+					await this.quarantine(ctx.head!, ctx.refusal!);
+					break;
+				case "restore_refused":
+					this.passEnded.add(effect.numbers[0]!);
+					this.save();
+					this.lines.push(`ejected ${effect.numbers[0]} restore_refused`);
+					break;
+				case "clear_candidate":
+					await this.clear(candidateBranch(this.base));
+					this.save();
+					break;
+				default:
+					unexpectedEffect(effect);
+			}
+		}
 	}
 
 	/**
@@ -611,7 +622,7 @@ class Queue {
 	save(): void {
 		const { active, drop, suspects, superseding = [], unreported = [] } = this.data;
 		const path = statePath(this.queue.state);
-		if (active) this.data.ended = [...this.persistedEnded];
+		if (active) this.data.ended ??= [];
 		else delete this.data.ended;
 		if (this.data.ejection || active || drop || suspects.length > 0 || superseding.length > 0 || unreported.length > 0)
 			save(path, this.data, true);
@@ -619,15 +630,10 @@ class Queue {
 	}
 
 	/** Drop persisted quarantine entries whose PR was armed again as a new pick. */
-	reconcileEnded(entries: readonly Pick<PickKey, "number" | "enabledAt">[]): void {
-		const current = new Map(entries.map(({ number, enabledAt }) => [number, enabledAt]));
-		const kept = this.persistedEnded.filter(
-			(pick) => !current.has(pick.number) || current.get(pick.number) === pick.enabledAt,
-		);
-		if (kept.length === this.persistedEnded.length) return;
-		for (const pick of this.persistedEnded) if (!kept.includes(pick)) this.ended.delete(pick.number);
-		this.persistedEnded = kept;
-		this.save();
+	async reconcileEnded(entries: readonly Pick<PickKey, "number" | "enabledAt">[]): Promise<void> {
+		const before = this.data.ended?.length ?? 0;
+		await this.dispatch({ type: "reconcile_ended", entries });
+		if ((this.data.ended?.length ?? 0) !== before) this.save();
 	}
 
 	/**
@@ -690,18 +696,36 @@ class Queue {
 		);
 	}
 
+	/** Dispatch `event`, interpret effects, and persist the updated queue state. */
+	async commitEvent(event: QueueMachineEvent<Candidate>, ctx?: EffectContext): Promise<void> {
+		await this.dispatch(event, ctx);
+		this.save();
+	}
+
+	/** Show a queued check view on `entry`. */
+	showQueued(entry: Pick<Entry, "number" | "head">, title: string, summary: string): Promise<void> {
+		return this.show(entry.number, entry.head, { status: "queued", title, summary });
+	}
+
+	/** Show a completed check view on PR `number` at `head`. */
+	showCompleted(
+		number: number,
+		head: string,
+		conclusion: NonNullable<View["conclusion"]>,
+		title: string,
+		summary: string,
+		extra?: Pick<View, "jobs" | "queueFailures"> & { candidate?: string },
+	): Promise<void> {
+		const { candidate, ...rest } = extra ?? {};
+		return this.show(number, head, { status: "completed", conclusion, title, summary, ...rest }, candidate);
+	}
+
 	/** Complete the queue check of each PR that left the queue without an outcome, and forget completed ones. */
 	async leave(open: Set<number>, why: string): Promise<void> {
 		for (const [key, shown] of Object.entries(this.shown)) {
 			const number = Number(key);
 			if (open.has(number)) continue;
-			if (shown.status !== "completed")
-				await this.show(number, shown.head, {
-					status: "completed",
-					conclusion: "neutral",
-					title: "Left the queue",
-					summary: why,
-				});
+			if (shown.status !== "completed") await this.showCompleted(number, shown.head, "neutral", "Left the queue", why);
 			delete this.shown[number];
 			save(shownPath(this.queue.state), this.shown);
 		}
@@ -745,10 +769,37 @@ class Queue {
 
 	/** Give up the active candidate at no cost to its members: its runs and branch go, and the queue forgets it. */
 	async abandon(): Promise<void> {
-		await this.clear(candidateBranch(this.base));
-		this.persistedEnded = [];
-		this.transition({ type: "abandon" });
-		this.save();
+		for (const pick of this.data.ended ?? []) this.passEnded.add(pick.number);
+		await this.dispatch({ type: "abandon" });
+	}
+
+	/** Disarm auto-merge when the live PR is still open and armed by `enabledAt`. */
+	private async disarmIfArmed(entry: Pick<Entry, "id" | "enabledAt">): Promise<void> {
+		const pull = await readPull(this.github, entry.id);
+		if (pull.state === "OPEN" && armedAt(pull) === entry.enabledAt) await disableAutoMerge(this.github, entry.id);
+	}
+
+	/** Fetch `plan`'s base and `heads`, pin the base, and run `fn` inside a disposable merge worktree. */
+	private async withMergeWorktree<T>(
+		plan: Plan,
+		heads: string[],
+		fn: (worktree: MergeWorktree) => Promise<T>,
+	): Promise<T> {
+		const { root, read } = this.queue;
+		await fetchRefs(root, this.remote, read, plan.base.sha, ...new Set(heads));
+		pinBase(root, plan.base.ref, plan.base.sha);
+		const worktree = new MergeWorktree(root, plan.base.sha);
+		try {
+			return await fn(worktree);
+		} finally {
+			worktree.close();
+		}
+	}
+
+	/** Drop `entry` for a merge conflict against `plan.base.sha`. */
+	private async dropConflict(plan: Plan, entry: Entry, detail: string): Promise<void> {
+		const { pick } = await this.pickOf(entry);
+		await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], detail);
 	}
 
 	/**
@@ -789,12 +840,7 @@ class Queue {
 						git(this.queue.root, ["show", "-s", "--format=%an%x00%ae", entry.approved]).split("\0"),
 					);
 		const own = requeuedHeads(this.queue.state, entry.number);
-		if (
-			own &&
-			(account(by) === this.app || own.paused !== undefined) &&
-			own.heads.includes(entry.approved) &&
-			entry.enabledAt > own.pick
-		)
+		if (continuesOwnPick(own, entry.approved, account(by), this.app, entry.enabledAt))
 			return { pick: { by, at: own.pick }, author };
 		return { pick: { by, at: entry.enabledAt }, author };
 	}
@@ -828,85 +874,69 @@ class Queue {
 	 * every pick conflicts with the base.
 	 */
 	async assemble(plan: Plan, picks: Entry[]): Promise<Candidate | undefined> {
-		const { root, read } = this.queue;
-		await read(root, [
-			"fetch",
-			"--quiet",
-			"--no-tags",
-			this.remote,
-			plan.base.sha,
-			...new Set(picks.map((entry) => entry.approved)),
-		]);
-		pinBase(root, plan.base.ref, plan.base.sha);
+		const { root } = this.queue;
 		const date = this.date();
 		const members: Member[] = [];
 		let tip = plan.base.sha;
-		const worktree = new MergeWorktree(root, tip);
-		try {
-			const emptied = new Set<string>();
-			for (const entry of picks) {
-				if (members.length >= this.queue.batch) break;
-				const merged = worktree.merge(entry.approved, tip, "batch");
-				if ("reason" in merged) {
-					if (members.length > 0) continue;
-					const { pick } = await this.pickOf(entry);
-					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
-					continue;
+		await this.withMergeWorktree(
+			plan,
+			picks.map((entry) => entry.approved),
+			async (worktree) => {
+				const emptied = new Set<string>();
+				for (const entry of picks) {
+					if (members.length >= this.queue.batch) break;
+					const merged = worktree.merge(entry.approved, tip, "batch");
+					if ("reason" in merged) {
+						if (members.length === 0) await this.dropConflict(plan, entry, merged.detail);
+						continue;
+					}
+					// Git can add a child cleanly even though an earlier pick removed its README.
+					// End the batch before that pick, so it is judged against the base that removal leaves.
+					if (emptied.size) {
+						// Public quest discovery stays rooted at `quest/`, but landing must notice a child added under any nested
+						// `*/quest/` tree after its grouping README was emptied by the preceding pick. Nested trees remain untouched.
+						const paths = git(root, ["ls-tree", "-r", "-z", "--name-only", merged.tree]).split("\0").filter(isQuest);
+						for (const path of paths) if (path.startsWith("quest/")) emptied.delete(path);
+						if (emptiedSplits([...emptied], paths, holds)) break;
+					}
+					for (const readme of [...nestedEmptiedEpics(root, tip, merged.tree), ...merged.emptied]) emptied.add(readme);
+					const { pick, author } = await this.pickOf(entry);
+					const closes = await this.closing(entry);
+					const notes =
+						(merged.pruned.length ? `\n\nUpdated quest links in ${merged.pruned.join(", ")}.` : "") +
+						(merged.settledDeleted.length
+							? `\n\nKept the deletion of ${merged.settledDeleted.join(", ")} over edits to its links alone.`
+							: "") +
+						(merged.emptied.length ? `\n\nRemoved the emptied epics ${merged.emptied.join(", ")}.` : "") +
+						(closes.length ? `\n\n${closes.map((reference) => `Closes ${reference}`).join("\n")}` : "");
+					const method = this.methodOf(entry);
+					// A merge commit's second parent already carries every commit, with its credits and authors.
+					const kept =
+						method === "merge"
+							? ""
+							: credits(root, plan.base.sha, entry.approved) + coAuthors(root, plan.base.sha, entry.approved, author);
+					const message = unskipped(`${entry.title} (#${entry.number})${notes}${kept}`);
+					const parents = method === "merge" ? [tip, entry.approved] : [tip];
+					const commit = this.commit(merged.tree, parents, author, message, date);
+					members.push({ entry, pick, method, author, message, commit, tree: merged.tree, closes });
+					tip = commit;
 				}
-				// Git can add a child cleanly even though an earlier pick removed its README.
-				// End the batch before that pick, so it is judged against the base that removal leaves.
-				if (emptied.size) {
-					// Public quest discovery stays rooted at `quest/`, but landing must notice a child added under any nested
-					// `*/quest/` tree after its grouping README was emptied by the preceding pick. Nested trees remain untouched.
-					const paths = git(root, ["ls-tree", "-r", "-z", "--name-only", merged.tree]).split("\0").filter(isQuest);
-					for (const path of paths) if (path.startsWith("quest/")) emptied.delete(path);
-					if (emptiedSplits([...emptied], paths, holds)) break;
-				}
-				for (const readme of nestedEmptiedEpics(root, tip, merged.tree)) emptied.add(readme);
-				for (const readme of merged.emptied) emptied.add(readme);
-				const { pick, author } = await this.pickOf(entry);
-				const closes = await this.closing(entry);
-				const notes =
-					(merged.pruned.length ? `\n\nUpdated quest links in ${merged.pruned.join(", ")}.` : "") +
-					(merged.settledDeleted.length
-						? `\n\nKept the deletion of ${merged.settledDeleted.join(", ")} over edits to its links alone.`
-						: "") +
-					(merged.emptied.length ? `\n\nRemoved the emptied epics ${merged.emptied.join(", ")}.` : "") +
-					(closes.length ? `\n\n${closes.map((reference) => `Closes ${reference}`).join("\n")}` : "");
-				const method = this.methodOf(entry);
-				// A merge commit's second parent already carries every commit, with its credits and authors.
-				const kept =
-					method === "merge"
-						? ""
-						: credits(root, plan.base.sha, entry.approved) + coAuthors(root, plan.base.sha, entry.approved, author);
-				const message = unskipped(`${entry.title} (#${entry.number})${notes}${kept}`);
-				const parents = method === "merge" ? [tip, entry.approved] : [tip];
-				const commit = this.commit(merged.tree, parents, author, message, date);
-				members.push({ entry, pick, method, author, message, commit, tree: merged.tree, closes });
-				tip = commit;
-			}
-		} finally {
-			worktree.close();
-		}
+			},
+		);
 		if (members.length === 0) return undefined;
 		return { base: plan.base.sha, members, tip, started: "" };
 	}
 
 	/** Record the explanation before disarming. A later arm is a new pick. */
 	async disarm(item: Ejection, summary?: string): Promise<void> {
-		const paused = requeuedHeads(this.queue.state, item.number);
-		if (paused?.paused) endPick(this.queue.state, item.number, paused.pick);
+		endPausedPick(this.queue.state, item.number);
 		const pull = await readPull(this.github, item.id);
 		if (pull.state !== "OPEN") return;
-		const request = pull.autoMergeRequest;
-		if (request != null && string(object(request).enabledAt) !== item.enabledAt) return;
+		const armed = armedAt(pull);
+		if (armed !== null && armed !== item.enabledAt) return;
 		this.data.ejection = { item, summary };
 		this.save();
-		if (request != null)
-			await this.github.graphql(
-				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
-				{ id: item.id },
-			);
+		if (armed !== null) await disableAutoMerge(this.github, item.id);
 		await this.finishEjection(false);
 	}
 
@@ -928,13 +958,8 @@ class Queue {
 				);
 				this.lines.push(`ejected ${number} ${reason}`);
 				if (summary !== undefined) {
-					this.ended.add(number);
-					await this.show(number, head, {
-						status: "completed",
-						conclusion: "failure",
-						title: "Removed from the queue",
-						summary,
-					});
+					this.passEnded.add(number);
+					await this.showCompleted(number, head, "failure", "Removed from the queue", summary);
 				}
 			}
 		} catch (error) {
@@ -949,7 +974,7 @@ class Queue {
 	/** Eject `entry` for `reason` and show `summary` on its queue check. */
 	async refuse(entry: Entry, reason: Reason, detail: string, summary = detail): Promise<void> {
 		await this.disarm(ejection(entry, reason, detail), summary);
-		this.ended.add(entry.number);
+		this.passEnded.add(entry.number);
 	}
 
 	/**
@@ -959,7 +984,6 @@ class Queue {
 	 * checks would otherwise wait unseen. A clean pick keeps its place, logging the checks it still waits on.
 	 */
 	async preflight(plan: Plan, waits: Waiting[]): Promise<void> {
-		const { root, read } = this.queue;
 		this.queue.triaged ??= new Map();
 		const triaged = this.queue.triaged;
 		const key = (entry: Entry) => `${entry.enabledAt} ${entry.head} ${plan.base.sha}`;
@@ -968,8 +992,7 @@ class Queue {
 		const fresh: Waiting[] = [];
 		for (const wait of waits) {
 			const { entry } = wait;
-			if (wait.activityUnlisted) continue;
-			if (triaged.get(entry.number) === key(entry)) continue;
+			if (wait.activityUnlisted || triaged.get(entry.number) === key(entry)) continue;
 			const pull = await this.livePick(entry);
 			if (pull === null) continue;
 			const caused = causedByRefusal(pull);
@@ -982,35 +1005,24 @@ class Queue {
 			if (!waiting || (!isFork(pull, this.name) && (await this.uncleared(entry)) === null)) fresh.push(wait);
 		}
 		if (fresh.length === 0) return;
-		await read(root, [
-			"fetch",
-			"--quiet",
-			"--no-tags",
-			this.remote,
-			plan.base.sha,
-			...new Set(fresh.map(({ entry }) => entry.head)),
-		]);
-		pinBase(root, plan.base.ref, plan.base.sha);
-		const worktree = new MergeWorktree(root, plan.base.sha);
-		try {
-			for (const { entry, pending } of fresh) {
-				const merged = worktree.merge(
-					entry.head,
-					plan.base.sha,
-					// GitHub sees the conflict the batch would settle, so checks still pending will never run.
-					pending.length === 0 ? "batch" : undefined,
-				);
-				if ("reason" in merged) {
-					const { pick } = await this.pickOf(entry);
-					await this.drop(entry, pick, plan.base.sha, "merge_conflict", [], merged.detail);
-				} else if (pending.length > 0) {
-					this.lines.push(`waiting ${entry.number} ${entry.head} on ${pending.join(", ")}`);
+		await this.withMergeWorktree(
+			plan,
+			fresh.map(({ entry }) => entry.head),
+			async (worktree) => {
+				for (const { entry, pending } of fresh) {
+					const merged = worktree.merge(
+						entry.head,
+						plan.base.sha,
+						// GitHub sees the conflict the batch would settle, so checks still pending will never run.
+						pending.length === 0 ? "batch" : undefined,
+					);
+					if ("reason" in merged) await this.dropConflict(plan, entry, merged.detail);
+					else if (pending.length > 0)
+						this.lines.push(`waiting ${entry.number} ${entry.head} on ${pending.join(", ")}`);
+					triaged.set(entry.number, key(entry));
 				}
-				triaged.set(entry.number, key(entry));
-			}
-		} finally {
-			worktree.close();
-		}
+			},
+		);
 	}
 
 	/**
@@ -1019,11 +1031,9 @@ class Queue {
 	 */
 	private async livePick(entry: Entry): Promise<ObjectValue | null> {
 		const pull = await readPull(this.github, entry.id);
-		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
 		return pull.state === "OPEN" &&
 			string(pull.headRefOid) === entry.approved &&
-			request !== null &&
-			string(request.enabledAt) === entry.enabledAt &&
+			armedAt(pull) === entry.enabledAt &&
 			!isHeld(pull)
 			? pull
 			: null;
@@ -1050,9 +1060,7 @@ class Queue {
 		const lease = (await remoteHead(root, this.remote, ref, read)) ?? "";
 		// Another checkout may have pushed it, so fetch it to diff workflows against. A head that moved or went away before
 		// the fetch fails the pass, and the next pass looks it up again.
-		if (lease !== "" && tryGit(root, ["cat-file", "-e", `${lease}^{commit}`]).status !== 0) {
-			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, lease]);
-		}
+		if (lease !== "") await ensureCommit(root, this.remote, lease, read);
 		const workflows = touchesWorkflows(root, candidate.base, candidate.tip);
 		const pushed = await push(this.github, root, {
 			remote: this.remote,
@@ -1065,16 +1073,10 @@ class Queue {
 		});
 		if (pushed.status !== 0) throw new Error(`pushing ${branch} failed: ${pushed.stderr.trim()}`);
 		// The timeout and the lost-push grace count from the push, not from a slow fetch and merge.
-		candidate.started = new Date(this.deps.now()).toISOString();
-		this.data.active = candidate;
-		this.transition({
+		await this.commitEvent({
 			type: "build",
-			members: candidate.members.map(({ entry }) => entry.number),
-			retried: candidate.infraRetried === true,
-			lostPushes: candidate.lost?.pushes ?? 0,
-			lostStalled: candidate.lost?.stalled === true,
+			active: { ...candidate, started: new Date(this.deps.now()).toISOString() },
 		});
-		this.save();
 		this.lines.push(`building ${numbers(candidate.members)} ${candidate.tip}`);
 	}
 
@@ -1094,46 +1096,32 @@ class Queue {
 		const at = new Date(this.deps.now()).toISOString();
 		const number = entry.number;
 		const head = entry.head;
-		const log = removalLog(
+		const { removal, blocks } = buildRemoval(
 			this.queue.state,
-			number,
-			at,
-			`The queue removed ${entry.url} at ${head} for ${reason}, on ${this.base} at ${base}.${detail ? `\n\n${detail}` : ""}`,
+			this.name,
+			{ ref: this.base, sha: base },
+			{ ...entry, enabledAt: pick.at, approved: head },
 			jobs,
-		);
-		const fixed: Entry = { ...entry, enabledAt: pick.at, approved: head };
-		const runner = reason === "merge_conflict" ? undefined : runnerFailure(jobs);
-		const transient = transientInfraFailure(jobs);
-		const removal: Removal = {
-			event: `queue ${number} ${at}`,
-			at,
-			number,
-			reason,
-			actor: this.app,
-			head,
-			current: head,
-			pick,
-			verdict: "fix",
-			jobs: jobs.map(({ log: _, ...job }) => job),
-			...(queueFailures.length ? { queueFailures } : {}),
-			log,
-			...(runner ? { runner } : {}),
-			...(transient ? { transient } : {}),
-			failure: {
-				plan: { repository: this.name, base: { ref: this.base, sha: base }, queue: [fixed], eject: [] },
-				reason: reason === "merge_conflict" ? "merge_conflict" : "failed_checks",
+			{
+				event: `queue ${number} ${at}`,
+				at,
+				reason,
+				actor: this.app,
+				current: head,
+				pick,
+				verdict: "fix",
+				queueFailures,
+				summary: `The queue removed ${entry.url} at ${head} for ${reason}, on ${this.base} at ${base}.${detail ? `\n\n${detail}` : ""}`,
 			},
-		};
-		const blocks = jobBlocks(jobs);
+		);
 		const missing =
 			jobs.length === 0 && reason !== "merge_conflict"
 				? `\n\n${detail || "The watcher found no failing job in the queue build's runs."}`
 				: "";
 		const comment = `quest land watch: the queue removed this pull request at ${head} because ${because(reason, this.app, this.base, "queue")} (\`${reason}\`).${AFTER.fix(head)}${missing}`;
 		this.data.drop = { entry, removal, comment, blocks };
-		this.data.suspects = this.data.suspects.filter((suspect) => suspect.number !== number);
-		this.ended.add(number);
-		this.save();
+		this.passEnded.add(number);
+		await this.commitEvent({ type: "drop_suspects", numbers: [number] });
 		await this.finishDrop();
 	}
 
@@ -1144,13 +1132,7 @@ class Queue {
 		// A newer removal's record, as one the watcher took since, stays.
 		const latest = (readRemoval(this.queue.state, number)?.at ?? "") <= removal.at;
 		if (latest) save(removalPath(this.queue.state, number), removal);
-		const pull = await readPull(this.github, entry.id);
-		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
-		if (pull.state === "OPEN" && request !== null && string(request.enabledAt) === entry.enabledAt)
-			await this.github.graphql(
-				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
-				{ id: entry.id },
-			);
+		await this.disarmIfArmed(entry);
 		removal.notice = { text: comment, blocks };
 		await announceDrop(
 			this.github,
@@ -1160,14 +1142,14 @@ class Queue {
 			this.deps.now(),
 			(line) => this.deps.warn(line),
 		);
-		await this.show(number, entry.head, {
-			status: "completed",
-			conclusion: "failure",
-			title: "Removed from the queue",
-			summary: `The queue removed this pull request for \`${removal.reason}\`; its comment says what happens next.`,
-			jobs: removal.jobs,
-			queueFailures: removal.queueFailures,
-		});
+		await this.showCompleted(
+			number,
+			entry.head,
+			"failure",
+			"Removed from the queue",
+			`The queue removed this pull request for \`${removal.reason}\`; its comment says what happens next.`,
+			{ jobs: removal.jobs, queueFailures: removal.queueFailures },
+		);
 		this.data.drop = undefined;
 		this.save();
 		this.lines.push(`removed ${number} ${removal.reason}`);
@@ -1184,39 +1166,21 @@ class Queue {
 		detail = "",
 		queueFailures: QueueFailure[] = [],
 	): Promise<void> {
-		const active = this.data.active!;
+		const failedActive = this.data.active!;
 		const transient = reason === "failed_checks" ? transientInfraFailure(jobs) : undefined;
 		const infrastructure =
 			(reason === "failed_checks" && (runnerFailure(jobs) ?? runnerShutdown(jobs) ?? transient) !== undefined) ||
 			(reason === "checks_timed_out" && timedOutBeforeStart(jobs));
-		// Recovery gives a transient outage one daemon interval to clear before spending the one unchanged retry. The
-		// active candidate's start is the durable lower bound available before a failure record exists.
-		const canRetry = active.members.length > 1 && active.infraRetried !== true;
-		if (transient !== undefined && canRetry) {
-			const at = active.transient?.at ?? this.deps.now();
-			if (active.transient === undefined) {
-				active.transient = { at };
-				this.save();
-			}
-			if (this.deps.now() - at < IDLE_DELAY) return;
-		}
-		const [effect] = this.transition({
-			type: "fail",
-			infrastructure,
-			suspects: active.members.map(({ entry }) => ({ number: entry.number, enabledAt: entry.enabledAt })),
-		});
-		if (effect?.type === "drop") {
-			await this.clear(candidateBranch(this.base));
-			const [{ entry, pick }] = active.members;
-			return this.drop(entry, pick, active.base, reason, jobs, detail, queueFailures);
-		}
-		if (effect?.type === "retry") {
-			await this.clear(candidateBranch(this.base));
-			this.lines.push(`retrying ${numbers(active.members)}`);
-			return this.publish({ ...this.recommit(active), lost: undefined });
-		}
-		await this.abandon();
-		this.lines.push(`bisecting ${numbers(active.members)}`);
+		await this.dispatch(
+			{
+				type: "fail",
+				infrastructure,
+				transient: transient !== undefined,
+				now: this.deps.now(),
+				cooldown: IDLE_DELAY,
+			},
+			{ failedActive, failure: { reason, jobs, detail, queueFailures } },
+		);
 	}
 
 	/**
@@ -1249,15 +1213,19 @@ class Queue {
 			]);
 			if (!stands || review.why !== null) return this.giveUp(member.entry);
 		}
-		this.transition({ type: "pass" });
-		this.save();
+		await this.dispatch({ type: "pass" }, { resolvesThreads });
+	}
+
+	/** Move same-repo topic branches, push the base with a pre-push recheck, and settle or restore. */
+	private async executeLanding(resolvesThreads: boolean): Promise<void> {
+		const active = this.data.active!;
 		// At once, so a writer has the least time to push under the landing. One that throws leaves the landing recorded,
 		// and the next pass puts the heads back.
 		const moved = await settled(active.members.map((member) => this.moveHead(member)));
 		const refused = active.members.find((_, index) => !moved[index]);
 		if (refused) return this.giveUp(refused.entry);
 		// GitHub must show each moved head before the base push, or it never marks the PR merged.
-		const landingState = active.landing;
+		const landingState = this.data.active?.landing;
 		if (!landingState) return this.giveUp(active.members[0]!.entry);
 		const { heads } = landingState;
 		const landing = active.members.filter(({ entry }) => heads.some((head) => head.number === entry.number));
@@ -1289,12 +1257,8 @@ class Queue {
 			throw error;
 		}
 		if (pushed.status !== 0 && !(await this.reached())) {
-			this.transition({ type: "base_push", reached: false });
-			this.save();
-			await this.restoreHeads();
-			this.transition({ type: "resume" });
-			this.save();
-			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, this.base]);
+			await this.dispatch({ type: "base_push", reached: false });
+			await fetchRefs(root, this.remote, read, this.base);
 			if (git(root, ["rev-parse", "FETCH_HEAD"]) !== active.base) {
 				// The base moved since the pass read it: the next pass rebuilds on it.
 				this.lines.push(`rebuilding ${numbers(active.members)}`);
@@ -1303,27 +1267,23 @@ class Queue {
 			}
 			throw new Error(`fast-forwarding ${this.base} to ${active.tip} failed: ${pushed.stderr.trim()}`);
 		}
-		this.transition({ type: "base_push", reached: true });
-		this.save();
-		await this.settle();
+		await this.dispatch({ type: "base_push", reached: true });
 	}
 
 	/**
 	 * Whether GitHub shows open PR `entry` at the head the landing moved it to, once it catches up on the push: its
 	 * commit list too, which can lag the head and without which its signals cannot be read.
 	 */
-	async shows(entry: Entry, head: string): Promise<boolean> {
-		for (let attempt = 0; ; attempt++) {
+	shows(entry: Entry, head: string): Promise<boolean> {
+		return pollUntil(this.github, async () => {
 			const pull = await readPull(this.github, entry.id);
 			const shown = string(pull.headRefOid);
-			if (pull.state !== "OPEN" || ![entry.approved, head].includes(shown)) return false;
+			if (pull.state !== "OPEN" || ![entry.approved, head].includes(shown)) return "stop";
 			const nodes = array(object(pull.commits).nodes);
 			// A force-push can update the head before GitHub has populated the first commit node. Keep settling until
 			// that transient empty connection is replaced instead of treating it as a successful landing.
-			if (shown === head && nodes.length > 0 && object(object(nodes[0]).commit).oid === head) return true;
-			if (attempt >= SETTLE_RETRIES) return false;
-			await this.github.pause(500 * 2 ** attempt);
-		}
+			return shown === head && nodes.length > 0 && object(object(nodes[0]).commit).oid === head;
+		});
 	}
 
 	/**
@@ -1340,11 +1300,9 @@ class Queue {
 		fresh?: HeadGates,
 	): Promise<boolean> {
 		const pull = await readPull(this.github, entry.id);
-		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
 		if (
 			pull.state !== "OPEN" ||
-			request === null ||
-			string(request.enabledAt) !== entry.enabledAt ||
+			armedAt(pull) !== entry.enabledAt ||
 			string(pull.headRefOid) !== head ||
 			pickBlockers(pull, { unreviewed: failedReview(pull, entry.approved) }).length > 0 ||
 			pull.headRefName !== entry.branch ||
@@ -1386,14 +1344,7 @@ class Queue {
 	 * the next pass's checks eject a pick that no longer qualifies, and rebuild the rest.
 	 */
 	async giveUp(entry: Entry): Promise<void> {
-		const active = this.data.active!;
-		if (active.landing) {
-			this.transition({ type: "base_push", reached: false });
-			this.save();
-			await this.restoreHeads();
-			this.transition({ type: "resume" });
-			this.save();
-		}
+		if (this.data.active?.landing) await this.dispatch({ type: "base_push", reached: false });
 		this.lines.push(`refused ${entry.number}`);
 		this.settled = true;
 		return this.abandon();
@@ -1408,16 +1359,13 @@ class Queue {
 	async moveHead({ entry, commit, method }: Member): Promise<boolean> {
 		if (method !== "squash") return true;
 		const pull = object(await (await this.github.request(`/repos/${this.name}/pulls/${entry.number}`)).json());
-		if (pull.state !== "open") return true;
-		const holder = object(pull.head).repo == null ? null : object(object(pull.head).repo);
-		if (holder === null || string(holder.full_name).toLowerCase() !== this.name.toLowerCase()) return true;
+		if (pull.state !== "open" || !sameRepo(object(pull.head).repo, this.name)) return true;
 		if (string(object(pull.head).sha) !== entry.approved) return true;
 		const ref = string(object(pull.head).ref);
 		if (await this.longLived(ref)) return true;
-		const head: Head = { number: entry.number, ref, from: entry.approved, to: commit };
+		const head: QueueMachineHead = { number: entry.number, ref, from: entry.approved, to: commit };
 		// Recorded first, so a restart before the base moves restores a branch whose push's answer was lost.
-		this.transition({ type: "head_move", head });
-		this.save();
+		await this.commitEvent({ type: "head_move", head });
 		try {
 			if ((await this.pushHead(head.from, head.to, ref)).status === 0) return true;
 		} catch (error) {
@@ -1427,8 +1375,7 @@ class Queue {
 		// A push GitHub took whose answer was lost keeps its record; a read that fails keeps it too, for a later restore.
 		const at = await remoteHead(this.queue.root, this.remote, `refs/heads/${ref}`, this.queue.read);
 		if (at === head.to) return true;
-		this.transition({ type: "head_restore", number: head.number });
-		this.save();
+		await this.commitEvent({ type: "head_restore", number: head.number });
 		// Refused at the tested head, as for a rule the App does not bypass, the PR is closed once it lands; moved by a
 		// writer, or deleted, it no longer stands, though GitHub may not show it yet.
 		return at === head.from;
@@ -1453,9 +1400,8 @@ class Queue {
 	 * loud, keeping the landing for the next pass to restore, until GitHub has refused it {@link RESTORE_ATTEMPTS} times.
 	 */
 	async restoreHeads(): Promise<void> {
-		const landing = this.data.active!.landing!;
 		let failure: Error | undefined;
-		for (const head of [...landing.heads]) {
+		for (const head of [...this.data.active!.landing!.heads]) {
 			this.queue.stop?.throwIfAborted();
 			const at = () => remoteHead(this.queue.root, this.remote, `refs/heads/${head.ref}`, this.queue.read);
 			// Read first, since a push that never reached a branch leaves nothing to restore, whatever refused it.
@@ -1473,17 +1419,20 @@ class Queue {
 				forbidden = true;
 			}
 			if (forbidden) {
-				const now = this.deps.now();
-				const elapsed = head.refused && now - head.refused.at;
-				// The daemon retries a failed pass within seconds, which says nothing new about a refusal.
-				if (elapsed === undefined || elapsed < 0 || elapsed >= IDLE_DELAY) {
-					head.refused = { count: (head.refused?.count ?? 0) + 1, at: now };
-					this.save();
-				}
-				if (head.refused!.count >= RESTORE_ATTEMPTS) {
-					await this.quarantine(head, refusal);
-					continue;
-				}
+				const before = head.refused;
+				await this.dispatch(
+					{
+						type: "restore_refusal",
+						number: head.number,
+						now: this.deps.now(),
+						cooldown: IDLE_DELAY,
+						maxAttempts: RESTORE_ATTEMPTS,
+					},
+					{ head, refusal },
+				);
+				const updated = this.data.active!.landing?.heads.find((item) => item.number === head.number);
+				if (!updated) continue;
+				if (updated.refused?.count !== before?.count || updated.refused?.at !== before?.at) this.save();
 			}
 			failure ??= new Error(`restoring ${head.ref} to ${head.from} failed: ${refusal}`);
 		}
@@ -1492,15 +1441,12 @@ class Queue {
 		// writer's push.
 		for (const head of [...(this.data.active!.landing?.heads ?? [])]) {
 			const id = this.data.active!.members.find(({ entry }) => entry.number === head.number)!.entry.id;
-			const stale = async () => {
+			const cleared = await pollUntil(this.github, async () => {
 				const pull = await readPull(this.github, id);
-				return pull.state === "OPEN" && string(pull.headRefOid) === head.to;
-			};
-			for (let attempt = 0; await stale(); attempt++) {
-				if (attempt >= SETTLE_RETRIES) throw new Error(`GitHub still shows #${head.number} at ${head.to}`);
-				await this.github.pause(500 * 2 ** attempt);
-			}
-			this.transition({ type: "head_restore", number: head.number });
+				return !(pull.state === "OPEN" && string(pull.headRefOid) === head.to);
+			});
+			if (!cleared) throw new Error(`GitHub still shows #${head.number} at ${head.to}`);
+			await this.dispatch({ type: "head_restore", number: head.number });
 		}
 		this.save();
 	}
@@ -1510,21 +1456,14 @@ class Queue {
 	 * restore it, alert, and leave it out of the landing. Without its pick the candidate is given up, so the others build
 	 * again. Each step is safe to repeat after a restart.
 	 */
-	private async quarantine(head: Head, refusal: string): Promise<void> {
+	private async quarantine(head: QueueMachineHead, refusal: string): Promise<void> {
 		const { number, ref, from, to } = head;
 		const { entry } = this.data.active!.members.find((member) => member.entry.number === number)!;
 		const detail = `the queue moved \`${ref}\` to its unlanded commit ${to} ahead of a landing that did not happen, and GitHub refused ${RESTORE_ATTEMPTS} times to let it put the branch back at the tested head ${from}`;
 		const text = `quest land watch: removed this pull request from the queue: ${detail}. Restore the branch with \`git push --force-with-lease=${ref}:${to} origin ${from}:refs/heads/${ref}\`, let the App push to it, then land it again.\n\n${quoted(refusal)}`;
 		// An ejection ends a paused pick, which any arm would otherwise continue.
-		const paused = requeuedHeads(this.queue.state, number);
-		if (paused?.paused) endPick(this.queue.state, number, paused.pick);
-		const pull = await readPull(this.github, entry.id);
-		const request = pull.autoMergeRequest == null ? null : object(pull.autoMergeRequest);
-		if (pull.state === "OPEN" && request !== null && string(request.enabledAt) === entry.enabledAt)
-			await this.github.graphql(
-				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
-				{ id: entry.id },
-			);
+		endPausedPick(this.queue.state, number);
+		await this.disarmIfArmed(entry);
 		try {
 			await post(
 				this.github,
@@ -1540,17 +1479,9 @@ class Queue {
 			// A PR that takes no comment, such as a locked one, must not hold the others; the alert says it.
 			this.deps.warn(`quest land: commenting on ${number} failed: ${String(error)}`);
 		}
-		await this.show(
-			number,
-			to,
-			{
-				status: "completed",
-				conclusion: "failure",
-				title: "Removed from the queue",
-				summary: `Removed since ${detail}.`,
-			},
-			entry.head,
-		);
+		await this.showCompleted(number, to, "failure", "Removed from the queue", `Removed since ${detail}.`, {
+			candidate: entry.head,
+		});
 		// Raised once `to` shows the failed check, which the receiver looks for.
 		this.queue.alerts?.raise([this.name, number, to, "restore_refused"], {
 			source: "queue",
@@ -1563,16 +1494,13 @@ class Queue {
 			event: "restore_refused",
 			candidate_sha: to,
 		});
-		this.persistedEnded.push({ number, enabledAt: entry.enabledAt });
-		this.transition({ type: "restore_refused", number });
-		this.save();
-		this.lines.push(`ejected ${number} restore_refused`);
+		await this.dispatch({ type: "restore_refused", pick: { number, enabledAt: entry.enabledAt } });
 	}
 
 	/** Whether the base holds the active candidate's tip, as after a fast-forward whose answer was lost. */
 	async reached(): Promise<boolean> {
 		const { root, read } = this.queue;
-		await read(root, ["fetch", "--quiet", "--no-tags", this.remote, this.base]);
+		await fetchRefs(root, this.remote, read, this.base);
 		const base = git(root, ["rev-parse", "FETCH_HEAD"]);
 		pinBase(root, this.base, base);
 		return contains(root, this.data.active!.tip, base);
@@ -1584,35 +1512,30 @@ class Queue {
 	 * candidate as it stands.
 	 */
 	async resume(): Promise<void> {
-		const effects = this.transition({ type: "restart", reached: await this.reached() });
-		this.save();
-		if (effects.some(({ type }) => type === "settle")) return this.settle();
-		if (!effects.some(({ type }) => type === "restore")) throw new Error("landing restart had no decision");
-		await this.restoreHeads();
-		this.transition({ type: "resume" });
-		this.save();
+		await this.dispatch({ type: "restart", reached: await this.reached() });
 	}
 
 	/** Tell GitHub each member of the landed candidate landed, then forget the candidate and clear its branch. */
 	async settle(): Promise<void> {
 		const active = this.data.active!;
-		const landing = active.landing!;
 		for (const member of active.members) {
 			this.queue.stop?.throwIfAborted();
 			const number = member.entry.number;
-			this.ended.add(number);
+			this.passEnded.add(number);
+			const landing = this.data.active!.landing!;
 			if (landing.settled.includes(number)) continue;
 			const moved = landing.heads.some((head) => head.number === number);
 			const head = await this.settleMember(member, moved);
-			await this.show(number, head, {
-				status: "completed",
-				conclusion: "success",
-				title: "Landed",
-				summary: `The queue landed this pull request as ${member.commit}.`,
-			});
+			await this.showCompleted(
+				number,
+				head,
+				"success",
+				"Landed",
+				`The queue landed this pull request as ${member.commit}.`,
+			);
 			// Before the save that settles the member, so a restart never leaves the claim behind.
 			await this.deleteClaim(member, moved);
-			this.transition({ type: "settle_member", number });
+			await this.dispatch({ type: "settle_member", number });
 			// Kept by the save that settles the member, so a restart neither loses nor repeats it. It names the head the
 			// queue tested, which a landing's move of the PR's branch replaces.
 			const event = this.queue.report?.landed(number, member.entry.head, member.commit);
@@ -1622,12 +1545,12 @@ class Queue {
 		}
 		this.deliverLandings();
 
-		const landed = new Set(active.members.map(({ entry }) => entry.number));
-		this.data.suspects = this.data.suspects.filter((suspect) => !landed.has(suspect.number));
+		const landed = active.members.map(({ entry }) => entry.number);
+		await this.dispatch({ type: "drop_suspects", numbers: landed });
 		// Recorded before the candidate is forgotten, so an outage or a restart leaves them to a later pass.
 		const superseding = this.data.superseding ?? [];
 		this.data.superseding = [
-			...superseding.filter(({ number }) => !landed.has(number)),
+			...superseding.filter(({ number }) => !landed.includes(number)),
 			...active.members.map(({ entry, commit }) => ({ number: entry.number, commit })),
 		];
 		this.save();
@@ -1757,16 +1680,14 @@ class Queue {
 	}
 
 	/** Whether GitHub marks the PR merged within its settling time after the push that landed it. */
-	async markedMerged(entry: Entry): Promise<boolean> {
-		for (let attempt = 0; ; attempt++) {
+	markedMerged(entry: Entry): Promise<boolean> {
+		return pollUntil(this.github, async () => {
 			const data = await this.github.graphql("query($id: ID!) { node(id: $id) { ... on PullRequest { state } } }", {
 				id: entry.id,
 			});
 			const state = object(data.node).state;
-			if (state === "MERGED") return true;
-			if (state !== "OPEN" || attempt >= SETTLE_RETRIES) return false;
-			await this.github.pause(500 * 2 ** attempt);
-		}
+			return state === "MERGED" ? true : state === "OPEN" ? false : "stop";
+		});
 	}
 
 	/** Why `entry`'s pinned head may not build or land, as {@link unclearedPick} says; null when it may. */
@@ -1805,10 +1726,8 @@ class Queue {
 	}
 
 	/** Fetch the pinned head `sha`: a regeneration is proven by replaying it, which needs it before any candidate has. */
-	async fetchHead(sha: string): Promise<void> {
-		const { root, read } = this.queue;
-		if (tryGit(root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
-			await read(root, ["fetch", "--quiet", "--no-tags", this.remote, sha]);
+	fetchHead(sha: string): Promise<void> {
+		return ensureCommit(this.queue.root, this.remote, sha, this.queue.read);
 	}
 
 	/**
@@ -1857,6 +1776,65 @@ class Queue {
 			checks.failing.push("Queue build / Linux");
 		return { ...checks, runs };
 	}
+
+	/** Screen one queued pick against live gates; returns `"wait"` for activity lag, a refusal tuple, or null. */
+	async screenPick(
+		plan: Plan,
+		entry: Entry,
+		pull: ObjectValue,
+		activityGrace: (entry: Entry) => boolean,
+	): Promise<"wait" | [Reason, string, string?] | null> {
+		if (this.queue.refuseForks && isFork(pull, this.name))
+			return [
+				"fork_head",
+				"fork pull requests cannot use the private runner",
+				"Fork pull requests cannot use the private runner.",
+			];
+		const caused = causedByRefusal(pull);
+		if (caused !== null) return ["caused_by", caused];
+		const waiting = pickBlockers(pull).find(({ code }) => code === "maintainer_wait")?.detail ?? null;
+		if (waiting !== null) return ["maintainer_wait", waiting];
+		const failed = failedReview(pull, entry.approved);
+		if (failed !== null) return ["unreviewed", failed];
+		// A contributor's head builds on the runner, so it waits for a security pass of it and its PR body as they are now.
+		const uncleared = await this.uncleared(entry);
+		// Judging a regeneration may fetch and replay the head, so an uncleared one is refused first.
+		if (uncleared !== null) return ["security_pass", uncleared];
+		const sync = await this.sync(plan, entry, pull);
+		const unlisted = (): "wait" | [Reason, string] =>
+			activityGrace(entry) ? "wait" : ["unreviewed", activityLagDetail(entry)];
+		const review = await this.unreviewed(entry, plan.base.sha);
+		if (review.why !== null) return review.exemption === "unlisted" ? unlisted() : ["unreviewed", review.why];
+		const pick = await this.unpicked(entry, pull, plan.base.sha);
+		if (pick !== null)
+			return pick.exemption === "unlisted" && pick.unattested ? unlisted() : [pick.reason, pick.detail];
+		if (sync === true) this.syncs.add(entry.number);
+		else if (typeof sync === "string")
+			return ["merge_refused", `it syncs release branches, so it lands only as a merge commit, but ${sync}`];
+		return null;
+	}
+
+	/** Finish persisted deliveries, ejections, drops, and interrupted landings before reading new work. */
+	async drainPending(pruneUnused: boolean): Promise<boolean> {
+		let again = false;
+		this.deliverLandings();
+		if (this.data.ejection) await this.finishEjection(true);
+		if (this.data.drop) {
+			await this.finishDrop();
+			again = true;
+		}
+		this.queue.stop?.throwIfAborted();
+		if (pruneUnused && !this.queue.pruned) {
+			await this.prune(this.data.active ? candidateBranch(this.base) : undefined);
+			this.queue.pruned = true;
+		}
+		this.queue.stop?.throwIfAborted();
+		if (this.data.active?.landing) {
+			await this.resume();
+			again = true;
+		}
+		return again;
+	}
 }
 
 /** Both gates must belong to the same live queue run on the candidate, using only the latest check attempts. */
@@ -1891,8 +1869,7 @@ const touchesWorkflows = (root: string, from: string, to: string): boolean =>
 
 /** Whether `pull`'s head is outside `repository`: in a fork, or in one since deleted. */
 const isFork = (pull: ObjectValue, repository: string): boolean =>
-	pull.headRepository == null ||
-	string(object(pull.headRepository).nameWithOwner).toLowerCase() !== repository.toLowerCase();
+	!sameRepo(pull.headRepository, repository, "nameWithOwner");
 
 /** What a member of the active candidate shows while it builds. */
 function building(base: string, active: Candidate, bisecting: boolean, waits: string, url?: string): View {
@@ -1923,30 +1900,13 @@ export async function ownPass(
 	cache?: { app?: string },
 ): Promise<OwnPassResult> {
 	const github = new GitHub(deps);
-	const app =
-		cache?.app ?? account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+	const app = cache?.app ?? account(await viewerLogin(github));
 	if (cache) cache.app = app;
 	const own = new Queue(repository, base, queue, deps, app);
 	const { state } = queue;
 	queue.stop?.throwIfAborted();
-	own.deliverLandings();
-	if (own.data.ejection) await own.finishEjection(true);
-	let again = false;
+	let again = await own.drainPending(true);
 	let probeDigest: string | undefined;
-	if (own.data.drop) {
-		await own.finishDrop();
-		again = true;
-	}
-	queue.stop?.throwIfAborted();
-	if (!queue.pruned) {
-		await own.prune(own.data.active ? candidateBranch(base) : undefined);
-		queue.pruned = true;
-	}
-	queue.stop?.throwIfAborted();
-	if (own.data.active?.landing) {
-		await own.resume();
-		again = true;
-	}
 	queue.stop?.throwIfAborted();
 	await own.closeSuperseded();
 	// Before the queue is read, so a request a push left stale is replaced rather than ejected as `head_moved`.
@@ -1992,12 +1952,13 @@ export async function ownPass(
 		},
 	);
 	queue.warnedChecks = seenWarnings;
-	own.reconcileEnded(plan.queue);
+	await own.reconcileEnded(plan.queue);
 	const activityWaiting = new Set<number>();
 	const activityGrace = (entry: Entry) => {
 		const enabledAt = Date.parse(entry.enabledAt);
 		return Number.isFinite(enabledAt) && deps.now() - enabledAt < ACTIVITY_GRACE_MS;
 	};
+	const showActivityWaiting = (entry: Entry) => own.showQueued(entry, "Waiting", `${activityWaitingDetail(entry)}.`);
 	const required = plan.required;
 	if (required.length === 0)
 		throw new Error(
@@ -2005,90 +1966,36 @@ export async function ownPass(
 		);
 	for (const wait of plan.waiting) {
 		queue.stop?.throwIfAborted();
-		if (!wait.activityUnlisted || activityGrace(wait.entry)) continue;
-		await own.refuse(
-			wait.entry,
-			wait.activityReason ?? "unreviewed",
-			[wait.activityDetail, activityLagDetail(wait.entry)]
-				.filter((detail): detail is string => detail !== undefined)
-				.join("; "),
-		);
+		if (!wait.activityUnlisted) continue;
+		if (activityGrace(wait.entry)) activityWaiting.add(wait.entry.number);
+		else
+			await own.refuse(
+				wait.entry,
+				wait.activityReason ?? "unreviewed",
+				[wait.activityDetail, activityLagDetail(wait.entry)]
+					.filter((detail): detail is string => detail !== undefined)
+					.join("; "),
+			);
 	}
-	for (const wait of plan.waiting)
-		if (wait.activityUnlisted && activityGrace(wait.entry)) activityWaiting.add(wait.entry.number);
 	for (const item of plan.eject) {
 		queue.stop?.throwIfAborted();
 		await own.disarm(item);
 	}
-	for (const number of queue.reviewed?.keys() ?? [])
-		if (!plan.queue.some((entry) => entry.number === number)) queue.reviewed!.delete(number);
-	for (const number of queue.gates?.keys() ?? [])
-		if (!plan.queue.some((entry) => entry.number === number)) queue.gates!.delete(number);
+	for (const cacheMap of [queue.reviewed, queue.gates])
+		for (const number of cacheMap?.keys() ?? [])
+			if (!plan.queue.some((entry) => entry.number === number)) cacheMap!.delete(number);
 	const held = new Set<number>();
 	for (const entry of plan.queue) {
 		queue.stop?.throwIfAborted();
-		if (own.ended.has(entry.number)) continue;
+		if (own.isEnded(entry.number)) continue;
 		const pull = await readPull(github, entry.id);
 		if (isHeld(pull)) {
 			held.add(entry.number);
 			continue;
 		}
-		const fork = queue.refuseForks && isFork(pull, own.name);
-		const caused = fork ? null : causedByRefusal(pull);
-		const waiting = pickBlockers(pull).find(({ code }) => code === "maintainer_wait")?.detail ?? null;
-		const barred = fork || caused !== null || waiting !== null;
-		const failed = barred ? null : failedReview(pull, entry.approved);
-		// A contributor's head builds on the runner, so it waits for a security pass of it and its PR body as they are now.
-		const refused = barred || failed !== null;
-		const uncleared = refused ? null : await own.uncleared(entry);
-		const sync = refused ? false : await own.sync(plan, entry, pull);
-		// Judging a regeneration may fetch and replay the head, so an uncleared one is refused first.
-		const review =
-			refused || uncleared !== null
-				? { why: failed, exemption: "not_exempt" as const }
-				: await own.unreviewed(entry, plan.base.sha);
-		const unreviewed = review.why;
-		if (!refused && uncleared === null && unreviewed !== null && review.exemption === "unlisted") {
-			if (activityGrace(entry)) {
-				activityWaiting.add(entry.number);
-				continue;
-			}
-			await own.refuse(entry, "unreviewed", activityLagDetail(entry));
-			continue;
-		}
-		let reason: Reason = fork
-			? "fork_head"
-			: caused !== null
-				? "caused_by"
-				: waiting !== null
-					? "maintainer_wait"
-					: unreviewed !== null
-						? "unreviewed"
-						: "security_pass";
-		let detail = fork
-			? "fork pull requests cannot use the private runner"
-			: (caused ?? waiting ?? unreviewed ?? uncleared);
-		if (detail === null) {
-			const pick = await own.unpicked(entry, pull, plan.base.sha);
-			if (pick !== null) {
-				({ reason, detail } = pick);
-				if (pick.exemption === "unlisted" && pick.unattested) {
-					if (activityGrace(entry)) {
-						activityWaiting.add(entry.number);
-						continue;
-					}
-					await own.refuse(entry, "unreviewed", activityLagDetail(entry));
-					continue;
-				}
-			}
-		}
-		if (detail === null) {
-			if (sync === true) own.syncs.add(entry.number);
-			if (typeof sync !== "string") continue;
-			reason = "merge_refused";
-			detail = `it syncs release branches, so it lands only as a merge commit, but ${sync}`;
-		}
-		await own.refuse(entry, reason, detail, fork ? "Fork pull requests cannot use the private runner." : detail);
+		const screened = await own.screenPick(plan, entry, pull, activityGrace);
+		if (screened === "wait") activityWaiting.add(entry.number);
+		else if (screened !== null) await own.refuse(entry, ...screened);
 	}
 	/** The live pick `member` was tested as, unless it ended or is held. */
 	const standing = ({ entry }: Member) =>
@@ -2098,11 +2005,10 @@ export async function ownPass(
 				item.enabledAt === entry.enabledAt &&
 				item.approved === entry.approved &&
 				item.manualPicker === entry.manualPicker &&
-				!own.ended.has(item.number) &&
+				!own.isEnded(item.number) &&
 				!held.has(item.number),
 		);
-	const suspected = (entry: Entry) =>
-		own.data.suspects.some((suspect) => suspect.number === entry.number && suspect.enabledAt === entry.enabledAt);
+	const suspected = (entry: Entry) => own.data.suspects.some((suspect) => samePick(suspect, entry));
 
 	const active = own.data.active;
 	const activityActive = active?.members.some(({ entry }) => activityWaiting.has(entry.number)) ?? false;
@@ -2118,16 +2024,17 @@ export async function ownPass(
 			await own.abandon();
 			for (const { entry } of gone) {
 				// Ejected above, which showed why.
-				if (own.ended.has(entry.number)) continue;
+				if (own.isEnded(entry.number)) continue;
 				own.lines.push(`left ${entry.number}`);
-				await own.show(entry.number, entry.head, {
-					status: "completed",
-					conclusion: "neutral",
-					title: "Left the queue",
-					summary: held.has(entry.number)
+				await own.showCompleted(
+					entry.number,
+					entry.head,
+					"neutral",
+					"Left the queue",
+					held.has(entry.number)
 						? "A hold keeps this pull request: another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles."
 						: "The pick ended while it was building.",
-				});
+				);
 			}
 			again = true;
 		} else if (plan.base.sha !== active.base) {
@@ -2162,32 +2069,30 @@ export async function ownPass(
 				const silent = status.runs.length === 0 && !status.reported;
 				if (!silent && active.lost?.stalled) {
 					// A run came after all: it gets its full timeout from now.
-					active.started = new Date(deps.now()).toISOString();
-					own.transition({ type: "lost_recovered", pushes });
-					own.save();
+					await own.commitEvent({ type: "lost_recovered", pushes, started: new Date(deps.now()).toISOString() });
 					own.lines.push(`recovered ${numbers(active.members)}`);
 				}
-				const elapsed = deps.now() - Date.parse(active.started);
+				const liveActive = own.data.active!;
+				const elapsed = deps.now() - Date.parse(liveActive.started);
 				const lost = lostPushDecision(silent, elapsed, LOST_PUSH_GRACE * 60_000, pushes, LOST_PUSH_RETRIES);
 				const branch = candidateBranch(base);
 				if (lost === "retry") {
 					// GitHub Actions dropped the push: push it again with a fresh date, which fires a new push event,
 					// with a full timeout, at no cost to any member.
 					await own.clear(branch);
-					own.lines.push(`repushing ${numbers(active.members)} ${pushes + 1}`);
-					own.transition({ type: "lost_push", pushes: pushes + 1 });
-					await own.publish(own.recommit(active));
+					own.lines.push(`repushing ${numbers(liveActive.members)} ${pushes + 1}`);
+					await own.dispatch({ type: "lost_push", pushes: pushes + 1 });
+					await own.publish(own.recommit(own.data.active!));
 					probeDigest = undefined;
 				} else if (lost === "stall") {
 					// No run to time out, so nothing for the watcher: hold the candidate and say why.
-					const detail = `GitHub Actions created no workflow run for \`${branch}\` at ${active.tip} after ${pushes + 1} pushes, each given ${LOST_PUSH_GRACE} minutes.`;
-					if (!active.lost?.stalled) {
-						deps.warn(`queue stalled on ${numbers(active.members)}: ${detail}`);
-						own.transition({ type: "lost_push", pushes, stalled: true });
-						own.save();
-						own.lines.push(`stalled ${numbers(active.members)}`);
+					const detail = `GitHub Actions created no workflow run for \`${branch}\` at ${liveActive.tip} after ${pushes + 1} pushes, each given ${LOST_PUSH_GRACE} minutes.`;
+					if (!liveActive.lost?.stalled) {
+						deps.warn(`queue stalled on ${numbers(liveActive.members)}: ${detail}`);
+						await own.commitEvent({ type: "lost_push", pushes, stalled: true });
+						own.lines.push(`stalled ${numbers(liveActive.members)}`);
 					}
-					for (const { entry } of active.members)
+					for (const { entry } of liveActive.members)
 						await own.show(entry.number, entry.head, {
 							status: "in_progress",
 							title: "Stalled: no workflow run",
@@ -2199,9 +2104,9 @@ export async function ownPass(
 					again ||= own.data.active === undefined;
 				} else {
 					const waits = `, waiting on ${status.pending.map((name) => `\`${name}\``).join(", ")}`;
-					const bisecting = active.members.every(({ entry }) => suspected(entry));
-					for (const { entry } of active.members)
-						await own.show(entry.number, entry.head, building(base, active, bisecting, waits, url));
+					const bisecting = liveActive.members.every(({ entry }) => suspected(entry));
+					for (const { entry } of liveActive.members)
+						await own.show(entry.number, entry.head, building(base, liveActive, bisecting, waits, url));
 				}
 			} else {
 				await own.land(plan.resolvesThreads);
@@ -2212,11 +2117,11 @@ export async function ownPass(
 
 	// After a landing, the next candidate waits for the next pass, which reads the base it moved to.
 	queue.stop?.throwIfAborted();
-	const eligible = ({ number }: Entry) => !held.has(number) && !own.ended.has(number) && !activityWaiting.has(number);
+	const eligible = ({ number }: Entry) => !held.has(number) && !own.isEnded(number) && !activityWaiting.has(number);
 	if (!own.data.active && !own.settled) {
-		const next = nextPicks(plan.queue.filter(eligible), own.data.suspects);
-		own.data.suspects = next.suspects.map(({ number, enabledAt }) => ({ number, enabledAt }));
-		own.save();
+		const eligiblePicks = plan.queue.filter(eligible);
+		const next = nextPicks(eligiblePicks, own.data.suspects);
+		await own.commitEvent({ type: "prune_suspects", eligible: eligiblePicks });
 		const picks = singletons(next.picks, (entry) => isRelease(entry) || own.syncs.has(entry.number));
 		if (picks.length > 0) {
 			const candidate = await own.assemble(plan, picks);
@@ -2250,14 +2155,10 @@ export async function ownPass(
 	const waiting = picks.filter(({ number }) => !members.has(number));
 	for (const entry of plan.queue) {
 		queue.stop?.throwIfAborted();
-		if (own.ended.has(entry.number)) continue;
+		if (own.isEnded(entry.number)) continue;
 		open.add(entry.number);
 		if (activityWaiting.has(entry.number)) {
-			await own.show(entry.number, entry.head, {
-				status: "queued",
-				title: "Waiting",
-				summary: `${activityWaitingDetail(entry)}.`,
-			});
+			await showActivityWaiting(entry);
 			continue;
 		}
 		if (members.has(entry.number)) {
@@ -2275,51 +2176,40 @@ export async function ownPass(
 			continue;
 		}
 		const ahead = waiting.indexOf(entry);
-		await own.show(
-			entry.number,
-			entry.head,
-			held.has(entry.number)
-				? {
-						status: "queued",
-						title: "Held",
-						summary:
-							"A hold keeps this pull request (another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles); it keeps its place until the hold clears.",
-					}
-				: suspected(entry)
-					? {
-							status: "queued",
-							title: "Bisecting",
-							summary: `A batch holding this pull request failed on ${base}; the queue builds its suspects in halves until one fails alone, which it drops.`,
-						}
-					: {
-							status: "queued",
-							title: `Position ${ahead + 1} of ${waiting.length}`,
-							summary: `The queue builds ${own.methodOf(entry) === "merge" ? `this pull request alone as a merge commit on ${base}` : `up to ${queue.batch} pull request${queue.batch === 1 ? "" : "s"} at a time squashed onto ${base}`}, in the order they were picked; ${ahead} ahead of this one.`,
-						},
-		);
+		const [title, summary] = held.has(entry.number)
+			? [
+					"Held",
+					"A hold keeps this pull request (another session's hold label, or an unsettled `AFK (unsure)` decision that /quest-back settles); it keeps its place until the hold clears.",
+				]
+			: suspected(entry)
+				? [
+						"Bisecting",
+						`A batch holding this pull request failed on ${base}; the queue builds its suspects in halves until one fails alone, which it drops.`,
+					]
+				: [
+						`Position ${ahead + 1} of ${waiting.length}`,
+						`The queue builds ${own.methodOf(entry) === "merge" ? `this pull request alone as a merge commit on ${base}` : `up to ${queue.batch} pull request${queue.batch === 1 ? "" : "s"} at a time squashed onto ${base}`}, in the order they were picked; ${ahead} ahead of this one.`,
+					];
+		await own.showQueued(entry, title, summary);
 	}
 	// A pick waiting on its own required checks or an approval shows what, so the wait is never silent.
 	for (const { entry, pending, approval } of plan.waiting) {
 		queue.stop?.throwIfAborted();
-		if (own.ended.has(entry.number)) continue;
+		if (own.isEnded(entry.number)) continue;
 		open.add(entry.number);
 		if (activityWaiting.has(entry.number)) {
-			await own.show(entry.number, entry.head, {
-				status: "queued",
-				title: "Waiting",
-				summary: `${activityWaitingDetail(entry)}.`,
-			});
+			await showActivityWaiting(entry);
 			continue;
 		}
 		const waits = [
 			...pending.map((name) => `the required check or workflow \`${name}\` to pass`),
 			...(approval ? [`an approving review, which ${base} requires`] : []),
 		];
-		await own.show(entry.number, entry.head, {
-			status: "queued",
-			title: "Waiting",
-			summary: `It keeps its place and joins the queue once nothing is left to wait for: ${waits.join(", ")}.`,
-		});
+		await own.showQueued(
+			entry,
+			"Waiting",
+			`It keeps its place and joins the queue once nothing is left to wait for: ${waits.join(", ")}.`,
+		);
 	}
 	queue.stop?.throwIfAborted();
 	const fixedLines = await advanceRemovals(own.name, plan.base, state, queue, deps, {
@@ -2355,18 +2245,14 @@ export async function leaveOwnQueue(
 ): Promise<string[]> {
 	if (!existsSync(statePath(queue.state)) && !existsSync(shownPath(queue.state))) return [];
 	const github = new GitHub(deps);
-	const app = account(string(object((await github.graphql("query { viewer { login } }", {})).viewer).login));
+	const app = account(await viewerLogin(github));
 	const own = new Queue(repository, base, queue, deps, app);
 	queue.stop?.throwIfAborted();
-	own.deliverLandings();
-	if (own.data.ejection) await own.finishEjection(true);
-	if (own.data.drop) await own.finishDrop();
-	if (own.data.active?.landing) await own.resume();
+	await own.drainPending(false);
 	if (own.data.active) await own.abandon();
 	queue.stop?.throwIfAborted();
 	await own.closeSuperseded();
-	own.data.suspects = [];
-	own.save();
+	await own.commitEvent({ type: "drop_suspects" });
 	await own.leave(new Set(), `${base} lands through GitHub's merge queue now.`);
 	rmSync(shownPath(queue.state), { force: true });
 	// What its landings supersede or have yet to report outlasts the queue, until each is done or given up.
