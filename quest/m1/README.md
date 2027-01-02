@@ -2,7 +2,7 @@
 
 ## Goal
 
-Ship what doesn't block urgent breakage or `m0` trust-boundary, merge-queue, and CI velocity work, highest priority first: CLI and server surface pruning (`slim-quest/`), coordinator-skill upgrades (`update-coordinator-skills-post-rollout.md`), telemetry contraction and recurring audits (`mistake-audit.md`, `model-check.md`), external compatibility verification, and non-urgent follow-ups.
+Ship what doesn't block urgent breakage or `m0` trust-boundary, merge-queue, and CI velocity work, highest priority first: CLI and server surface pruning (`slim-quest/`), Grok Build harness support (`grok/`), coordinator-skill upgrades (`update-coordinator-skills-post-rollout.md`), telemetry contraction and recurring audits (`mistake-audit.md`, `model-check.md`), external compatibility verification, and non-urgent follow-ups.
 
 ## Plan
 
