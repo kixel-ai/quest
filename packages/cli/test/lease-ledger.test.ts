@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubGlobal, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
+import { busyBackoff, GateDatabase } from "../src/ci/gate-database";
 import { LeaseLedger, PENDING_MS, REAP_MS, REFRESH_MS } from "../src/ci/lease-ledger";
 import { closeSqliteCaches, openSqliteCaches } from "../src/sys/sqlite-caches";
 import { currentOwner } from "../src/sys/supervise";
@@ -376,4 +377,205 @@ test("the CLI's teardown closes every ledger, whose directory can then be remove
 	expect(openSqliteCaches.size).toBe(0);
 	rmSync(state, { recursive: true });
 	mkdirSync(state);
+});
+
+test("slow host sampling runs outside the SQLite write lock and concurrent writers never fail with database is locked", async () => {
+	const state = tempDir();
+	const gateSource = quote(fileURLToPath(new URL("../src/ci/gate.ts", import.meta.url)));
+	const seed = testLedger(undefined, state);
+	const running = hold(seed, { cpus: 4, predictedBytes: 4 * 2 ** 30 });
+	const head = queue(seed, { cpus: 4, predictedBytes: 60 * 2 ** 30 });
+	// Three processes backfill concurrently while each host.memory() pauses 350ms (0% CPU via Atomics.wait).
+	// Before moving sampling out of BEGIN IMMEDIATE, they serialized and double-sampled; now their sample windows overlap.
+	const slowScript = `
+		import { admit, LIGHT_CPUS, LIGHT_MEMORY } from ${gateSource};
+		import { LeaseLedger } from ${source};
+		const pause = (ms: number) => void Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+		const ledger = new LeaseLedger();
+		let calls = 0;
+		let start = 0;
+		let end = 0;
+		const host = {
+			cpuBudget: 32,
+			idleFloor: true,
+			memory() {
+				calls++;
+				start = Date.now();
+				pause(350);
+				end = Date.now();
+				return { total: 64 * 2 ** 30, available: 20 * 2 ** 30 };
+			},
+			pressure: () => null,
+		};
+		const id = await admit(ledger, host, new AbortController().signal, {
+			unit: null, priority: false, light: true, cpus: LIGHT_CPUS, predictedBytes: LIGHT_MEMORY, parentId: null,
+			waited: { load: 0, memory: 0, queue: 0 }, notice() {},
+		});
+		ledger.measure(id, 512 * 2 ** 20);
+		ledger.release(id);
+		ledger.close();
+		process.stdout.write(JSON.stringify({ calls, start, end }));
+	`;
+	// Simultaneous enqueue/measure/poll/release traffic beside the slow samplers: cap occupied leases at 2 (1 seed + 1 slot)
+	// across 3 traffic workers so real poll() loops run concurrently with writes and never hit SQLITE_BUSY.
+	const busyScript = `
+		import { LeaseLedger, occupies } from ${source};
+		const ledger = new LeaseLedger();
+		const decide = (leases: any[]) =>
+			leases.filter(occupies).length >= 2 ? { wait: true as const } : { backfilled: false, inheritsParent: false };
+		let polls = 0;
+		for (let i = 0; i < 4; i++) {
+			let { id, wait } = ledger.enqueue(${JSON.stringify(request({ light: true, cpus: 1, predictedBytes: 2 ** 30 }))}, decide);
+			while (wait) {
+				polls++;
+				await Bun.sleep(5);
+				wait = ledger.poll(id, decide);
+			}
+			ledger.measure(id, (i + 1) * 100 * 2 ** 20);
+			await Bun.sleep(15);
+			ledger.release(id);
+		}
+		ledger.close();
+		process.stdout.write(JSON.stringify({ polls }));
+	`;
+	const env = { ...process.env, XDG_STATE_HOME: state };
+	const runChild = async (script: string) => {
+		const child = spawn(process.execPath, [config, "-e", script], { env, stdio: ["ignore", "pipe", "pipe"] });
+		let out = "";
+		let err = "";
+		child.stdout.on("data", (d) => (out += d));
+		child.stderr.on("data", (d) => (err += d));
+		const [code] = await once(child, "exit");
+		return { code, out, err };
+	};
+	const [slow, traffic] = await Promise.all([
+		Promise.all(Array.from({ length: 3 }, () => runChild(slowScript))),
+		Promise.all(Array.from({ length: 3 }, () => runChild(busyScript))),
+	]);
+	for (const r of [...slow, ...traffic]) {
+		expect(r.code, r.err).toBe(0);
+		expect(r.err).not.toContain("database is locked");
+	}
+	const windows = slow.map((r) => JSON.parse(r.out) as { calls: number; start: number; end: number });
+	for (const w of windows) expect(w.calls).toBe(1);
+	// Parallel sampling outside BEGIN IMMEDIATE means at least two slow host.memory() intervals overlap.
+	const overlapped = windows.some((a, i) => windows.some((b, j) => i < j && a.start < b.end && b.start < a.end));
+	expect(overlapped).toBe(true);
+	const totalPolls = traffic.reduce((sum, r) => sum + (JSON.parse(r.out) as { polls: number }).polls, 0);
+	expect(totalPolls).toBeGreaterThan(0);
+	seed.release(head);
+	seed.release(running);
+	expect(ids(seed)).toEqual([]);
+}, 15_000);
+
+test("GateDatabase retries transient SQLITE_BUSY and SQLITE_BUSY_SNAPSHOT, but fails loudly on long locks and non-busy errors", async () => {
+	expect(busyBackoff(0, () => 0)).toBe(5);
+	expect(busyBackoff(0, () => 1)).toBe(15);
+	expect(busyBackoff(10, () => 1)).toBe(300);
+
+	class ProbeDb extends GateDatabase {
+		exec<T>(fn: (db: Database) => T): T {
+			return this.run(fn);
+		}
+	}
+	const dir = tempDir();
+	const db = new ProbeDb(join(dir, "probe.sqlite"), 1, "probe", "CREATE TABLE t (x INT)");
+	onTestEnd(async () => db.close());
+
+	// Transient SQLITE_BUSY_SNAPSHOT retries and succeeds.
+	let attempts = 0;
+	expect(
+		db.exec(() => {
+			if (++attempts === 1) throw Object.assign(new Error("database is locked"), { code: "SQLITE_BUSY_SNAPSHOT" });
+			return "ok";
+		}),
+	).toBe("ok");
+	expect(attempts).toBe(2);
+
+	// Non-busy error fails immediately without retrying.
+	let nonBusyAttempts = 0;
+	expect(() =>
+		db.exec(() => {
+			nonBusyAttempts++;
+			throw Object.assign(new Error("constraint failed"), { code: "SQLITE_CONSTRAINT" });
+		}),
+	).toThrow("constraint failed");
+	expect(nonBusyAttempts).toBe(1);
+
+	// Real multi-process transient lock (~700ms > 500ms busy_timeout) succeeds via bounded jittered retry.
+	db.exec((conn) => conn.run("INSERT INTO t VALUES (1)"));
+	const holdScript = `
+		import { Database } from "bun:sqlite";
+		const conn = new Database(${quote(db.path)});
+		conn.run("BEGIN IMMEDIATE");
+		conn.run("INSERT INTO t VALUES (2)");
+		process.stdout.write("locked");
+		const ms = Number(process.argv[1]);
+		if (ms > 0) {
+			await Bun.sleep(ms);
+			conn.run("COMMIT");
+			conn.close();
+		} else {
+			for await (const _ of process.stdin) break;
+			conn.run("ROLLBACK");
+			conn.close();
+		}
+	`;
+	const transient = spawn(process.execPath, [config, "-e", holdScript, "700"], {
+		stdio: ["ignore", "pipe", "inherit"],
+	});
+	await once(transient.stdout, "data");
+	db.exec((conn) => conn.transaction(() => conn.run("INSERT INTO t VALUES (3)")).immediate());
+	await once(transient, "exit");
+	expect(db.exec((conn) => conn.query<{ x: number }, []>("SELECT x FROM t ORDER BY x").all())).toEqual([
+		{ x: 1 },
+		{ x: 2 },
+		{ x: 3 },
+	]);
+
+	// A long lock exceeding the retry budget must NOT be hidden: it fails loudly with SQLITE_BUSY.
+	const stuck = spawn(process.execPath, [config, "-e", holdScript, "0"], { stdio: ["pipe", "pipe", "inherit"] });
+	try {
+		await once(stuck.stdout, "data");
+		expect(() => db.exec((conn) => conn.transaction(() => conn.run("INSERT INTO t VALUES (4)")).immediate())).toThrow(
+			/database is locked/,
+		);
+	} finally {
+		stuck.stdin.end();
+		await once(stuck, "exit");
+	}
+}, 15_000);
+
+test("measure delta-gates redundant RSS writes when PID identity is recorded while preserving quarantine recovery", () => {
+	const said = stderr();
+	const ledger = testLedger();
+	const id = hold(ledger, { cpus: 4 });
+	ledger.measure(id, 1000);
+	expect(ledger.leases()[0]!.currentRssBytes).toBe(1000);
+
+	// Hold an exclusive lock on another connection: a <5% RSS delta takes only a cheap read and never blocks or writes.
+	const blocker = new Database(ledger.path);
+	try {
+		blocker.run("BEGIN IMMEDIATE");
+		blocker.run("UPDATE positions SET last = last");
+		ledger.measure(id, 1040); // +4% < 5% -> skipped without taking write lock
+		ledger.measure(id, 1000); // 0% -> skipped without taking write lock
+		blocker.run("ROLLBACK");
+	} finally {
+		blocker.close();
+	}
+	expect(said).toEqual([]);
+	expect(ledger.leases()[0]!.currentRssBytes).toBe(1000);
+
+	// Cumulative drift >= 5% relative to last written value (1000 -> 1050) writes.
+	ledger.measure(id, 1050);
+	expect(ledger.leases()[0]!.currentRssBytes).toBe(1050);
+
+	// Quarantine/replacement recovery works even when RSS changes 0%.
+	closeSqliteCaches();
+	writeFileSync(ledger.path, "not a database, and long enough to be read as one".repeat(100));
+	const other = testLedger(undefined, stateOf(ledger));
+	expect(ids(other)).toEqual([]);
+	ledger.measure(id, 1050);
+	expect(other.leases()).toMatchObject([{ id, state: "running", cpus: 4, currentRssBytes: 1050 }]);
 });

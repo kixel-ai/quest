@@ -233,7 +233,10 @@ test.each(["heavy", "quick"])(
 		});
 		expect(out.code, out.stderr).toBe(0);
 		expect(requests).toEqual(["prepare", "heavy", "quick", "next"]);
-		expect(out.started).toEqual(["prepare", first, first === "heavy" ? "quick" : "heavy", "next"]);
+		// Once heavy is admitted while only quick remains waiting, next claims the heavy waiter slot immediately.
+		expect(out.started).toEqual(
+			first === "heavy" ? ["prepare", "heavy", "next", "quick"] : ["prepare", "quick", "heavy", "next"],
+		);
 		// 18 workers divided by the two builds' weights of 4 and the quick check's 1.
 		expect(shares.get(first)).toBe(first === "heavy" ? "8" : "2");
 	},
@@ -576,6 +579,48 @@ test.if(posix)("the JS suite cap applies only to an automatic worker budget", as
 	expect((await run(declared)).stdout).toBe("unit | 32\n");
 	expect((await run(declared, { QUEST_WORKERS: "40" })).stdout).toBe("unit | 40\n");
 });
+
+test.if(posix)(
+	"a 1-CPU backfilled quick JS suite does not oversubscribe QUEST_WORKERS when builds are memory-bound",
+	async () => {
+		const files = Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`packages/small/${i}.test.ts`, ""]));
+		const dir = repository({
+			...jsFiles({ "packages/small": { name: "small" } }, {}),
+			...files,
+			"quest.toml":
+				task("prepare", "true", 'phase = "fast"') +
+				task("build", "true", 'memory = "20G"') +
+				task("unit", "echo $QUEST_WORKERS", 'workspace = "js"\nafter = ["prepare"]'),
+		});
+		const ledger = testLedger();
+		// Another build already runs (4 CPUs, 4 GiB), so `build` (4 CPUs, 20 GiB) is not alone and waits on memory
+		// despite 28 free CPUs, while `unit (small)` (1 CPU, 1 GiB, 12 files) backfills ahead of it.
+		const steady = hold(ledger, { cpus: 4, predictedBytes: 4 * 2 ** 30 });
+		thisHost.memory = () => ({ total: 64 * 2 ** 30, available: 10 * 2 ** 30 });
+		let releaseBuild: (() => void) | undefined;
+		try {
+			const out = await run(dir, { XDG_STATE_HOME: stateOf(ledger) }, {}, (command, options) => {
+				if (options!.profileKey === "task:build") {
+					const result = gate(command, options);
+					releaseBuild = () => {
+						thisHost.memory = () => ({ total: 64 * 2 ** 30, available: 64 * 2 ** 30 });
+					};
+					return result;
+				}
+				if (options!.profileKey === "task:unit:small") {
+					return gate(command, options).finally(() => releaseBuild?.());
+				}
+				return gate(command, options);
+			});
+			expect(out.code, out.stderr).toBe(0);
+			expect(out.started).toEqual(["prepare", "unit (small)", "build"]);
+			// Backfilled beside a memory-bound waiting build: stays at its 1-CPU reservation instead of grabbing surplus workers.
+			expect(out.stdout).toBe("unit    | 1\n");
+		} finally {
+			ledger.release(steady);
+		}
+	},
+);
 
 test.if(posix)(
 	"a task gets no more workers than the CPUs it declares, unless the caller sets their count",

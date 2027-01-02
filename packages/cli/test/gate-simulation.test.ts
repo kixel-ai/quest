@@ -97,8 +97,11 @@ test("joint ledger, profile, pressure and admission transitions match a reservat
 					const waiting = queued();
 					const share = [...agents.values()].reduce((sum, at) => sum + 1 - Math.abs(now - at) / PENDING_MS, 0);
 					const freeSlots = Math.max(0, 4 - running().length);
-					const headroom =
-						remaining() - waiting.slice(0, freeSlots).reduce((sum, b) => sum + b.memory, 0) - Math.round(share * need);
+					const queuedMemory = Math.min(
+						Math.max(0, remaining()),
+						waiting.slice(0, freeSlots).reduce((sum, b) => sum + b.memory, 0),
+					);
+					const headroom = remaining() - queuedMemory - Math.round(share * need);
 					const settling = waiting.length > 1 || (waiting.length === 1 && recent());
 					const ready =
 						headroom >= need &&
@@ -389,6 +392,33 @@ test("non-light owners share surplus once per host and PID, but all their leases
 			distinct.map((each) => ({ ...each, light: true, cpus: 1 })),
 		),
 	).toEqual([29]);
+});
+
+test("concurrent same-process admissions do not double-subtract CPUs, and backfilled JS suites stay at 1 worker when a heavy waiter fits without backfills", () => {
+	// Concurrent light + heavy admissions on an 8-CPU host: both already committed `running` leases in SQLite before
+	// `quick`'s admitted() callback runs, while `build` is still in `ready` (state.waiting).
+	const quick = { task: { cpus: null, run: "bun test", workspace: "js" as const }, cpus: 1, weight: 1, backfill: true };
+	const build = { task: { cpus: 4, run: "cargo test", workspace: null }, cpus: 4, weight: 4, backfill: false };
+	const bothRunning = [
+		lease(1, { admittedAt: 0, pid: process.pid, cpus: 1, light: true }),
+		lease(2, { admittedAt: 0, pid: process.pid, cpus: 4 }),
+	];
+	// 8 - 1 (quick) - 4 (build) = 3 surplus -> quick gets 1 + 3 = 4, build gets 4 (total 8 <= 8, never 8 + 4 = 12).
+	expect(
+		leasedWorkers(quick, [quick], [build], 8, { grantedCpus: 1, cpuBudget: 8, backfilled: false, leases: bothRunning }),
+	).toBe(4);
+
+	// 8-CPU host with an external 4-CPU steady build running and a 4-CPU / 20-GiB build waiting on memory:
+	// after the 1-CPU JS backfill starts, only 3 CPUs remain, but without backfills the 4-CPU waiter fits (8 - 4 = 4),
+	// so the backfilled quick JS suite stays at 1 worker instead of taking 4.
+	const memBound = [
+		lease(1, { admittedAt: 0, pid: process.pid + 1, cpus: 4 }),
+		lease(2, { cpus: 4, predictedBytes: 20 * GiB }),
+		lease(3, { admittedAt: 0, pid: process.pid, cpus: 1, light: true, backfilled: true }),
+	];
+	expect(
+		leasedWorkers(quick, [quick], [], 8, { grantedCpus: 1, cpuBudget: 8, backfilled: true, leases: memBound }),
+	).toBe(1);
 });
 
 test("on 24 CPUs that heavy commands fill, light ones wait only for a turn, and heavy ones keep theirs", () => {

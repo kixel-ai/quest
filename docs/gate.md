@@ -274,8 +274,10 @@ anything or joining the queue. It reports `os`, `arch`, `nix` (on PATH outside W
 `pending` agents and `memory` in bytes (`total` usable, `available`, per-agent
 `need`, and `headroom`, which is `available` minus pending agent shares,
 the reservations of queued commands that can start beside the running ones
-(priority waiters plus the FIFO prefix fitting in remaining CPUs), and the part
-of running commands’ reservations they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
+(priority waiters, which still consume free CPUs ahead of normal waiters, the
+FIFO prefix fitting in remaining CPUs and memory, and up to `backfillLimit`
+queued light tasks behind a blocked non-priority head, capped at remaining
+headroom), and the part of running commands’ reservations they have yet to use). The `cpu` object includes the command counts `running` and `queued`, the CPUs they
 reserve, `runningCpu` and `queuedCpu`, the `budget` those are
 held to, `backlog` (true when `runningCpu`, `queuedCpu`, and pending agents'
 decaying CPU reservations reach `budget`, or any command has waited in the queue

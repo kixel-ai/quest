@@ -46,6 +46,8 @@ import {
 	admit,
 	ask,
 	type Batch,
+	canBackfill,
+	demote,
 	enqueue,
 	nextJob,
 	type Outcome,
@@ -524,22 +526,45 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				signals.set(batch, canceller());
 				state = enqueue(state, batch);
 			};
+			let requesting = false;
 			const request = () => {
-				// Asking sizes a batch at once, which decides whether another may ask beside it.
-				for (let next = ask(state); next !== state; next = ask(state)) {
-					const ahead = state.waiting.at(-1);
-					const queued = next.waiting.at(-1)!;
-					state = next;
-					turns.set(queued, Promise.withResolvers());
-					run(queued, ahead && turns.get(ahead)!.promise).catch(fail);
+				if (requesting) return;
+				requesting = true;
+				try {
+					for (let next = ask(state); next !== state; next = ask(state)) {
+						const queued = next.waiting.find((batch) => !state.waiting.includes(batch))!;
+						state = next;
+						turns.set(queued, Promise.withResolvers());
+						run(queued).catch(fail);
+					}
+				} finally {
+					requesting = false;
 				}
+			};
+			const onHeavy = (queued: Batch): Promise<void> | undefined => {
+				const index = state.waiting.indexOf(queued);
+				const ahead =
+					index >= 0
+						? state.waiting
+								.slice(0, index)
+								.filter((batch) => !canBackfill(state, batch))
+								.at(-1)
+						: undefined;
+				const next = demote(state, queued);
+				if (next !== state) {
+					state = next;
+					// When demoted asynchronously after request() has returned, schedule request() on a microtask
+					// so an unblocked heavy batch finishes its synchronous ledger enqueue before the next light batch asks.
+					if (!requesting) queueMicrotask(request);
+				}
+				return ahead && turns.get(ahead)?.promise;
 			};
 			const asked = (queued: Batch) => {
 				turns.get(queued)?.resolve();
 				turns.delete(queued);
 			};
 			/** Gate `queued` in this process, then record how it ended. */
-			const run = async (queued: Batch, turn?: Promise<void>): Promise<void> => {
+			const run = async (queued: Batch): Promise<void> => {
 				const { units: batch, task } = queued;
 
 				const first = batch[0]!;
@@ -550,7 +575,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					queued,
 					signals.get(queued)!,
 					workers,
-					turn,
+					() => onHeavy(queued),
 					() => {
 						asked(queued);
 						state = admit(state, queued);
