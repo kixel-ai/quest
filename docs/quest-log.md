@@ -340,7 +340,7 @@ one a newer Quest's rule reports on a long-lived `release` branch, prints as a
 `warning:` on stderr and exits 0. A finding counts as the PR's once the PR edits
 the entry or line it points at. This covers the quest tree, the skill stubs,
 root instructions, and `quest.toml`; without `--base`, `quest check` fails on
-every finding.
+every finding except a missing stub beside others.
 
 It also checks the PR's own quest, whose findings always fail. When the branch is a quest's path without `.md` (an epic's is
 `quest/<path>/README`) and that quest exists at the merge base, the diff must
@@ -430,7 +430,10 @@ or `unverified` when it links no PR or GitHub does not show the link. A merged P
 may only mention the issue, so read it before closing anything.
 
 `quest check` reports missing or invalid skill stubs. Valid stubs from other
-versions pass. With stubs installed, the check fails if neither root
+versions pass. A stub missing from a directory that holds others is only a
+warning without `--base`, so upgrading to a release that adds a skill fails no
+repository that has not rerun `quest init`. With `--base`, deleting one fails.
+With stubs installed, the check fails if neither root
 `AGENTS.md` nor `CLAUDE.md` has a line starting with `Quests: ` or naming
 `` `quest context` ``. Without stubs, a repository with `quest/README.md` or
 `quest.toml` gets a warning for the same omission, so a tree preserved by

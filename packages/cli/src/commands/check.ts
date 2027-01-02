@@ -29,8 +29,9 @@ export function registerCheck(cli: Cli): void {
 				"--issues also reads GitHub for open issues labeled quest that no quest here mentions, and prints each one's " +
 				"URL, the PRs it links with their state, and title, tab-separated. It changes nothing, and what it lists fails " +
 				"no check. Fast-forward the checkout first.\n\n" +
-				"Warnings do not fail the check. They flag tasks that request caching but cannot use it, and a " +
-				"missing Quest reference in root instructions when a tree or manifest remains without skill stubs.\n\n" +
+				"Warnings do not fail the check. They flag tasks that request caching but cannot use it, a " +
+				"missing Quest reference in root instructions when a tree or manifest remains without skill stubs, and, " +
+				"without --base, a stub missing beside others, as after an upgrade that adds a skill.\n\n" +
 				"Prints the document count when nothing fails, and each finding on stderr. Exits 0 when the tree is " +
 				"sound or --base finds only older mistakes, 1 on any other finding or failure, and 2 for invalid " +
 				"arguments.\n\n" +
@@ -74,18 +75,28 @@ export function registerCheck(cli: Cli): void {
 				const warning = referenceWarning(checkout(root()));
 				if (warning) warn(warning);
 			}
+			/** The stubs a bare check cannot tell were deleted rather than added by a newer Quest, so an upgrade fails no tree. */
+			const absent: string[] = [];
+			const stubs = (repo: ReturnType<typeof checkout>): string[] => {
+				const found = stubFindings(repo);
+				// The merge base lacks a new skill's stub too, so only a deletion is introduced there.
+				if (options.base !== undefined) return [...found.errors, ...found.absent];
+				absent.push(...found.absent);
+				return found.errors;
+			};
 			const { introduced, existing } = checkTree(
 				root(),
 				warn,
 				({ checkout, read }) => [
 					// Only a tree that uses Quest has stubs, which the merge base may not yet.
-					...(options.stubs && own && referenced(checkout) ? stubFindings(checkout) : []),
+					...(options.stubs && own && referenced(checkout) ? stubs(checkout) : []),
 					...(options.stubs && manifest ? manifestProblems(read) : []),
 					...(options.stubs && manifest ? referenceFindings(checkout) : []),
 				],
 				options,
 			);
 			for (const finding of existing) warn(`${PREEXISTING} ${options.base}: ${finding}`);
+			for (const finding of absent) warn(`warning: ${finding}`);
 			for (const finding of introduced) warn(finding);
 			if (options.stubs && manifest) for (const warning of manifestWarnings(workingTree(root()))) warn(warning);
 			if (introduced.length > 0) outcome.code = 1;

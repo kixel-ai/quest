@@ -244,8 +244,16 @@ export function referenceWarning(repo: Checkout): string | null {
 	return hasQuestFiles(repo) && !referenced(repo) && !hasStubs(repo) ? `warning: ${MISSING_REFERENCE}` : null;
 }
 
+/** Problems with a repository's skill stubs, one line each. */
+export interface StubFindings {
+	/** Invalid stubs, and every stub of a skill directory that holds none. */
+	errors: string[];
+	/** Stubs missing beside others in a directory: a release newer than the last `quest init` added the skill, or someone deleted it. */
+	absent: string[];
+}
+
 /** Missing or invalid skill stubs. Only an explicit init refreshes valid stubs. */
-export function stubFindings(repo: Checkout): string[] {
+export function stubFindings(repo: Checkout): StubFindings {
 	const refused: InitRefused[] = [];
 	let changes: ReturnType<typeof planInit> = [];
 	try {
@@ -259,11 +267,14 @@ export function stubFindings(repo: Checkout): string[] {
 		.filter(({ path }) => SKILL_DIRS.some((dir) => path === dir || path.startsWith(`${dir}/`)))
 		.map(({ message }) => message);
 	// planInit validates existing stubs. A planned deletion may be a newer release's skill.
-	const missing = changes
-		.filter(
-			({ path, content }) =>
-				content !== null && SKILL_DIRS.some((dir) => path.startsWith(`${dir}/`)) && repo.stat(path) === null,
-		)
-		.map(({ path }) => `${path}: is missing; use an up-to-date Quest to run \`quest init\` and review the changes`);
-	return [...new Set([...invalid, ...missing])];
+	const missing = (dir: string) =>
+		changes
+			.filter(({ path, content }) => content !== null && path.startsWith(`${dir}/`) && repo.stat(path) === null)
+			.map(({ path }) => `${path}: is missing; use an up-to-date Quest to run \`quest init\` and review the changes`);
+	// A skill with a stub, even an edited one, is planned as no new file.
+	const empty = (dir: string) => missing(dir).length === SKILLS.length;
+	return {
+		errors: [...new Set([...invalid, ...SKILL_DIRS.filter(empty).flatMap(missing)])],
+		absent: SKILL_DIRS.filter((dir) => !empty(dir)).flatMap(missing),
+	};
 }
