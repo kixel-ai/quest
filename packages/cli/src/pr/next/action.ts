@@ -7,7 +7,7 @@ import { ARMS } from "@kixel-ai/quest-core/record";
 import { checkedWait, gate } from "@kixel-ai/quest-core/unblocked";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { model } from "../../review/models";
-import { fleet, twoSeats } from "../fleet";
+import { assignment, fleet, twoSeats } from "../fleet";
 
 /** What a coordinator can do, in the order `quest next` lists them. */
 export const ACTIONS = [
@@ -95,6 +95,8 @@ const dispatches = [
 	s.object({
 		action: s.literal("dispatch_iterate"),
 		...common,
+		role: s.enum(QUEST_ROLES),
+		writer: s.optional(assignment),
 		...routed,
 		/** The level `quest review` runs at for the whole PR, used to check host reviewer readiness. */
 		reviewSize: s.enum(SIZES),

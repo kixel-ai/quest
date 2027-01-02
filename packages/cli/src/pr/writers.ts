@@ -17,8 +17,17 @@ export function iterateWriters(
 ): { arm: Arm | null; cohort: string | null; models: readonly Model[] } {
 	const { advice, draws, writers } = ladders();
 	if (role === "advice") return { arm: null, cohort: null, models: advice[size] };
+	return codeIterate(writers[size], writer, draws.writer);
+}
+
+/** Attribute a code iterate to the PR's active arm only on a participating host. */
+export function codeIterate(
+	models: readonly Model[],
+	writer: Pick<PullWriterState, "arm" | "cohort"> | null,
+	drawsWriter: boolean,
+) {
 	const { arm = null, cohort = null } = writer ?? {};
-	const entry = !draws.writer || arm === null || cohort === null ? null : armEntry(arm, cohort);
-	if (entry === null || typeof entry === "string") return { arm: null, cohort: null, models: writers[size] };
-	return { arm, cohort, models: writers[size] };
+	if (!drawsWriter || !arm || !cohort || typeof armEntry(arm, cohort) === "string")
+		return { arm: null, cohort: null, models };
+	return { arm, cohort, models };
 }

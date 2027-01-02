@@ -3,6 +3,7 @@ import { Refusal } from "@kixel-ai/quest-core/errors";
 import type { LandingReceipt } from "@kixel-ai/quest-core/forge";
 import { PLANNING } from "@kixel-ai/quest-core/pr-policy";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
+import { model } from "../../review/models";
 import { git } from "../../sys/git";
 import type { Target } from "../claims";
 import { type Pools, type ProbedHost, placements } from "../fleet";
@@ -10,6 +11,7 @@ import { NotOpen } from "../hold-lock";
 import { loopGuard } from "../loop";
 import { dispatchAction, type NextAction, nextAction, reason } from "./action";
 import { type Exclude, InvalidExclude } from "./exclude";
+import { withRoutes } from "./route";
 
 export const applyOutput = s.object({
 	applied: s.array(
@@ -30,6 +32,7 @@ export const applyOutput = s.object({
 			item: dispatchAction,
 			host: s.string(),
 			entry: s.whole,
+			model,
 			routeCommand: s.string(),
 			/** This review may only run `quest review` there: no edit, build, or repository check. */
 			readOnly: s.optional(s.literal(true)),
@@ -128,7 +131,7 @@ function askAboutPark(
 	why: string,
 	afk: boolean,
 ): NextAction {
-	const { size, reviewSize, arm, cohort, models, fleet, twoSeats, ...common } = item;
+	const { size, reviewSize, role, writer, arm, cohort, models, fleet, twoSeats, ...common } = item;
 	return {
 		...common,
 		action: "ask_human",
@@ -174,8 +177,9 @@ export async function applyActions(
 	next: for (const [index, action] of actions.entries()) {
 		const target = action.pr ?? action.quest!;
 		let item: NextAction;
+		let routes: ReturnType<typeof rank>["routes"];
 		try {
-			item = rank(action);
+			({ item, routes } = rank(action));
 		} catch (error) {
 			report.errors.push({ stage: "plan", target, code: "failed", message: message(error) });
 			report.remaining.push(action);
@@ -228,13 +232,17 @@ export async function applyActions(
 						stage = "loop";
 						continue;
 					}
-					const { entry, routeCommand, readOnly } = placement;
+					const { entry, model, routeCommand, readOnly } = placement;
+					const route = routes.get(host)!;
+					const models = withRoutes(item.action, item.size, route);
+					models[entry]!.routeCommand = routeCommand;
 					count(host);
 					report.applied.push({ stage, target, host });
 					report.dispatches.push({
-						item,
+						item: { ...item, arm: route.arm, cohort: route.cohort, models },
 						host,
 						entry,
+						model,
 						routeCommand,
 						...(readOnly && { readOnly }),
 						...(lease !== null && { env: { QUEST_GATE_ADMIT_LEASE: lease } }),

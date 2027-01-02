@@ -7,7 +7,7 @@ import { SIZES, type Size } from "@kixel-ai/quest-core/doc";
 import { type Infer, parse, type Schema, s } from "@kixel-ai/quest-protocol/schema";
 import { configDirectory, readObject } from "../sys/user-config";
 import { HARNESSES, REVIEW_HARNESSES } from "./harness";
-import type { Ladder, ReviewModel } from "./models";
+import type { Ladder, Model, ReviewModel } from "./models";
 import { modelKey } from "./roles";
 
 /** The efforts a config may name: never `max`, which costs as much as a stronger model without matching it. */
@@ -40,33 +40,39 @@ const starting = s.refine(
 	},
 );
 
-const seated = s.refine(
-	s.object({
-		seats: s.integer({ min: 1, max: 2 }),
-		// Seats are told apart by harness: a contributor's security finding is settled only by the harness that raised it.
-		models: s.array(entry(REVIEW_HARNESSES), { min: 1, unique: ({ harness }) => harness }),
-	}),
-	({ seats, models }, at) => {
-		if (models.length < seats) at.fail(`holds fewer than ${seats} models, one per seat`, "models");
-		// A gateway can serve one model to two harnesses, which would seat a single opinion twice.
-		if (new Set(models.map(({ model }) => modelKey(model))).size < models.length)
-			at.fail("lists one model under two harnesses", "models");
-	},
-);
+const reviewList = s.object({
+	seats: s.integer({ min: 1, max: 2 }),
+	// Seats are told apart by harness: a contributor's security finding is settled only by the harness that raised it.
+	models: s.array(entry(REVIEW_HARNESSES), { min: 1, unique: ({ harness }) => harness }),
+});
+
+const seated = s.refine(reviewList, ({ seats, models }, at) => {
+	if (models.length < seats) at.fail(`holds fewer than ${seats} models, one per seat`, "models");
+	// A gateway can serve one model to two harnesses, which would seat a single opinion twice.
+	if (new Set(models.map(({ model }) => modelKey(model))).size < models.length)
+		at.fail("lists one model under two harnesses", "models");
+});
 
 const bySize = <T>(ladder: Schema<T>) => s.record(s.enum(SIZES), ladder);
 
-/** Review ladders by size, as the config and `quest admit --probe` hold them. */
+/** Resolved probes and config files share the same constraints on model IDs and split weights. */
+export const writerLadders: Schema<Partial<Record<Size, readonly Model[]>>> = bySize(ranked);
+export const startLadders = bySize(starting);
+
+/** A snapshot can report too few reviewers. Ranking excludes that host only at the affected level. */
+export const probedReviews = bySize(reviewList);
+
+/** Local configuration must fill every configured seat. */
 export const reviewLadders: Schema<Partial<Record<Size, Ladder<ReviewModel>>>> = bySize(seated);
 
 /** What the config file holds. A size it leaves out keeps its built-in ladder. */
 const modelsConfig = s.object({
 	/** The models that write code, best first. */
-	writers: s.optional(bySize(ranked)),
+	writers: s.optional(writerLadders),
 	/** How a size's quests split between starting writers. Iterates and fallbacks still follow `writers`. */
-	writerStarts: s.optional(bySize(starting)),
+	writerStarts: s.optional(startLadders),
 	/** The models that run advice quests and second opinions, best first. */
-	advice: s.optional(bySize(ranked)),
+	advice: s.optional(writerLadders),
 	/** The reviewers, in the order they fill the seats. */
 	reviews: s.optional(reviewLadders),
 	/** Enable built-in A/Bs on unmodified ladders. Defaults to whether telemetry ingest is configured. */

@@ -1,18 +1,22 @@
 // `quest next --hosts`: which hosts can take each dispatch, best first. The caller supplies every host, by a name `ssh`
 // reaches, so placement rules stay with it.
 import { execFile } from "node:child_process";
-import { hostsNamed, SIZES, type Size, unmetHosts } from "@kixel-ai/quest-core/doc";
+import { hostsNamed, QUEST_ROLES, SIZES, type Size, unmetHosts } from "@kixel-ai/quest-core/doc";
 import { InputError } from "@kixel-ai/quest-core/forge";
 import { ARMS, type Arm, type PassedReason, type Routing } from "@kixel-ai/quest-core/record";
 import { type Infer, parse, s } from "@kixel-ai/quest-protocol/schema";
 import { admission, processAdmission } from "../ci/admission";
 import { COMMAND_CPUS } from "../ci/gate";
-import { type HostProbe, hostProbe } from "../ci/probe";
-import { DEFAULT_SIZE, type Model, model, REVIEWS } from "../review/models";
+import { type HostProbe, hostProbe, probeLadders } from "../ci/probe";
+import { DEFAULT_SIZE, type Model, model, REVIEWS, startWriters } from "../review/models";
 import { programEnvironment, requireProgram } from "../sys/program";
 import { canonicalModel } from "../telemetry/models-record";
 import type { NextAction, RoutedModel } from "./next/action";
 import { type RoutedAction, routeWork, withRoutes } from "./next/route";
+import { codeIterate } from "./writers";
+
+/** The original PR assignment, even when the coordinator itself opts out of writer experiments. */
+export const assignment = s.object({ arm: s.enum(ARMS), cohort: s.string() });
 
 /** Why a dispatch's review seats two whatever its size. */
 export const twoSeats = s.object({
@@ -23,16 +27,23 @@ export const twoSeats = s.object({
 });
 export type TwoSeats = Infer<typeof twoSeats>;
 
+const routingInputs = s.object({
+	quest: s.optional(s.nullable(s.string())),
+	role: s.optional(s.enum(QUEST_ROLES)),
+	cleared: s.optional(s.boolean),
+	writer: s.optional(assignment),
+});
+
 /** What ranking reads of an action: any `quest next` action is one. */
 type Placed = { needsEdits?: boolean; reviewSize?: Size; twoSeats?: TwoSeats } & (
-	| {
+	| (Infer<typeof routingInputs> & {
 			action: RoutedAction;
 			hosts: Infer<typeof hostsNamed> | null;
 			size: Size;
 			arm: Arm | null;
 			cohort: string | null;
 			models: RoutedModel[];
-	  }
+	  })
 	| { action: Exclude<NextAction["action"], RoutedAction>; hosts: Infer<typeof hostsNamed> | null }
 );
 
@@ -53,8 +64,9 @@ const rankedHost = s.object({
 	ready: s.nullable(s.boolean),
 	/** Committed CPUs over its budget, counting actions ranked earlier; null when its probe failed. */
 	load: s.nullable(s.number()),
-	/** The index in `models` of the first entry that runs there. */
+	/** Zero-based depth on this host's own ladder. */
 	entry: s.whole,
+	model,
 	/** That entry's routing command, with each entry above it passed over. */
 	routeCommand: s.string(),
 	/** Why its probe failed, which leaves everything about it unknown. */
@@ -185,6 +197,7 @@ const rankInput = s.object({
 		s.object({ host: s.string(), probe: s.nullable(s.unknown), error: s.optional(s.nullable(s.string())) }),
 	),
 	work: s.object({
+		...routingInputs.shape,
 		action: s.enum(["dispatch_start", "dispatch_iterate", "dispatch_review"]),
 		size: s.enum(SIZES),
 		models: s.array(s.object({ ...model.shape, routeCommand: s.ignored() })),
@@ -212,26 +225,14 @@ export function rankWork(input: string): Fleet {
 		throw new InputError(error instanceof Error ? error.message : String(error));
 	}
 	if (new Set(probes.map(({ host }) => host)).size !== probes.length) throw new InputError("give each host once");
-	const {
-		action,
-		size,
-		models,
-		hosts = null,
-		arm = null,
-		cohort = null,
-		needsEdits,
-		reviewSize,
-		twoSeats,
-	} = given.work;
+	const { action, size, models, hosts = null, arm = null, cohort = null, ...inputs } = given.work;
 	const work = {
+		...inputs,
 		action,
 		size,
 		hosts,
 		arm,
 		cohort,
-		needsEdits,
-		...(reviewSize && { reviewSize }),
-		...(twoSeats && { twoSeats }),
 		models: withRoutes(action, size, { arm, cohort, models }),
 	};
 	if (!given.readOnlyReview) return rankFleet([work], probes)[0]!.fleet!;
@@ -251,7 +252,8 @@ function readable(value: unknown): HostProbe {
 		[probe.ready, probe.nix].every((each) => typeof each === "boolean") &&
 		[probe.os, probe.arch].every((each) => typeof each === "string");
 	if (!sound) throw new Error("its quest printed an unreadable snapshot; upgrade quest there");
-	return probe;
+	// A remote model ID reaches an unquoted route command. Parse the ladders even on otherwise readable hosts.
+	return { ...probe, ...parse(probeLadders, value, "probe", { strict: false }) };
 }
 
 /** One host's parsed quota reading for a model, safe on caller-supplied `admit --rank` probes. */
@@ -381,18 +383,39 @@ const committed = ({ cpu, pending }: HostProbe) => cpu.runningCpu + cpu.queuedCp
 
 type Candidate = { host: string; probe: HostProbe | null; error: string | null };
 
+type Dispatch = Extract<Placed, { action: RoutedAction }>;
+type Route = Pick<Dispatch, "arm" | "cohort"> & { models: readonly Model[] };
+
+/** Older hosts have no writer ladders. Keep the coordinator's exact order and attribution for those hosts. */
+function hostRoute(item: Dispatch, probe: HostProbe): Route {
+	const { action, size, role, quest, cleared, writer } = item;
+	if (action === "dispatch_review")
+		return { models: probe.reviews?.[size]?.models ?? item.models, arm: null, cohort: null };
+	if (role === "advice") {
+		const models = probe.advice?.[size];
+		return models ? { models, arm: null, cohort: null } : item;
+	}
+	const writers = probe.writers?.[size];
+	if (!writers) return item;
+	const draws = probe.drawsWriter === true;
+	return action === "dispatch_start"
+		? startWriters(size, quest ?? null, writers, probe.writerStarts?.[size], draws && !cleared)
+		: codeIterate(writers, writer ?? item, draws);
+}
+
 /**
  * `item`'s ranked host and picked model on this candidate, or why it cannot go there. A review from `--review-hosts`
  * says in `review` whether the host may build too. It skips the quest's hosts, and is read-only unless they are met.
  */
 function place(
-	item: Extract<Placed, { action: RoutedAction }>,
+	item: Dispatch,
 	{ host, probe, error }: Candidate,
 	review: { builds: boolean } | null,
 	quota: Quota,
-): { ranked: RankedHost; quota: QuotaReading | null } | string {
+): { ranked: RankedHost; route: Route; quota: QuotaReading | null } | string {
 	const { os = [], arch = [], nix = false } = item.hosts ?? {};
-	if (!item.models.length) return "no model entries to run";
+	const route = probe === null ? item : hostRoute(item, probe);
+	if (!route.models.length) return "no model entries to run";
 	const pinned = os.length > 0 || arch.length > 0 || nix;
 	const unmet = probe === null ? null : unmetHosts({ os, arch, nix }, probe);
 	const unfit = unmet !== null || (probe === null && pinned);
@@ -400,8 +423,12 @@ function place(
 		review !== null && (item.twoSeats?.contributor || !review.builds || unfit) ? { readOnly: true as const } : {};
 	if (probe === null) {
 		if (pinned && review === null) return `unknown whether it meets the quest's hosts: ${error}`;
-		const routeCommand = item.models[0]!.routeCommand;
-		return { ranked: { host, ready: null, load: null, entry: 0, routeCommand, error, ...readOnly }, quota: null };
+		const { routeCommand, ...model } = item.models[0]!;
+		return {
+			ranked: { host, ready: null, load: null, entry: 0, model, routeCommand, error, ...readOnly },
+			route,
+			quota: null,
+		};
 	}
 	if (unmet !== null && review === null) return unmet;
 	// An iterate's size is the work left, while its review covers the whole PR.
@@ -409,15 +436,17 @@ function place(
 	const broken = unreviewable({ host, probe }, level, item.twoSeats, quota);
 	if (broken !== null) return broken;
 	const passed: Routing["passed"] = [];
-	for (const { harness, model, effort } of item.models) {
+	for (const { harness, model, effort } of route.models) {
 		const reason = passedOver({ host, probe }, { harness, model, effort }, quota);
 		if (reason === null) break;
 		passed.push({ harness, model, effort, reason });
 	}
-	const picked = item.models[passed.length];
+	const picked = route.models[passed.length];
 	if (picked === undefined)
 		return `no entry can run: ${passed.map((each) => `${each.harness} ${each.reason}`).join(", ")}`;
+	const { harness, model, effort } = picked;
 	return {
+		route,
 		ranked: {
 			host,
 			// committed(probe) charges pending * COMMAND_CPUS, while probe.ready uses decaying pending shares.
@@ -425,7 +454,12 @@ function place(
 			ready: probe.ready && committed(probe) < probe.cpu.budget,
 			load: Math.round((committed(probe) / probe.cpu.budget) * 1000) / 1000,
 			entry: passed.length,
-			routeCommand: routeWork(picked, item, passed),
+			model: { harness, model, effort },
+			routeCommand: routeWork(
+				picked,
+				{ action: item.action, size: item.size, arm: route.arm, cohort: route.cohort },
+				passed,
+			),
 			error: null,
 			...readOnly,
 		},
@@ -448,7 +482,7 @@ export function rankFleet<T extends Placed>(
 ): (T & { fleet?: Fleet })[] {
 	const { rank, count } = placements(probes, pools);
 	return actions.map((item) => {
-		const ranked = rank(item);
+		const { item: ranked } = rank(item);
 		const first = ranked.fleet?.ranked[0];
 		if (first) count(first.host);
 		return ranked;
@@ -468,17 +502,19 @@ export function placements(probes: readonly ProbedHost[], pools: Pools | null = 
 			if (at === undefined) throw new Error(`${host} was not probed`);
 			return at;
 		});
-	function rank<T extends Placed>(item: T): T & { fleet?: Fleet } {
-		if (!("models" in item)) return item;
+	function rank<T extends Placed>(item: T): { item: T & { fleet?: Fleet }; routes: Map<string, Route> } {
+		const routes = new Map<string, Route>();
+		if (!("models" in item)) return { item, routes };
 		const reviewing = pools !== null && readOnlyReview(item);
 		// Only `--review-hosts` was given, which says nothing about where anything else may run.
-		if (pools !== null && !reviewing && pools.hosts.length === 0) return item as T;
+		if (pools !== null && !reviewing && pools.hosts.length === 0) return { item: item as T, routes };
 		const candidates = pools === null ? state : among(reviewing ? pools.reviewHosts : pools.hosts);
 		const excluded: Fleet["excluded"] = [];
 		const placed = candidates.flatMap((at) => {
 			const review = reviewing ? { builds: pools.hosts.includes(at.host) } : null;
 			const found = place(item, at, review, shared);
 			if (typeof found !== "string") {
+				routes.set(at.host, found.route);
 				return [{ at, ...found }];
 			}
 			excluded.push({ host: at.host, why: found });
@@ -514,7 +550,7 @@ export function placements(probes: readonly ProbedHost[], pools: Pools | null = 
 				b.primary - a.primary ||
 				b.secondary - a.secondary,
 		);
-		return { ...item, fleet: { ranked: fits.map(({ ranked }) => ranked), excluded } };
+		return { item: { ...item, fleet: { ranked: fits.map(({ ranked }) => ranked), excluded } }, routes };
 	}
 	function count(host: string) {
 		const at = state.find((candidate) => candidate.host === host);

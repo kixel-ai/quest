@@ -135,17 +135,19 @@ export function plan(facts: NextFacts): NextAction[] {
 			// `classify` sends only a PR whose status was read to an iterate.
 			const sized = iterateSize(reasons, { status: status!, recorded: state.recorded }, docSize);
 			const reviewSize = prReviewSize(pull.body, docSize, state.recorded?.progress ?? null);
-			const { arm, cohort, models } = iterateWriters(
-				sized,
-				state.recorded?.writers ?? null,
-				doc ? questRole(doc) : "code",
-			);
+			const role = doc ? questRole(doc) : "code";
+			const writer = state.recorded?.writers;
+			const { arm, cohort, models } = iterateWriters(sized, writer ?? null, role);
 			return [
 				{
 					...item,
 					action,
 					size: sized,
 					reviewSize,
+					role,
+					...(role === "code" &&
+						writer?.arm &&
+						writer.cohort && { writer: { arm: writer.arm, cohort: writer.cohort } }),
 					arm,
 					cohort,
 					models: withRoutes(action, sized, { arm, cohort, models }),

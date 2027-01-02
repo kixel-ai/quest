@@ -37,7 +37,7 @@ import {
 import type { Lease } from "../src/ci/lease-ledger";
 import { hostProbeOutput } from "../src/ci/probe";
 import { main } from "../src/main";
-import { REVIEWS } from "../src/review/models";
+import { ADVICE, REVIEWS, WRITERS } from "../src/review/models";
 import { scopeMemory, stopScope } from "../src/sys/supervise";
 import { described, tempDir } from "./fixture";
 import {
@@ -967,7 +967,9 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 	stubEnv("PATH", state);
 	const reviews = { M: { seats: 1, models: [{ harness: "claude", model: "claude-fable-5-2", effort: "high" }] } };
 	const models = join(state, "models.json");
-	writeFileSync(models, JSON.stringify({ reviews }));
+	const writers = { S: reviews.M.models };
+	const writerStarts = { S: [{ ...reviews.M.models[0], percent: 100 }] };
+	writeFileSync(models, JSON.stringify({ reviews, writers, writerStarts, experiments: true }));
 	stubEnv("QUEST_MODELS_FILE", models);
 	const runProbe = async (...args: string[]) => {
 		const output: string[] = [];
@@ -988,6 +990,10 @@ test("admit --probe prints capacity without reserving, and excludes --try", asyn
 		pending: expect.any(Number),
 		cpu: { budget: expect.any(Number) },
 		reviews: { ...REVIEWS, ...reviews },
+		writers: { ...WRITERS, ...writers },
+		writerStarts,
+		advice: ADVICE,
+		drawsWriter: false,
 	});
 	expect(plain.json.quota).toBeUndefined();
 	const missing = { state: "missing", error: expect.stringContaining("is not installed") };

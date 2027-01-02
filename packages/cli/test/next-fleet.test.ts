@@ -2,6 +2,9 @@
 
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { Size } from "@kixel-ai/quest-core/doc";
+import * as experiments from "@kixel-ai/quest-core/experiments";
+import { parse, s } from "@kixel-ai/quest-protocol/schema";
+import { hostProbeOutput } from "../src/ci/probe";
 import { hostList } from "../src/commands/arguments";
 import { type ProbedHost, probeFleet, rankFleet, rankWork } from "../src/pr/fleet";
 import { type NextAction, nextAction } from "../src/pr/next/action";
@@ -1008,4 +1011,156 @@ test("dispatch_iterate checks host reviewers at the PR's non-lowering reviewSize
 	]);
 	expect(absentIter).toMatchObject({ action: "dispatch_iterate", size: "XS", reviewSize: "M" });
 	expect(absentIter!.fleet!.ranked.map(({ host }) => host)).toEqual(["two"]);
+});
+
+test("a Mac offering only Codex and Claude never receives the coordinator's Antigravity lead", () => {
+	const [start] = starts(tree({ "a.md": "" }, "S"));
+	const codex = { harness: "codex", model: "gpt-6.3-astra", effort: "high" } as const;
+	const claude = { harness: "claude", model: "claude-opus-5-6", effort: "high" } as const;
+	const work = { ...start!, models: [{ harness: "agy", model: "gemini-4-neon", effort: "high" }] };
+	const mac = probed("mac", { os: "macos", writers: { S: [codex, claude] }, drawsWriter: false });
+	const { ranked } = rankWork(JSON.stringify({ hosts: [mac], work }));
+	expect(ranked[0]?.routeCommand).toBe(
+		"quest records route --size S --harness codex --model gpt-6.3-astra --effort high --role implementing",
+	);
+	expect(ranked[0]).toMatchObject({ entry: 0, model: codex });
+});
+
+test("old snapshots keep coordinator routes and pre-upgrade readers ignore new probe fields", () => {
+	const [start] = starts(tree({ "a.md": "" }));
+	const old = probed("old");
+	const remote = { harness: "codex", model: "remote", effort: "high" } as const;
+	const snapshot = described(hostProbeOutput, {
+		...old.probe!,
+		writers: { S: [remote] },
+		writerStarts: {},
+		advice: models.ADVICE,
+		drawsWriter: false,
+	});
+	// Older coordinators read just the fields they know, without rejecting unknown fields.
+	const { writers, writerStarts, advice, drawsWriter, ...legacy } = hostProbeOutput.shape;
+	const read = parse(s.object(legacy), JSON.parse(JSON.stringify(snapshot)), "legacy probe", { strict: false });
+	expect(read).toEqual(old.probe!);
+	const hosts = [
+		old,
+		{ host: "new", probe: snapshot, error: null },
+		{ host: "down", probe: null, error: "down" },
+	] as const;
+	const [item] = rankFleet([start!], hosts);
+	const { routeCommand, ...model } = start!.models[0]!;
+	expect(item!.models).toEqual(start!.models);
+	expect(item!.fleet!.ranked).toMatchObject([
+		{ host: "old", model, entry: 0, routeCommand },
+		{ host: "new", model: remote, entry: 0 },
+		{ host: "down", model, entry: 0, routeCommand },
+	]);
+	expect(rankWork(JSON.stringify({ hosts, work: start }))).toEqual(item!.fleet!);
+});
+
+test("rank validates remote commands and split weights before placement", () => {
+	const [work] = starts(tree({ "a.md": "" }));
+	const entry = { harness: "codex", model: "bad name", effort: "high" };
+	for (const invalid of [
+		{ writers: { S: [entry] } },
+		{ advice: { S: [entry] } },
+		{ reviews: { S: { seats: 1, models: [entry] } } },
+		{ writerStarts: { S: [{ ...entry, model: "ok", percent: 99 }] } },
+		{ drawsWriter: "false" },
+	]) {
+		const probe = { ...probed("remote").probe, ...invalid };
+		expect(() => rankWork(JSON.stringify({ hosts: [{ host: "remote", probe }], work }))).toThrow("probe");
+	}
+});
+
+test("rank hashes the quest on each host's split and skips only entries in that order", () => {
+	const first = { harness: "codex", model: "split", effort: "high" } as const;
+	const second = { harness: "claude", model: "other", effort: "medium" } as const;
+	const remote = {
+		writers: { S: [second, first] },
+		writerStarts: {
+			S: [
+				{ ...first, percent: 50 },
+				{ ...second, percent: 50 },
+			],
+		},
+	};
+	const hosts = [probed("limited", { ...remote, quota: { codex: percent(0) } }), probed("free", remote)];
+	const rank = (quest: string) =>
+		rankWork(
+			JSON.stringify({
+				hosts,
+				work: { action: "dispatch_start", size: "S", quest, models: models.WRITERS.S },
+			}),
+		).ranked;
+	expect(rank("quest/m0/c.md")).toMatchObject([
+		{ host: "free", entry: 0, model: first },
+		{
+			host: "limited",
+			entry: 1,
+			model: second,
+			routeCommand: expect.stringMatching(/ --passed codex\/split\/high=limited$/),
+		},
+	]);
+	expect(rank("quest/m0/a.md").map(({ model }) => model)).toEqual([second, second]);
+});
+
+test("advice survives planning on starts and iterates, and reviews use the remote review ladder", () => {
+	const advice = { harness: "codex", model: "adviser", effort: "medium" } as const;
+	const reviewer = { harness: "agy", model: "reviewer", effort: "high" } as const;
+	const docs = tree({ "a.md": "\n## Role\n\n- advice\n" });
+	const [iterate] = plan(facts({ docs, pulls: [pull({ branch: "quest/m0/a", mergeable: "conflicting" })] }));
+	const [review] = plan(facts({ pulls: [pull({ reviewRecord: null, body: "## Models\n\n- Size: S" })] }));
+	const hosts = [
+		probed("remote", {
+			advice: { S: [advice], XS: [advice] },
+			reviews: { S: { seats: 1, models: [reviewer] } },
+		}),
+	];
+	for (const work of [...starts(docs), iterate!, review!]) {
+		const { ranked } = rankWork(JSON.stringify({ hosts, work }));
+		if (work.action !== "dispatch_review") expect(work).toMatchObject({ role: "advice" });
+		expect(ranked[0]).toMatchObject({ entry: 0, model: work.action === "dispatch_review" ? reviewer : advice });
+	}
+});
+
+test("writer attribution follows the dispatch host, including opted-out coordinators and cleared starts", () => {
+	const [start] = starts(tree({ "a.md": "" }));
+	const experiment: experiments.Experiment<"A" | "B"> = {
+		id: "s-test",
+		question: "lead",
+		surface: "writer",
+		sizes: ["S"],
+		control: "A",
+		hashPrefix: "s-test",
+		start: "2026-12-25",
+		arms: [
+			{ arm: "A", share: 128, label: "first" },
+			{ arm: "B", share: 128, label: "second" },
+		],
+	};
+	spyOn(experiments, "writerCohort").mockReturnValue(experiment);
+	const [a, b] = models.WRITERS.S;
+	const variants = { A: a!, B: b! };
+	const hosts = [true, false].map((drawsWriter) =>
+		probed(String(drawsWriter), { writers: models.WRITERS, drawsWriter }),
+	);
+	const commands = (work: object) =>
+		rankWork(JSON.stringify({ hosts, work })).ranked.map(({ routeCommand }) => routeCommand);
+	const excluded = expect.stringContaining(`--excluded ${experiment.id}`);
+	const arm = experiments.drawExperiment(experiment, start!.quest!);
+	const enrolled = expect.stringContaining(`--arm ${arm} --cohort ${experiment.id}`);
+	Object.assign(models.WRITER_MODELS, { [experiment.id]: variants });
+	try {
+		expect(commands(start!)).toEqual([enrolled, excluded]);
+		expect(commands({ ...start, arm, cohort: experiment.id })).toEqual([enrolled, excluded]);
+		expect(commands({ ...start, cleared: true })).toEqual([excluded, excluded]);
+	} finally {
+		Reflect.deleteProperty(models.WRITER_MODELS, experiment.id);
+	}
+	spyOn(models, "armEntry").mockReturnValue(a!);
+	const [iterate] = plan(facts({ pulls: [pull({ mergeable: "conflicting", recorded: recorded([], "B") })] }));
+	expect(commands(iterate!)).toEqual([
+		expect.stringContaining("--arm B --cohort m-try"),
+		expect.stringMatching(/ --role iterating$/),
+	]);
 });

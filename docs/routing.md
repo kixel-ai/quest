@@ -82,9 +82,9 @@ change; every size you leave out keeps its built-in ladder:
   size, and replacing any size of `reviews` keeps it out of the reviewer A/B
   ([`review-opus-xhigh`](review/seats.md)), so your ladder always leads. Work kept out records `excluded`, so the
   experiments panel does not count it as a missing draw.
-- `quest next --hosts` ranks writers by the file of the host it runs on, and checks that each
-  host's reviewers can run by that host's own `reviews`, two of them for a contributor's PR or a
-  repository that guards every PR.
+- `quest next --hosts` resolves each host's own writers, start split, advice and review ladders.
+  It checks that the host can seat its reviewers, including two for a contributor's PR or a
+  repository that guards every PR. Use the ranked host's `model` and `routeCommand` to dispatch.
 - `quest triage` runs the `M` review ladder's `claude` model, and fails without one.
 
 A file that is malformed, holds an unknown field, or breaks a rule above fails
@@ -123,7 +123,7 @@ A `/quest-iterate` runs on its size's first entry that can run (on the `advice`
 ladder for `## Role: advice` quests),
 whichever model wrote the PR, skipping a writer at its usage limit rather than
 waiting. `quest next` sizes the work left on the PR, not the quest, and gives each
-`dispatch_iterate` its `size`, `reviewSize`, `arm`, `cohort`, and `models`:
+`dispatch_iterate` its `size`, `reviewSize`, `role`, `arm`, `cohort`, and `models`:
 
 | Size | Work left |
 |---|---|
