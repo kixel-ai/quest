@@ -61,7 +61,8 @@ ssh -S none host 'cd <dir> && exec quest gate cargo test'
 With cmd.exe or PowerShell, run plain `quest gate` as the session's last
 command. The local SSH client runs outside the gate. If the SSH server leaves
 the gate's parent running after disconnect, the deadline still bounds the
-remote command. For an ungated `quest test`, pass `--timeout` to set that deadline.
+remote command. [Agent admission](#admit-agents) also watches for SSH disconnects.
+For an ungated `quest test`, pass `--timeout` to set that deadline.
 
 ## Reservations
 
@@ -378,7 +379,22 @@ review whose `needsEdits` is true.
 
 Before an ad-hoc dispatch, run `quest admit --try` on the target host. A `quest next --apply` dispatch is already admitted and carries its lease. On busy
 (exit 3), leave one `quest admit` waiting in the background there while
-other work continues. Each success admits one dispatch, which stays `pending` for
+other work continues. Use the harness's background command so the launching
+shell stays alive. A shell that exits after admission starts cancels the wait,
+so avoid shell `&` and `nohup`. A parent already gone at startup is undetectable.
+
+On Linux and macOS, admission watches the reader of stdout when stdout is a
+pipe or socket, or the reader of stderr when only stderr is one. With both
+redirected to files, only process checks apply. Admission also watches for
+the non-PTY OpenSSH session process or Tailscale SSH helper exiting, even
+through a shell wrapper. It detects a Tailscale helper moving to PID 1 after
+startup, since the helper can keep both pipes open. Stdin may be closed from the start (`ssh -n`).
+A detected disconnect cancels admission with status 143. If the disconnect
+races a claim or writing the lease ID fails, admission releases the claim,
+including with `--try`. A successful write cannot confirm that the remote
+caller received the ID.
+
+Each success admits one dispatch, which stays `pending` for
 five minutes, about as long as an agent takes to start its first build, and
 reserves one command's memory and 4 CPUs that shrink linearly to
 nothing over them. Admission waits for the CPUs not to be saturated, free CPUs

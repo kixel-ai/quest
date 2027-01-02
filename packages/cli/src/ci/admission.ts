@@ -41,6 +41,8 @@ export interface AdmissionDependencies {
 	ledger: LeaseLedger;
 	/** How often a waiting coordinator checks again. */
 	poll?: number;
+	/** Throw if the caller disconnected while sampling or claiming. */
+	checkCaller?(): void;
 	/** A line for the user. */
 	notice(text: string): void;
 	/** Record a wait, with what held it longest, when this caller opted in to host metrics. */
@@ -192,6 +194,7 @@ export async function admit(
 	const waited: GateWaited = { load: 0, memory: 0, queue: 0 };
 	const shown = new Set<WaitReason>();
 	let longest: WaitReason = "memory";
+	let lease: string | undefined;
 	try {
 		for (;;) {
 			signal.throwIfAborted();
@@ -203,14 +206,19 @@ export async function admit(
 				(sampled, preLeases, now) => {
 					capacity(sampled, preLeases, now, pressure);
 				},
-				(sampled, cap, sample) =>
-					ledger.claimAgent(
+				(sampled, cap, sample) => {
+					deps.checkCaller?.();
+					return ledger.claimAgent(
 						{ cpus: COMMAND_CPUS, predictedBytes: commandMemory(sampled.memory().total) },
 						(leases, now) => capacity(sampled, cap(leases), now, pressure).reason,
 						sample,
-					),
+					);
+				},
 			);
-			if ("id" in claimed) return claimed.id;
+			if ("id" in claimed) {
+				lease = claimed.id;
+				return lease;
+			}
 			const { reason } = claimed;
 			if (tryOnly) {
 				deps.notice(`busy (${reason})`);
@@ -231,7 +239,15 @@ export async function admit(
 			}
 		}
 	} finally {
-		if (shown.size > 0) await deps.waited?.(started, ledger.now(), longest);
+		// The caller cannot release an ID it never received, even if reporting the wait fails.
+		let success = false;
+		try {
+			if (lease) deps.checkCaller?.();
+			if (shown.size > 0) await deps.waited?.(started, ledger.now(), longest);
+			success = true;
+		} finally {
+			if (lease && !success) ledger.release(lease);
+		}
 	}
 }
 

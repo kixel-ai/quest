@@ -1,13 +1,15 @@
 import { Database } from "bun:sqlite";
-import { expect, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { expect, spyOn, test } from "bun:test";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { type AdmissionDependencies, admit, probe, processAdmission } from "../src/ci/admission";
+import { dirname, join } from "node:path";
+import { promisify } from "node:util";
+import { type AdmissionDependencies, admission, admit, probe, processAdmission } from "../src/ci/admission";
 import { COMMAND_CPUS, type Host, type Pressure, SETTLE_MS, samplePressure } from "../src/ci/gate";
 import { PENDING_MS, REFRESH_MS } from "../src/ci/lease-ledger";
+import { main } from "../src/main";
 import { tempDir } from "./fixture";
-import { hold, ids, queue, start, stateOf, testLedger } from "./gate-shared";
+import { bin, config, hold, ids, queue, quote, start, stateOf, testLedger } from "./gate-shared";
 
 const GiB = 2 ** 30;
 const signal = new AbortController().signal;
@@ -573,4 +575,196 @@ test("probe exposes fresh provider quota headroom while keeping ready compute-on
 	};
 	deps.quota = () => quota;
 	expect(probe(deps)).toMatchObject({ ready: true, reason: null, quota });
+});
+
+// Stop the real CLI at a notice or inside claimAgent. The shell closes the selected reader or
+// exits, then its caller resumes the CLI. No scheduler race between the disconnect and delivery.
+const posix = test.skipIf(process.platform === "win32");
+
+async function dispatch(
+	when: "waiting" | "claimed" | "live",
+	lost: "parent" | "stdout" | "stderr" | "notice" | "none" | "readonly",
+	args: string,
+) {
+	const dir = tempDir();
+	const ledger = testLedger(undefined, dir);
+	const blocker = when === "claimed" ? null : hold(ledger);
+	const preload = join(dir, "setup.ts");
+	const module = join(dirname(bin), "ci/admission.ts");
+	writeFileSync(
+		preload,
+		`
+		import { admission, admit } from ${quote(module)};
+		import { readFileSync, writeSync } from "node:fs";
+		const pause = () => {
+			writeSync(6, "ready\\n");
+			readFileSync("resume");
+		};
+		admission.admit = (deps, signal, options) => {
+			const blocker = ${JSON.stringify(blocker)};
+			let sampled = false;
+			deps.host = { cpuBudget: 4, idleFloor: true, pressure: () => {
+					if (${when === "waiting"} && sampled) throw Error("caller survived until another sample");
+					sampled = true;
+					return null;
+				},
+				memory: () => ({ total: 16 * 2**30, available: 16 * 2**30 }) };
+			const notice = deps.notice;
+			deps.notice = text => {
+				if (${lost === "notice"}) pause();
+				notice(text);
+				if (${when === "waiting"}) pause();
+				if (blocker) deps.ledger.release(blocker);
+			};
+			if (${when === "live"}) deps.poll = 1;
+			const claim = deps.ledger.claimAgent.bind(deps.ledger);
+			deps.ledger.claimAgent = (...args) => {
+				const result = claim(...args);
+				if ("id" in result && ${when === "claimed" && lost !== "readonly"}) pause();
+				return result;
+			};
+			return admit(deps, signal, options);
+		};
+		process.on("exit", code => writeSync(3, String(code) + "\\n"));
+	`,
+	);
+	const cmd = `${[process.execPath, config, "--preload", preload, bin, "admit"].map(quote).join(" ")} ${args}`;
+	const stdout = lost === "stdout" || lost === "notice" ? "peer" : "out";
+	const stderr = lost === "stderr" || lost === "notice" ? "errpipe" : "err";
+	// Open the ready writer in the shell before exec. If startup fails, the reader sees EOF,
+	// and status goes through the already-open fd 3 even if the launching shell has exited.
+	const pause = lost !== "none" && lost !== "readonly";
+	const output = lost === "readonly" ? "1</dev/null" : `>${stdout}`;
+	const launch = `${cmd} 3>&1 </dev/null ${output} 2>${stderr} ${pause ? "6>ready" : ""} &`;
+	const script =
+		lost === "parent"
+			? `( ${launch} read -r msg <ready )`
+			: `
+		${launch}
+		${stdout === "peer" ? "exec 4<peer" : ""}
+		${stderr === "errpipe" ? "exec 5<errpipe" : ""}
+		${pause ? "read -r msg <ready" : ""}
+		${lost === "stdout" ? "exec 4<&-" : ""}
+		${stderr === "errpipe" ? "exec 5<&-" : ""}
+	`;
+	const run = await promisify(execFile)(
+		"/bin/sh",
+		[
+			"-ec",
+			`
+		mkfifo peer errpipe ready resume
+		${script}
+		${pause ? "echo go >resume" : ""}
+		wait
+	`,
+		],
+		{ cwd: dir, env: { ...process.env, XDG_STATE_HOME: dir }, encoding: "utf8" },
+	);
+	expect(run.stderr).toBe("");
+	expect(run.stdout).toMatch(/^\d+\n$/);
+	if (lost === "readonly") expect(readFileSync(join(dir, "err"), "utf8")).toContain("EBADF");
+	const leases = ledger
+		.leases()
+		.filter((l) => l.kind === "agent")
+		.map((l) => l.id);
+	return {
+		status: Number(run.stdout),
+		leases,
+		output: stdout === "out" && lost !== "readonly" ? readFileSync(join(dir, "out"), "utf8") : "",
+	};
+}
+
+for (const lost of ["parent", "stdout", "stderr"] as const) {
+	posix(`a waiting admit cancels on loss of ${lost} before the next capacity sample`, async () => {
+		expect(await dispatch("waiting", lost, "--print-lease")).toEqual({ status: 143, leases: [], output: "" });
+	});
+}
+for (const args of ["", "--print-lease", "--try --print-lease"]) {
+	for (const lost of ["parent", "stdout"] as const) {
+		posix(`admit${args ? ` ${args}` : ""} returns the claim on loss of ${lost} during claimAgent`, async () => {
+			expect(await dispatch("claimed", lost, args)).toEqual({ status: 143, leases: [], output: "" });
+		});
+	}
+}
+
+posix("admit ignores stdin EOF with file output, and a broken notice pipe with live stdout", async () => {
+	const file = await dispatch("live", "none", "--print-lease");
+	expect(file.status).toBe(0);
+	expect(file.leases).toEqual([file.output.trim()]);
+	const pipe = await dispatch("live", "notice", "--print-lease");
+	expect(pipe.status).toBe(0);
+	expect(pipe.leases).toHaveLength(1);
+});
+
+test("only the nearest Tailscale SSH child moving to init disconnects an admission", async () => {
+	const { sshDisconnected } = await import("../src/sys/admit-caller");
+	const shell = { pid: 11, command: ["bash", "-c", "tailscaled be-child ssh"] };
+	const daemon = { pid: 10, command: ["tailscaled"] };
+	const outer = { pid: 9, command: ["tailscaled", "be-child", "ssh"] };
+	for (const binary of ["/usr/bin/tailscaled", "/nix/store/example/bin/.tailscaled-wrapped"]) {
+		const child = { pid: 12, command: [binary, "be-child", "ssh", "--has-tty=false"] };
+		for (const chain of [[child], [shell, child, outer]]) {
+			let parent = 42;
+			const disconnected = sshDisconnected(chain, (pid) => (pid === child.pid ? parent : 1));
+			expect(disconnected()).toBe(false);
+			parent = 1;
+			expect(disconnected()).toBe(true);
+			parent = 0;
+			expect(disconnected()).toBe(true);
+			expect(
+				sshDisconnected(
+					chain,
+					() => 1,
+					() => true,
+				)(),
+			).toBe(false);
+		}
+	}
+	let parent = 42;
+	const local = sshDisconnected([shell, daemon], () => parent);
+	parent = 1;
+	expect(local()).toBe(false);
+});
+
+test("a failed lease write cancels and removes the actual claim", async () => {
+	const { deps, agents } = host();
+	const claim = spyOn(admission, "admit").mockImplementation(async (actual, signal, options) => {
+		actual.ledger = deps.ledger;
+		actual.host = deps.host;
+		return admit(actual, signal, options);
+	});
+	try {
+		let writes = 0;
+		const stdout = () => {
+			writes++;
+			throw Object.assign(new Error("broken pipe"), { code: "EPIPE" });
+		};
+		expect(await main(["admit", "--try", "--print-lease"], { stdout, stderr() {} })).toBe(143);
+		expect(writes).toBe(1);
+		expect(agents()).toEqual([]);
+	} finally {
+		claim.mockRestore();
+	}
+});
+
+test("an OpenSSH shell can outlive the non-PTY session holding its output", async () => {
+	const { sshDisconnected } = await import("../src/sys/admit-caller");
+	for (const command of [["sshd-session: user@notty", "", ""], ["sshd-session:", "user@notty"], ["sshd: user@notty"]]) {
+		let connected = true;
+		const disconnected = sshDisconnected(
+			[
+				{ pid: 17, command: ["sh", "-c", "lease=$(quest admit --print-lease)"] },
+				{ pid: 16, command },
+			],
+			undefined,
+			(pid) => pid !== 16 || connected,
+		);
+		expect(disconnected()).toBe(false);
+		connected = false;
+		expect(disconnected()).toBe(true);
+	}
+});
+
+posix("a lease write to a read-only descriptor reports the error and releases the row", async () => {
+	expect(await dispatch("claimed", "readonly", "--try --print-lease")).toEqual({ status: 143, leases: [], output: "" });
 });
