@@ -9,6 +9,7 @@ import type { GitContext } from "../pr/github";
 import { git } from "../sys/git";
 import { fetchBase, fetchPull, parseBase, sessionBranch } from "./base";
 import { pullOn, type ReviewSource } from "./record";
+import { recordReadablePull } from "./state";
 import type { PostedOn } from "./types";
 
 /**
@@ -33,6 +34,8 @@ export async function covered(
 	const from = selected?.branch ?? sessionBranch(top, branch, parseBase(context, ref).branch);
 	const pull = await pullOn(context, ref, from, source);
 	if (pull === null) return null;
+	if (!selected)
+		await recordReadablePull(git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), pull, signal);
 	const status = await read(pull);
 	const { reviewRecord: record, securityPass, securityPassExempt, author } = status;
 	const head = selected?.head ?? git(top, ["rev-parse", "HEAD"]);

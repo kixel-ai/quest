@@ -2,14 +2,26 @@
 
 import { afterEach, expect } from "bun:test";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { chmodSync, createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import {
+	chmodSync,
+	createReadStream,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	readlinkSync,
+	renameSync,
+} from "node:fs";
+import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "@kixel-ai/quest-test-support/stubs";
 import { sessionFile } from "../src/review/state";
+import { digest } from "../src/review/values";
 import { alive } from "../src/sys/program";
 import { acquire, unlock } from "../src/sys/state-io";
 import { tempDir } from "./fixture";
+import { CLIS } from "./review-clis";
 import { fakes, git, quest, review, reviewed, type Setup, setup, spawned, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 
@@ -35,6 +47,21 @@ function intercept(s: Setup, harness: "claude" | "codex", script: string, all = 
 	return () => renameSync(real, path);
 }
 
+/** Subscribe before reading so a checkpoint published on either side of startup wakes the failing seat. */
+function afterCheckpoint(s: Setup) {
+	return `"${process.execPath}" -e '
+		const fs = require("node:fs");
+		const [dir, head] = process.argv.slice(1);
+		const check = () => {
+			for (const name of fs.readdirSync(dir)) {
+				if (name.endsWith(".seats.json") && fs.readFileSync(dir + "/" + name, "utf8").includes(head)) process.exit(0);
+			}
+		};
+		fs.watch(dir, check);
+		check();
+	 ' "${store(s)}" "$(git -C "${s.repo}" rev-parse HEAD)" || exit 2`;
+}
+
 fakes.each(["claude", "codex"] as const)(
 	"when %s fails after the other seat finished, only it runs again",
 	async (fails) => {
@@ -45,7 +72,7 @@ fakes.each(["claude", "codex"] as const)(
 		const restore = intercept(
 			s,
 			fails,
-			`until ls "${store(s)}"/*.seats.json >/dev/null 2>&1; do sleep 0.01; done; echo "fatal: disk full" >&2; echo "at the end" >&2; exit 1`,
+			`${afterCheckpoint(s)}; echo "fatal: disk full" >&2; echo "at the end" >&2; exit 1`,
 		);
 		const failed = await quest("--root", s.repo, "review");
 		expect(failed.code, failed.stderr).toBe(1);
@@ -72,6 +99,30 @@ fakes.each(["claude", "codex"] as const)(
 	},
 );
 
+fakes("Claude signals its sibling with a readiness byte before hanging", async () => {
+	const dir = tempDir();
+	const marker = join(dir, "ready");
+	const unexpected = (): never => {
+		throw new Error("unexpected exit");
+	};
+	await expect(
+		CLIS.claude!({
+			argv: ["--session-id", "x"],
+			cwd: dir,
+			stdin: "review",
+			env: { FAKE_HANG_CLAUDE: marker, FAKE_LOG: dir },
+			out: unexpected,
+			err: unexpected,
+			die: unexpected,
+			exit: unexpected,
+			hang: async () => {
+				throw new Error("hung");
+			},
+		}),
+	).rejects.toThrow("hung");
+	expect(readFileSync(marker, "utf8")).toBe("1");
+});
+
 fakes("a seat stopped mid-turn by its sibling's failure keeps nothing, and both run again", async () => {
 	const s = spawned(setup());
 	onGitHub(s.repo, [{ number: 11, body: "" }]);
@@ -80,7 +131,7 @@ fakes("a seat stopped mid-turn by its sibling's failure keeps nothing, and both 
 	execFileSync("mkfifo", [fifo]);
 	// Claude signals its turn, then hangs, and Codex fails once it has.
 	stubEnv("FAKE_HANG_CLAUDE", fifo);
-	const restore = intercept(s, "codex", `cat "${fifo}"; echo "fatal: disk full" >&2; exit 1`);
+	const restore = intercept(s, "codex", `[ "$(cat "${fifo}")" = 1 ] || exit 2; echo "fatal: disk full" >&2; exit 1`);
 	const failed = await quest("--root", s.repo, "review");
 	expect(failed.code, failed.stderr).toBe(1);
 	expect(failed.stderr).toContain("disk full");
@@ -98,12 +149,7 @@ fakes("a checkpoint counts only for the head it read, and never under --new", as
 	onGitHub(s.repo, [{ number: 11, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	// Codex fails once Claude's checkpoint is for the current head: an earlier head's stays on disk until then.
-	const fail = () =>
-		intercept(
-			s,
-			"codex",
-			`head=$(git -C "${s.repo}" rev-parse HEAD); until grep -qs "$head" "${store(s)}"/*.seats.json; do sleep 0.01; done; exit 1`,
-		);
+	const fail = () => intercept(s, "codex", `${afterCheckpoint(s)}; exit 1`);
 	const claude = async (...args: string[]) => {
 		const calls = s.calls().length;
 		const result = await quest("--root", s.repo, "review", ...args);
@@ -269,9 +315,17 @@ fakes("a killed review's tree, refs, and lock are reaped by the next one, and a 
 	process.kill(codex, "SIGKILL");
 	expect(worktrees(repo)).toEqual([]);
 	expect(existsSync(dir)).toBe(true);
-	for (const name of ["base", "fetch"])
-		for (const ref of [cli.pid, process.pid]) git(repo, "update-ref", `refs/quest/${name}/${ref}-1`, "main");
-	git(repo, "update-ref", `refs/quest/base/${cli.pid}`, "main");
+	const namespace = process.platform === "linux" ? readlinkSync("/proc/self/ns/pid") : undefined;
+	const host = (name = hostname(), ns = namespace) => digest(JSON.stringify([name, ns]));
+	const keep = [
+		`base/${cli.pid}`,
+		`fetch/${cli.pid}-1/head`,
+		`base/${host(`other-${hostname()}`)}/${cli.pid}-1`,
+		`fetch/${host(hostname(), "other")}/${cli.pid}-1/base`,
+		`base/${host()}/${process.pid}-1`,
+	];
+	const dead = [`base/${host()}/${cli.pid}-1`, `fetch/${host()}/${cli.pid}-1/head`];
+	for (const ref of [...keep, ...dead]) git(repo, "update-ref", `refs/quest/${ref}`, "main");
 	// A checkout of the user's own, locked for their own reason.
 	const own = join(s.bin, "..", "own");
 	git(repo, "worktree", "add", "-q", "--detach", "--lock", "--reason", "quest review later", own, "main");
@@ -282,10 +336,9 @@ fakes("a killed review's tree, refs, and lock are reaped by the next one, and a 
 	expect(next.code, next.stderr).toBe(0);
 	expect(readdirSync(dirname(dir))).toEqual([]);
 	expect(worktrees(repo)).toEqual([own]);
-	expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/quest").split("\n")).toEqual([
-		`refs/quest/base/${process.pid}-1`,
-		`refs/quest/fetch/${process.pid}-1`,
-	]);
+	expect(git(repo, "for-each-ref", "--format=%(refname)", "refs/quest").split("\n")).toEqual(
+		keep.sort().map((ref) => `refs/quest/${ref}`),
+	);
 	expect(existsSync(store(s))).toBe(false);
 });
 

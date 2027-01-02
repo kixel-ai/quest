@@ -222,7 +222,7 @@ export interface ReviewDependencies {
 	 */
 	progress?: (pull: IdentifiedPull) => Promise<PullProgress | null>;
 	/** Number of failing review statuses since the latest writer comment or passing review status. */
-	stallSince?: (pull: IdentifiedPull) => Promise<number | null>;
+	stallSince?: (pull: IdentifiedPull) => Promise<number | undefined>;
 	/**
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
@@ -236,7 +236,7 @@ export interface ReviewDependencies {
 	 * forge, no PR counts as merged.
 	 */
 	merged?: (pull: PostedOn) => Promise<boolean>;
-	/** Batched answers for cleanup, keyed by pullKey. Only MERGED can retire a saved log. */
+	/** Batched answers for cleanup, keyed by pullKey. Only explicit MISSING answers can age an unreachable PR. */
 	pullStates?: (pulls: PostedOn[]) => Promise<Map<string, PullState>>;
 	/**
 	 * One snapshot of the PR body and the author's write access, or null without an open PR, with the PR's comments,
@@ -381,7 +381,7 @@ export interface PostedOn {
 /** Whether two places are the same PR. */
 export const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
 
-export type PullState = "OPEN" | "CLOSED" | "MERGED";
+export type PullState = "OPEN" | "CLOSED" | "MERGED" | "MISSING";
 export const pullKey = (pull: PostedOn) => `pr:${pull.repository}#${pull.number}`;
 
 /** A branch's open PR, with its base repository's GitHub ID, which Kixel Quest keys its records by across renames. */

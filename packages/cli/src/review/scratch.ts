@@ -15,12 +15,14 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { nativeRealpath } from "../sys/path";
 import { parseOwner, privateDirectory } from "../sys/state-io";
 import { alive, currentOwner } from "../sys/supervise";
 import { ReviewerUnavailableError, ReviewRefusal } from "./errors";
 import { agentDirectory, linuxReviewDirectory, type ReviewHarness, reviewDirectoryOverride } from "./harness";
+import { digest } from "./values";
 
 /** The directory holding every run's tree, which no other user can enter. */
 export function reviewDirectory(env: NodeJS.ProcessEnv): string {
@@ -39,6 +41,9 @@ const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
 function pidNamespace(): string | undefined {
 	return process.platform === "linux" ? readlinkSync("/proc/self/ns/pid") : undefined;
 }
+
+/** Only within this scope can we tell whether the PID on a temporary fetch ref still exists. */
+export const fetchScope = () => digest(JSON.stringify([hostname(), pidNamespace()]));
 
 /**
  * A new tree for this process. Its owner file comes first, so a crash at any point leaves nothing that

@@ -1,6 +1,6 @@
 // Google's Antigravity CLI as a reviewer, which backs up the other two.
 
-import { existsSync, readdirSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { git } from "../../sys/git";
 import { nativeRealpath } from "../../sys/path";
@@ -53,33 +53,35 @@ export function agySettings(context: Context): string {
 	const env = context.sandboxEnv ?? context.env;
 	const paths = confinementPaths(context.root, env, context.readable, context.parent);
 	assertConfinable(paths, "agy");
-	const spelled = (path: string) => [...new Set([path, existsSync(path) ? nativeRealpath(path) : path])];
-	const read = [context.root, ...(context.readable === undefined ? [] : [context.readable])].flatMap(spelled);
-	// macOS refuses to resolve another user's private directory, which the reviewer cannot enter either, so its own path
-	// is the one to deny.
-	const outside = (path: string) => {
+	const roots = context.readable === undefined ? [context.root] : [context.root, context.readable];
+	const read = [...new Set(roots.flatMap((path) => [path, nativeRealpath(path)]))];
+	const holds = (place: string) => read.some((path) => inside(path, place));
+	// Resolve each configured root and only links below it. Even realpath of a socket can fail on macOS.
+	const outside = (path: string, link = false) => {
 		try {
-			return spelled(path);
+			return [path, realpathSync.native(path)];
 		} catch (error) {
-			if (["EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return [path];
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "ENOENT") return link && !lstatSync(path, { throwIfNoEntry: false }) ? [] : [path];
+			if (["EPERM", "EACCES", "EOPNOTSUPP", "ELOOP", "ENOTDIR"].includes(code ?? "")) return [path];
 			throw error;
 		}
 	};
-	// agy matches a rule by where its path leads, so macOS's `/tmp` link hides what `/private/tmp` holds.
-	const holds = (place: string) => outside(place).some((each) => read.some((path) => inside(path, each)));
 	const around = (dir: string): string[] =>
 		read.includes(dir)
 			? []
 			: readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
 					const path = join(dir, entry.name);
-					// A link to, around, or into what the turn reads stays unnamed, since a rule on it would hide what it leads to.
-					if (outside(path).some((place) => read.some((root) => inside(place, root)))) return [];
-					if (!holds(path)) return [path];
+					const places = entry.isSymbolicLink() ? outside(path, true) : [path];
+					// Denying a link to, around or into the checkout would also deny its target.
+					if (!places.length || places.some((place) => read.some((root) => inside(place, root)))) return [];
+					if (!places.some(holds)) return [path];
 					return entry.isDirectory() ? around(path) : [];
 				});
-	const denied = [...confinementDeniedRead(paths, env), ...paths.sources, "/nix/store", "/usr"].flatMap((place) =>
-		holds(place) ? around(nativeRealpath(place)) : outside(place),
-	);
+	const denied = [...confinementDeniedRead(paths, env), ...paths.sources, "/nix/store", "/usr"].flatMap((place) => {
+		const names = outside(place);
+		return names.some(holds) ? around(names.at(-1)!) : names;
+	});
 	return JSON.stringify({
 		agentMode: "",
 		toolPermission: "request-review",
