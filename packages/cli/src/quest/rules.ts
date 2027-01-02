@@ -1072,6 +1072,7 @@ function explicitRefspecHint(
 		if (dir.known && repoKnown) {
 			const isTag = gitOutput(dir.path, ["show-ref", "--verify", `refs/tags/${raw}`]) !== "";
 			if (isTag) {
+				if (!headKnown) return null;
 				const isBranch = gitOutput(dir.path, ["show-ref", "--verify", `refs/heads/${raw}`]) !== "";
 				return isBranch ? null : `${plus}refs/tags/${raw}:refs/tags/${raw}`;
 			}

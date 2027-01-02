@@ -1487,9 +1487,11 @@ test("refspec hints never rewrite commands, omit stale/ambiguous hints, and hand
 	const dryRun = check("git push --dry-run origin feature");
 	expect(dryRun).toEqual([refspecHint("refs/heads/feature:refs/heads/feature")]);
 	expect(dryRun[0]).not.toContain("Run `git push");
-	// Tag-only name suggests refs/tags; ambiguous branch+tag omits concrete hint.
+	// Tag-only name suggests refs/tags; ambiguous branch+tag or prior branch-creating command omits concrete hint.
 	expect(check("git push origin v1.2.3")).toEqual([refspecHint("refs/tags/v1.2.3:refs/tags/v1.2.3")]);
 	expect(check("git push origin both")).toEqual([RULES.refspec]);
+	expect(check("git switch -c v1.2.3 && git push -u fork v1.2.3")).toEqual([RULES.refspec]);
+	expect(check("git branch v1.2.3 && git push origin v1.2.3")).toEqual([RULES.refspec]);
 	// Chained branch switch suppresses stale HEAD hints and avoids false `base` hits.
 	expect(check("git switch -c b && git commit -m x && git push -u origin HEAD")).toEqual([RULES.refspec]);
 	expect(check("git tag v2 && git push origin v2")).toEqual([RULES.refspec]);
