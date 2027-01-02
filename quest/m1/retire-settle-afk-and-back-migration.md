@@ -20,10 +20,6 @@ Decided 2027-01-02 (maintainer, `/quest-plan` PR audit): ✅ track the missing c
   - Editing `packages/cli/assets/skills/back.md`, `pr-body-policy.ts`, and `rules.ts` trips `agent_rules` (audit recent `/quest-back` transcripts and expect a maintainer `--pick`).
   - Run `just gate`.
 
-## Required
-
-- [Update coordinator and review skills for --settle and readOnly --review-hosts](/quest/m1/update-coordinator-skills-post-rollout.md) - lands the `run.md`/`yolo.md`/`review.md` skill update first so both `agent_rules` skill PRs sequence cleanly
-
 ## Waiting
 
 - kixel-ai/quest: fleet hosts have rolled onto a release carrying `#3124` (`quest pr decide --settle <index>:<8-hex>`) before retiring `--settle-afk` and `--index` (verify via fleet release version and `quest pr decide --help`)
