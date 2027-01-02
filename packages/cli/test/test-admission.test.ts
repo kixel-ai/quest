@@ -779,18 +779,20 @@ test.if(posix)(
 			cpu: { running: 1, queued: 0 },
 		});
 
-		// Under --fail-fast, the immediate refusal stops sibling batches cleanly without leaking leases.
+		// Under --fail-fast, an immediate refusal records failure before requesting an independent sibling batch.
 		const fastFail = await run(
 			repository({
 				"quest.toml":
-					task("oversized", "echo never", 'memory = "45G"') + task("blocked", "echo never", 'after = ["oversized"]'),
+					task("oversized", "echo never", 'memory = "45G"') + task("independent", "echo never", 'memory = "4G"'),
 			}),
 			{ XDG_STATE_HOME: state },
 			{ failFast: true },
 		);
 		expect(fastFail.code).toBe(1);
 		expect(fastFail.started).toEqual([]);
-		expect(fastFail.stderr).toContain("oversized | quest: this command declares 45 GiB");
+		expect(fastFail.stdout).toBe("");
+		expect(fastFail.stderr).toContain("oversized   | quest: this command declares 45 GiB");
+		expect(fastFail.stderr).toContain("quest: 1 failed, 1 cancelled");
 		expect(ids(ledger)).toEqual([runningId]);
 		ledger.release(runningId);
 
