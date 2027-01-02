@@ -3,7 +3,7 @@ import { HOST, type HostFacts } from "@kixel-ai/quest-core/doc";
 import { type Infer, s } from "@kixel-ai/quest-protocol/schema";
 import { cachedReadiness, reviewerReadiness } from "../review/host";
 import { ladders } from "../review/models";
-import { reviewLadders, startLadders, writerLadders } from "../review/models-config";
+import { probedReviews, reviewLadders, startLadders, writerLadders } from "../review/models-config";
 import { which } from "../sys/program";
 import { providerQuotaMap } from "../telemetry/provider-quota";
 import { probe, processAdmission } from "./admission";
@@ -16,7 +16,7 @@ export const probeLadders = s.object({
 	writerStarts: s.optional(startLadders),
 	advice: s.optional(writerLadders),
 	drawsWriter: s.optional(s.boolean),
-	reviews: s.optional(reviewLadders),
+	reviews: s.optional(probedReviews),
 });
 
 /** What `quest admit --probe` and `quest gate status` print. */
@@ -52,8 +52,8 @@ export const hostProbeOutput = s.object({
 	/** Absent without a fresh local snapshot. */
 	quota: s.optional(providerQuotaMap),
 	reviewers: reviewerReadiness,
-	/** The ladders `quest review` seats from there, its models.json included. */
 	...probeLadders.shape,
+	/** The ladders `quest review` seats from there, its models.json included. */
 	reviews: reviewLadders,
 });
 
