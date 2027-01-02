@@ -290,6 +290,7 @@ export function setup(
 		...unset,
 		"FAKE_AGY",
 		"FAKE_AGY_DENIED",
+		"FAKE_AGY_READS",
 		"FAKE_AGY_VERSION",
 		"FAKE_LOGGED_OUT",
 		"FAKE_REJECTED",

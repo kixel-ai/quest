@@ -1,5 +1,8 @@
 // Preparing a reviewer's CLI, with its login, route, and environment, and running one turn of it.
 
+import { relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { nativeRealpath } from "../sys/path";
 import { withoutHooks } from "./base";
 import type { CodexRoute } from "./codex-route";
 import { brief, edges, redacted } from "./diagnostic";
@@ -12,6 +15,7 @@ import {
 	STATUS_TIMEOUT_MS,
 	StatusTimeoutError,
 	TransientReviewFailure,
+	UnreviewedError,
 } from "./errors";
 import { codexEnvironment, type ReviewHarness, strippedEnvironment } from "./harness";
 import { REVIEWERS } from "./harnesses";
@@ -173,6 +177,46 @@ export const IDLE_TIMEOUT_MS = 10 * 60_000;
  */
 export const TURN_TIMEOUT_MS = 45 * 60_000;
 
+/** `path` as a filesystem path, which a reviewer's read tool may give as a `file:` URI. */
+function filePath(path: string): string {
+	if (!path.startsWith("file:")) return path;
+	try {
+		return fileURLToPath(path);
+	} catch {
+		return path;
+	}
+}
+
+function canonicalPath(path: string): string {
+	try {
+		return nativeRealpath(path);
+	} catch {
+		return path;
+	}
+}
+
+/**
+ * The tracked diff files `call` was given that `reply` reports it tried to read and never could, labeled relative to
+ * `call.readable` when set, however the reads spelled their paths.
+ */
+export function unreadDiffs(call: Turn, reply: Reply, cwd = process.cwd()): string[] {
+	if (!call.diffs?.length) return [];
+	const anchor = call.workspace?.cwd ?? cwd;
+	const base = call.readable !== undefined ? canonicalPath(resolve(anchor, call.readable)) : undefined;
+	const read = new Map<string, boolean>();
+	for (const each of reply.reads ?? []) {
+		const target = canonicalPath(resolve(anchor, filePath(each.path)));
+		read.set(target, read.get(target) === true || each.read);
+	}
+	const missed: string[] = [];
+	for (const file of call.diffs) {
+		const target = canonicalPath(resolve(anchor, file));
+		if (read.get(target) === false)
+			missed.push(base !== undefined ? relative(base, target).replaceAll("\\", "/") : file);
+	}
+	return missed;
+}
+
 /** Run one reviewer turn on `model`, failing on any error it reports, and as logged out on an authentication error. */
 export async function turn(cli: Cli, call: Turn, cwd: string, model: string, phase: string): Promise<Reply> {
 	const reader = cli.reviewer.reader(cli.codexRoute);
@@ -230,6 +274,14 @@ export async function turn(cli: Cli, call: Turn, cwd: string, model: string, pha
 				cli.failedUsage = reply.usage;
 			}
 			throw error;
+		}
+		const missed = unreadDiffs(call, reply, cwd);
+		if (missed.length > 0) {
+			if (reply.session !== undefined) {
+				cli.failed = reply.session;
+				cli.failedUsage = reply.usage;
+			}
+			throw new UnreviewedError("reviewed=false", `${model} could not read ${missed.join(", ")}`);
 		}
 		return reply;
 	} finally {

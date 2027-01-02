@@ -42,7 +42,7 @@ import {
 	skipFor,
 } from "./errors";
 import type { ReviewHarness } from "./harness";
-import { DIFF_FLAGS, emptyTree, present, rawDiff, requireAttrSource } from "./history";
+import { DIFF_FLAGS, ESCAPES, emptyTree, present, rawDiff, requireAttrSource } from "./history";
 import { merged, openHydrated, recordedTurns, recounted, requireAnswers } from "./hydrate";
 import { baseRules, changedFiles, changedPaths, questOf } from "./instructions";
 import { seating } from "./lineup";
@@ -357,6 +357,7 @@ async function runReviewEngine(
 				REVIEW,
 				rules,
 				DIFF_FLAGS,
+				ESCAPES,
 				// The body is shown afresh each round, so editing it restarts no session.
 				contributor === null ? null : contributorPrompt({ login: contributor.login, body: "" }),
 			]),

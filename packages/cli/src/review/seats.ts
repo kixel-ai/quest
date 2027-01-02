@@ -469,12 +469,12 @@ async function reviewWith(
 	let ran: Fresh;
 	try {
 		mkdirSync(readable, { recursive: true, mode: 0o700 });
-		const whole = `${change.mergeBase}..${change.head}`;
-		const diff = roundDiff(context, change.empty, "change.patch", whole);
+		const whole = roundDiff(context, change.empty, "change.patch", `${change.mergeBase}..${change.head}`);
+		const diffs = [...whole];
 		const full = {
 			...change,
 			files,
-			diff,
+			diff: `\`${whole[0]!}\``,
 			earlier,
 			responses: answered,
 			numbers: settles.map((each) => each.number),
@@ -487,7 +487,8 @@ async function reviewWith(
 		};
 		let opening: Opening = { full };
 		if (same) {
-			const since = `${previous!.head} ${change.head}`;
+			const since = roundDiff(context, change.empty, "since.patch", `${previous!.head} ${change.head}`);
+			diffs.push(...since);
 			// A note repeated over multiple rounds is shown once.
 			const seen = new Set<string>();
 			const noted = stored!.notes.filter((note) => {
@@ -500,12 +501,13 @@ async function reviewWith(
 				later: laterPrompt({
 					...full,
 					previous: previous!.head,
-					since: roundDiff(context, change.empty, "since.patch", since),
+					since: `\`${since[0]!}\``,
 					round: previous!.round + 1,
 					noted,
 				}),
 			};
 		}
+		context.diffs = diffs;
 		const routing = shared.routing?.(picked);
 		ran = await freshRound({
 			cli,

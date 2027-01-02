@@ -194,7 +194,9 @@ function scope({ base, mergeBase, head }: Change): string {
 function reading(file: string): string {
 	return (
 		`The change's diff is in ${file}, written with \`git --attr-source=<empty tree> diff ${DIFF_FLAGS.join(" ")}\`. ` +
-		"Read the change from the diff files named here, never a plain `git diff`, `git show`, or `git log -p`: the " +
+		"Any binary or non-UTF-8 file section is replaced there by a stub naming its own escaped companion patch; read both " +
+		"the main diff and every companion patch it names. " +
+		"Read the change from those diff files, never a plain `git diff`, `git show`, or `git log -p`: the " +
 		"checkout's git config and the head's own .gitmodules and .gitattributes can leave a submodule update out of " +
 		"those or show a file as binary or rewritten."
 	);
@@ -418,7 +420,7 @@ export function laterPrompt(round: LaterRound): string {
 		...nestedParts(round.files),
 		...questParts(round.quest),
 		`Check only what changed since ${previous}${round.earlier.length > 0 ? " and the findings below" : ""}; the rest of the change was reviewed ` +
-			`already. The diff from ${previous} to ${head} is in ${round.since}; it shows what changed along with any base commits ` +
+			`already. The diff from ${previous} to ${head} is in ${round.since} (plus any companion patches its stubs name); it shows what changed along with any base commits ` +
 			"merged in since, which are not part of the change. Use the whole diff only to verify refutations or merge-conflict " +
 			"resolutions when the merge base moved; do not re-audit untouched code or mine fresh edge cases on the same surface. " +
 			`If what changed since ${previous} alters a contract (a signature, key, default, format, guard, or documented behavior), ` +

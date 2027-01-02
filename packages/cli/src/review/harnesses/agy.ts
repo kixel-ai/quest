@@ -172,6 +172,8 @@ export function agyTurn(context: Context, prompt: string, session?: string): Tur
 		})}\n`,
 		env: {},
 		workspace: { dir, cwd: dir },
+		...(context.readable !== undefined && { readable: context.readable }),
+		...(context.diffs !== undefined && { diffs: context.diffs }),
 	};
 }
 
@@ -203,6 +205,8 @@ export const agy: Reviewer = {
 		let result: Record<string, unknown> | undefined;
 		// The result's usage sums the whole conversation, so a turn's own is its steps'.
 		const steps = new Map<unknown, Record<string, unknown>>();
+		// Each read_file step that ended, by its path as given and whether it returned the file.
+		const reads: { path: string; read: boolean }[] = [];
 		return {
 			line(line) {
 				const event = json(line);
@@ -211,6 +215,9 @@ export const agy: Reviewer = {
 				const step = record(event?.step_update);
 				const usage = record(step?.usage);
 				if (usage !== undefined) steps.set(step!.step_index, usage);
+				const path = text(record(record(step?.tool_info)?.parameters)?.Path);
+				if (step?.tool_name === "read_file" && path !== undefined && (step.state === "DONE" || step.state === "ERROR"))
+					reads.push({ path, read: step.state === "DONE" });
 			},
 			reply(code, stderr) {
 				const sum = (key: string) => [...steps.values()].reduce((total, usage) => total + count(usage[key]), 0);
@@ -218,7 +225,7 @@ export const agy: Reviewer = {
 				// Its input tokens leave out the cached ones; its output tokens include thinking.
 				const usage = { input: sum("input_tokens") + cached, cached, output: sum("output_tokens") };
 				if (result === undefined)
-					return { session, usage, error: "agy printed no result", noResult: true, limited: limit(stderr) };
+					return { session, usage, error: "agy printed no result", noResult: true, reads, limited: limit(stderr) };
 				// A refused ask ends the turn as a success with no reply.
 				const denied = (Array.isArray(result.denied_actions) ? result.denied_actions : []).map(
 					(action) => text(record(action)?.action) ?? "an action",
@@ -235,6 +242,7 @@ export const agy: Reviewer = {
 					structured: result.structured_output,
 					usage,
 					error,
+					reads,
 					limited: error === undefined && code === 0 ? undefined : limit(`${error ?? ""}\n${stderr}`),
 				};
 			},
