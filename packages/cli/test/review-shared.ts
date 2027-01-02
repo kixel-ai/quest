@@ -62,6 +62,8 @@ export function onGitHub(
 	/** Per-repository `permissions.push` reported by `GET /repos/<owner>/<repo>`, when set. */
 	pushAccess: Record<string, boolean>;
 	privateFork: boolean;
+	/** PRs the cleanup query can distinguish from an unmerged closure. */
+	merged: Set<number>;
 	/** How many times upstream's PRs were listed. */
 	upstreamLists: number;
 	/** Called as upstream's PRs are listed, with the count so far, to change them between a run's reads. */
@@ -99,6 +101,7 @@ export function onGitHub(
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
 		privateFork: false,
+		merged: new Set<number>(),
 		pushAccess: {} as Record<string, boolean>,
 		upstreamLists: 0,
 		listing: undefined as ((count: number) => void) | undefined,
@@ -195,8 +198,9 @@ export function onGitHub(
 				return result({ ref: { target: { oid: writes.liveForkTip ?? writes.forkBaseTip ?? baseTip } } });
 			if (query.includes("query PullStates(")) {
 				const asked = [...query.matchAll(/(p(\d+)): pullRequest/g)];
-				const open = (number: string) => listed().some((p) => p.number === Number(number));
-				return result(Object.fromEntries(asked.map(([, p, n]) => [p, { state: open(n) ? "OPEN" : "CLOSED" }])));
+				const state = (n: number) =>
+					listed().some((p) => p.number === n) ? "OPEN" : writes.merged.has(n) ? "MERGED" : "CLOSED";
+				return result(Object.fromEntries(asked.map(([, p, n]) => [p, { state: state(Number(n)) }])));
 			}
 			if (query.includes("query ReviewPull(")) {
 				const pr = pulls.find((p) => p.number === number);

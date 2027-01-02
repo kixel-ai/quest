@@ -236,8 +236,8 @@ export interface ReviewDependencies {
 	 * forge, no PR counts as merged.
 	 */
 	merged?: (pull: PostedOn) => Promise<boolean>;
-	/** Which of `pulls` closed, merged or not. It throws where the forge cannot say. */
-	closed?: (pulls: PostedOn[]) => Promise<PostedOn[]>;
+	/** Batched answers for cleanup, keyed by pullKey. Only MERGED can retire a saved log. */
+	pullStates?: (pulls: PostedOn[]) => Promise<Map<string, PullState>>;
 	/**
 	 * One snapshot of the PR body and the author's write access, or null without an open PR, with the PR's comments,
 	 * review bodies, and inline review comments by accounts with write access, verified before any reviewer runs, since
@@ -380,6 +380,9 @@ export interface PostedOn {
 
 /** Whether two places are the same PR. */
 export const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
+
+export type PullState = "OPEN" | "CLOSED" | "MERGED";
+export const pullKey = (pull: PostedOn) => `pr:${pull.repository}#${pull.number}`;
 
 /** A branch's open PR, with its base repository's GitHub ID, which Kixel Quest keys its records by across renames. */
 export type IdentifiedPull = PostedOn & { repositoryId: number };

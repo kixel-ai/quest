@@ -14,8 +14,21 @@ upstream of `origin` or of the remote in `--base <remote>/<branch>`. The PR's
 base repository must have a matching fetch remote, and an explicit base must
 match its branch too. Quest pins the verified head at `refs/quest/pr/<number>`
 and removes the snapshot after review. It also pins each head it reviewed under `refs/quest/reviewed/`, so a later round
-can diff against one the author has since amended away. Once GitHub says the PR closed, a later named review deletes both, but for the heads the PR's next round would diff
-against if it reopened: the last that each of its review sessions read, and the last reviewed at all. Use Git object reads such as
+can diff against one the author has since amended away. A later named review
+removes pins for closed PRs once no saved round needs those heads. A closed
+PR can reopen or pass its rounds to a replacement, so Quest keeps its log.
+
+Once GitHub reports `MERGED`, the same cleanup removes the log, its checkpoints
+and newly unused pins. A queue landing that GitHub reports as `CLOSED` keeps
+its log. A live branch, an active review or a chain of replacement reviews
+keeps the logs it references. An incomplete forge lookup leaves every file
+alone. Unused pins for other PRs with confirmed answers can still go.
+
+Logs and branch pointers from before the v3 format expire after 14 days
+without a write, once unlocked. An older pin named only by SHA can go when
+an expiring log identifies its PR and GitHub confirms the merge.
+
+Use Git object reads such as
 `git show <sha>:<path>` for feedback. On takeover, check out only the SHA that
 live `quest pr status <pr>` shows as `security-pass clear` or
 `exempt`. A new head or body needs a fresh check. Open a writer-owned replacement

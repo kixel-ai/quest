@@ -49,6 +49,8 @@ import {
 	openCount,
 	type PostedOn,
 	type PullModels,
+	type PullState,
+	pullKey,
 	type ReviewResult,
 	samePull,
 	type Unneeded,
@@ -480,11 +482,11 @@ export async function pullMerged(pull: PostedOn, deps: ClaimDependencies): Promi
 }
 
 /**
- * Which of `pulls`, as Kixel Quest names them, closed, merged or not. A repository GitHub cannot show, such as a deleted
- * one, only warns, as none of its PRs is known to have closed; an outage throws.
+ * Keep CLOSED distinct from MERGED: another PR may continue the former's rounds. Leave a repository GitHub cannot
+ * show out of the answers. An outage throws before cleanup can change anything.
  */
-export async function closedPulls(pulls: PostedOn[], deps: ClaimDependencies): Promise<PostedOn[]> {
-	const closed: PostedOn[] = [];
+export async function pullStates(pulls: PostedOn[], deps: ClaimDependencies): Promise<Map<string, PullState>> {
+	const answers = new Map<string, PullState>();
 	for (const repository of new Set(pulls.map((pull) => pull.repository))) {
 		const [owner, repo] = repository.split("/") as [string, string];
 		const asked = pulls.filter((pull) => pull.repository === repository);
@@ -494,13 +496,18 @@ export async function closedPulls(pulls: PostedOn[], deps: ClaimDependencies): P
 				asked.map(({ number }) => ({ owner, repo, number })),
 				{ operation: "PullStates", select: () => "{ state }" },
 			);
-			closed.push(...asked.filter((_, i) => ["CLOSED", "MERGED"].includes(string(states[i]!.state))));
+			const checked = states.map(({ state }) => {
+				if (state !== "OPEN" && state !== "CLOSED" && state !== "MERGED")
+					throw new Error(`unexpected pull request state: ${state}`);
+				return state;
+			});
+			for (const [i, pull] of asked.entries()) answers.set(pullKey(pull), checked[i]!);
 		} catch (error) {
 			if (unanswered(error)) throw error;
-			deps.warn(`kept the reviewed heads of ${repository}'s PRs: ${(error as Error).message}`);
+			deps.warn(`kept all saved reviews and ${repository}'s pins: ${(error as Error).message}`);
 		}
 	}
-	return closed;
+	return answers;
 }
 
 /** The `## Models` record of `branch`'s open PR into `baseRef`, or null when it has no PR. */

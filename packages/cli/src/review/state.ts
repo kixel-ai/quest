@@ -8,7 +8,7 @@ import { ReviewInputError } from "./errors";
 import { descends } from "./history";
 import { type ReducedState, type RoundRecord, reduceRounds, roundRecord } from "./reducer";
 import type { Seated } from "./seats";
-import { type PostedOn, type ReviewDependencies, type ReviewResult, round, samePull } from "./types";
+import { type PostedOn, pullKey, type ReviewDependencies, type ReviewResult, round, samePull } from "./types";
 import { digest } from "./values";
 
 /** Whether `head` continues the head `floor` last reviewed, while the base does not yet hold that, as it does once the PR landed. */
@@ -49,9 +49,8 @@ export const landedFor = async (
 	(await merged?.(floor.pull)) === true;
 
 /** Versioned, since quests of several releases share a clone: each reads and locks only the files of its own format. */
-const sessionPath = (common: string, key: string, own = false) =>
+export const sessionPath = (common: string, key: string, own = false) =>
 	join(common, "quest", "review", `${digest(own ? `own:${key}` : key)}.v3.json`);
-const pullKey = (pull: PostedOn) => `pr:${pull.repository}#${pull.number}`;
 
 /** The most recent checkout review on a branch, even after its PR opened. */
 export function sessionFile(common: string, branch: string, own = false) {

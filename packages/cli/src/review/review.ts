@@ -143,10 +143,10 @@ export async function review(
 
 	const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	// Only a named PR pins its head. Cleaning up after others never costs this one its review.
-	if (selected && deps.closed && accept === undefined)
-		await prunePins(checkout, common, deps.closed).catch((error: Error) => {
+	if (selected && deps.pullStates && accept === undefined)
+		await prunePins(checkout, common, deps.pullStates).catch((error: Error) => {
 			if (signal?.aborted) throw error;
-			deps.warn?.(`kept the heads of closed PRs: ${error.message}`);
+			deps.warn?.(`could not clean up saved reviews: ${error.message}`);
 		});
 
 	// The reviewer's sandbox has no network, so the base is fetched first, and the size is read from it.

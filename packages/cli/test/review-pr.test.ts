@@ -9,6 +9,7 @@ import { remoteRepository, requireRemote, resolveGitContext } from "../src/pr/gi
 import { covered } from "../src/review/covered";
 import { flushReviews } from "../src/review/queue";
 import { pullMerged, selectPull } from "../src/review/record";
+import { sessionPath } from "../src/review/state";
 import type { Started } from "../src/review/types";
 import { accept, FINDING, fakes, git, quest, questFrom, review, setup, UNRECORDED, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
@@ -498,7 +499,7 @@ fakes("a checkout round between PRs survives a reopening and a replacement", asy
 fakes("a closed PR keeps only the head its next round diffs against, and continues from it once reopened", async () => {
 	const { repo, args, pull } = fixture();
 	const pulls = [pull];
-	onGitHub(repo, pulls, true);
+	const github = onGitHub(repo, pulls, true);
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 	const fork = git(repo, "remote", "get-url", "upstream");
 	// Each head amends the one before, which then only its pin keeps.
@@ -543,4 +544,13 @@ fakes("a closed PR keeps only the head its next round diffs against, and continu
 	pull.sha = amend(7, "export const x = 5;\n");
 	pulls.push(pull);
 	expect(await reviewed(7)).toMatchObject({ round: 3, head: pull.sha });
+
+	// After a merge, the next named review reclaims even the last log and pin.
+	const log = sessionPath(join(repo, ".git"), "pr:upstream/widget#7");
+	expect(existsSync(log)).toBe(true);
+	pulls.pop();
+	github.merged.add(7);
+	await reviewed(8);
+	expect(existsSync(log)).toBe(false);
+	expect(pins()).toEqual(["pr/8", `reviewed/upstream+widget+8/${other.sha}`]);
 });

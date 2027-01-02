@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { GitHubReader } from "@kixel-ai/quest-github/client";
 import * as fc from "fast-check";
 import { pinOf, prunePins } from "../src/review/pins";
-import { closedPulls } from "../src/review/record";
+import { pullStates } from "../src/review/record";
 import type { RoundRecord } from "../src/review/reducer";
 import { parseState } from "../src/review/state";
-import type { PostedOn } from "../src/review/types";
+import { type PostedOn, type PullState, pullKey } from "../src/review/types";
 import { initRepository } from "./fixture";
 import { git } from "./review-fakes";
 import { finish, pick, pull, second } from "./review-log";
@@ -19,6 +19,9 @@ const PULLS: PostedOn[] = [
 	{ repository: "acme/widget", number: 12 },
 	{ repository: "acme/wid.get.lock", number: 1 },
 ];
+
+const answers = (pulls: PostedOn[], state: (pull: PostedOn) => PullState) =>
+	new Map(pulls.map((pull) => [pullKey(pull), state(pull)]));
 
 /** A repository with `count` commits, no branch holding any but the last. */
 function clone(count: number) {
@@ -115,7 +118,9 @@ test("a pin goes only once its PR closed, and only for a head no next round woul
 				const asked: PostedOn[] = [];
 				await prunePins(repo, common, async (pulls) => {
 					asked.push(...pulls);
-					return pulls.filter((pull) => closed.some((each) => pinOf(each, "") === pinOf(pull, "")));
+					return answers(pulls, (pull) =>
+						closed.some((each) => pinOf(each, "") === pinOf(pull, "")) ? "CLOSED" : "OPEN",
+					);
 				});
 				const goes = pins.filter(({ pull, head }) => closed.includes(pull) && !needed.includes(heads[head]!));
 				const gone = new Set(goes.map(({ pull, head }) => pinOf(pull, heads[head]!)));
@@ -150,20 +155,31 @@ test("a forge that cannot answer, a head saved meanwhile, and a pin moved meanwh
 	expect(refs()).toEqual(before);
 	await prunePins(repo, common, async (pulls) => {
 		writeFileSync(join(reviews, "state.v3.json"), JSON.stringify([finish(1, pick, "M", { head: heads[0] })]));
-		return pulls;
+		return answers(pulls, () => "CLOSED");
 	});
 	expect(refs()).toEqual(before);
 	rmSync(join(reviews, "state.v3.json"));
 	// The PR reopened with another head, which its own ref now names.
 	await prunePins(repo, common, async (pulls) => {
 		git(repo, "update-ref", "refs/quest/pr/1", heads[1]!);
-		return pulls;
+		git(repo, "update-ref", pinOf(pull, heads[1]!), heads[1]!);
+		return answers(pulls, () => "CLOSED");
 	});
-	expect(refs()).toEqual(["refs/quest/pr/1"]);
+	expect(refs()).toEqual(["refs/quest/pr/1", pinOf(pull, heads[1]!)]);
 	expect(git(repo, "rev-parse", "refs/quest/pr/1")).toBe(heads[1]!);
 });
 
-test("only a PR GitHub calls closed or merged is closed, and one it cannot show costs only its own repository", async () => {
+test("a concurrent cleanup removing the first pin does not strand the rest", async () => {
+	const { repo, common, heads, refs } = clone(2);
+	for (const head of heads) git(repo, "update-ref", pinOf(PULLS[0]!, head), head);
+	await prunePins(repo, common, async (pulls) => {
+		git(repo, "update-ref", "-d", refs()[0]!);
+		return answers(pulls, () => "MERGED");
+	});
+	expect(refs()).toEqual([]);
+});
+
+test("GitHub distinguishes a merge from a closure and omits repositories it cannot show", async () => {
 	const states: Record<string, Record<string, string>> = {
 		"acme/widget": { 1: "MERGED", 12: "OPEN" },
 		"acme/wid.get.lock": { 1: "CLOSED" },
@@ -186,20 +202,23 @@ test("only a PR GitHub calls closed or merged is closed, and one it cannot show 
 				return Response.json({ data: { repository } });
 			},
 		});
-	const closed = (pulls: PostedOn[]) =>
-		closedPulls(pulls, { reader, warn: (text: string) => warnings.push(text) } as unknown as Parameters<
-			typeof closedPulls
+	const read = (pulls: PostedOn[]) =>
+		pullStates(pulls, { reader, warn: (text: string) => warnings.push(text) } as unknown as Parameters<
+			typeof pullStates
 		>[1]);
-	expect(await closed(PULLS)).toEqual([PULLS[0]!, PULLS[2]!]);
+	const expected = answers(PULLS, (pull) => states[pull.repository]![pull.number] as PullState);
+	expect(await read(PULLS)).toEqual(expected);
 	expect(warnings).toEqual([]);
 	// A deleted fork, and a PR number its repository lacks.
 	const gone = { repository: "gone/widget", number: 1 };
-	expect(await closed([gone, ...PULLS])).toEqual([PULLS[0]!, PULLS[2]!]);
-	expect(await closed([...PULLS, { repository: "acme/widget", number: 99 }])).toEqual([PULLS[2]!]);
+	expect(await read([gone, ...PULLS])).toEqual(expected);
+	expect(await read([...PULLS, { repository: "acme/widget", number: 99 }])).toEqual(
+		answers([PULLS[2]!], () => "CLOSED"),
+	);
 	expect(warnings).toEqual([
 		expect.stringContaining("cannot read gone/widget"),
 		expect.stringContaining("acme/widget#99 is not a pull request"),
 	]);
 	down = true;
-	await expect(closed(PULLS)).rejects.toThrow("HTTP 502");
+	await expect(read(PULLS)).rejects.toThrow("HTTP 502");
 });
