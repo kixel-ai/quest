@@ -353,7 +353,7 @@ describe("quest pr decide and caused-by", () => {
 			decides = "maintainer",
 			baseRef = "main",
 			bodyTargetBaseRef = baseRef as string | null,
-			patchStatusThenRetargetTo = null as { status: number; baseRef: string } | null,
+			patchStatusThenRetargetTo = null as { status: number; baseRef: string; apply?: boolean } | null,
 		} = {},
 	) {
 		const comments: string[] = [];
@@ -378,6 +378,11 @@ describe("quest pr decide and caused-by", () => {
 			if (url.pathname === "/repos/example/project/pulls/3" && method === "PATCH") {
 				if (patchStatusThenRetargetTo && !injectedPatchFailure) {
 					injectedPatchFailure = true;
+					if (patchStatusThenRetargetTo.apply) {
+						writes++;
+						body = request.body;
+						edits.unshift(body);
+					}
 					currentBase = patchStatusThenRetargetTo.baseRef;
 					return Response.json({ message: "retry" }, { status: patchStatusThenRetargetTo.status });
 				}
@@ -701,6 +706,15 @@ describe("quest pr decide and caused-by", () => {
 			});
 			expect(retargetedOnRetry).toMatchObject({ code: 3, writes: 0, body });
 			expect(retargetedOnRetry.stderr).toContain("changed from sandbox to main");
+
+			// Even if GitHub applied the PATCH before returning 502, a concurrent retarget still refuses on repeat.
+			const retargetedAfterApply = await run(body, [...args, "--comment"], {
+				...orchestrator,
+				baseRef: "sandbox",
+				patchStatusThenRetargetTo: { status: 502, baseRef: "main", apply: true },
+			});
+			expect(retargetedAfterApply).toMatchObject({ code: 3, writes: 1, comments: [] });
+			expect(retargetedAfterApply.stderr).toContain("changed from sandbox to main");
 		});
 
 		test("needs --text for an entry citing what ## Review flags, through either flag", async () => {

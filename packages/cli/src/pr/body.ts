@@ -94,9 +94,8 @@ async function restBodyUpdate(
 		body: { body },
 		repeat: async () => {
 			const row = await readRow();
-			if ((row.body === null ? "" : row.body) === body) return Response.json(row);
 			await verifyMeta?.(restMeta(row));
-			return undefined;
+			return (row.body === null ? "" : row.body) === body ? Response.json(row) : undefined;
 		},
 		...(verifyMeta && {
 			resend: async () => {
